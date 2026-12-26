@@ -222,6 +222,8 @@ export async function collectAgentRuntimeCommand({
   // The app's Agent list with how much of it was read (loadSessionClientProjection).
   loadAgentList,
   credentialGeneration,
+  // The model, effort and permission mode a switch starts the agent with; without it they stay.
+  launchSelection,
   onlyIfEnded = false,
   wakeAfterStop = false,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
@@ -324,6 +326,7 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
+              targetLaunchSelection: launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),

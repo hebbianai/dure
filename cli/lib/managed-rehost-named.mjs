@@ -237,23 +237,23 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
 /** Compose the existing owners once; publication failure never repeats native execution.
  * `onlyIfEnded`, `conversationId` and `runtime` are the preview's. */
 export async function collectManagedRehostNamed({
-  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId, runtime,
+  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId, runtime, permissionOverride,
 }) {
   let backend;
   const prepared = await collectManagedRehostPreview({
-    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId, runtime,
+    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId, runtime, permissionOverride,
     resolveBackend: async () => {
       backend = await resolveBackend();
       return backend;
     },
   });
-  if (!prepared.ok) return { ...prepared, publication: "not_requested" };
+  if (!prepared.ok || prepared.state === "unchanged") return { ...prepared, publication: "not_requested" };
   if (BACKEND_RECOVERY[prepared.continuation.kind]?.transition) {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
-    const { targetInteractionProfile, expectedSourceRevision, expectedOperationId, requestId } = prepared.continuation;
+    const { targetInteractionProfile, expectedSourceRevision, expectedOperationId, requestId, launchSelection } = prepared.continuation;
     const report = await collectAgentRuntimeCommand({
       args: ["switch", prepared.agentId, targetInteractionProfile === "native_cli" ? "terminal" : "chat"],
-      expectedRevision: expectedSourceRevision, expectedOperationId, requestId,
+      expectedRevision: expectedSourceRevision, expectedOperationId, requestId, launchSelection,
       resolveBackend: async () => backend, requestBackend,
     });
     // The restart's own target did not start: the backend parked it again.
@@ -277,7 +277,8 @@ export async function collectManagedRehostNamed({
     }
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
-        receipt.selectionRevision <= expectedSourceRevision) {
+        receipt.selectionRevision <= expectedSourceRevision ||
+        (launchSelection && receipt.permissionMode !== launchSelection.permissionMode)) {
       return { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
         error: report.ok ? { code: "rehost_restart_unconfirmed",
           message: "The backend did not confirm the restarted runtime. Inspect with the retained status command before retrying the original request." }
