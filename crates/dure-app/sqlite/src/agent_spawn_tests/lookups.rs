@@ -141,18 +141,14 @@ async fn a_run_and_an_agents_children_are_found_among_5000_other_starts() {
             .await
             .is_empty()
     );
+    let lead = AgentIdV1::new("agent-lead").unwrap();
     assert_eq!(
-        found(AgentSpawnListing::ChildrenOfAgent(
-            &AgentIdV1::new("agent-lead").unwrap()
-        ))
-        .await,
+        found(AgentSpawnListing::ChildrenOfAgent(&lead)).await,
         ["run-by-agent", "run-by-own-session"]
     );
+    let lead_session = session("lead-session");
     assert_eq!(
-        found(AgentSpawnListing::ChildrenOfSession(&session(
-            "lead-session"
-        )))
-        .await,
+        found(AgentSpawnListing::ChildrenOfSession(&lead_session)).await,
         ["run-by-own-session", "run-of-another"]
     );
 }
