@@ -29,6 +29,7 @@ import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-a
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
+import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
@@ -82,6 +83,9 @@ Show also prints the agent's manager when its backend keeps manager links: where
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
 that (runtime.projectionContext.lastStart in --json).
+For Claude and Codex it names the model and effort the agent's latest turn ran on, as
+the provider recorded them, and warns when that is not the model the agent is set to
+(turnModel in --json: latestTurn, selected, and differs for the warning).
 For a Run that did not launch, show names the launch state, the stage and the error,
 and says when it waits for the person to trust its folder (launch in --json). It
 prints the open, switch-account and resume commands only for an Agent whose runtime
@@ -115,9 +119,10 @@ A Chat Agent uses the same backend recover as the app: it relaunches a provider
 that ended and leaves a running one as it is, so repeating it is safe. An Agent
 whose runtime change, such as an account switch, did not start its provider
 (repair_required) restarts as it was before that change through the app's repair.
-All preserve the conversation without an open app. On an SSH backend, wake,
-restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
-Agent removed with dure remove cannot restart in place; resume
+All preserve the conversation without an open app, and a Claude or Codex terminal
+Agent goes on with the model and effort of its latest recorded turn. On an SSH
+backend, wake, restart, repair and Chat recover run from here; a native rehost
+runs on the backend's host. An Agent removed with dure remove cannot restart in place; resume
 names its conversation for resume --conversation, which continues it in a new Agent.
 Resuming an Agent retains its original project and working folder, and refuses
 --project, --path and --cwd. Use runs move for an idle or stopped Claude or Codex
@@ -537,8 +542,10 @@ export async function collectRunsCommand({
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
+      const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(refused && { resumeRefusal: refused }), runtime: runtime.result };
+        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -762,6 +769,7 @@ function formatRun(report, reference, nowMs) {
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
     ...formatLastStart(runtime, nowMs),
+    ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
       `Operation: ${run.operationId}`,

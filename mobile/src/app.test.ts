@@ -910,8 +910,8 @@ function scmStatus() {
  * 찾으면 시험이 로케일에 묶인다. 번역을 하나 고칠 때마다 시험이 깨지는 것은
  * 배선이 깨진 것과 구별되지 않는다.
  */
-function pick(root: HTMLElement, selector: string): HTMLButtonElement {
-  const found = root.querySelector<HTMLButtonElement>(selector);
+function pick<T extends HTMLElement = HTMLButtonElement>(root: HTMLElement, selector: string): T {
+  const found = root.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in: ${root.textContent}`);
   return found;
 }
@@ -6947,7 +6947,7 @@ describe("SSH 호스트 추가", () => {
     fill(root, ["100.64.0.1", "", "kattpish"]);
     pick(root, ".ssh-add__choice--password").click();
     await settle();
-    const password = pick(root, ".ssh-add__auth .ssh-add__input") as HTMLInputElement;
+    const password = pick<HTMLInputElement>(root, ".ssh-add__auth .ssh-add__input");
     password.value = "hunter2";
     password.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -7068,7 +7068,7 @@ describe("SSH 호스트 추가", () => {
     await settle();
     expect((pick(root, ".ssh-add__save") as HTMLButtonElement).disabled).toBe(true);
 
-    const password = pick(root, ".ssh-add__auth .ssh-add__input") as HTMLInputElement;
+    const password = pick<HTMLInputElement>(root, ".ssh-add__auth .ssh-add__input");
     password.value = "hunter2";
     password.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
