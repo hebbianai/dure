@@ -103,4 +103,6 @@ function runAll() {
   const selected = selectOnDemandTests(listed);
   console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
   run("cli", [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected], native);
+  // Claude's driver has tests that skip themselves without the built relay.
+  run("cli", ["corepack", "pnpm", "--dir", claudeDriver, "run", "test:relay"], native);
 }
