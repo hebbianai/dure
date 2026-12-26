@@ -19,6 +19,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.inputPending": "Há texto não enviado.",
 	"usage.cleanup.notQuiescent": "O runtime não confirmou inatividade segura.",
 	"usage.cleanup.busy": "Outra operação do agente está em andamento.",
+	"usage.cleanup.keptAwake": "Está definido para permanecer ativo. Você pode mudar isso no menu dele.",
 	"usage.cleanup.notStable": "Não há runtime estável para esta observação.",
 	"usage.cleanup.noConversation": "A conversa necessária para retomar não foi confirmada.",
 	"usage.cleanup.unavailable": "As evidências necessárias do runtime estão indisponíveis.",

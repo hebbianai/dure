@@ -367,6 +367,23 @@ async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
         conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
         Err("runtime_idle_kept_awake".to_owned())
     );
+    // Also when a rule had read it as idle just before.
+    let late = agent_runtime_transition_apply::deferred::idle::rest(
+        &chat.state,
+        "read-before",
+        agent_runtime_transition_apply::deferred::HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: chat.agent.clone(),
+            expected_source_revision: 1,
+            wake_after_stop: false,
+            scheduled_work_holds: false,
+            stop_background_work: false,
+            ended_conversation: None,
+            expected_idle: None,
+        },
+    )
+    .await;
+    assert_eq!(late.unwrap_err().code, "runtime_idle_kept_awake");
     assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
 
     let unknown = set("agent-nobody-started", true).await.unwrap_err();

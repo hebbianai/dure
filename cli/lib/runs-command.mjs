@@ -245,6 +245,7 @@ Keep-awake shows, or with on or off sets, whether the Agent stays awake however 
 is idle, for example because a program it started has to keep running. Without it the
 backend's idle rule may stop the Agent; its conversation is kept and a message wakes it
 (dure runtime --help). It starts nothing: an Agent that rests already goes on resting.
+An ephemeral Agent is not removed after its pull requests merge while this is on.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.

@@ -1,10 +1,12 @@
 //! Which Agents stay awake however long they are idle (#3928). A person or
 //! another Agent sets it for one Agent; the backend that runs the Agent holds
-//! it, and every idle rule reads it (`idle::lock_stable_source`).
+//! it, and every idle rule reads it (`idle::lock_restable_source` and
+//! `idle::rest`), as does the cleanup of ephemeral Agents.
 //!
 //! - `agent_runtime.keep_awake.get` says whether it is set for one Agent.
 //! - `agent_runtime.keep_awake.set` sets it. It starts nothing: an Agent that
-//!   rests already still wakes for a message or a person.
+//!   rests already, or whose rest is under way, still wakes for a message or
+//!   a person.
 //!
 //! Both are gated by the one `agent_runtime.keep_awake.v1` capability.
 use super::*;
