@@ -5,7 +5,10 @@
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
 import type { ReactNode } from "react";
+import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
+import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
+import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import {
 	NativeAgentRequestCards,
@@ -16,10 +19,19 @@ import {
 	useNativeAgentResponseState,
 } from "@/components/agents/useAgentDisplayState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
+import { FailedTurnBar } from "@/components/team/TeamAgentNow";
+import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
+import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -28,6 +40,7 @@ export function WorkAgentAsks({
 	agent,
 	title,
 	line,
+	workBeside = false,
 	onOpenTerminal,
 }: {
 	/** The app's agent the conversation is with, while the card is the
@@ -38,6 +51,9 @@ export function WorkAgentAsks({
 	title?: string;
 	/** The line of what the agent does now. */
 	line: ReactNode;
+	/** Its work shows beside, with the ways on after a failed turn: this
+	 * keeps the reason alone. */
+	workBeside?: boolean;
 	/** Opens this agent's terminal view in place when a request can only be
 	 * answered in the terminal; falls back to the agent's large window. Null
 	 * while that terminal shows already: the card offers no way there. */
@@ -46,7 +62,7 @@ export function WorkAgentAsks({
 	const target = agent && agentSessionWindowTarget(agent);
 	if (!agent || !target) return line;
 	return target.kind === "chat" ? (
-		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
+		<ChatAgentAsks agent={agent} profile={target.profile} line={line} workBeside={workBeside} />
 	) : (
 		<TerminalAgentAsks
 			agent={agent}
@@ -109,21 +125,85 @@ function TerminalAgentAsks({
 const ASKS: ReadonlySet<AgentDisplayState> = new Set(["blocked", "input"]);
 
 /** A Chat Agent's request, as its session holds it. The session is read
- * only while the agent waits on an approval or an answer. */
+ * only while the agent waits on an approval or an answer, or its turn failed. */
 function ChatAgentAsks({
 	agent,
 	profile,
 	line,
+	workBeside,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
+	workBeside: boolean;
 }) {
 	const { state } = useAgentDisplayState(agent);
+	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} workBeside={workBeside} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (
 		line
+	);
+}
+
+/** Why a Chat Agent's last turn failed and what helps, as its pane says it
+ * (#4284); the line where its session holds no reason. */
+function ChatAgentFailedTurn({
+	agent,
+	profile,
+	line,
+	workBeside,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	line: ReactNode;
+	workBeside: boolean;
+}) {
+	const session = useAgentChatSession(agent.id, profile);
+	const recovery = useWorkTurnRecovery(agent);
+	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
+	// No turn failed: the agent's runtime ended, or a message waits for it.
+	// The composer beside has that notice already.
+	const exit = currentProviderExit(session);
+	if (exit)
+		return workBeside ? null : (
+			<AsksPlace>
+				<ChatProviderExitNotice
+					exit={exit}
+					session={session}
+					sendRefused={false}
+					disabled={disabled || session.phase !== "ready" || session.reconnecting}
+				/>
+			</AsksPlace>
+		);
+	const failure = session.activeTurn
+		? undefined
+		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
+	if (!failure) return line;
+	const presentation = presentTurnFailure(failure.reason, failure.cause);
+	if (workBeside) return <FailedTurnBar failure={{ ...presentation, recoveries: [] }} />;
+	const closed = disabled || launchSelection?.presentation.switching === true;
+	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
+	return (
+		<ChatTurnFailureSurfaceProvider
+			recovery={recovery}
+			// About holds the agent's model, as it does its account.
+			openModelPicker={launchSelection && recovery.chooseAccount}
+			// Why a send did not go is said under the failure.
+			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+		>
+			<FailedTurnBar failure={presentation}>
+				{recovery.answered && (
+					<span className="mt-0.5 basis-full text-muted-foreground">{t("agents.row.switchingAccount")}</span>
+				)}
+				{session.actionError && (
+					<ActionErrorText
+						className="mt-0.5 basis-full"
+						presentation={presentActionError(session.actionError)}
+					/>
+				)}
+			</FailedTurnBar>
+		</ChatTurnFailureSurfaceProvider>
 	);
 }
 

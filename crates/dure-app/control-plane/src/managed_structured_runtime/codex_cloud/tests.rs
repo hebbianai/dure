@@ -566,7 +566,12 @@ async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
     binding.provider_conversation_ref = Some(THREAD.into());
     let (_tx, rx) = oneshot::channel();
     let error = provider
-        .start_reserved(&binding, &intent(&binding, "again"), rx)
+        .start_reserved(
+            &binding,
+            &intent(&binding, "again"),
+            ReservedInput::Direct,
+            rx,
+        )
         .await
         .unwrap_err();
     assert_eq!(error.code, "cloud_thread_busy");

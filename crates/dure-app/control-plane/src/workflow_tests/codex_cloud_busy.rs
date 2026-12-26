@@ -18,6 +18,10 @@ if [ "$4" = resume ]; then
     (sleep 0.04; touch "$0.lost") </dev/null >/dev/null 2>&1 &
   fi
   if [ -f "$0.eof" ]; then exit 1; fi
+  if [ -f "$0.connect" ]; then
+    echo '{"type":"error","message":"Failed to connect: Network is unreachable"}'
+    exit 1
+  fi
   if [ -f "$0.offline" ]; then echo 'Error: failed to connect: Network is unreachable' >&2; exit 1; fi
   if [ -f "$0.usage" ]; then echo 'Usage limit' >&2; exit 1; fi
   if [ -f "$0.login" ]; then echo 'Not signed in' >&2; exit 1; fi
@@ -30,6 +34,17 @@ if [ "$4" = resume ]; then
   fi
 fi
 echo "$input" >> "$0.heard"
+if [ "$4" = resume ] && [ -f "$0.reconnect" ]; then
+  echo '{"type":"error","message":"Reconnecting"}'
+  if [ -f "$0.late" ]; then
+    echo '{"type":"error","error":{"message":"Could not connect"}}'
+    exit 1
+  fi
+  if [ -f "$0.drop" ]; then
+    echo 'Error: failed to connect: Network is unreachable' >&2
+    exit 1
+  fi
+fi
 echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
 echo '{"type":"turn.started"}'
 if [ "$4" != resume ]; then
@@ -500,26 +515,180 @@ async fn a_second_input_queues_while_the_first_is_unanswered() {
 }
 
 #[tokio::test]
-async fn a_hung_resume_times_out_unconfirmed_without_retrying() {
+async fn a_direct_follow_up_can_take_five_minutes_to_start() {
     let chat = Cloud::new().await;
     chat.hang().await;
     let check = async {
         chat.attempted().await;
-        elapse(65).await;
+        elapse(300).await;
+        chat.flag("free");
+        fs::remove_file(chat.root.path().join("codex.hold")).unwrap();
     };
-    let (reply, ()) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(70), chat.send("note")),
-        check
-    );
-    assert_eq!(
-        reply.expect("the cloud wait must be bounded")["delivery"],
-        "unconfirmed"
-    );
+    let (reply, ()) = tokio::join!(chat.send("note"), check);
+    assert_eq!(reply["delivery"], "started");
+    chat.assert_one_delivery().await;
+}
+
+#[tokio::test]
+async fn a_direct_follow_up_can_still_be_stopped_after_twenty_minutes() {
+    let chat = Cloud::new().await;
+    chat.hang().await;
+    let check = async {
+        chat.attempted().await;
+        elapse(1200).await;
+        assert_eq!(chat.send("later").await["delivery"], "queued");
+        assert_eq!(chat.waiting().await, ["later"]);
+        let turn = chat
+            .page()
+            .await
+            .active_turn
+            .expect("still waiting for start");
+        assert_eq!(turn.client_message_id.as_str(), "note");
+        chat.interrupt(&turn).await;
+    };
+    let (reply, ()) = tokio::join!(chat.send("note"), check);
+    assert_eq!(reply["delivery"], "unconfirmed");
     chat.idle().await;
-    elapse(600).await;
-    assert!(chat.step().await.is_none());
     assert_eq!(chat.read("attempts"), "First\nnote\n");
+}
+
+#[tokio::test]
+async fn a_hung_resume_times_out_unconfirmed_without_retrying() {
+    let chat = Cloud::new().await;
+    assert_eq!(chat.send("note").await["delivery"], "queued");
+    chat.hang().await;
+    let outcome = hung_queue_attempt(&chat).await;
+    assert!(matches!(outcome,
+        Err(crate::agent_conversation_api::AgentConversationApiErrorV1::ProviderFailed(error))
+        if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE));
+    chat.idle().await;
+    chat.assert_unconfirmed().await;
+}
+
+#[tokio::test]
+async fn a_hung_probe_times_out_without_releasing_the_original_turn() {
+    let chat = Cloud::new().await;
+    let first = chat.page().await.active_turn.unwrap();
+    assert_eq!(chat.send("note").await["delivery"], "queued");
+    chat.flag("hold");
+    elapse(901).await;
+    assert!(hung_queue_attempt(&chat).await.unwrap().is_none());
+    assert_eq!(chat.page().await.active_turn, Some(first));
+    chat.assert_unconfirmed().await;
+    chat.lose().await;
+}
+
+async fn hung_queue_attempt(
+    chat: &Cloud,
+) -> Result<
+    Option<dure_app::AgentTurnEffectReceiptV1>,
+    crate::agent_conversation_api::AgentConversationApiErrorV1,
+> {
+    let attempt = chat
+        .state
+        .agent_conversations
+        .start_queued_turn(&chat.binding);
+    tokio::pin!(attempt);
+    tokio::select! {
+        _ = &mut attempt => panic!("no answer yet"),
+        () = chat.attempted() => {}
+    }
+    elapse(599).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut attempt)
+            .await
+            .is_err()
+    );
+    assert_eq!(chat.waiting().await, ["note"]);
+    elapse(2).await;
+    tokio::time::timeout(Duration::from_secs(3), attempt)
+        .await
+        .expect("a queued resume must be bounded")
+}
+
+impl Cloud {
+    fn reconnect(&self) {
+        self.flag("free");
+        self.flag("reconnect");
+    }
+
+    async fn assert_one_delivery(&self) {
+        self.idle().await;
+        assert!(self.waiting().await.is_empty());
+        elapse(901).await;
+        assert!(self.step().await.is_none());
+        assert_eq!(self.read("attempts"), "First\nnote\n");
+        assert_eq!(self.read("heard"), "First\nnote\n");
+    }
+
+    async fn assert_unconfirmed(&self) {
+        assert_eq!(self.send("note").await["delivery"], "unconfirmed");
+        assert!(self.page().await.queued_inputs.inputs.is_empty());
+        elapse(901).await;
+        assert!(self.step().await.is_none());
+        assert_eq!(self.read("attempts"), "First\nnote\n");
+        assert_eq!(self.send("note").await["delivery"], "unconfirmed");
+    }
+}
+
+#[tokio::test]
+async fn a_direct_resume_starts_once_after_reconnecting() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    chat.reconnect();
+    assert_eq!(chat.send("note").await["delivery"], "started");
+    chat.assert_one_delivery().await;
+}
+
+#[tokio::test]
+async fn a_probe_starts_once_after_reconnecting() {
+    let chat = Cloud::new().await;
+    assert_eq!(chat.send("note").await["delivery"], "queued");
+    chat.reconnect();
+    elapse(901).await;
+    assert!(chat.step().await.is_none());
+    chat.assert_one_delivery().await;
+}
+
+#[tokio::test]
+async fn a_direct_resume_that_ends_while_reconnecting_is_unconfirmed() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    chat.reconnect();
+    chat.flag("drop");
     assert_eq!(chat.send("note").await["delivery"], "unconfirmed");
+    chat.assert_unconfirmed().await;
+}
+
+#[tokio::test]
+async fn a_probe_that_ends_while_reconnecting_is_unconfirmed() {
+    let chat = Cloud::new().await;
+    let first = chat.page().await.active_turn;
+    assert_eq!(chat.send("note").await["delivery"], "queued");
+    chat.reconnect();
+    chat.flag("drop");
+    elapse(901).await;
+    chat.step().await;
+    assert_eq!(chat.page().await.active_turn, first);
+    chat.assert_unconfirmed().await;
+    chat.lose().await;
+}
+
+#[tokio::test]
+async fn a_later_connection_error_cannot_prove_a_probe_was_refused() {
+    let chat = Cloud::new().await;
+    assert_eq!(chat.send("note").await["delivery"], "queued");
+    chat.reconnect();
+    chat.flag("late");
+    elapse(901).await;
+    chat.step().await;
+    chat.assert_unconfirmed().await;
+    chat.lose().await;
+}
+
+#[tokio::test]
+async fn an_initial_connection_error_keeps_the_queue() {
+    refused_probe("connect", "cloud_turn_failed").await;
 }
 
 #[tokio::test]

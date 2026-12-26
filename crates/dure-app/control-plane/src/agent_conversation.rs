@@ -73,6 +73,12 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
 pub type AgentProviderCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, AgentProviderCommandErrorV1>> + Send + 'a>>;
 
+#[derive(Clone, Copy)]
+pub enum ReservedInput {
+    Direct,
+    Queued,
+}
+
 /// Provider-private command adapter. Event translation travels in the opposite
 /// direction through `commit_provider_event`; the common service never branches
 /// on provider identity.
@@ -94,6 +100,7 @@ pub trait AgentProviderCommands: Send + Sync {
         &'a self,
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
+        _source: ReservedInput,
         _committed: tokio::sync::oneshot::Receiver<()>,
     ) -> AgentProviderCommandFuture<'a> {
         self.start_turn(binding, intent)
@@ -592,8 +599,13 @@ where
                 reason: "another turn is already being admitted".into(),
             })?;
         let prepared = self.store.record_agent_turn_intent(intent, origin).await?;
-        self.execute_prepared_start(provider, intent, prepared, admission)
-            .await
+        self.execute_prepared_start(
+            provider,
+            intent,
+            prepared,
+            admission.map(|a| (a, ReservedInput::Direct)),
+        )
+        .await
     }
 
     pub async fn continue_turn<P>(
@@ -759,7 +771,12 @@ where
             return Ok(None);
         };
         match self
-            .execute_prepared_start(provider, &prepared.intent.clone(), prepared, admission)
+            .execute_prepared_start(
+                provider,
+                &prepared.intent.clone(),
+                prepared,
+                admission.map(|a| (a, ReservedInput::Queued)),
+            )
             .await
         {
             Err(AgentConversationErrorV1::Provider(error))
@@ -830,7 +847,7 @@ where
         provider: &P,
         intent: &AgentStartTurnIntentV1,
         prepared: AgentTurnEffectReceiptV1,
-        admission: Option<&Admission>,
+        admission: Option<(&Admission, ReservedInput)>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -838,7 +855,7 @@ where
         if !prepared.newly_prepared {
             return Ok(prepared);
         }
-        let probing = admission.is_some_and(|a| a.quiet().is_some());
+        let probing = admission.is_some_and(|(a, _)| a.quiet().is_some());
         if !probing {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
@@ -849,10 +866,10 @@ where
         let binding = self
             .exact_binding(&intent.interaction_session_id, &intent.runtime)
             .await?;
-        let (outcome, committed) = if admission.is_some() {
+        let (outcome, committed) = if let Some((_, source)) = admission {
             let (tx, rx) = tokio::sync::oneshot::channel();
             (
-                provider.start_reserved(&binding, intent, rx).await,
+                provider.start_reserved(&binding, intent, source, rx).await,
                 Some(tx),
             )
         } else {
@@ -862,7 +879,7 @@ where
             Ok(value) => (AgentTurnEffectStateV1::Accepted, value.clone()),
             Err(error) => (AgentTurnEffectStateV1::Failed, error.receipt()),
         };
-        let deferred = admission.map(|a| {
+        let deferred = admission.map(|(a, _)| {
             let failure = outcome.as_ref().err();
             let busy = failure.is_some_and(|e| e.code == "cloud_thread_busy");
             a.answered(busy || (probing && failure.is_some()));

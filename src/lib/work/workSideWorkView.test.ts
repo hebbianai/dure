@@ -437,6 +437,14 @@ describe("resolveWorkAttentionRoute", () => {
 		).toEqual({ kind: "terminal" });
 	});
 
+	it("leads from a failed turn to the agent's terminal, or a Chat agent's work (#4284)", () => {
+		const route = (agent: Agent, lifecycle: "running" | "exited" = "running") =>
+			resolveWorkAttentionRoute({ agent, runtime: { ...runningRuntime, lifecycle }, display: "error" });
+		expect(route(localManagedAgent())).toEqual({ kind: "terminal" });
+		expect(route(localManagedAgent(), "exited")).toEqual({ kind: "none" });
+		expect(route(structuredChatAgent())).toEqual({ kind: "show_work" });
+	});
+
 	it("routes sign-in to in-place terminal for a live terminal agent, and to the agent pane for Chat or exited agents", () => {
 		const terminalAgent = localManagedAgent();
 		expect(
@@ -502,13 +510,6 @@ describe("resolveWorkAttentionRoute", () => {
 				agent,
 				runtime: runningRuntime,
 				display: "working",
-			}),
-		).toEqual({ kind: "none" });
-		expect(
-			resolveWorkAttentionRoute({
-				agent,
-				runtime: runningRuntime,
-				display: "error",
 			}),
 		).toEqual({ kind: "none" });
 		expect(

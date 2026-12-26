@@ -18,7 +18,7 @@ use tokio::time::timeout;
 
 use crate::agent_conversation::{
     Admission, AgentConversationService, AgentProviderCommandErrorV1 as CommandError,
-    AgentProviderCommandFuture, AgentProviderCommands,
+    AgentProviderCommandFuture, AgentProviderCommands, ReservedInput,
 };
 use crate::provider_timeline_journal::{ProviderTimelineJournal, digest, now_ms, protocol_error};
 use crate::provider_turn_boundary::TurnBoundary;
@@ -26,6 +26,9 @@ use crate::provider_turn_boundary::TurnBoundary;
 pub(super) mod catalog;
 mod events;
 use events::{Event, Failure};
+
+// Allow a cold resume to start without letting a silent client hold the queue indefinitely.
+const QUEUED_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 type Acknowledgment = oneshot::Sender<Result<Value, CommandError>>;
@@ -215,8 +218,9 @@ impl CodexCloud {
         &self,
         binding: &AgentInteractionBindingV1,
         intent: &AgentStartTurnIntentV1,
-        committed: Option<oneshot::Receiver<()>>,
+        reservation: Option<(ReservedInput, oneshot::Receiver<()>)>,
     ) -> Result<Value, CommandError> {
+        let (source, committed) = reservation.unzip();
         let mut slot = self.active.lock().await;
         let probing = slot.running.is_some();
         if slot.probe.is_some() || (probing && committed.is_none()) {
@@ -303,7 +307,7 @@ impl CodexCloud {
                 errors
             });
             let write = tokio::spawn(async move { stdin.write_all(input.as_bytes()).await });
-            let result = stream.read(stdout).await;
+            let result = stream.read(stdout, source).await;
             let mut clients = active.lock().await;
             let Some(mut running) = clients.take(&stream.turn) else {
                 return; // A confirmed resume already closed this client.
@@ -617,15 +621,22 @@ impl Turn {
         Ok(())
     }
 
-    async fn read(&mut self, stdout: tokio::process::ChildStdout) -> Result<End, CommandError> {
+    async fn read(
+        &mut self,
+        stdout: tokio::process::ChildStdout,
+        source: Option<ReservedInput>,
+    ) -> Result<End, CommandError> {
         let mut reported = None;
+        let mut first = true;
+        let mut reconnecting = false;
         let mut links = Vec::new();
         let mut lines = BufReader::new(stdout).lines();
-        // A turn can run indefinitely after acknowledgment. Before it,
-        // bound the entire wait, even if the client keeps sending log lines.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let deadline = matches!(source, Some(ReservedInput::Queued))
+            .then(|| tokio::time::Instant::now() + QUEUED_START_TIMEOUT);
         loop {
-            let line = if self.committed.is_some() {
+            let line = if self.committed.is_some()
+                && let Some(deadline) = deadline
+            {
                 tokio::time::timeout_at(deadline, lines.next_line())
                     .await
                     .map_err(|_| unconfirmed())?
@@ -637,7 +648,8 @@ impl Turn {
             let value: Value = serde_json::from_str(&line)
                 .map_err(|_| protocol_error("Invalid Codex JSON event."))?;
             self.admission.output(&self.turn);
-            let event = events::event(&value, self.committed.is_some() && self.thread.is_some());
+            let before_start = self.committed.is_some() && self.thread.is_some();
+            let event = events::event(&value, before_start);
             if !matches!(event, Some(Event::Failed(_) | Event::Error(_))) {
                 for link in events::links(&value) {
                     if self.committed.is_some() {
@@ -692,11 +704,22 @@ impl Turn {
                 }
                 Some(Event::Answer(text)) => self.message(text.into()).await?,
                 Some(Event::Completed) if self.ack.is_none() => return Ok(End::Completed),
-                Some(Event::Error(failure)) if self.ack.is_none() => {
-                    // A reconnect can still bring an answer or a definitive failure.
-                    reported = failure.classified().or(reported);
+                Some(Event::Error(message)) => {
+                    let failure = Failure::from_message(message, before_start);
+                    if self.ack.is_none() {
+                        reported = failure.classified().or(reported);
+                    } else if before_start
+                        && failure.error.code == "cloud_turn_failed"
+                        && !(first && events::connection_failed(message))
+                    {
+                        // The cloud may already have taken the input. Keep reading
+                        // for a start or a definitive refusal, even across reconnects.
+                        reconnecting = true;
+                    } else {
+                        return Ok(End::Failed(failure));
+                    }
                 }
-                Some(Event::Failed(failure) | Event::Error(failure)) => {
+                Some(Event::Failed(failure)) => {
                     return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
                         reported.unwrap_or(failure)
                     } else {
@@ -705,6 +728,11 @@ impl Turn {
                 }
                 _ => {}
             }
+            first = false;
+        }
+        // A failure to reconnect on stderr says nothing about the original send.
+        if reconnecting && self.ack.is_some() {
+            return Err(unconfirmed());
         }
         Ok(End::Disconnected(reported))
     }
@@ -727,9 +755,10 @@ impl AgentProviderCommands for CodexCloud {
         &'a self,
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
+        source: ReservedInput,
         committed: oneshot::Receiver<()>,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(self.launch(binding, intent, Some(committed)))
+        Box::pin(self.launch(binding, intent, Some((source, committed))))
     }
 
     fn refusal_rows(&self, error: &CommandError) -> Vec<AgentTimelineItemBodyV1> {

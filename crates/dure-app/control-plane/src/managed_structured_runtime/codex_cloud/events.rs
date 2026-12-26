@@ -9,7 +9,7 @@ pub(super) enum Event<'a> {
     Commentary(&'a str),
     Answer(&'a str),
     Completed,
-    Error(Failure),
+    Error(&'a str),
     Failed(Failure),
 }
 
@@ -63,26 +63,30 @@ impl Diagnostics {
     }
 
     pub fn is_ambiguous(&self) -> bool {
-        // An unclassified transport error can follow submission. Retry
-        // only when the client could not establish a connection.
-        let text = String::from_utf8_lossy(&self.prefix).to_ascii_lowercase();
-        ![
-            "failed to connect",
-            "could not connect",
-            "connection refused",
-            "network is unreachable",
-            "network is down",
-            "network unavailable",
-            "offline",
-            "dns error",
-            "failed to lookup address",
-            "client error (connect)",
-            "error trying to connect",
-            "no route to host",
-        ]
-        .iter()
-        .any(|reason| text.contains(reason))
+        !connection_failed(&String::from_utf8_lossy(&self.prefix))
     }
+}
+
+// An unclassified transport error can follow submission. Retry only when
+// the client could not establish a connection.
+pub(super) fn connection_failed(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    [
+        "failed to connect",
+        "could not connect",
+        "connection refused",
+        "network is unreachable",
+        "network is down",
+        "network unavailable",
+        "offline",
+        "dns error",
+        "failed to lookup address",
+        "client error (connect)",
+        "error trying to connect",
+        "no route to host",
+    ]
+    .iter()
+    .any(|reason| text.contains(reason))
 }
 
 impl Failure {
@@ -166,14 +170,11 @@ impl Failure {
 }
 
 pub(super) fn event(value: &Value, before_start: bool) -> Option<Event<'_>> {
-    let failure = || {
-        Failure::from_message(
-            value["error"]["message"]
-                .as_str()
-                .or_else(|| value["message"].as_str())
-                .unwrap_or_default(),
-            before_start,
-        )
+    let message = || {
+        value["error"]["message"]
+            .as_str()
+            .or_else(|| value["message"].as_str())
+            .unwrap_or_default()
     };
     Some(match value["type"].as_str()? {
         "thread.started" => Event::Thread(
@@ -192,8 +193,8 @@ pub(super) fn event(value: &Value, before_start: bool) -> Option<Event<'_>> {
             }
         }
         "turn.completed" => Event::Completed,
-        "turn.failed" => Event::Failed(failure()),
-        "error" => Event::Error(failure()),
+        "turn.failed" => Event::Failed(Failure::from_message(message(), before_start)),
+        "error" => Event::Error(message()),
         _ => return None,
     })
 }
