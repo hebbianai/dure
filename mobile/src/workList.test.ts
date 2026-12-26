@@ -742,7 +742,7 @@ describe("an ended agent on the Work list", () => {
 					hub("alpha", "Alpha Mac", [
 						agent("lead", "working", { minutes: 1 }),
 						agent("worker", "blocked", {
-							manager: "agent-lead",
+							manager: "lead",
 							patch: {
 								presentation: { waitsForLead },
 								...(code ? ended("worker") : {}),
