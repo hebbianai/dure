@@ -744,10 +744,10 @@ pub(crate) async fn look_at_terminal(
 const HELPERS_START_WITHIN_MS: u64 = 2 * 60 * 1_000;
 
 /// Whether a command that the provider in `process` started still runs under
-/// it, whether or not the provider says so. Agents run commands in a shell; a
-/// helper such as an MCP server is no shell, or starts with the provider. A
-/// command its shell became, as some providers run a single one, can't be
-/// told from a helper. A process table that can't be read holds the Agent.
+/// it, whether or not the provider says so. Providers start a command in a
+/// session of its own and keep helpers, such as an MCP server, in theirs. For
+/// one that doesn't, a shell that started after its helpers is a command too.
+/// A process table that can't be read, or is incomplete, holds the Agent.
 async fn command_runs_under(process: u32) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
         let table = hebbian_process_sampler::SharedProcessSampler::host_default()?
@@ -756,7 +756,7 @@ async fn command_runs_under(process: u32) -> Result<bool, String> {
             hebbian_process_sampler::process_start_time(pid)
                 .and_then(hebbian_process_sampler::process_start_unix_ms)
         };
-        Ok::<_, std::io::Error>(late_shell_under(&table.processes, process, started))
+        Ok::<_, std::io::Error>(command_under(&table.processes, process, started))
     })
     .await
     .ok()
@@ -765,13 +765,14 @@ async fn command_runs_under(process: u32) -> Result<bool, String> {
     .ok_or_else(|| "runtime_idle_source_unavailable".to_owned())
 }
 
-/// `None` when nothing says since when `root` runs.
-fn late_shell_under(
+/// `None` when nothing says since when `root` runs, or in which session.
+fn command_under(
     table: &[hebbian_process_sampler::ProcessRecord],
     root: u32,
     started: impl Fn(u32) -> Option<u64>,
 ) -> Option<bool> {
     let since = started(root)?;
+    let session = table.iter().find(|one| one.pid == root)?.session_id;
     let is_shell = |command: &str| {
         let program = command.split_whitespace().next().unwrap_or_default();
         let name = program.rsplit('/').next().unwrap_or_default();
@@ -789,10 +790,11 @@ fn late_shell_under(
                 continue;
             }
             // One that ended since runs nothing any more.
-            if is_shell(&one.command)
-                && started(one.pid)
-                    .is_some_and(|at| at > since.saturating_add(HELPERS_START_WITHIN_MS))
-            {
+            if started(one.pid).is_some_and(|at| {
+                one.session_id != session
+                    || (is_shell(&one.command)
+                        && at > since.saturating_add(HELPERS_START_WITHIN_MS))
+            }) {
                 return Some(true);
             }
             under.push(one.pid);
@@ -1044,36 +1046,43 @@ mod tests {
     /// #3928: a command the provider runs keeps the Agent awake, though the
     /// provider doesn't report it; what the provider started with doesn't.
     #[test]
-    fn only_a_shell_that_started_after_its_provider_is_a_command() {
+    fn a_command_has_its_own_session_or_is_a_shell_that_started_late() {
         const STARTED: u64 = 1_000_000;
         const LATER: u64 = STARTED + 60 * 60 * 1_000;
         // The provider is 10, started by the Host's 1. 20 and 30 are below it.
-        let holds = |parent: u32, command: &str, started: u64| {
-            let row = |pid, parent_pid, command: &str| hebbian_process_sampler::ProcessRecord {
-                pid,
-                parent_pid,
-                session_id: 1,
-                command: command.into(),
+        const ITS_OWN: u32 = 30;
+        let holds = |parent: u32, session: u32, command: &str, started: u64| {
+            let row = |pid, parent_pid, session_id, command: &str| {
+                hebbian_process_sampler::ProcessRecord {
+                    pid,
+                    parent_pid,
+                    session_id,
+                    command: command.into(),
+                }
             };
             let table = [
-                row(30, parent, command),
-                row(20, 10, "node /opt/mcp-server.js"),
-                row(10, 1, "claude"),
+                row(30, parent, session, command),
+                row(20, 10, 1, "node /opt/mcp-server.js"),
+                row(10, 1, 1, "claude"),
             ];
-            late_shell_under(&table, 10, |pid| match pid {
+            command_under(&table, 10, |pid| match pid {
                 10 => Some(STARTED),
                 20 => Some(LATER),
                 30 => Some(started),
                 _ => None,
             })
         };
-        let holds = |parent, command, started| holds(parent, command, started).unwrap();
-        assert!(holds(10, "/bin/zsh -c sleep 600", LATER));
-        assert!(holds(20, "-bash", LATER));
-        assert!(!holds(10, "/bin/sh /opt/mcp.sh", STARTED + 5_000));
-        assert!(!holds(10, "node watcher.js", LATER));
-        assert!(!holds(1, "/bin/zsh", LATER), "somebody else's shell");
-        assert_eq!(late_shell_under(&[], 10, |_| None), None);
+        let holds =
+            |parent, session, command, started| holds(parent, session, command, started).unwrap();
+        assert!(holds(10, 1, "/bin/zsh -c sleep 600", LATER));
+        assert!(holds(20, 1, "-bash", LATER));
+        assert!(!holds(10, 1, "/bin/sh /opt/mcp.sh", STARTED + 5_000));
+        assert!(!holds(10, 1, "node watcher.js", LATER), "a late helper");
+        // Whatever its name, and also when it started with the provider.
+        assert!(holds(10, ITS_OWN, "python3 -m http.server", STARTED));
+        assert!(holds(20, ITS_OWN, "/bin/sh server.sh", STARTED + 5_000));
+        assert!(!holds(1, ITS_OWN, "/bin/zsh", LATER), "somebody else's");
+        assert_eq!(command_under(&[], 10, |_| None), None);
     }
 
     /// The real process table answers for a process that runs.
@@ -1087,6 +1096,29 @@ mod tests {
         provider.kill().unwrap();
         provider.wait().unwrap();
         assert_eq!(runs, Ok(false));
+    }
+
+    /// The real process table shows a server the provider left running, though
+    /// no shell runs it and it started with the provider.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_real_command_without_a_shell_is_seen() {
+        // `setsid` becomes the program, as a provider's own start of one does.
+        let mut provider = std::process::Command::new("sh")
+            .args(["-c", "setsid sleep 20 & wait"])
+            .spawn()
+            .unwrap();
+        let mut runs = Ok(false);
+        for _ in 0..50 {
+            runs = command_runs_under(provider.id()).await;
+            if runs == Ok(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        provider.kill().unwrap();
+        provider.wait().unwrap();
+        assert_eq!(runs, Ok(true));
     }
 
     /// A refusal that repeats is asked again after 30 minutes, 1 hour,
