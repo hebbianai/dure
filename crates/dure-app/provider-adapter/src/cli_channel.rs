@@ -154,7 +154,7 @@ fn require_executable_file(path: &Path, label: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     fn executable(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
