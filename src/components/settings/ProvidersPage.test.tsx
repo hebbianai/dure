@@ -132,15 +132,15 @@ describe("ProvidersPage install", () => {
 		render(<ProvidersPage onClose={onClose} />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		const install = await waitFor(() =>
-			within(kimi).getByRole("button", { name: `Kimi Code ${t("common.install")}` }),
+			within(kimi).getByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) }),
 		);
 		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
-		expect(within(claude).queryByRole("button", { name: `Claude Code ${t("common.install")}` })).toBeNull();
+		expect(within(claude).queryByRole("button", { name: t("agents.install.action", { provider: "Claude Code" }) })).toBeNull();
 
 		fireEvent.click(install);
 
 		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledExactlyOnceWith("space-1", {
-			title: `Kimi Code ${t("common.install")}`,
+			title: t("agents.install.running", { provider: "Kimi Code" }),
 			command: expect.stringContaining("https://code.kimi.com/kimi-code/install.sh"),
 			closeOnSuccess: true,
 			onExit: expect.any(Function),
@@ -183,7 +183,7 @@ describe("ProvidersPage install", () => {
 		render(<ProvidersPage onClose={vi.fn()} />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() => expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy());
-		expect(within(kimi).queryByRole("button", { name: `Kimi Code ${t("common.install")}` })).toBeNull();
+		expect(within(kimi).queryByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) })).toBeNull();
 	});
 
 	it("lists the installable agents that have no section yet, with the npm note", async () => {
@@ -191,14 +191,14 @@ describe("ProvidersPage install", () => {
 		const onClose = vi.fn();
 		render(<ProvidersPage onClose={onClose} />);
 		const others = screen.getByText(t("settings.providers.install.title")).closest("section") as HTMLElement;
-		expect(within(others).queryByRole("button", { name: `Gemini CLI ${t("common.install")}` })).toBeNull();
-		expect(within(others).queryByRole("button", { name: `Claude Code ${t("common.install")}` })).toBeNull();
+		expect(within(others).queryByRole("button", { name: t("agents.install.action", { provider: "Gemini CLI" }) })).toBeNull();
+		expect(within(others).queryByRole("button", { name: t("agents.install.action", { provider: "Claude Code" }) })).toBeNull();
 		for (const label of ["Pi", "Hermes Agent", "Qwen Code"]) {
-			expect(within(others).getByRole("button", { name: `${label} ${t("common.install")}` })).toBeTruthy();
+			expect(within(others).getByRole("button", { name: t("agents.install.action", { provider: label }) })).toBeTruthy();
 		}
 		expect(within(others).getByText(t("onboarding.install.npmRequired", { providers: "Pi, Qwen Code" }))).toBeTruthy();
 
-		fireEvent.click(within(others).getByRole("button", { name: `Qwen Code ${t("common.install")}` }));
+		fireEvent.click(within(others).getByRole("button", { name: t("agents.install.action", { provider: "Qwen Code" }) }));
 		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledWith("space-1", expect.objectContaining({
 			command: expect.stringContaining("npm install -g @qwen-code/qwen-code@latest"),
 		}));
