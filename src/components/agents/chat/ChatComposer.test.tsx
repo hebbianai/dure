@@ -1035,6 +1035,15 @@ describe("ChatComposer after its provider exited", () => {
 		useStore.setState({ chatDrafts: {} });
 	});
 
+	it("keeps the conversation readable without offering an unavailable cloud restart", () => {
+		const value = exitedSession(null);
+		value.page!.place = { kind: "cloud" };
+		value.page!.binding.providerId = "antigravity";
+		render(<ChatComposer session={value} disabled={false} />);
+		expect(screen.getByText(t("agents.restart.cloud"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
+	});
+
 	it("says the session ended and sends what is typed, for the backend to start it", async () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		render(<ChatComposer session={value} disabled={false} />);

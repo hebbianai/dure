@@ -17,10 +17,12 @@ import {
 	followCommittedRuntime,
 	startStoppedAgentRuntime,
 } from "@/lib/agents/agentRuntimeStart";
+import { isRestartableClosedObservation } from "@/lib/agents/agentRuntimeTransitionAction";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	createDureAgentRuntimeClient,
 	DureAgentRuntimeSourceActiveError,
@@ -107,6 +109,12 @@ async function update({
 			message: t("agents.update.changing"),
 		};
 	}
+	if (
+		restart &&
+		isRestartableClosedObservation(source) &&
+		source.source.interactionProfile === "structured_protocol"
+	)
+		return startAgain(agentId);
 	if (source.state !== "stable") return afterRestart(source, null, "");
 	if (source.interactionProfile !== "native_cli") {
 		// A Chat moves to a newer Dure by itself; only the person restarts one.
@@ -156,7 +164,15 @@ async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
 	const profileId = runtimeProfileId(agentId);
 	if (!profileId) return CANNOT_RESTART;
 	// The runtime a failed start leaves behind says why.
-	await startStoppedAgentRuntime(agentId, profileId).catch(() => {});
+	try {
+		await startStoppedAgentRuntime(agentId, profileId);
+	} catch (error) {
+		if (
+			error instanceof DureBackendRequestError &&
+			error.code === "cloud_not_resumable"
+		)
+			return { kind: "refused", message: agentUpdateRefusal(agentId, error) };
+	}
 	return check(agentId, null, "");
 }
 

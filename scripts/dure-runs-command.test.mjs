@@ -3928,6 +3928,58 @@ describe("Closed Agents", () => {
     return { ...f, closed, run: vi.fn() };
   }
 
+  it.each([
+    ["codex", "conversation-closed", true],
+    ["claude", "conversation-closed", true],
+    ["antigravity", "conversation-closed", false],
+    ["codex", null, false],
+  ])("shows and resumes a kept %s cloud Chat on %s only where supported", async (providerId, thread, supported) => {
+    const f = closedFixture();
+    const receipt = succeededStructuredReceipt(spawnRequest({ providerId, worktree: { kind: "cloud",
+      ...(providerId === "antigravity" ? { environmentId: "project_a" } : {}) } }));
+    f.entry.providerId = f.runtime.projectionContext.agent.providerId = f.runtime.receipt.providerId = providerId;
+    f.closed.source.interactionProfile = "structured_protocol";
+    f.closed.closedBy = "runtime_stop";
+    f.closed.providerConversationRef = thread;
+    f.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding: receipt.completed[1].evidence.binding };
+    const backend = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation((profile, request) => request.operation === "agent_spawn.status"
+      ? { result: { schemaVersion: 1, receipt } } : backend(profile, request));
+    const show = formatRunsCommand(await collectRunsCommand(f));
+    const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name], confirmRestart: true } });
+    if (!supported) {
+      expect(show).not.toContain("runs resume");
+      expect(show).toContain("You can still read its conversation.");
+      expect(resume.ok).toBe(false);
+      expect(formatRunsCommand(resume)).toContain("This cloud agent can't be restarted.");
+      expect(operations(f)).not.toContain("agent_runtime.transition");
+    } else {
+      expect(show).toContain("Recover: dure runs resume");
+      expect(resume).toMatchObject({ ok: true, recovery: { state: "completed", conversationId: "conversation-closed" } });
+      expect(f.requestBackend.mock.calls.at(-1)[1].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
+        targetInteractionProfile: "structured_protocol", expectedSourceRevision: 4 });
+    }
+  });
+
+  it("explains a cloud refusal from the backend without suggesting a retry", async () => {
+    const f = closedFixture();
+    f.closed.source.interactionProfile = "structured_protocol";
+    f.closed.providerConversationRef = "conversation-closed";
+    const backend = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation((profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "cloud_not_resumable", disposition: "terminal" } });
+      }
+      return backend(profile, request);
+    });
+    const result = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name], confirmRestart: true } });
+    expect(result).toMatchObject({ ok: false, error: { code: "cloud_not_resumable" } });
+    const text = formatRunsCommand(result);
+    expect(text).toContain("This cloud agent can't be restarted. You can still read its conversation.");
+    expect(text).not.toContain("runs resume");
+  });
+
   it("previews a stopped Agent's restart through the app's backend transition, then applies it once", async () => {
     const f = closedFixture();
     const preview = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });

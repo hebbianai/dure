@@ -8,6 +8,7 @@ import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, 
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { checkedChoice, inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { CLOUD_NOT_RESUMABLE, cloudResumeRefusal } from "./run-launch.mjs";
 import { shortForm } from "./short-id.mjs";
 
 /** The month from which a plain `dure stop` keeps the Agent (#2424). */
@@ -170,7 +171,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   const named = id && { agent: { id, name } };
   if (keep) {
     if (!backend) return refuse({ code: "agent_not_on_backend", message: `No Dure backend runs ${name}, so it can't be stopped and kept.` }, named);
-    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on }) : refuse(error);
+    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on, agent }) : refuse(error);
   }
   const next = commands(id, backend?.profile.id);
   // Nothing in the list or on the backend has this name, or only a Run whose
@@ -198,7 +199,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
 
 /** Ends the session of an Agent that still exists. The backend answers a stop
  * of a removed Agent with the removal it recorded, which keeps nothing. */
-async function keepAgent({ backend, requestBackend, base, refuse, named, on }) {
+async function keepAgent({ backend, requestBackend, base, refuse, named, on, agent }) {
   const { id, name } = named.agent;
   const resume = ["runs", "resume", id, ...on(backend.profile.id)];
   try {
@@ -218,7 +219,8 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on }) {
       return refuse({ code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
         "Agent before retrying." }, named);
     }
-    return { ...base, ok: true, kept: true, ...named, next: { resume: [...resume, "--confirm-restart"],
+    const refused = await cloudResumeRefusal({ run: agent, backend, requestBackend }, observation);
+    return { ...base, ok: true, kept: true, ...named, next: { ...(!refused && { resume: [...resume, "--confirm-restart"] }),
       remove: ["remove", id, ...on(backend.profile.id), "--yes"] } };
   } catch (failure) {
     return refuse(failureOf(failure, backend), named);
@@ -241,7 +243,7 @@ export function formatAgentStopReport(report, name) {
   const label = report.agent?.name ?? name;
   const command = (words) => dureCommandLine(words);
   if (report.ok && report.kept) return [`${label} stopped. The Agent is kept, with its manager, children, goal and unread messages.`,
-    `Start it again: ${command(report.next.resume)}`,
+    report.next.resume ? `Start it again: ${command(report.next.resume)}` : CLOUD_NOT_RESUMABLE,
     `Remove it: ${command(report.next.remove)}`].join("\n");
   if (report.next) return [`${report.error.code}: ${report.error.message}`,
     `End only its session and keep it: ${command(report.next.keep)}`,

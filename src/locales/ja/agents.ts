@@ -886,7 +886,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cannot": "Dure は {name} を再起動できません。",
 	"agents.restart.usageLimit": "使用上限に達しています。次のターンの後に再起動します。",
 	"agents.restart.noConversation": "まだメッセージがないため、再起動するものがありません。",
-	"agents.restart.cloud": "クラウドで動いているため、Dure では再起動できません。",
+	"agents.restart.cloud": "このクラウドエージェントは再起動できません。会話は引き続き読めます。",
 	"agents.keepAwake.on": "休止させない",
 	"agents.keepAwake.off": "休止を許可",
 	"agents.keepAwake.failed": "{name} を休止させるかどうかを変更できませんでした。もう一度お試しください。",

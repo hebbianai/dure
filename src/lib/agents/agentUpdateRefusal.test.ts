@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
@@ -29,6 +29,18 @@ describe("agentUpdateRefusal", () => {
 			),
 		).toBe(t("agents.update.state.conversationUnknown"));
 		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it("keeps a refused cloud conversation readable", () => {
+		const previous = currentLang();
+		try {
+			setLang("en");
+			expect(agentUpdateRefusal("agent-1", refusal("cloud_not_resumable"))).toBe(
+				"This cloud agent can't be restarted. You can still read its conversation.",
+			);
+		} finally {
+			setLang(previous);
+		}
 	});
 
 	it("says why a session was kept on its own login in the app's sentence", () => {

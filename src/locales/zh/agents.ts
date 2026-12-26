@@ -885,7 +885,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cannot": "Dure 无法重启 {name}。",
 	"agents.restart.usageLimit": "已达到使用上限。下一回合结束后重启。",
 	"agents.restart.noConversation": "它还没有消息，因此没有可重启的内容。",
-	"agents.restart.cloud": "它在云端运行，因此 Dure 无法重启它。",
+	"agents.restart.cloud": "无法重启此云端智能体。你仍可阅读它的对话。",
 	"agents.keepAwake.on": "保持唤醒",
 	"agents.keepAwake.off": "允许休息",
 	"agents.keepAwake.failed": "无法更改 {name} 是否保持唤醒。请重试。",

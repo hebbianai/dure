@@ -886,7 +886,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cannot": "Dure no puede reiniciar {name}.",
 	"agents.restart.usageLimit": "Alcanzó su límite de uso. Se reinicia después de su próximo turno.",
 	"agents.restart.noConversation": "Aún no tiene mensajes, así que no hay nada que reiniciar.",
-	"agents.restart.cloud": "Se ejecuta en la nube, así que Dure no puede reiniciarlo.",
+	"agents.restart.cloud": "No se puede reiniciar este agente en la nube. Aún puedes leer su conversación.",
 	"agents.keepAwake.on": "Mantener activo",
 	"agents.keepAwake.off": "Permitir reposo",
 	"agents.keepAwake.failed": "No se pudo cambiar si {name} permanece activo. Inténtalo de nuevo.",

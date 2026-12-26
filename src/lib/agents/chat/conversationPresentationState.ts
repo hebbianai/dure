@@ -1,3 +1,4 @@
+import { canResumeCloud } from "../../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 
 /** Shared provider presentation for headers and Spaces. Structured timelines
@@ -12,6 +13,7 @@ interface ConversationPresentation {
 	prompt?: string;
 	/** Observed execution place when a structured chat session runs in the cloud. */
 	place?: "cloud";
+	missingCloudThread?: boolean;
 }
 
 const presentations = new Map<string, ConversationPresentation>();
@@ -41,12 +43,20 @@ export function conversationTitle(
 export function publishConversationPlace(
 	agentId: string,
 	place: "cloud" | undefined,
+	missingCloudThread = false,
 ): void {
 	const previous = presentations.get(agentId);
-	if (previous?.place === place) return;
-	presentations.set(agentId, { ...previous, place });
+	if (previous?.place === place && !!previous?.missingCloudThread === missingCloudThread) return;
+	presentations.set(agentId, { ...previous, place, missingCloudThread });
 	revision += 1;
 	for (const listener of listeners) listener();
+}
+
+/** Only an observed cloud conversation can rule out a Chat restart here. */
+export function cannotResumeCloudChat(agent: { id: string; provider: string }): boolean {
+	const observed = presentations.get(agent.id);
+	return observed?.place === "cloud" &&
+		(!canResumeCloud(agent.provider) || !!observed.missingCloudThread);
 }
 
 export function conversationPlace(
@@ -79,7 +89,7 @@ export function publishConversationMetadata(
 		activityAt:
 			Number.isFinite(parsedAt) && parsedAt >= 0 ? parsedAt : undefined,
 		prompt: metadata.prompt,
-		...(previous?.place ? { place: previous.place } : {}),
+		...(previous?.place ? { place: previous.place, missingCloudThread: previous.missingCloudThread } : {}),
 	};
 	if (
 		previous?.conversationId === next.conversationId &&

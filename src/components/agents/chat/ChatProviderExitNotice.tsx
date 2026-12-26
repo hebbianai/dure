@@ -2,6 +2,8 @@ import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useChatRestingSince } from "@/components/agents/chat/useChatRestingSince";
+import { canResumeCloud } from "../../../../cli/lib/contracts/agent-spawn-worktree.mjs";
+import { t } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import {
 	type ChatProviderExit,
@@ -52,6 +54,11 @@ export function ChatProviderExitNotice({
 		const timer = setTimeout(held, Math.max(0, heldUntilMs - Date.now()));
 		return () => clearTimeout(timer);
 	}, [heldUntilMs]);
+	const page = session.page;
+	if (page?.place?.kind === "cloud" &&
+		(!canResumeCloud(page.binding.providerId) || !page.binding.providerConversationRef)) {
+		return <ChatAlert tone="warn" surface="strip" role="status">{t("agents.restart.cloud")}</ChatAlert>;
+	}
 	return (
 		<ChatAlert
 			tone={notice.resting ? "neutral" : "warn"}
