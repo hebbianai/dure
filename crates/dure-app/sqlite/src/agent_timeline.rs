@@ -4160,7 +4160,9 @@ pub(crate) async fn active_turn_for_session(
 /// for every reader, and it closes the start too (#3633): the provider's
 /// commands stay registered for a moment after it, and a turn started then is
 /// spent on a process that is gone. The session start that every structured
-/// provider records once it is up opens the conversation again.
+/// provider records once it is up opens the conversation again. So a provider
+/// that records its process exit must write its session start at every
+/// launch, or input waits for a provider that is up.
 pub(crate) async fn provider_process_ended_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
