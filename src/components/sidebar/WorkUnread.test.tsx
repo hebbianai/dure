@@ -74,7 +74,7 @@ const server = agentFixture({
 async function spaces(unread: number, menu = true, muted = true) {
 	vi.useFakeTimers();
 	useWindowSidebarStore.setState({ tab: "spaces", open: true });
-	useStore.setState({ agents: [{ ...server, notificationsMuted: muted }] });
+	useStore.setState({ agents: [{ ...server, notificationsMuted: muted || undefined }] });
 	rememberServer("build");
 	rememberServer("alias");
 	const local = {
@@ -215,8 +215,12 @@ describe("Work unread messages outside Work", () => {
 		act(() => useAgentAttention.setState({ displayStates: {} }));
 		await report("unreachable");
 		// The rows keep their marks too, so the number can still be found.
-		const marks = () => directConversations().getState().rows.reduce((sum, row) => sum + row.unread, 0);
-		expect(marks()).toBeGreaterThan(0);
+		const marks = () =>
+			directConversations()
+				.getState()
+				.rows.filter((row) => row.source.profile !== "local")
+				.reduce((sum, row) => sum + row.unread, 0);
+		expect(marks()).toBe(2);
 		counts(3);
 		await remove();
 		expect(marks()).toBe(0);
@@ -228,7 +232,7 @@ describe("Work unread messages outside Work", () => {
 		counts(2);
 		act(() => {
 			useStore.setState({
-				agents: [...useStore.getState().agents, agentFixture({ id: "local-agent", notificationsMuted: muted })],
+				agents: [...useStore.getState().agents, agentFixture({ id: "local-agent", notificationsMuted: muted || undefined })],
 			});
 			useTeamUnread.setState({ agents: 1, unreadFrom: ["local-agent"] });
 		});
