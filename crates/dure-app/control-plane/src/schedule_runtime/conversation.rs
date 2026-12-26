@@ -1,9 +1,9 @@
 //! An agent on the chat runtime has no Host clock and no terminal state. Its
 //! committed conversation timeline is the activity authority instead: a running
 //! or queued turn or an open question keeps it awake, and idle time is measured
-//! from the newest committed fact, so a backend restart does not reset it. A
-//! stop goes through the fenced hibernation that preserves active work; only a
-//! schedule's Chat that is not busy and whose folder is gone, so that nothing
+//! from the newest committed fact, so neither a backend restart nor an update's
+//! own move of the Chat resets it. A stop goes through the fenced hibernation
+//! that preserves active work; only a schedule's Chat that is not busy and whose folder is gone, so that nothing
 //! could wake it, is stopped for good.
 use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentTimelinePageV1,
@@ -70,7 +70,8 @@ pub(crate) async fn look(
         return Err("agent_runtime_provider_conversation_unavailable".into());
     }
     let now = now_ms().map_err(|_| "runtime_idle_clock_unavailable".to_owned())?;
-    let idle_ms = now.saturating_sub(activity.last_activity_ms.max(selection.updated_at_ms));
+    let used_at_ms = last_used_ms(state, &selection, &binding, &page, &activity).await;
+    let idle_ms = now.saturating_sub(used_at_ms);
     let idle = Duration::from_millis(u64::try_from(idle_ms).unwrap_or_default());
     let Some(attempt) = idle_attempt(&selection, &binding, &page, rule.after, idle_ms) else {
         return Ok(Look::Idle(idle));
@@ -86,7 +87,13 @@ pub(crate) async fn look(
             refuse_busy_structured_source(state, &selection, &binding).await,
             Ok(false)
         ) {
-            return held("runtime_idle_source_unsupported");
+            // Not attached yet, as while the backend starts, or it can't be asked.
+            let attached = state.structured_runtimes.source_activity(&binding).await;
+            return held(if attached.is_some() {
+                "runtime_idle_source_unsupported"
+            } else {
+                "runtime_idle_source_unavailable"
+            });
         }
     }
     // A refusal that repeats is asked again less often (#2554).
@@ -189,6 +196,40 @@ pub(crate) async fn look(
             held(reason)
         }
     }
+}
+
+/// When the Chat was last used. A start counts as use, except the restart an
+/// update makes by itself (`chat_host_move`): that writes no row, so the
+/// conversation's newest one still says when.
+async fn last_used_ms(
+    state: &ServiceState,
+    selection: &dure_app::AgentRuntimeSelectionV1,
+    binding: &AgentInteractionBindingV1,
+    page: &AgentTimelinePageV1,
+    activity: &ConversationActivity,
+) -> i64 {
+    let since_start = activity.last_activity_ms.max(selection.updated_at_ms);
+    let authority = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+        binding: binding.clone(),
+    };
+    let start = state
+        .store
+        .agent_last_start(&selection.agent_id, &authority.runtime_ref())
+        .await;
+    let moved = matches!(
+        start,
+        Ok(Some(start)) if start.cause == dure_app::AgentStartCauseV1::Update
+            && selection.updated_at_ms <= start.started_at_ms
+    );
+    if !moved {
+        return since_start;
+    }
+    page.rows
+        .iter()
+        .map(|row| row.item.created_at_ms)
+        .chain(page.latest_failure.iter().map(|one| one.created_at_ms))
+        .max()
+        .unwrap_or(since_start)
 }
 
 /// A short digest of `parts`, to tell one refusal's work from another's

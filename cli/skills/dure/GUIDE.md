@@ -946,8 +946,8 @@ An agent hibernates after one day of confirmed idle, or after 30 minutes if a
 schedule started it (`dure runtime idle` shows the setting and counts the rests and
 wakes of the last seven days; `dure runtime idle set` changes the day). A person's
 agent stays awake while a command still runs in its terminal, while its last turn
-stopped on an error, or as an Antigravity or Cursor terminal. It rests
-keeping its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
+stopped on an error, or as an Antigravity or Cursor terminal. A hibernated agent
+keeps its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
 show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
 `dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which
 read `exited` before. The `state` of a candidate in an ambiguous-name refusal

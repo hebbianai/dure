@@ -36,11 +36,11 @@ impl SqliteDomainStore {
     }
 
     /// What came of each rest that began, or that a wake ended, since
-    /// `since_ms`, among the latest 4096 runtime changes.
+    /// `since_ms`, among the latest 4096 runtime changes, with when it began.
     pub async fn agent_rest_outcomes(
         &self,
         since_ms: i64,
-    ) -> Result<Vec<AgentRestOutcomeV1>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(AgentRestOutcomeV1, i64)>, DomainStoreErrorV1> {
         let rows = sqlx::query(
             "SELECT operation_id, idempotency_key, agent_id, state, journal_revision, \
              record_json, created_at_ms, updated_at_ms FROM ( \
@@ -52,7 +52,12 @@ impl SqliteDomainStore {
         .await
         .map_err(|error| map_sqlx("read_agent_rest_outcomes", error))?;
         rows.into_iter()
-            .map(|row| super::transition_from_row(row).map(|record| record.rest_outcome()))
+            .map(|row| {
+                super::transition_from_row(row).map(|record| {
+                    let began_at_ms = record.created_at_ms;
+                    record.rest_outcome().map(|outcome| (outcome, began_at_ms))
+                })
+            })
             .filter_map(Result::transpose)
             .collect()
     }

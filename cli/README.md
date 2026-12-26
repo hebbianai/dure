@@ -219,8 +219,8 @@ An agent hibernates after one day of confirmed idle, or after 30 minutes if a sc
 started it. `dure runtime idle set` changes the day, and `dure runtime idle` counts the
 rests and wakes of the last seven days. A person's agent stays awake while a command
 still runs in its terminal, while its last turn stopped on an error, or as an
-Antigravity or Cursor terminal. Its
-conversation is kept and `dure runtime wake` resumes it. `dure ls` and
+Antigravity or Cursor terminal. A
+hibernated agent keeps its conversation, and `dure runtime wake` resumes it. `dure ls` and
 `dure runs list` show it as `resting`, and for how long. A `dure send` wakes a
 hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
 backend, as where no app runs. While the account of a hibernated terminal agent is at

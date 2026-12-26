@@ -59,6 +59,7 @@ export function idleObservationReason(reason: string): string {
 		case "runtime_idle_authority_unavailable":
 		case "runtime_idle_candidates_unavailable":
 		case "runtime_idle_policy_unavailable":
+		case "runtime_idle_source_unavailable":
 		case "hmux_semantic_idle_observation_unavailable":
 		case "hmux_agent_runtime_state_mismatch":
 			return t("usage.cleanup.unavailable");

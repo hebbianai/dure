@@ -87,16 +87,15 @@ pub(super) async fn last_week(state: &ServiceState) -> Option<WeekOfRests> {
     const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
     let since = crate::now_ms().ok()?.saturating_sub(WEEK_MS);
     let outcomes = state.store.agent_rest_outcomes(since).await.ok()?;
-    Some(
-        outcomes
-            .into_iter()
-            .fold(WeekOfRests::default(), |mut week, outcome| {
-                week.rests += 1;
-                week.wakes += usize::from(outcome == AgentRestOutcomeV1::Woken);
-                week.failed_wakes += usize::from(outcome == AgentRestOutcomeV1::WakeFailed);
-                week
-            }),
-    )
+    Some(outcomes.into_iter().fold(
+        WeekOfRests::default(),
+        |mut week, (outcome, began_at_ms)| {
+            week.rests += usize::from(began_at_ms >= since);
+            week.wakes += usize::from(outcome == AgentRestOutcomeV1::Woken);
+            week.failed_wakes += usize::from(outcome == AgentRestOutcomeV1::WakeFailed);
+            week
+        },
+    ))
 }
 
 fn outcomes(

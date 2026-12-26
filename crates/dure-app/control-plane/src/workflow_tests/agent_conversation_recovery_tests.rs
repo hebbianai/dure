@@ -1098,7 +1098,9 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
 /// five minutes.
 #[tokio::test]
 async fn a_quiet_chat_on_an_older_host_moves_at_once() {
+    use crate::agent_runtime_transition_apply::deferred::idle::{IdleRule, Look};
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
     *runtime.on_older_hosts.lock().unwrap() = Some(vec![binding.clone()]);
     for task in loops {
         task.abort();
@@ -1127,6 +1129,18 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
     assert_eq!(last_start(&state, &binding.agent_id).await.0, "update");
+    // Nobody used it: it has been idle since its newest row, not since the
+    // move (#3928).
+    let rule = IdleRule {
+        after: std::time::Duration::from_secs(24 * 60 * 60),
+        revision: 0,
+        scheduled: false,
+    };
+    let look = crate::schedule_runtime::conversation::look(&state, &binding.agent_id, rule).await;
+    assert!(
+        matches!(&look, Ok(Look::Held(Some(idle), _)) if *idle >= rule.after),
+        "{look:?}"
+    );
     // The older Host still lists the Chat it ran: it is gone from there.
     assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
