@@ -738,6 +738,20 @@ impl AgentRuntimeTransitionIntentV1 {
             || self.effective_permission_mode() != self.source.permission_mode
     }
 
+    /// Whether the target launches with the source's own model and effort: no
+    /// selection was asked for, or one that changes only the permission mode.
+    pub fn inherits_model_and_effort(&self) -> bool {
+        self.target_provider_id.is_none()
+            && self.target_launch_selection.as_ref().is_none_or(|target| {
+                target.model == self.source.model
+                    && target.effort == self.source.effort
+                    && target
+                        .permission_mode
+                        .as_ref()
+                        .is_some_and(|mode| *mode != self.source.permission_mode)
+            })
+    }
+
     /// Whether this intent changes only the model and effort of a structured
     /// conversation, on the same account and with the same permissions: what
     /// a runtime that takes them with each turn applies without a restart

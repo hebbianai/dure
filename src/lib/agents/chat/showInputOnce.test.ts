@@ -3,8 +3,8 @@ import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { presentUserMessage } from "@/lib/agents/chat/messageImages";
-import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
 import { cutNoticeWith } from "@/test/cutNoticeFixture";
+import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import vectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 
 type Body = AgentTimelineRowV1["item"]["body"];

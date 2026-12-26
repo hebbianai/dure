@@ -18,6 +18,7 @@ import {
   validWorktree,
   worktreeDirectoryName,
 } from "./contracts/agent-spawn-worktree.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS = 2_500;
@@ -66,11 +67,6 @@ const STATES = [
   "manual_intervention_required",
 ];
 const PERMISSION_MODES = ["default", "auto_edit", "plan", "skip_permissions"];
-const PERMISSION_OVERRIDES = [
-  "require_approvals",
-  "auto_edit",
-  "bypass_approvals",
-];
 
 export function plannedStages(plan) {
   const launch = normalizedLaunch(plan);
@@ -347,7 +343,7 @@ function validPreviewRequest(value, newAgent) {
     isDureSlugV1(value.agentName) &&
     validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent }) &&
     (value.permissionOverride === undefined ||
-      PERMISSION_OVERRIDES.includes(value.permissionOverride)) &&
+      isPermissionOverride(value.permissionOverride)) &&
     (value.includePresentationProject === undefined ||
       value.includePresentationProject === true) &&
     (value.interactionPreference === undefined || value.interactionPreference === "native_cli") &&
@@ -372,7 +368,7 @@ function validProviderLaunchDefaultsResolution(value) {
     safeInteger(value.revision) &&
     SHA256.test(value.fingerprint) &&
     (value.permissionOverride === null ||
-      PERMISSION_OVERRIDES.includes(value.permissionOverride))
+      isPermissionOverride(value.permissionOverride))
   );
 }
 
@@ -1069,14 +1065,8 @@ function previewRequestMatches(plan, expectedRequest) {
     worktree: { ...normalized.worktree },
     executionProfile: normalizedExecutionProfile(expectedRequest.executionProfile),
     providerConversationRef: expectedRequest.providerConversationRef ?? null,
-    permissionMode:
-      expectedOverride === "require_approvals"
-        ? "default"
-        : expectedOverride === "auto_edit"
-          ? "auto_edit"
-          : expectedOverride === "bypass_approvals"
-            ? "skip_permissions"
-            : actual.permissionMode,
+    permissionMode: isPermissionOverride(expectedOverride)
+      ? PERMISSION_OVERRIDE_MODES[expectedOverride] : actual.permissionMode,
   };
   delete expected.permissionOverride;
   // The backend records a claimed parent from its own binding authority.
