@@ -72,6 +72,8 @@ pub(super) async fn drive_prepared(
     cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
+    // The stop or wake the target launched after, when launched here.
+    let mut launched_at_ms = None;
 
     loop {
         transition = match transition.state {
@@ -126,17 +128,8 @@ pub(super) async fn drive_prepared(
                 if !transition.permits_target_effects() {
                     return Ok(TransitionDriveOutcome::Deferred);
                 }
-                let prepared_profile = match prepared_profile.take() {
-                    Some(prepared) => Ok(prepared),
-                    None => prepare_target(state, &transition.intent).await,
-                };
-                let target = match prepared_profile {
-                    Ok(prepared) => match account_conversations::share(state, &transition).await {
-                        Ok(()) => start_target(state, &transition, prepared).await,
-                        Err(failure) => Err(failure),
-                    },
-                    Err(failure) => Err(credential_failure(&failure)),
-                };
+                launched_at_ms = Some(transition.updated_at_ms);
+                let target = start_target(state, &transition, prepared_profile.take()).await;
                 match target {
                     Ok(started) => started,
                     Err(TargetStartFailure::RepairRequired {
@@ -201,7 +194,12 @@ pub(super) async fn drive_prepared(
                                 },
                             );
                         }
-                        super::successor_prompt::tell_committed_target(state, &committed).await;
+                        super::successor_prompt::tell_committed_target(
+                            state,
+                            &committed,
+                            launched_at_ms.unwrap_or(transition.updated_at_ms),
+                        )
+                        .await;
                         committed
                     }
                     Err(AdvanceError::Store(error))
@@ -287,6 +285,40 @@ async fn reject_workspace_target(
     .await?;
     project_move::cleanup_rejected_target(state, &rejected).await?;
     Ok(TransitionDriveOutcome::RepairRequired)
+}
+
+async fn start_target(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    prepared: Option<PreparedProviderCredentialLaunchV1>,
+) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
+    let intent = &transition.intent;
+    let profile = match prepared {
+        Some(profile) => profile,
+        None if state
+            .store
+            .agent_runs_in_cloud(&intent.source.agent_id)
+            .await
+            .map_err(|error| TargetStartFailure::retryable(store_error(error)))? =>
+        {
+            let binding = crate::managed_structured_runtime::cloud::resume(state, transition)
+                .await
+                .map_err(structured_target_failure)?;
+            return record_structured_target(state, transition, binding, None).await;
+        }
+        None => prepare_target(state, intent)
+            .await
+            .map_err(|error| credential_failure(&error))?,
+    };
+    account_conversations::share(state, transition).await?;
+    match intent.target_interaction_profile {
+        AgentInteractionProfileV1::NativeCli => {
+            native::start_target(state, transition, profile).await
+        }
+        AgentInteractionProfileV1::StructuredProtocol => {
+            start_structured_target(state, transition, profile).await
+        }
+    }
 }
 
 /// The login a transition's target launches on. A wake or restart on the

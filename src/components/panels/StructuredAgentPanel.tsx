@@ -209,9 +209,10 @@ export function StructuredAgentPanel({
 	const projectMoveBusy = ownedProjectMoveBusy ?? false;
 	const chatInputLocked = accountBusy || profileBusy || projectMoveBusy;
 	const paneId = panelProps.api.id;
-	// The pane owns the Agent's launch pills and keeps them while its large
-	// window or the Work view shows the conversation, or its status card does:
-	// those follow the pills it publishes, and every pick runs here (#2718).
+	// The pane keeps its launch pills while its large window shows the
+	// conversation, or its status card does: the window follows the pills the
+	// pane publishes, and its picks run here (#2718). Work's box makes its own
+	// from the same launch selection (#4171).
 	const launchControls = useChatLaunchSelectionOwner(session, {
 		agentId: agent.id,
 		launch: launchSelection,
@@ -532,7 +533,7 @@ export function StructuredAgentPanel({
 		provider: agent.provider,
 		referenceId: credentialReferenceId,
 		localAccount: accountChoices.localAccount(credentialReferenceId),
-		...(project?.kind === "ssh"
+		...(accountChoices.backend || project?.kind === "ssh"
 			? {
 					remote: {
 						host: remoteHost,

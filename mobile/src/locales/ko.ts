@@ -259,6 +259,7 @@ export const ko: Record<string, string> = {
   "chat.older": "이전 메시지는 폰에 표시되지 않습니다.",
   "chat.ended": "이 세션은 종료되었습니다",
   "chat.restingWake": "컴퓨터에서 깨울 수 있어요",
+  "chat.writeTo": "{name}에게 쓰기",
   "chat.ended.none": "여기에 표시할 대화 기록이 없습니다.",
   "chat.ended.unread": "컴퓨터가 이 대화를 읽지 못했습니다.",
   "chat.loading": "대화를 불러오는 중…",
