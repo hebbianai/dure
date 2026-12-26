@@ -157,61 +157,25 @@ pub(crate) async fn list_receipts(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
-    let (selector, parent, parent_agent) = match listing {
-        AgentSpawnListing::All => (None, None, None),
-        AgentSpawnListing::Selected(selector) => (Some(selector), None, None),
-        AgentSpawnListing::ChildrenOfSession(parent) => (None, Some(parent), None),
-        AgentSpawnListing::ChildrenOfAgent(agent_id) => (None, None, Some(agent_id.as_str())),
-    };
     let mut connection = pool
         .acquire()
         .await
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
     begin_read(&mut connection, "list_agent_spawn_receipts").await?;
     let result = async {
-        let called = match selector {
-            Some(selector) => {
-                crate::agent_names::agents_called_on(&mut connection, selector).await?
-            }
-            None => Vec::new(),
-        };
-        let ids: Vec<String> = sqlx::query_scalar(
-            r#"SELECT operation_id FROM agent_spawn_receipts
-               WHERE (?1 IS NULL OR operation_id > ?1)
-                 AND (?2 IS NULL OR operation_id = ?2 OR json_extract(receipt_json, '$.plan.agentId') = ?2
-                      OR json_extract(receipt_json, '$.plan.request.agentName') IN (?2, ?6)
-                      OR json_extract(receipt_json, '$.plan.agentId') IN (SELECT value FROM json_each(?7)))
-                 AND (?3 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?3
-                      AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?4))
-                 AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5
-                      OR (json_extract(receipt_json, '$.plan.request.parentAgent.agentId') IS NULL
-                          AND json_extract(receipt_json, '$.plan.request.parent.sessionId') IS NOT NULL
-                          AND ?5 = (SELECT CASE COUNT(*) WHEN 1 THEN MIN(history.agent_id) END
-                                    FROM agent_runtime_session_history AS history
-                                    WHERE history.session_id = json_extract(receipt_json, '$.plan.request.parent.sessionId')
-                                      AND history.runtime_workspace_id = json_extract(receipt_json, '$.plan.request.parent.workspaceId')
-                                      AND history.agent_id <> json_extract(receipt_json, '$.plan.agentId'))))
-               ORDER BY operation_id LIMIT 65"#,
-        )
-        .bind(after.map(OperationIdV1::as_str))
-        .bind(selector)
-        .bind(parent.map(|parent| parent.session_id.as_str()))
-        .bind(parent.map(|parent| parent.workspace_id.as_str()))
-        .bind(parent_agent)
-        .bind(selector.map(str::to_lowercase))
-        .bind(serde_json::json!(called).to_string())
-        .fetch_all(&mut *connection).await
-        .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
+        let ids = crate::agent_spawn_lookup::page_on(&mut connection, after, listing).await?;
         let mut receipts = Vec::with_capacity(ids.len());
         for id in ids {
             let id = OperationIdV1::new(id)
                 .map_err(|error| corrupt_identifier("agent_spawn_receipts.operation_id", error))?;
-            let receipt = validated_receipt_by_operation(&mut connection, &id).await?
+            let receipt = validated_receipt_by_operation(&mut connection, &id)
+                .await?
                 .ok_or_else(|| storage("missing_agent_spawn_receipt", "catalog receipt missing"))?;
             receipts.push(receipt);
         }
         Ok(receipts)
-    }.await;
+    }
+    .await;
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 

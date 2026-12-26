@@ -1,4 +1,5 @@
 mod busy_writes;
+mod lookups;
 
 use std::path::Path;
 use std::sync::Arc;

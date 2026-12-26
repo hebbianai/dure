@@ -56,6 +56,75 @@ ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecy
 WHERE body_type = 'lifecycle'
 "#;
 
+/// The rows of a conversation somebody's message made: few among its tool
+/// calls and answers. The reads below name it, so they never walk the others.
+pub(crate) const CREATE_USER_MESSAGE_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_user_messages
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, turn_id, client_message_id)
+WHERE body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
+"#;
+
+/// The newest row that began or ended a turn, or that a person's message made.
+pub(crate) const LATEST_TURN_BOUNDARY_SQL: &str = r#"
+SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id,
+       provider_message_id, body_json, created_at_ms
+FROM agent_timeline_rows
+WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
+    SELECT MAX(sequence) FROM (
+        SELECT * FROM (
+            SELECT sequence
+            FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle_sequence
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
+              AND body_type = 'lifecycle'
+              AND lifecycle_state IN
+                ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled')
+            ORDER BY sequence DESC LIMIT 1
+        )
+        UNION ALL
+        SELECT * FROM (
+            SELECT sequence
+            FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
+              AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
+            ORDER BY sequence DESC LIMIT 1
+        )
+    )
+)
+"#;
+
+/// The message that a failed turn (?4, or its message ?5) answered.
+pub(crate) const FAILED_INPUT_SQL: &str = r#"
+SELECT json_extract(body_json, '$.markdown')
+FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages
+WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
+  AND (turn_id = ?4 OR client_message_id = ?5)
+  AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
+ORDER BY sequence DESC LIMIT 1
+"#;
+
+/// The turns with a start and no end after it.
+pub(crate) const OPEN_TURNS_SQL: &str = r#"
+SELECT started.turn_id, started.client_message_id, started.sequence
+FROM agent_timeline_rows AS started INDEXED BY agent_timeline_rows_lifecycle
+WHERE started.interaction_session_id = ?1
+  AND started.timeline_epoch = ?2
+  AND started.client_message_id IS NOT NULL
+  AND started.body_type = 'lifecycle'
+  AND started.lifecycle_state = 'turn_started'
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_timeline_rows AS terminal INDEXED BY agent_timeline_rows_lifecycle
+    WHERE terminal.interaction_session_id = started.interaction_session_id
+      AND terminal.timeline_epoch = started.timeline_epoch
+      AND terminal.sequence > started.sequence
+      AND terminal.body_type = 'lifecycle'
+      AND (terminal.turn_id IS NOT NULL OR terminal.client_message_id IS NOT NULL)
+      AND (terminal.turn_id IS NULL OR terminal.turn_id = started.turn_id)
+      AND (terminal.client_message_id IS NULL OR terminal.client_message_id = started.client_message_id)
+      AND terminal.lifecycle_state IN ('turn_completed', 'turn_failed', 'turn_canceled')
+  )
+ORDER BY started.sequence
+"#;
+
 pub(crate) async fn create(
     pool: &SqlitePool,
     binding: &AgentInteractionBindingV1,
@@ -402,35 +471,12 @@ async fn converge_open_turns_on(
     binding: &AgentInteractionBindingV1,
     replaced_at_ms: i64,
 ) -> Result<Vec<CutTurn>, DomainStoreErrorV1> {
-    let open_turns = sqlx::query(
-        r#"
-        SELECT started.turn_id, started.client_message_id, started.sequence
-        FROM agent_timeline_rows AS started
-        WHERE started.interaction_session_id = ?1
-          AND started.timeline_epoch = ?2
-          AND started.client_message_id IS NOT NULL
-          AND json_extract(started.body_json, '$.type') = 'lifecycle'
-          AND json_extract(started.body_json, '$.state') = 'turn_started'
-          AND NOT EXISTS (
-            SELECT 1 FROM agent_timeline_rows AS terminal
-            WHERE terminal.interaction_session_id = started.interaction_session_id
-              AND terminal.timeline_epoch = started.timeline_epoch
-              AND terminal.sequence > started.sequence
-              AND json_extract(terminal.body_json, '$.type') = 'lifecycle'
-              AND (terminal.turn_id IS NOT NULL OR terminal.client_message_id IS NOT NULL)
-              AND (terminal.turn_id IS NULL OR terminal.turn_id = started.turn_id)
-              AND (terminal.client_message_id IS NULL OR terminal.client_message_id = started.client_message_id)
-              AND json_extract(terminal.body_json, '$.state')
-                  IN ('turn_completed', 'turn_failed', 'turn_canceled')
-          )
-        ORDER BY started.sequence
-        "#,
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
+    let open_turns = sqlx::query(OPEN_TURNS_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
     let mut cut = Vec::with_capacity(open_turns.len());
     for row in open_turns {
         let turn_id: Option<String> = row.get("turn_id");
@@ -3909,21 +3955,12 @@ pub(crate) async fn latest_turn_boundary_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<Option<AgentTimelineRowV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
-        "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
-         provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-         AND ((body_type = 'message' AND json_extract(body_json, '$.role') = 'user') \
-           OR (body_type = 'lifecycle' \
-               AND lifecycle_state IN \
-                 ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled'))) \
-         ORDER BY sequence DESC LIMIT 1",
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_agent_latest_failure", error))?;
+    let row = sqlx::query(LATEST_TURN_BOUNDARY_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_latest_failure", error))?;
     row.map(timeline_row_from_row).transpose()
 }
 
@@ -3988,28 +4025,21 @@ pub(crate) async fn latest_failure_on(
     {
         return Ok(None);
     }
-    let user_input = sqlx::query_scalar::<_, String>(
-        "SELECT json_extract(body_json, '$.markdown') FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3 \
-         AND (turn_id = ?4 OR client_message_id = ?5) \
-         AND json_extract(body_json, '$.type') = 'message' \
-         AND json_extract(body_json, '$.role') = 'user' \
-         ORDER BY sequence DESC LIMIT 1",
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .bind(failure.cursor.sequence)
-    .bind(failure.item.turn_id.as_ref().map(|id| id.as_str()))
-    .bind(
-        failure
-            .item
-            .client_message_id
-            .as_ref()
-            .map(|id| id.as_str()),
-    )
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_agent_failed_input", error))?;
+    let user_input = sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(failure.cursor.sequence)
+        .bind(failure.item.turn_id.as_ref().map(|id| id.as_str()))
+        .bind(
+            failure
+                .item
+                .client_message_id
+                .as_ref()
+                .map(|id| id.as_str()),
+        )
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_failed_input", error))?;
     Ok(Some(AgentTimelineFailureV1 {
         item_id: failure.item.item_id,
         created_at_ms: failure.item.created_at_ms,
@@ -4028,9 +4058,9 @@ async fn session_recovered_or_exited_cleanly_after_on(
     sqlx::query_scalar::<_, i64>(
         "SELECT EXISTS (SELECT 1 FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
-         AND json_extract(body_json, '$.type') = 'lifecycle' \
-         AND (json_extract(body_json, '$.state') = 'session_ready' \
-              OR (json_extract(body_json, '$.state') = 'session_exited' \
+         AND body_type = 'lifecycle' \
+         AND (lifecycle_state = 'session_ready' \
+              OR (lifecycle_state = 'session_exited' \
                   AND CASE WHEN json_valid(json_extract(body_json, '$.detail')) \
                       THEN json_extract(json_extract(body_json, '$.detail'), '$.code') = 0 \
                        AND json_extract(json_extract(body_json, '$.detail'), '$.signal') IS NULL \

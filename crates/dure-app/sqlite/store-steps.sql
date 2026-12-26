@@ -2462,3 +2462,13 @@ CREATE TABLE IF NOT EXISTS agents_kept_awake (
 
 -- step 98 -> 99 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT;
+
+-- step 99 -> 100 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_agent ON agent_spawn_receipts (CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.agentId') END, operation_id);
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_name ON agent_spawn_receipts (CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.agentName') END, operation_id);
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_parent_session ON agent_spawn_receipts (CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.parent.sessionId') END, CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.parent.workspaceId') END, operation_id);
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_parent_agent ON agent_spawn_receipts (CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.parentAgent.agentId') END, operation_id);
+CREATE INDEX IF NOT EXISTS agent_runtime_session_history_by_agent ON agent_runtime_session_history (agent_id, session_id, runtime_workspace_id);
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_user_messages
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, turn_id, client_message_id)
+WHERE body_type = 'message' AND json_extract(body_json, '$.role') = 'user';
