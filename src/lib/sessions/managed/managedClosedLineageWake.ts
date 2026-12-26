@@ -1,5 +1,6 @@
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { assertShowableWithoutProject } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -33,12 +34,15 @@ export interface ManagedClosedLineageWakeDependencies {
 	client(
 		backendProfileId: string,
 	): Pick<DureAgentRuntimeObservationClient, "inspect" | "hibernate" | "wake">;
+	/** Refuses an answer this window could not show, before a write. */
+	assertShowable: typeof assertShowableWithoutProject;
 	project(agentId: string, runtime: StableRuntime): void;
 }
 
 const defaultDependencies: ManagedClosedLineageWakeDependencies = {
 	snapshot: () => useStore.getState(),
 	client: (profileId) => createDureAgentRuntimeClient({ profileId }),
+	assertShowable: assertShowableWithoutProject,
 	project: (agentId, runtime) => {
 		projectAgentRuntimeTransition(agentId, runtime);
 	},
@@ -97,7 +101,12 @@ export async function wakeClosedManagedLineage(
 		runtime.state === "stable" &&
 		runtime.interactionProfile === "native_cli" &&
 		runtime.sessionId === failedSessionId;
-	let source = await client.inspect(agentId);
+	const inspect = async () => {
+		const observed = await client.inspect(agentId);
+		dependencies.assertShowable(agentId, observed, backendProfileId);
+		return observed;
+	};
+	let source = await inspect();
 	let conversation = conversationId;
 	if (source.state === "stable") {
 		const observed = source.providerConversationRef;
@@ -135,7 +144,7 @@ export async function wakeClosedManagedLineage(
 					throw new Error(t("terminal.recovery.backendOlder"));
 				}
 				if (!dureBackendRefused(cause, HOST_NAMES_ANOTHER)) throw cause;
-				source = await client.inspect(agentId);
+				source = await inspect();
 				if (!endedRemote(source) || source.providerConversationRef === null) {
 					throw cause;
 				}

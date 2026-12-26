@@ -1,4 +1,7 @@
-import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import {
+	agentManagerBackendProfileId,
+	managedBackendProfileId,
+} from "@/lib/agents/agentBackendProfile";
 import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	exactGenerationConversationIdentity,
@@ -109,6 +112,44 @@ function matchesCommittedWorkspaceMove(
 	);
 }
 
+/** The action-local project of an agent its backend first learned of by
+ * adoption, while this window has no project of it (#4225). The backend made
+ * that context's project up from the runtime workspace, and its folder is the
+ * first adopted pane's, so neither is taken: the agent keeps its own record's
+ * project ID and folder. A Terminal's binding also names its Host, which the
+ * context assertion compares with the route's, and its runtime workspace. A
+ * Chat records neither; it is on the Host its backend is linked to.
+ * Undefined, which refuses, when the record is another backend's, or lacks
+ * what it must agree on. */
+function recordedBootstrapProject(
+	agent: Agent,
+	runtimeWorkspaceId: string,
+	routeAuthority: DureBackendRouteAuthorityV1,
+	sshHosts: readonly SshHostConfig[],
+): AgentRuntimeProjectionProjectV1 | undefined {
+	const binding = agent.runtimeBinding;
+	if (
+		!agent.projectId ||
+		!agent.worktreePath ||
+		agentManagerBackendProfileId(agent) !== routeAuthority.profileId ||
+		(binding && binding.workspaceId !== runtimeWorkspaceId)
+	) {
+		return undefined;
+	}
+	const project = { id: agent.projectId, path: agent.worktreePath };
+	if ((binding ?? routeAuthority.target).source === "local")
+		return { ...project, kind: "local" };
+	return {
+		...project,
+		kind: "ssh",
+		sshHostId:
+			binding?.hostId ??
+			resolveDureBackendSshHost(routeAuthority, sshHosts, () => {
+				throw new Error("client_agent_runtime_transition_conflict");
+			}).id,
+	};
+}
+
 export function resolveAgentRuntimeProjectionProject(
 	agent: Agent,
 	projects: readonly Project[],
@@ -117,7 +158,15 @@ export function resolveAgentRuntimeProjectionProject(
 	sshHosts: readonly SshHostConfig[] = [],
 ): AgentRuntimeProjectionProjectV1 | undefined {
 	if (context.identity.kind === "checkpoint_bootstrap") {
-		return projects.find((candidate) => candidate.id === agent.projectId);
+		return (
+			projects.find((candidate) => candidate.id === agent.projectId) ??
+			recordedBootstrapProject(
+				agent,
+				context.identity.runtimeWorkspaceId,
+				routeAuthority,
+				sshHosts,
+			)
+		);
 	}
 	// IDE membership and registered backend project IDs are separate namespaces.
 	// Keep the pane's existing project; the context assertion binds it to the

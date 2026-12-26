@@ -63,6 +63,7 @@ function dependencies(
 			...responses.snapshot,
 		}),
 		client: () => client as never,
+		assertShowable: vi.fn(),
 		project: project_,
 	};
 	return { deps, client, project: project_ };
