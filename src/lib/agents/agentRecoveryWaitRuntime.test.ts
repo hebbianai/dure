@@ -76,7 +76,7 @@ function lists(
 }
 
 function report(
-	reported: RecoveryWaits & Pick<BackendAgentLists, "restingSince">,
+	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
 	return { lists: reported, covers: new Set(covers), failures: 0 };
@@ -131,7 +131,7 @@ describe("recovery waits", () => {
 							{
 								...lists([wait("c", 30), wait("unknown", 40)], [move("b")]),
 								// Another backend's rest never speaks for its Agent.
-								restingSince: { a: 5, b: 7 },
+								resting: { since: { a: 5, b: 7 }, afterFailure: { a: true, b: true } },
 							},
 							["b", "c"],
 						),
@@ -141,6 +141,7 @@ describe("recovery waits", () => {
 		).toEqual({
 			waits: { a: 10, c: 30 },
 			restingSince: { b: 7 },
+			restingAfterFailure: { b: true },
 			signedOutSwitches: { a: move("a"), b: move("b") },
 			unknown: {},
 		});

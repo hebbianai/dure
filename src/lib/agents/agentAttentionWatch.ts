@@ -24,6 +24,7 @@ import {
   hostActivityDisplayState,
   PERSON_WAIT_EPISODES,
   resolveAgentState,
+  shownAgentState,
   SIGN_OUT_RECOVERY_GRACE_MS,
   signOutRecovery,
 } from "@/lib/agents/agentStateModel";
@@ -163,7 +164,7 @@ export function deriveAttentionResolution(
         ? { ...source.tiers, signOutAgeMs: nowMs - sighting.sinceMs }
         : source.tiers;
     const next = resolveAgentState(tiers);
-    displayStates[source.agentId] = next;
+    displayStates[source.agentId] = shownAgentState(next, tiers.restsAfterFailure);
     // A reading that drops out for a moment keeps the count it showed, as
     // the completion counter does.
     const counted = agentTurns(source) ?? options?.turns?.[source.agentId];
@@ -438,7 +439,7 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryUnknown, recoveryWaits } =
+  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingAfterFailure } =
     useAgentAttention.getState();
   return st.agents.map((agent) => {
     const signedOutSwitch = signedOutSwitches[agent.id];
@@ -472,6 +473,7 @@ function collectSources(): AgentAttentionSource[] {
         ...semantic,
         ...(signedOutSwitch ? { signedOutSwitch } : {}),
         ...(continuesAtMs !== undefined ? { continuesAtMs } : {}),
+        ...(restingAfterFailure[agent.id] ? { restsAfterFailure: true as const } : {}),
       },
       ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
     };
@@ -585,7 +587,8 @@ export function installAgentAttentionWatch(): () => void {
       state.armedCompletions !== previous.armedCompletions ||
       state.signedOutSwitches !== previous.signedOutSwitches ||
       state.recoveryUnknown !== previous.recoveryUnknown ||
-      state.recoveryWaits !== previous.recoveryWaits
+      state.recoveryWaits !== previous.recoveryWaits ||
+      state.restingAfterFailure !== previous.restingAfterFailure
     ) {
       recompute();
     }

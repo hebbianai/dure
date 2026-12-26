@@ -56,6 +56,18 @@ describe("deriveAttentionResolution", () => {
     expect(r.bumps).toEqual([{ agentId: "a", kind: "approval" }]);
   });
 
+  it("shows the failure of an agent that rests after it, and calls nobody a second time (#3928)", () => {
+    const exited = { lifecycle: "exited", activity: "waiting", attention: "none" } as const;
+    for (const before of ["error", "exited", "unknown"] as const) {
+      const r = deriveAttentionResolution(prev({ a: before }), [src("a", { hmux: exited, restsAfterFailure: true })], {});
+      expect(r.displayStates.a).toBe("error");
+      expect(r.bumps).toEqual([]);
+    }
+    // Woken, its runtime says what it does.
+    const woken = src("a", { hmux: { ...exited, lifecycle: "running" }, restsAfterFailure: true });
+    expect(deriveAttentionResolution(prev({ a: "error" }), [woken], {}).displayStates.a).toBe("waiting");
+  });
+
   it("suppresses re-notify for the same pending approval across working flaps", () => {
     const pending = {
       terminalEpoch: "terminal-a",

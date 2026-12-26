@@ -26,7 +26,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.commandRunning": "它的终端中仍有命令在运行。",
 	"usage.cleanup.notWokenByMessage": "休息后，消息无法再唤醒它。",
 	"usage.cleanup.folderGone": "它的文件夹已不存在，因此无法再次启动。",
-	"usage.cleanup.lastTurnFailed": "它的上一轮因错误停止。",
+	"usage.cleanup.recoveryContinues": "账户恢复将继续它的工作。",
 	"usage.cleanup.waitsForAnswer": "它正在等待你的回答。",
 	"usage.cleanup.noConversation": "尚未确认恢复所需的对话。",
 	"usage.cleanup.unavailable": "无法获取所需的运行时依据。",

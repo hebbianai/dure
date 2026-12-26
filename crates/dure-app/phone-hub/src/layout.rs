@@ -114,10 +114,10 @@ pub struct ChatAgent {
     /// sends none: each agent it lists has a seat, whose title is drawn.
     #[serde(default, skip)]
     pub name: Option<String>,
-    /// Since when it rests, in Unix milliseconds, by its backend's records
-    /// (#3928). The screen says it in the agent's seat instead.
+    /// That it rests, by its backend's records (#3928). The screen says it in
+    /// the agent's seat instead.
     #[serde(default, skip)]
-    pub resting_since_ms: Option<u64>,
+    pub rest: Option<crate::watched_rows::Rest>,
     /// The remote box the agent runs on, by its id in `remote_hosts`, as the
     /// screen places it: where its project is (#2247). None on this
     /// computer, from a backend's own records, and from an older screen.
@@ -328,11 +328,10 @@ impl SidebarLayout {
             .map(|agent| {
                 let seat = self.placements.get(&agent.agent_id);
                 let mut presentation = seat.and_then(|seat| seat.presentation.clone());
-                if agent.resting_since_ms.is_some() {
+                if let Some(rest) = agent.rest {
                     let shown = presentation.get_or_insert_with(SessionPresentation::default);
-                    shown.resting_since_ms = agent.resting_since_ms;
-                    // A phone that doesn't know the field shows it as ended.
-                    shown.display_state = Some("exited".to_string());
+                    shown.resting_since_ms = Some(rest.since_ms);
+                    shown.display_state = Some(rest.display_state().to_string());
                 }
                 HubChatSession {
                     display_title: seat.map(|seat| seat.title.clone()).or(agent.name),
@@ -746,7 +745,7 @@ mod tests {
                 backend_profile_id: "remote".into(),
                 provider_id: "codex".into(),
                 name: None,
-                resting_since_ms: None,
+                rest: None,
             }],
             servers: vec![server("box-1", "build")],
             box_accounts: vec![HubBox::checked("box-1".into(), machine("me")).unwrap()],
@@ -932,7 +931,7 @@ mod tests {
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
             name: None,
-            resting_since_ms: None,
+            rest: None,
         };
         state.set(SidebarLayout {
             placements: HashMap::from([("agent-1".to_string(), placement("Workspace", "dure", 0))]),
@@ -948,13 +947,19 @@ mod tests {
         assert_eq!(listed[0].display_title.as_deref(), Some("mobile"));
         assert_eq!(listed[0].box_id, "this-laptop");
         assert!(listed[0].watch, "this desktop answers the chat's watch");
-        // One that rests ended, for a phone that knows no more (#3928).
-        let mut resting = chat("agent-1");
-        resting.resting_since_ms = Some(7);
-        let listed = layout.chat_sessions(vec![resting], "this-laptop", "Laptop");
-        let shown = listed[0].presentation.as_ref().unwrap();
-        assert_eq!(shown.display_state.as_deref(), Some("exited"));
-        assert_eq!(shown.resting_since_ms, Some(7));
+        // One that rests ended, or failed, for a phone that knows no more
+        // (#3928).
+        for (after_failure, state) in [(false, "exited"), (true, "error")] {
+            let mut resting = chat("agent-1");
+            resting.rest = Some(crate::watched_rows::Rest {
+                since_ms: 7,
+                after_failure,
+            });
+            let listed = layout.chat_sessions(vec![resting], "this-laptop", "Laptop");
+            let shown = listed[0].presentation.as_ref().unwrap();
+            assert_eq!(shown.display_state.as_deref(), Some(state));
+            assert_eq!(shown.resting_since_ms, Some(7));
+        }
         assert_eq!(
             state.find("agent-1", Duration::ZERO),
             Ok(Some(chat("agent-1")))

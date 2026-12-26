@@ -3167,6 +3167,12 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         waits["result"],
         json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
     );
+    // It stays awake for that (#3928), and rests once nothing continues it.
+    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Err("runtime_idle_recovery_continues".to_owned())
+    );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
         .store
@@ -3192,6 +3198,10 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     )
     .await;
     assert!(read["result"].get("wait").is_none(), "{read}");
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Ok(())
+    );
     // A process that lost authority does not know what the native scanner
     // moves. It refuses for a retry instead of listing nothing, so a client
     // keeps the lists it last read rather than calling a person.

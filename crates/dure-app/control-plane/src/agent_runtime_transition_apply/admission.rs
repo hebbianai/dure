@@ -340,6 +340,7 @@ pub(super) async fn load_or_admit_with_activation(
         pending_scheduled_prompts,
         in_place,
         stopped_turn,
+        rests_after_failure,
         target_provider,
     ) = loop {
         let source_projection = match observed.into_explicit_successor_source() {
@@ -451,6 +452,9 @@ pub(super) async fn load_or_admit_with_activation(
         // Why the source's turn stopped, where it settled on a failure: as
         // a terminal source's Host or a Chat source's conversation says.
         let mut stopped_turn = None;
+        // The same for a rest, also where nothing says why the turn failed:
+        // the Host that knows ends with it (#3928).
+        let mut rests_after_failure = None;
         let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
@@ -541,6 +545,7 @@ pub(super) async fn load_or_admit_with_activation(
                 );
                 let mut goes_at_limit = at_limit.is_some();
                 stopped_turn = inspection.settled_turn_failure().or(at_limit);
+                rests_after_failure = inspection.last_turn_failure();
                 // A restart that explicitly accepts stopping background work
                 // still requires the foreground turn to be over with no open
                 // attention or unsent typed input.
@@ -767,6 +772,9 @@ pub(super) async fn load_or_admit_with_activation(
                         }
                     }
                     stopped_turn = chat_stopped_turn(state, binding).await;
+                    rests_after_failure = stopped_turn.map(|reason| AgentRestAfterFailureV1 {
+                        reason: Some(reason),
+                    });
                 }
                 // A Chat's host doesn't report scheduled prompts at all.
                 if activation.scheduled_work_holds() && !source_already_stopped {
@@ -798,6 +806,7 @@ pub(super) async fn load_or_admit_with_activation(
             pending_scheduled_prompts,
             in_place,
             stopped_turn,
+            rests_after_failure,
             target_provider,
         );
     };
@@ -935,7 +944,13 @@ pub(super) async fn load_or_admit_with_activation(
                 None => state.store.admit_agent_runtime_transition(&intent).await,
             }
         }
-        TargetActivation::Deferred | TargetActivation::OnNextStart => {
+        TargetActivation::Deferred => {
+            state
+                .store
+                .admit_agent_rest(&intent, rests_after_failure)
+                .await
+        }
+        TargetActivation::OnNextStart => {
             state
                 .store
                 .admit_deferred_agent_runtime_transition(&intent)

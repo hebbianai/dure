@@ -375,11 +375,11 @@ async fn fail_last_turn(chat: &ChatAgent) {
 }
 
 /// #3928: with nothing set, an agent that a person started rests after a day,
-/// also as a Chat. A saved `disable` keeps it awake, and so does an error its
-/// person hasn't seen.
+/// also as a Chat. A saved `disable` keeps it awake. One whose last turn failed
+/// rests too, and the list of resting ones says so.
 #[tokio::test]
 async fn a_chat_that_nobody_scheduled_rests_by_default() {
-    for (case, rests) in [("nothing set", true), ("disabled", false), ("error", false)] {
+    for (case, rests) in [("nothing set", true), ("disabled", false), ("error", true)] {
         let chat = chat_agent().await;
         if case == "disabled" {
             let off =
@@ -403,10 +403,19 @@ async fn a_chat_that_nobody_scheduled_rests_by_default() {
             "{case}: {row:?}"
         );
         match case {
-            "nothing set" => assert_eq!(row.unwrap()["state"], "hibernate_requested"),
             "disabled" => assert_eq!(row, None),
-            _ => assert_eq!(row.unwrap()["reasonCode"], "runtime_idle_last_turn_failed"),
+            _ => assert_eq!(row.unwrap()["state"], "hibernate_requested"),
         }
+        let body = json!({"schemaVersion": 1});
+        let resting = crate::agent_runtime_resting::list(&chat.state, &body)
+            .await
+            .unwrap();
+        let failure = (case == "error").then(|| json!({"reason": "provider_error"}));
+        assert_eq!(
+            resting["agents"][0].get("lastTurnFailed"),
+            failure.as_ref(),
+            "{case}: {resting}"
+        );
         // It rests, or was just looked at: the next pass asks nothing of it.
         pass(&chat.state, &mut scan, IDLE_AFTER).await;
         assert_eq!(

@@ -303,6 +303,17 @@ impl HmuxSessionInspection {
         self.supports(capability).then_some(reason)
     }
 
+    /// The failure the provider's last turn stopped on, with its reason where
+    /// the reporter named one this build knows.
+    pub(crate) fn last_turn_failure(&self) -> Option<dure_app::AgentRestAfterFailureV1> {
+        let state = self.agent_runtime_state.as_ref()?;
+        (state.attention == AgentRuntimeAttention::Error).then(|| {
+            dure_app::AgentRestAfterFailureV1 {
+                reason: state.turn_failure(),
+            }
+        })
+    }
+
     /// Whether a managed stop that preserves the conversation may end the
     /// provider here: it is idle, its turn settled on an error, or it is
     /// stopped at its sign-in, so a fenced stop ends it without losing work.

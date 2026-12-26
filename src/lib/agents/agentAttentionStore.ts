@@ -59,6 +59,8 @@ export interface AgentRecoveryFacts {
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
+  /** Those of them whose last turn failed. */
+  readonly restingAfterFailure?: Record<string, true>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -122,6 +124,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   recoveryLimits: Record<string, number>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
+  /** The resting Agents whose last turn failed; the attention watcher reads
+   *  it, so they keep the state of that failure. */
+  restingAfterFailure: Record<string, true>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -203,6 +208,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   limitMoves: [],
   recoveryLimits: {},
   restingSince: {},
+  restingAfterFailure: {},
   setRecoveryFacts: ({
     waits,
     signedOutSwitches,
@@ -212,6 +218,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     limitsReached = {},
     limitMoves = [],
     restingSince = {},
+    restingAfterFailure = {},
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
@@ -228,6 +235,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         next.recoveryLimits = limitsReached;
       }
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
+      if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -371,6 +379,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
+        restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,

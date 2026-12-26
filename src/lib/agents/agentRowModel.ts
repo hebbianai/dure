@@ -263,7 +263,7 @@ export function agentRecoveryNote(
 	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
-	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown"))
+	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown" || state === "error"))
 		return { restingSinceMs: recovery.restingSinceMs };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};
 	return {

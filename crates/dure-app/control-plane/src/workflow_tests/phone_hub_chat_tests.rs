@@ -746,7 +746,7 @@ impl dure_phone_hub::host::ChatAgents for Interleaved {
             backend_profile_id: dure_phone_hub::host::LOCAL_PROFILE.into(),
             provider_id: "codex".into(),
             name: None,
-            resting_since_ms: None,
+            rest: None,
             runs_on: None,
         }))
     }

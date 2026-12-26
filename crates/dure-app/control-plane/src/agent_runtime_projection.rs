@@ -39,6 +39,17 @@ impl AgentRuntimeObservedV1 {
             _ => None,
         }
     }
+
+    /// The failure the last turn of an Agent that rests stopped on.
+    pub(super) fn resting_failure(&self) -> Option<dure_app::AgentRestAfterFailureV1> {
+        match self {
+            Self::Transitioning {
+                transition,
+                source_close: None,
+            } => transition.resting_failure(),
+            _ => None,
+        }
+    }
 }
 
 pub(super) enum AgentRuntimeSourceBoundaryV1 {

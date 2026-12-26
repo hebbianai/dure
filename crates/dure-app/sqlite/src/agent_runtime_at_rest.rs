@@ -444,6 +444,7 @@ impl AgentRuntimeAtRestStore for SqliteDomainStore {
             intent,
             None,
             Some(end),
+            None,
         ))
     }
 
