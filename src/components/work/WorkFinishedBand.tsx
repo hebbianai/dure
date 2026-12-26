@@ -50,15 +50,21 @@ export function WorkFinishedBand({
 		readonly total: number;
 	} | null>(null);
 
-	const removableIds = useMemo(() => removableFinishedAgentIds(rows), [rows]);
+	// A quiet agent that still runs only folds: a command may run under it that
+	// its provider reported as done, and removing the agent would stop it.
+	const cleanable = useMemo(
+		() => rows.filter((row) => !row.agent || row.agent.session === "ended"),
+		[rows],
+	);
+	const removableIds = useMemo(() => removableFinishedAgentIds(cleanable), [cleanable]);
 	if (rows.length === 0) return null;
 
-	const visibleRows = rows.slice(0, MAX_PREVIEW_NAMES);
-	const overflowCount = Math.max(0, rows.length - MAX_PREVIEW_NAMES);
+	const visibleRows = cleanable.slice(0, MAX_PREVIEW_NAMES);
+	const overflowCount = Math.max(0, cleanable.length - MAX_PREVIEW_NAMES);
 
 	const handleConfirmCleanup = async () => {
 		if (cleaning) return;
-		const byKey = new Map(rows.map((row) => [row.key, row]));
+		const byKey = new Map(cleanable.map((row) => [row.key, row]));
 		const targets = [...byKey.keys()];
 		const remaining = new Set(removableIds);
 		let hideFailed = false;
@@ -124,17 +130,19 @@ export function WorkFinishedBand({
 						{rows.length}
 					</span>
 				</button>
-				<Button
-					type="button"
-					variant="ghost"
-					size="xs"
-					aria-label={t("work.list.finished.cleanUpLabel")}
-					disabled={cleaning}
-					onClick={() => setConfirmOpen(true)}
-					className="h-5 shrink-0 px-1.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
-				>
-					{t("work.list.finished.cleanUp")}
-				</Button>
+				{(cleanable.length > 0 || cleaning) && (
+					<Button
+						type="button"
+						variant="ghost"
+						size="xs"
+						aria-label={t("work.list.finished.cleanUpLabel")}
+						disabled={cleaning}
+						onClick={() => setConfirmOpen(true)}
+						className="h-5 shrink-0 px-1.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+					>
+						{t("work.list.finished.cleanUp")}
+					</Button>
+				)}
 			</div>
 			{open && (
 				<ul className="flex flex-col gap-px px-1.5">
@@ -151,12 +159,12 @@ export function WorkFinishedBand({
 					<DialogHeader>
 						<DialogTitle>{t("work.list.finished.confirmTitle")}</DialogTitle>
 						<DialogDescription>
-							{removableIds.length !== rows.length
-								? t("work.list.finished.confirmWithHistory", { count: rows.length })
-								: rows.length === 1
+							{removableIds.length !== cleanable.length
+								? t("work.list.finished.confirmWithHistory", { count: cleanable.length })
+								: cleanable.length === 1
 								? t("work.list.finished.confirmDescriptionOne")
 								: t("work.list.finished.confirmDescription", {
-										count: rows.length,
+										count: cleanable.length,
 									})}
 						</DialogDescription>
 					</DialogHeader>

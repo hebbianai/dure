@@ -193,7 +193,7 @@ describe("Work conversations with an agent", () => {
 	});
 
 	it("keeps the confirmation open and cleans all 300 Chats across equivalent feed snapshots", async () => {
-		const local = chats("snapshot", 300);
+		const local = chats("snapshot", 300, true);
 		const snapshot = () => useStore.setState({ structuredAgentRuntimeTiers: { local: structuredClone(local) } });
 		const hide = vi.spyOn(actions, "changeWorkRow").mockResolvedValue();
 		const remove = vi.fn(async () => {

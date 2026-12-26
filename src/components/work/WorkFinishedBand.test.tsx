@@ -47,6 +47,7 @@ describe("WorkFinishedBand", () => {
 	it("counts the whole band and skips a turn and a message received during removal", async () => {
 		const quiet = finishedRow("quiet");
 		quiet.agent!.session = "live";
+		const first = finishedRow("first");
 		const history: WorkRow = {
 			key: "local\ngone", waits: false,
 			direct: {
@@ -56,24 +57,28 @@ describe("WorkFinishedBand", () => {
 				lastReadSeq: 1, unread: 0, notSent: false,
 			},
 		};
-		const rows = [quiet, finishedRow("working"), finishedRow("message"), history, finishedRow("last")];
+		const rows = [first, finishedRow("working"), finishedRow("message"), history, finishedRow("last")];
 		const still = new Set(rows);
 		const hide = vi.spyOn(actions, "changeWorkRow").mockResolvedValue();
 		const remove = vi.fn(async (id: string) => {
-			if (id === "quiet") {
+			if (id === "first") {
 				await Promise.resolve();
 				still.delete(rows[1]);
 				still.delete(rows[2]);
 			}
 		});
-		render(<WorkFinishedBand rows={rows} rowNameOf={(row) => row.key} renderRow={() => null}
+		const { rerender } = render(<WorkFinishedBand rows={[quiet]} rowNameOf={(row) => row.key} renderRow={() => null}
+			stillFinished={() => true} removeAgent={remove} />);
+		// A quiet agent that still runs folds, but nothing removes it.
+		expect(screen.queryByRole("button", { name: t("work.list.finished.cleanUpLabel") })).toBeNull();
+		rerender(<WorkFinishedBand rows={[quiet, ...rows]} rowNameOf={(row) => row.key} renderRow={() => null}
 			stillFinished={(row) => still.has(row)} removeAgent={remove} />);
-		expect(screen.getByRole("button", { name: `${t("work.list.finished.label")}5` })).toBeTruthy();
+		expect(screen.getByRole("button", { name: `${t("work.list.finished.label")}6` })).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.cleanUpLabel") }));
 		expect(screen.getByRole("dialog").textContent).toContain(t("work.list.finished.confirmWithHistory", { count: 5 }));
 		fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.confirmAction") }));
 		await waitFor(() => expect(remove).toHaveBeenCalledWith("last"));
-		expect(remove.mock.calls).toEqual([["quiet"], ["last"]]);
+		expect(remove.mock.calls).toEqual([["first"], ["last"]]);
 		expect(hide).toHaveBeenCalledWith(history, { operation: "hide" });
 	});
 

@@ -156,6 +156,8 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 			row.direct?.newest.seq !== target.direct?.newest.seq || row.atMs !== target.atMs) return;
 		const app = useStore.getState();
 		if (target.agent) {
+			// Only an ended session is cleaned up; one that woke again is not.
+			if (target.agent.session === "ended" && row.agent?.session !== "ended") return;
 			// The remover takes a bare ID. Never let a twin on another
 			// backend or a new registration take the confirmed one's place.
 			const match = resolveBackendAgentTarget(app.agents, app.projects, target.agent.id);
