@@ -15,8 +15,8 @@ import {
 } from "@/lib/sessions/managed/managedConversationLaunch";
 import { showErrorToast } from "@/lib/toast";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
-import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 

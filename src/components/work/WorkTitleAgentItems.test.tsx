@@ -49,6 +49,19 @@ const rowOf = (app: Agent) =>
 		agent: { id: app.id, profile: "local", managed: false, leads: false, needsPerson: false, session: "live", app },
 	}) as WorkRow;
 
+/** What the person and that agent wrote to each other. */
+const direct: WorkRow["direct"] = {
+	key: "dm",
+	conversation: "dm",
+	kind: "dm",
+	with: [{ principal: "agent", kind: "agent", agentId: "mine", name: "Docs" }],
+	newest: { seq: 1, atMs: 1_000, author: "agent", text: "Done", files: 0 },
+	unread: 0,
+	lastReadSeq: 1,
+	source: { profile: "local" },
+	notSent: false,
+};
+
 const HISTORY = "panels.agent.toolbar.control.conversationHistory";
 const MOVE = "agents.projectMove.title";
 
@@ -163,7 +176,7 @@ describe("a Work title's Conversation history (#4172)", () => {
 	it("shows it beside what the two wrote to each other", async () => {
 		useAgentAttention.setState({ displayStates: { mine: "exited" } });
 		mocks.recover.mockResolvedValue("before");
-		fireEvent.click(await openHistory(agent, { direct: { with: [] } as unknown as WorkRow["direct"] }));
+		fireEvent.click(await openHistory(agent, { direct }));
 		await waitFor(() =>
 			expect(useWorkSideStore.getState().byRow.get("local\nmine")).toMatchObject({ open: true, tab: "work" }),
 		);
