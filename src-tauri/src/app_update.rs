@@ -183,6 +183,11 @@ pub(crate) async fn app_update_check(
     webview: tauri::Webview,
     beta: bool,
 ) -> Result<Option<AppUpdateOffer>, String> {
+    // Only the app's own windows show an update and prepare a restart, and
+    // without an offer the other commands have nothing to act on.
+    if webview.label() == crate::durable_window_exit::QUICK_MESSAGE_LABEL {
+        return Err("app_update_unavailable: the quick message box shows no updates".into());
+    }
     // A worktree build updates by being rebuilt, and has no updater plugin.
     if crate::worktree_release::profile()
         .map_err(|error| error.to_string())?

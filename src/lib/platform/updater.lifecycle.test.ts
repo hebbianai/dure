@@ -399,6 +399,8 @@ describe("the newest published release", () => {
 		expect(offered.install).not.toHaveBeenCalled();
 		expect(offered.close).toHaveBeenCalledOnce();
 		expect(newest.download).toHaveBeenCalledOnce();
+		// Once for each download, and refused both times.
+		expect(mocks.prepare).toHaveBeenCalledTimes(2);
 		expect(mocks.relaunch).not.toHaveBeenCalled();
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			details: "0.2.4 → 0.2.7",

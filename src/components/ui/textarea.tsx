@@ -1,9 +1,20 @@
-import type * as React from "react";
+import * as React from "react";
 
 import { TEXT_FIELD_BASE_CLASSES } from "@/components/ui/input";
+import { useUnsentText } from "@/lib/ui/unsentText";
 import { cn } from "@/lib/utils";
 
-function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
+function Textarea({
+  className,
+  onChange,
+  ...props
+}: React.ComponentProps<"textarea">) {
+  // Only what the person wrote here counts, not a saved text it opened with,
+  // and no longer once its owner clears the field.
+  const [written, setWritten] = React.useState(false);
+  useUnsentText(
+    written && (props.value === undefined || String(props.value).trim() !== ""),
+  );
   return (
     <textarea
       data-slot="textarea"
@@ -12,6 +23,10 @@ function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
         "min-h-16 resize-y py-1.5 text-xs",
         className,
       )}
+      onChange={(event) => {
+        setWritten(event.target.value.trim() !== "");
+        onChange?.(event);
+      }}
       {...props}
     />
   );

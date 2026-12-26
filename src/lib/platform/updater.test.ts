@@ -308,6 +308,28 @@ describe("the Beta and Stable feeds (#2865)", () => {
 		expect(beta.download).toHaveBeenCalledOnce();
 	});
 
+	it("stops the download of the feed the person left and never installs it (#4105)", async () => {
+		const stopped = deferred<void>();
+		const beta = {
+			...publish("1.0.3", vi.fn(() => stopped.promise)),
+			cancelDownload: vi.fn(async () => stopped.reject(new Error("app_update_cancelled"))),
+		};
+		mocks.check.mockReset().mockResolvedValue(beta);
+		await checkForAppUpdates();
+		const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
+		await vi.waitFor(() => expect(beta.download).toHaveBeenCalledOnce());
+
+		chooseBeta(false);
+		mocks.check.mockReset().mockResolvedValue(null);
+		await checkForAppUpdates();
+		await action;
+		expect(beta.cancelDownload).toHaveBeenCalledOnce();
+		expect(beta.install).not.toHaveBeenCalled();
+		expect(mocks.relaunch).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(updateNoticeSnapshot().notices).toEqual([]));
+		expect(beta.close).toHaveBeenCalledOnce();
+	});
+
 	it("does not offer a Beta version a check found after Beta was turned off", async () => {
 		const pending = deferred<ReturnType<typeof release>>();
 		const late = release("1.0.3");

@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import type { MouseEvent } from "react";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -17,6 +18,11 @@ export function UpdateNoticeCard({
 	notice: UpdateNoticeSnapshot["notices"][number];
 	onDismiss?: () => void;
 }) {
+	// Start and Cancel take each other's place: the second click of a
+	// double-click on one must not press the other.
+	const onPress = (run: () => void) => (event: MouseEvent) => {
+		if (event.detail < 2) run();
+	};
 	return (
 		// The floating card's chrome (FLOATING_CARD): the menu material and
 		// shadow on the pane radius, the same material the brief toasts wear.
@@ -79,11 +85,7 @@ export function UpdateNoticeCard({
 					size="lg"
 					variant="outline"
 					className="mt-4 w-full"
-					// It takes the place of the button that started the update: the
-					// second click of a double-click there must not cancel it.
-					onClick={(event) => {
-						if (event.detail < 2) notice.cancel?.();
-					}}
+					onClick={onPress(notice.cancel)}
 				>
 					{t("common.cancel")}
 				</Button>
@@ -93,7 +95,7 @@ export function UpdateNoticeCard({
 					size="lg"
 					className="mt-4 w-full"
 					disabled={notice.phase === "running" || notice.primaryAction.disabled}
-					onClick={() => void performUpdateNoticeAction(notice.sourceRef)}
+					onClick={onPress(() => void performUpdateNoticeAction(notice.sourceRef))}
 				>
 					{resolveText(
 						notice.phase === "running"

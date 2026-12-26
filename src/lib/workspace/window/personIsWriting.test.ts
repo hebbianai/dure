@@ -31,12 +31,11 @@ describe("whether a restart would cut the person off (#4105)", () => {
 	afterEach(() => {
 		document.body.replaceChildren();
 		useComposerDrafts.setState({ drafts: new Map() });
-		useStore.setState({ chatDrafts: {} });
+		useStore.setState({ chatDrafts: {}, diffComments: {}, fileDrafts: {} });
 		vi.restoreAllMocks();
 	});
 
-	it("is no for an idle window with empty boxes", () => {
-		field("  ");
+	it("is no for an idle window", () => {
 		expect(personIsWriting()).toBe(false);
 	});
 
@@ -74,12 +73,18 @@ describe("whether a restart would cut the person off (#4105)", () => {
 		expect(personIsWriting()).toBe(false);
 	});
 
-	it("is yes for words left in any other text box, but not for a terminal's input or a box nobody can write in", () => {
-		field("ls", terminalInputMarker);
-		field("a report", { readonly: "" });
-		field("a log", { disabled: "" });
-		expect(personIsWriting()).toBe(false);
-		field("fix: a commit message");
+	it("is yes for the unsaved edits of a closed file and for review comments not sent yet", () => {
+		useStore.getState().setFileDraft("local:local:/repo/a.ts", "edited");
 		expect(personIsWriting()).toBe(true);
+		useStore.getState().setFileDraft("local:local:/repo/a.ts", null);
+		expect(personIsWriting()).toBe(false);
+
+		const comment = { id: "c", body: "why?" };
+		useStore.setState({ diffComments: { agent: [comment as never] } });
+		expect(personIsWriting()).toBe(true);
+		useStore.setState({
+			diffComments: { agent: [{ ...comment, sentAt: 1 } as never] },
+		});
+		expect(personIsWriting()).toBe(false);
 	});
 });

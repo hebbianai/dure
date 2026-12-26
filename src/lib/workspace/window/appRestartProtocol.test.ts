@@ -231,6 +231,21 @@ describe("prepared app restart", () => {
 		expect(trace).toContain("release:main");
 	});
 
+	it("refuses an unattended restart where an open file has unsaved edits, which a pressed one may lose (#4105)", async () => {
+		const { trace, runtimes, transport } = fixture();
+		runtimes[1].checkpoint.mockImplementation(async () =>
+			Object.assign(vi.fn(), { drafts: [["file", "edits"]] }),
+		);
+		const install = vi.fn(async () => {});
+		await expect(
+			runPreparedRestart(transport, install, undefined, true),
+		).rejects.toThrow(RESTART_WOULD_INTERRUPT);
+		expect(install).not.toHaveBeenCalled();
+		expect(trace).toContain("release:win-editor");
+		await runPreparedRestart(transport, install);
+		expect(install).toHaveBeenCalledOnce();
+	});
+
 	it("never takes hold of a window whose answer comes after the restart was given up", async () => {
 		const { runtimes, participants } = fixture();
 		let answer!: (interrupts: boolean) => void;

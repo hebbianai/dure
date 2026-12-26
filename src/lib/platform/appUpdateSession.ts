@@ -117,7 +117,8 @@ export class AppUpdateSession {
 	}
 
 	/** Stops the download; `advance()` then offers the update again. */
-	private readonly cancel = (): void => {
+	readonly cancel = (): void => {
+		if (!this.busy || this.stage !== "available") return;
 		this.cancelled = true;
 		this.update.cancelDownload().catch((error: unknown) => {
 			this.cancelled = false;

@@ -54,7 +54,11 @@ export function checkForAppUpdates(): Promise<AppUpdateCheckStatus> {
   // The feed the person left no longer offers anything, even when this check
   // fails: only an update that has started installing stays.
   const current = offer();
-  if (current?.replaceable && sessionBeta !== beta) withdraw();
+  if (current && sessionBeta !== beta) {
+    if (current.replaceable) withdraw();
+    // Its download stops first; `act` then checks the other feed.
+    else current.cancel();
+  }
   if (inFlight) {
     return inFlight.beta === beta ? inFlight.result : inFlight.result.then(() => checkForAppUpdates());
   }
@@ -130,6 +134,7 @@ async function act(chosen: AppUpdateSession): Promise<void> {
   if (session !== chosen) return performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
   status.set("available");
   await chosen.advance();
+  if (session === chosen && chosen.replaceable && sessionBeta !== chosenBeta()) void checkForAppUpdates();
 }
 
 /** Check once after startup and hourly thereafter using the shared authority. */

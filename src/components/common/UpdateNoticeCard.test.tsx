@@ -12,6 +12,7 @@ import {
 	performUpdateNoticeAction,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
+	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
 
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
@@ -177,36 +178,42 @@ describe("UpdateNoticeCard", () => {
 		expect(screen.getByRole("alert").textContent).toBe(koreanError);
 	});
 
-	it("can be put away or cancelled while the update runs, but not by a double-click on its button (#4105)", () => {
+	it("can be put away or cancelled while the update runs, but neither button takes the other's double-click (#4105)", () => {
 		setLang("en");
 		const cancel = vi.fn();
 		const close = vi.fn();
-		render(
-			<UpdateNoticeCard
-				notice={{
-					sourceRef: "dure.app",
-					revision: "1",
-					title: "Update available",
-					description: "Dure 2 is ready.",
-					impact: "Restarts Dure",
-					phase: "running",
-					progress: { label: "1MB of 2MB downloaded", percent: 50 },
-					cancel,
-					primaryAction: {
-						label: "Install and restart",
-						progressLabel: "Downloading…",
-						completion: "retain",
-						run: vi.fn(),
-					},
-				}}
-				onDismiss={close}
-			/>,
+		const run = vi.fn();
+		const updateNotice = {
+			sourceRef: "dure.app",
+			revision: "1",
+			title: "Update available",
+			description: "Dure 2 is ready.",
+			impact: "Restarts Dure",
+			progress: { label: "1MB of 2MB downloaded", percent: 50 },
+			cancel,
+			primaryAction: {
+				label: "Install and restart",
+				progressLabel: "Downloading…",
+				completion: "retain" as const,
+				run,
+			},
+		};
+		upsertUpdateNotice(updateNotice);
+		const card = (phase: "ready" | "running") => (
+			<UpdateNoticeCard notice={{ ...updateNotice, phase }} onDismiss={close} />
 		);
+		const { rerender } = render(card("running"));
 		const button = screen.getByRole("button", { name: "Cancel" });
 		fireEvent.click(button, { detail: 2 });
 		expect(cancel).not.toHaveBeenCalled();
 		fireEvent.click(button, { detail: 1 });
 		expect(cancel).toHaveBeenCalledOnce();
+		rerender(card("ready"));
+		const start = screen.getByRole("button", { name: "Install and restart" });
+		fireEvent.click(start, { detail: 2 });
+		expect(run).not.toHaveBeenCalled();
+		fireEvent.click(start, { detail: 1 });
+		expect(run).toHaveBeenCalledOnce();
 		fireEvent.click(screen.getByRole("button", { name: "Close" }));
 		expect(close).toHaveBeenCalledOnce();
 	});
