@@ -1,12 +1,18 @@
-import { useContext } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { ProviderInstallGuidance } from "@/components/agents/ProviderInstallCommandRow";
 import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
-import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
-import { openProviderInstall, providerInstallBeside } from "@/lib/agents/providerInstallPane";
+import {
+	type ProviderInstallCommand,
+	providerInstallGuidanceForRun,
+} from "@/lib/agents/providerInstallCommand";
+import {
+	openProviderInstall,
+	providerInstallBeside,
+} from "@/lib/agents/providerInstallPane";
 import { retryQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import {
 	canRetryQuickDispatchFailure,
@@ -34,6 +40,18 @@ export function WorkNewRecovery({
 	const place = useContext(WorkSignInPlace);
 	const { intents } = useQuickDispatchIntents();
 	const host = state.hosts.find((host) => host.id === state.choices.hostId);
+	const guide =
+		cause === undefined
+			? undefined
+			: providerInstallGuidanceForRun(cause, {
+					provider: state.choices.provider,
+					source: host ? "ssh" : "local",
+				});
+	// A start tried again meanwhile can have failed for another reason.
+	const missing = useRef(guide);
+	useEffect(() => {
+		missing.current = guide;
+	});
 	const install = (entry: ProviderInstallCommand) => {
 		if (!place) {
 			openProviderInstall(entry, state.activeSpaceId, host);
@@ -45,7 +63,7 @@ export function WorkNewRecovery({
 			finishesAlone: !host,
 			onSignedIn: () => {
 				if (!host) void refreshInstalledProviders();
-				onInstalled();
+				if (missing.current?.provider === entry.provider) onInstalled();
 			},
 		});
 	};
@@ -58,21 +76,20 @@ export function WorkNewRecovery({
 						details={failure.details}
 					/>
 				</div>
-			) : cause !== undefined && (
-				<div className="pb-2">
-					<ProviderInstallGuidance
-						failure={{
-							cause,
-							guide: providerInstallGuidanceForRun(cause, {
-								provider: state.choices.provider,
-								source: host ? "ssh" : "local",
-							}),
-						}}
-						hostName={host?.name}
-						hostId={host?.id}
-						onInstall={install}
-					/>
-				</div>
+			) : (
+				cause !== undefined && (
+					<div className="pb-2">
+						<ProviderInstallGuidance
+							failure={{
+								cause,
+								guide,
+							}}
+							hostName={host?.name}
+							hostId={host?.id}
+							onInstall={install}
+						/>
+					</div>
+				)
 			)}
 			{intents
 				.filter((intent) => intent.state === "failed")
@@ -80,7 +97,11 @@ export function WorkNewRecovery({
 					<div key={intent.intentId} className="flex items-center gap-2">
 						<span className="min-w-0 flex-1">
 							<FailureLine
-								text={<QuickDispatchFailureText text={intent.failure?.message ?? t("common.failed")} />}
+								text={
+									<QuickDispatchFailureText
+										text={intent.failure?.message ?? t("common.failed")}
+									/>
+								}
 								details={intent.failure?.code ?? intent.intentId}
 							/>
 						</span>
