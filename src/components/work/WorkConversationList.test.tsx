@@ -618,3 +618,20 @@ describe("hovering a Work row", () => {
 		}
 	});
 });
+
+describe("a row whose agent asks its lead first (#4149)", () => {
+	afterEach(() => useAgentAttention.setState({ waitsForLead: {} }));
+
+	it("says it waits for its lead and looks as it does at work, until the person is needed", () => {
+		listed.rows = [agentRow("asks", 0, "blocked"), agentRow("works", 0, "working")];
+		useAgentAttention.setState({ waitsForLead: { asks: true } });
+		render(<WorkConversationList />);
+		const button = screen.getByText(t("work.conversations.waitsForLead")).closest("button") as HTMLButtonElement;
+		const tone = (of: HTMLElement) => of.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
+		expect(tone(button)).toBe(dotTone("works"));
+
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
+		expect(screen.queryByText(t("work.conversations.waitsForLead"))).toBeNull();
+		expect(dotTone("asks")).toBe("attention");
+	});
+});

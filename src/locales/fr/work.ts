@@ -54,6 +54,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notStarted": "Impossible de démarrer",
 	"work.conversations.notStartedMessageWaits": "Impossible de démarrer · votre message attend",
 	"work.conversations.folderWaits": "Attend votre réponse au sujet de son dossier",
+	"work.conversations.waitsForLead": "En attente de son responsable",
 	"work.scheduleNotice.failed": "Après le déplacement de {name}, Dure n’a pas pu lui demander de reconfigurer ses instructions planifiées. Elles risquent de ne pas s’exécuter.",
 	"work.scheduleNotice.uncertain": "Après son déplacement, {name} n’a peut-être pas reçu la demande de reconfigurer ses instructions planifiées. Elles risquent de ne pas s’exécuter.",
 	"work.scheduleNotice.retry": "Prévenir à nouveau l’agent",

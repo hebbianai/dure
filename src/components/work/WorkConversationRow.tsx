@@ -154,6 +154,10 @@ export function WorkConversationRow({
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
+	// Its request is still its lead's to answer: the row stays as it works.
+	const waitsForLead = useAgentAttention((state) =>
+		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
+	);
 	// Why its agent needs the person, if it does: read once for the row.
 	const need = useNeedsPerson().get(row.agent?.id ?? "");
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
@@ -165,7 +169,9 @@ export function WorkConversationRow({
 		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: (said.words ?? rowWords(row));
+			: waitsForLead && !row.waits
+				? t("work.conversations.waitsForLead")
+				: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -212,7 +218,7 @@ export function WorkConversationRow({
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "working" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -233,6 +239,7 @@ export function WorkConversationRow({
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
+								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}

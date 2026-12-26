@@ -29,7 +29,8 @@ export type NeedsPersonReason =
 export interface NeedsPerson {
 	readonly reason: NeedsPersonReason;
 	/** When the wait began: the Host's exit time for an unexpected exit,
-	 * otherwise when this window saw it begin. Absent when it began unseen. */
+	 * otherwise when the Host, or else this window, saw it begin. Absent when
+	 * it began unseen. */
 	readonly sinceMs?: number;
 	/** An unexpected exit at the provider's sign-in screen: signing in again
 	 * is what the person can do. */
@@ -101,12 +102,45 @@ export function currentEpochFailure(
 		: undefined;
 }
 
+/** How long an approval or a question of an agent that another agent started
+ * is its lead's to answer, from when it began (#4149). */
+export const LEAD_ANSWERS_WITHIN_MS = 60_000;
+
+/** The display states of a lead that takes no message now. One this window
+ * can't read proves nothing, so it is not among them. */
+const LEAD_CANNOT_ANSWER: ReadonlySet<AgentDisplayState> = new Set(["exited", "signedOut", "error"]);
+
+export interface LeadRequest {
+	readonly displayState: AgentDisplayState;
+	/** The Host raised the wait itself, or the provider is stopped at a gate:
+	 * only the person resolves it, in the terminal. */
+	readonly onlyPerson: boolean;
+	/** When the request began. */
+	readonly beganAtMs: number;
+	/** The agent that leads this one, if another agent started it and that
+	 * lead is still listed. `resting`: a message wakes it. */
+	readonly lead?: { readonly displayState: AgentDisplayState; readonly resting: boolean };
+}
+
+/** Until when a request is its lead's to answer, or undefined where the
+ * person is needed as soon as it begins: no agent leads this one, its lead
+ * can't take a message, or a lead can't resolve this wait (a sign-in, an
+ * error, a dialog in the terminal). */
+export function leadAnswersUntil({ displayState, onlyPerson, beganAtMs, lead }: LeadRequest): number | undefined {
+	if ((displayState !== "blocked" && displayState !== "input") || onlyPerson || !lead) return undefined;
+	if (LEAD_CANNOT_ANSWER.has(lead.displayState) && !lead.resting) return undefined;
+	return beganAtMs + LEAD_ANSWERS_WITHIN_MS;
+}
+
 export interface NeedsPersonInput {
 	readonly displayState?: string;
+	/** Its open request is still its lead's to answer (`leadAnswersUntil`). */
+	readonly waitsForLead?: boolean;
 	/** The failure capsule of the agent's current terminal epoch, already
 	 * matched by `currentEpochFailure`. */
 	readonly failure?: NeedsPersonFailure;
-	/** When this window saw a wait for a person begin. */
+	/** When a wait for a person began, as the Host or else this window saw
+	 * it. */
 	readonly waitingSinceMs?: number;
 	/** When the backend's recovery continues the agent on its own after its
 	 * usage limit resets, while it waits for that. */
@@ -133,8 +167,8 @@ export function needsPersonOf(input: NeedsPersonInput): NeedsPerson | undefined 
 		? NEEDS_PERSON_REASON_BY_STATE[input.displayState as AgentDisplayState]
 		: undefined;
 	// The failed turn continues by itself; a question or an approval still
-	// waits for a person.
-	if (!reason || (reason === "error" && input.continuesAtMs !== undefined)) {
+	// waits for a person, or first for the agent's lead.
+	if (!reason || input.waitsForLead || (reason === "error" && input.continuesAtMs !== undefined)) {
 		return undefined;
 	}
 	return input.waitingSinceMs === undefined
@@ -166,6 +200,8 @@ export interface NeedsPersonFacts {
 	readonly failures: Readonly<Record<string, NeedsPersonFailure | undefined>>;
 	/** Agent id → when its backend continues it after its limit resets. */
 	readonly recoveryWaits?: Readonly<Record<string, number | undefined>>;
+	/** The agents whose open request is still their lead's to answer. */
+	readonly waitsForLead?: Readonly<Record<string, true | undefined>>;
 }
 
 /** The needs-person map over the registered agents. Agents with no fact are
@@ -181,6 +217,7 @@ export function deriveNeedsPerson(
 			failure: facts.failures[id],
 			waitingSinceMs: facts.waitingSince[id],
 			continuesAtMs: facts.recoveryWaits?.[id],
+			waitsForLead: facts.waitsForLead?.[id],
 		});
 		if (need) map.set(id, need);
 	}

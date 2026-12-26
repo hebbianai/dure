@@ -16,6 +16,8 @@ import {
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import type { AgentTurns } from "@/lib/agents/agentReadMarks";
+import { leadAnswersUntil, waitsForPerson } from "@/lib/agents/needsPerson";
+import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
   type AgentDisplayState,
   type AgentTierInputs,
@@ -44,6 +46,16 @@ export interface AgentAttentionSource {
   /** This window has not heard from the agent's backend yet, so whether its
    *  recovery moves a sign-out is not known. */
   recoveryUnknown?: true;
+  /** The listed agent that leads this one, which another agent started.
+   *  `resting`: its session may have ended, and a message wakes it. */
+  lead?: { readonly agentId: string; readonly resting: boolean };
+}
+
+/** An open request of an agent with a lead, and since when it is open: as
+ *  its Host says, or else as this window first saw it. */
+export interface LeadRequestSighting {
+  readonly request: string;
+  readonly beganAtMs: number;
 }
 
 /** The Host's current sign-out episode, and since when this window has
@@ -66,8 +78,14 @@ export interface AttentionResolution {
   /** agentId → the sign-out episode this window watches (next round's
    *  input). */
   signOutsSeen: Map<string, SignOutSighting>;
-  /** When the earliest grace for a sign-out recovery has not taken ends, so
-   *  the agent is read again then without anything else changing. */
+  /** The agents whose open request is still their lead's to answer. Its
+   *  episode opens once that time is over; one answered before opens none. */
+  waitsForLead: Record<string, true>;
+  /** agentId → the open request this window watches (next round's input). */
+  leadRequestsSeen: Map<string, LeadRequestSighting>;
+  /** When the earliest of these ends, so the agent is read again then
+   *  without anything else changing: a grace for a sign-out recovery has not
+   *  taken, or a lead's time to answer. */
   recheckAtMs?: number;
   /** agentId → 마지막으로 에피소드를 만든 승인 신호 서명 (다음 라운드 입력) */
   approvalSignatures: Map<string, string>;
@@ -77,8 +95,8 @@ export interface AttentionResolution {
    *  how many it finished there, as this round reads them: what the person
    *  reads through when they look at the agent. */
   turns: Record<string, AgentTurns>;
-  /** agentId → when this window saw the current wait for a human begin
-   *  (next round's input). Absent when the wait began unobserved. Presentation
+  /** agentId → when the current wait for a human began, as its Host or else
+   *  this window saw it (next round's input). Absent when the wait began unobserved. Presentation
    *  only — ordering and an elapsed label; unread stays on the monotonic
    *  episode sequence. */
   waitingSince: Map<string, number>;
@@ -132,6 +150,8 @@ export function deriveAttentionResolution(
     waitingSince?: ReadonlyMap<string, number>;
     /** The sign-out episodes this window watched up to the last round. */
     signOutsSeen?: ReadonlyMap<string, SignOutSighting>;
+    /** The agents' open requests this window watched up to the last round. */
+    leadRequestsSeen?: ReadonlyMap<string, LeadRequestSighting>;
     /** Each agent's turn count as the last round read it. */
     turns?: Readonly<Record<string, AgentTurns>>;
     /** Wall-clock time of this round, stamped on episodes it sees happen. */
@@ -145,7 +165,13 @@ export function deriveAttentionResolution(
   const consumedArms: string[] = [];
   const heldSignOuts: string[] = [];
   const signOutsSeen = new Map<string, SignOutSighting>();
+  const waitsForLead: Record<string, true> = {};
+  const leadRequestsSeen = new Map<string, LeadRequestSighting>();
+  const sourcesById = new Map(sources.map((source) => [source.agentId, source]));
   let recheckAtMs: number | undefined;
+  const recheckAt = (atMs: number) => {
+    recheckAtMs = Math.min(recheckAtMs ?? atMs, atMs);
+  };
   const remainingArms = { ...armed };
   const approvalSignatures = new Map(options?.approvalSignatures ?? []);
   const turnCompletedCounts = new Map(options?.turnCompletedCounts ?? []);
@@ -175,8 +201,7 @@ export function deriveAttentionResolution(
     // A move recovery promised but has not taken lasts one grace: the agent
     // is read again as it ends, and calls a person if still not taken.
     if (recovery === "promised" && sighting?.sinceMs !== undefined) {
-      const endsAtMs = sighting.sinceMs + SIGN_OUT_RECOVERY_GRACE_MS;
-      recheckAtMs = Math.min(recheckAtMs ?? endsAtMs, endsAtMs);
+      recheckAt(sighting.sinceMs + SIGN_OUT_RECOVERY_GRACE_MS);
     }
     // A failure and an approval share the wait's lifetime. The original
     // display state above still decides what the notification says.
@@ -218,9 +243,20 @@ export function deriveAttentionResolution(
       approvalSignatures.delete(source.agentId);
       waitingSince.delete(source.agentId);
     }
+    const leadRequest = leadRequestSighting(
+      source,
+      next,
+      options?.leadRequestsSeen?.get(source.agentId),
+      nowMs,
+    );
+    if (leadRequest) leadRequestsSeen.set(source.agentId, leadRequest);
     const beginWait = () => {
-      if (observedAtMs === undefined) waitingSince.delete(source.agentId);
-      else waitingSince.set(source.agentId, observedAtMs);
+      const beganAtMs =
+        leadRequest?.beganAtMs ??
+        hostAttentionSinceMs(source.tiers, nowMs) ??
+        observedAtMs;
+      if (beganAtMs === undefined) waitingSince.delete(source.agentId);
+      else waitingSince.set(source.agentId, beganAtMs);
     };
     if (episode === "exited") {
       dropArm();
@@ -243,6 +279,31 @@ export function deriveAttentionResolution(
     // baseline round opens no episode anyway.
     if (!options?.baseline && next === "signedOut" && source.recoveryUnknown) {
       heldSignOuts.push(source.agentId);
+      continue;
+    }
+    // Its lead answers first: the person is called once the lead had its
+    // time, also when this window opened while the request was open.
+    const lead = source.lead && sourcesById.get(source.lead.agentId);
+    const untilMs =
+      leadRequest &&
+      leadAnswersUntil({
+        displayState: next,
+        onlyPerson:
+          source.tiers.hmux?.inputReason !== undefined ||
+          source.tiers.hmux?.startupGate !== undefined,
+        beganAtMs: leadRequest.beganAtMs,
+        ...(source.lead && lead
+          ? {
+              lead: {
+                displayState: resolveAgentState(lead.tiers),
+                resting: source.lead.resting,
+              },
+            }
+          : {}),
+      });
+    if (untilMs !== undefined && nowMs !== undefined && nowMs < untilMs) {
+      waitsForLead[source.agentId] = true;
+      recheckAt(untilMs);
       continue;
     }
     if (prev === undefined) {
@@ -305,6 +366,8 @@ export function deriveAttentionResolution(
     consumedArms,
     heldSignOuts,
     signOutsSeen,
+    waitsForLead,
+    leadRequestsSeen,
     ...(recheckAtMs === undefined ? {} : { recheckAtMs }),
     approvalSignatures,
     turnCompletedCounts,
@@ -356,6 +419,33 @@ function signOutSighting(
   const episode = `${hmux.terminalEpoch ?? ""}\n${hmux.attentionId}`;
   if (previous?.episode === episode) return previous;
   return nowMs === undefined ? { episode } : { episode, sinceMs: nowMs };
+}
+
+/** When the Host says its open attention began. A remote Host's clock may run
+ *  ahead: a request never began after this window saw it. */
+function hostAttentionSinceMs(
+  tiers: AgentTierInputs,
+  nowMs: number | undefined,
+): number | undefined {
+  const sinceMs = tiers.hmux?.attentionSinceUnixMs;
+  return sinceMs === undefined || nowMs === undefined
+    ? undefined
+    : Math.min(sinceMs, nowMs);
+}
+
+/** The open request of an agent with a lead. A new request is a new
+ *  attention, so each has its own time; one its Host doesn't date (an older
+ *  Host, a chat runtime) counts from the round this window first saw it. */
+function leadRequestSighting(
+  source: AgentAttentionSource,
+  state: AgentDisplayState,
+  previous: LeadRequestSighting | undefined,
+  nowMs: number | undefined,
+): LeadRequestSighting | undefined {
+  if (!source.lead || nowMs === undefined || !waitsForPerson(state)) return undefined;
+  const request = blockedSignature(source);
+  if (previous?.request === request) return previous;
+  return { request, beganAtMs: hostAttentionSinceMs(source.tiers, nowMs) ?? nowMs };
 }
 
 /** States in which the watcher sees an agent live, so the next episode it
@@ -438,12 +528,25 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryUnknown, recoveryWaits } =
+  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince } =
     useAgentAttention.getState();
+  const relations = agentRelationsOfState(st);
+  const listed = new Set(st.agents.map((agent) => agent.id));
+  // A person who started the agent answers it, wherever they put it since.
+  const leadOf = (agent: Agent): AgentAttentionSource["lead"] => {
+    const agentId = agent.runParent && relations.managerOf(agent.id);
+    return agentId !== undefined && listed.has(agentId)
+      ? {
+          agentId,
+          resting: restingSince[agentId] !== undefined || recoveryUnknown[agentId] === true,
+        }
+      : undefined;
+  };
   return st.agents.map((agent) => {
     const signedOutSwitch = signedOutSwitches[agent.id];
     const continuesAtMs = recoveryWaits[agent.id];
     const heuristic = st.agentActivity[agent.id];
+    const lead = leadOf(agent);
     // A chat Agent has no Host: its backend's chat runtime tier stands in for
     // one, and every later rule treats both alike.
     const semantic = structuredAgentTierInputs(
@@ -474,6 +577,7 @@ function collectSources(): AgentAttentionSource[] {
         ...(continuesAtMs !== undefined ? { continuesAtMs } : {}),
       },
       ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
+      ...(lead ? { lead } : {}),
     };
   });
 }
@@ -492,6 +596,7 @@ export function installAgentAttentionWatch(): () => void {
   let turnCompletedCounts: ReadonlyMap<string, string> = new Map();
   let waitingSince: ReadonlyMap<string, number> = new Map();
   let signOutsSeen: ReadonlyMap<string, SignOutSighting> = new Map();
+  let leadRequestsSeen: ReadonlyMap<string, LeadRequestSighting> = new Map();
   let recheck: ReturnType<typeof setTimeout> | undefined;
   let baseline = true;
   let disposed = false;
@@ -511,6 +616,7 @@ export function installAgentAttentionWatch(): () => void {
         turnCompletedCounts,
         waitingSince,
         signOutsSeen,
+        leadRequestsSeen,
         turns: attention.turns,
         nowMs,
       },
@@ -520,6 +626,7 @@ export function installAgentAttentionWatch(): () => void {
     turnCompletedCounts = resolution.turnCompletedCounts;
     waitingSince = resolution.waitingSince;
     signOutsSeen = resolution.signOutsSeen;
+    leadRequestsSeen = resolution.leadRequestsSeen;
     clearTimeout(recheck);
     recheck =
       resolution.recheckAtMs === undefined
@@ -529,7 +636,14 @@ export function installAgentAttentionWatch(): () => void {
     const held = new Set(resolution.heldSignOuts);
     for (const source of sources) {
       if (held.has(source.agentId)) continue;
-      previousDisplay.set(source.agentId, resolution.displayStates[source.agentId]);
+      // A request that is still its lead's reads here as the turn it stands
+      // in: the wait for the person begins once the lead had its time.
+      previousDisplay.set(
+        source.agentId,
+        resolution.waitsForLead[source.agentId]
+          ? "working"
+          : resolution.displayStates[source.agentId],
+      );
     }
     for (const agentId of [...previousDisplay.keys()]) {
       if (!(agentId in resolution.displayStates)) previousDisplay.delete(agentId);
@@ -538,6 +652,10 @@ export function installAgentAttentionWatch(): () => void {
     const prevStates = attention.displayStates;
     const prevKeys = Object.keys(prevStates);
     const waitsChanged = !sameRecord(attention.waitingSince, knownWaits);
+    const waitsForLeadChanged = !sameRecord(
+      attention.waitsForLead,
+      resolution.waitsForLead,
+    );
     const switchingChanged = !sameRecord(
       attention.switchingAccount,
       resolution.switchingAccount,
@@ -545,6 +663,7 @@ export function installAgentAttentionWatch(): () => void {
     const turnsChanged = !sameTurns(attention.turns, resolution.turns);
     const changed =
       waitsChanged ||
+      waitsForLeadChanged ||
       switchingChanged ||
       turnsChanged ||
       resolution.bumps.length > 0 ||
@@ -557,6 +676,9 @@ export function installAgentAttentionWatch(): () => void {
         bumps: resolution.bumps,
         consumedArms: resolution.consumedArms,
         ...(waitsChanged ? { waitingSince: knownWaits } : {}),
+        ...(waitsForLeadChanged
+          ? { waitsForLead: resolution.waitsForLead }
+          : {}),
         ...(switchingChanged
           ? { switchingAccount: resolution.switchingAccount }
           : {}),
@@ -585,6 +707,7 @@ export function installAgentAttentionWatch(): () => void {
       state.armedCompletions !== previous.armedCompletions ||
       state.signedOutSwitches !== previous.signedOutSwitches ||
       state.recoveryUnknown !== previous.recoveryUnknown ||
+      state.restingSince !== previous.restingSince ||
       state.recoveryWaits !== previous.recoveryWaits
     ) {
       recompute();

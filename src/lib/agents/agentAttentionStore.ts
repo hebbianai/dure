@@ -91,9 +91,13 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → wall-clock time this window saw the last episode happen,
    *  when it did. Presentation only: unread compares sequences, never clocks. */
   episodeAt: Record<string, number>;
-  /** agentId → when this window saw the current wait for a human begin.
-   *  Absent while no wait is under way or its start was not observed. */
+  /** agentId → when the current wait for a human began, as the Host or else
+   *  this window saw it. Absent while no wait is under way or its start is
+   *  not known. */
   waitingSince: Record<string, number>;
+  /** The Agents whose open request is still their lead's to answer
+   *  (`leadAnswersUntil`), so it needs no person yet. */
+  waitsForLead: Record<string, true>;
   /** agentId → watcher가 해석한 현재 표시 상태 — dot/정렬의 단일 소스 */
   displayStates: Record<string, AgentDisplayState>;
   /** The agents the watcher reads as connecting because their backend's
@@ -131,6 +135,7 @@ interface AgentAttentionStore extends AgentReadFacts {
     bumps: readonly AttentionBump[];
     consumedArms: readonly string[];
     waitingSince?: Record<string, number>;
+    waitsForLead?: Record<string, true>;
     switchingAccount?: Record<string, true>;
     turns?: Record<string, AgentTurns>;
   }) => void;
@@ -192,6 +197,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodeIds: {},
   episodeAt: {},
   waitingSince: {},
+  waitsForLead: {},
   displayStates: {},
   switchingAccount: {},
   armedCompletions: {},
@@ -235,12 +241,14 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     bumps,
     consumedArms,
     waitingSince,
+    waitsForLead,
     switchingAccount,
     turns,
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = { displayStates };
       if (waitingSince) next.waitingSince = waitingSince;
+      if (waitsForLead) next.waitsForLead = waitsForLead;
       if (switchingAccount) next.switchingAccount = switchingAccount;
       if (turns) {
         next.turns = turns;
@@ -362,6 +370,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         episodeIds: filterKeys(s.episodeIds, aliveAgentIds),
         episodeAt: filterKeys(s.episodeAt, aliveAgentIds),
         waitingSince: filterKeys(s.waitingSince, aliveAgentIds),
+        waitsForLead: filterKeys(s.waitsForLead, aliveAgentIds),
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),

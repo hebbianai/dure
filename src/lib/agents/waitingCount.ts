@@ -38,7 +38,8 @@ export function followWaitingCount(changed: () => void): () => void {
 	const stopAttention = useAgentAttention.subscribe((state, previous) => {
 		if (
 			state.displayStates !== previous.displayStates ||
-			state.waitingSince !== previous.waitingSince
+			state.waitingSince !== previous.waitingSince ||
+			state.waitsForLead !== previous.waitsForLead
 		) {
 			changed();
 		}
