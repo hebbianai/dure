@@ -823,6 +823,72 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
     }
 }
 
+/// A person's message that joined a running turn as a steer its provider
+/// refused waits, and then runs, under its second ID. The journal keeps the
+/// steer's row in the turn that never took it.
+#[test]
+fn a_follow_up_refused_as_a_steer_crosses_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let at = |sequence: i64, turn: Option<&str>, id: &str, body: Value| {
+        let mut row = row(sequence, body);
+        row["item"]["clientMessageId"] = json!(id);
+        row["item"]["turnId"] = json!(turn);
+        row
+    };
+    let said = |markdown: &str| json!({"type": "message", "role": "user", "markdown": markdown});
+    let shown = |rows: Value, queued: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = rows;
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = queued;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let running = Some("running-turn");
+    let began = at(
+        3,
+        running,
+        "first-1",
+        json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+    );
+    let first = at(4, running, "first-1", said("Run the tests."));
+    let steer = at(5, running, "follow-1", said("And the linter."));
+    let steered = shown(json!([began, first, steer]), json!([]));
+    assert_eq!(steered.items.len(), 2, "both messages while nothing waits");
+
+    let waiting = shown(
+        json!([began, first, steer]),
+        json!([{
+            "clientMessageId": "follow-1-queued", "sequence": 6, "preview": "And the linter."
+        }]),
+    );
+    assert_eq!(waiting.items, steered.items[..1]);
+    assert_eq!(waiting.queued.len(), 1);
+
+    let fallback = at(
+        6,
+        None,
+        "follow-1-queued",
+        json!({"type": "queued_input", "state": "dispatched"}),
+    );
+    let again = at(
+        7,
+        Some("follow-1-queued"),
+        "follow-1-queued",
+        said("And the linter."),
+    );
+    let taken = shown(json!([began, first, steer, fallback, again]), json!([]));
+    assert_eq!(taken.items.len(), 2);
+    assert_eq!(taken.items[0], steered.items[0]);
+    assert!(matches!(
+        &taken.items[1],
+        AgentChatItem::Message { sequence: 7, .. }
+    ));
+    assert!(taken.queued.is_empty());
+}
+
 #[test]
 fn the_timeline_crosses_as_messages_and_tool_names() {
     let backend = backend(true, |_, _| unreachable!());

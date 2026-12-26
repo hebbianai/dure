@@ -1,10 +1,11 @@
 //! Input a conversation's journal holds under two IDs, shown once.
 //!
 //! Dure queues input again under a second ID
-//! ([`crate::refused_steer_queue_id`]): a notice whose steer its provider
-//! refused, and a message whose provider ended before reading it (#3633),
-//! with those steered into its turn. A notice of Dure's own in such a turn
-//! is one of its messages. The journal keeps the first row as well. The
+//! ([`crate::refused_steer_queue_id`]): a notice or a person's message whose
+//! steer its provider refused, and a message whose provider ended before
+//! reading it (#3633), with those steered into its turn. A notice of Dure's
+//! own in such a turn is one of its messages. The journal keeps the first
+//! row as well. The
 //! desktop chat and `dure transcript` read the same rule (`showInputOnce` in
 //! `cli/lib/contracts/agent-input-shown-once.mjs`), held with this one to
 //! `testdata/input-shown-once-v1.json`.
@@ -37,6 +38,11 @@ pub struct InputShownOnce {
     /// one that began each and those steered into it, whose copy, queued
     /// since, still waits or a turn took it.
     given: BTreeSet<String>,
+    /// A person's messages whose steer their provider refused: each joined a
+    /// turn it did not begin, and waits, or waited, under its second ID
+    /// since. One that began its turn is none, whatever an older backend
+    /// queued under its second ID.
+    refused: BTreeSet<String>,
     /// The failure rows of the turns their runtime's replacement cut, whose
     /// message Dure queued again since, where that copy still waits or a turn
     /// took it: the message that began the turn. The desktop draws each as
@@ -49,8 +55,9 @@ pub struct InputShownOnce {
 }
 
 impl InputShownOnce {
-    /// Whether `row` shows what a later row or the queue shows: a notice whose
-    /// steer was refused, the start and the message of a turn of
+    /// Whether `row` shows what a later row or the queue shows: a notice or a
+    /// person's message whose steer was refused, the start and the message
+    /// of a turn of
     /// [`Self::queued_again`], and a message steered into a cut turn that
     /// Dure queued again. A notice of a cut turn comes back, like a message
     /// of one, once its copy left the queue unsent. So does the row by which a provider that
@@ -70,11 +77,11 @@ impl InputShownOnce {
                     AgentTimelineLifecycleStateV1::TurnStarted
                     | AgentTimelineLifecycleStateV1::TurnCanceled,
                 ..
-            }
-            | AgentTimelineItemBodyV1::Message {
+            } => self.given.contains(id.as_str()),
+            AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 ..
-            } => self.given.contains(id.as_str()),
+            } => self.given.contains(id.as_str()) || self.refused.contains(id.as_str()),
             _ => false,
         }
     }
@@ -117,11 +124,23 @@ pub fn input_shown_once<'a>(
     // Of those messages, the ones whose copy, queued since, still waits or
     // ran, as its newest queue row says.
     let mut given = BTreeSet::new();
+    // The messages that began a turn, and a person's that joined one since.
+    let mut started = BTreeSet::new();
+    let mut steered = BTreeSet::new();
+    // Of those steered, the ones whose provider refused the steer: a copy
+    // was queued while no failure of the turn's was known.
+    let mut refused = BTreeSet::new();
     for row in rows {
         let Some(id) = row.item.client_message_id.as_ref() else {
             continue;
         };
         match &row.item.body {
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                ..
+            } => {
+                started.insert(id.as_str());
+            }
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::TurnFailed,
                 detail: Some(detail),
@@ -152,6 +171,11 @@ pub fn input_shown_once<'a>(
                     }
                 }
                 if let Some(turn) = row.item.turn_id.as_ref() {
+                    if matches!(body, AgentTimelineItemBodyV1::Message { .. })
+                        && !started.contains(id.as_str())
+                    {
+                        steered.insert(id.as_str());
+                    }
                     messages.entry(turn.as_str()).or_default().push(id.as_str());
                 }
             }
@@ -161,6 +185,9 @@ pub fn input_shown_once<'a>(
                 };
                 copies.insert(first.to_string());
                 if !failed.contains_key(first) {
+                    if steered.contains(first) {
+                        refused.insert(first.to_string());
+                    }
                     continue;
                 }
                 if *state == AgentQueuedTurnStateV1::Canceled {
@@ -179,8 +206,14 @@ pub fn input_shown_once<'a>(
         .filter_map(|id| refused_steer_original_id(id.as_str()))
     {
         copies.insert(first.to_string());
+        // A refused steer waits by the refusal, not by a cut of its turn.
+        if refused.contains(first) {
+            continue;
+        }
         if failed.contains_key(first) {
             given.insert(first.to_string());
+        } else if steered.contains(first) {
+            refused.insert(first.to_string());
         }
     }
     InputShownOnce {
@@ -197,6 +230,7 @@ pub fn input_shown_once<'a>(
             .collect(),
         copies,
         given,
+        refused,
     }
 }
 

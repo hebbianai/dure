@@ -44,6 +44,8 @@ describe("input the journal holds under two IDs", () => {
     const leaving = vectors.cases.filter(({ rows }) => inputTakenAgain(rows).size > 0).map((entry) => entry.case);
     expect(leaving).toContain("a turn took the copy");
     expect(leaving).toContain("two messages of one cut turn were queued again");
+    expect(leaving).toContain("a turn took the copy of a follow-up whose steer was refused");
+    expect(leaving).not.toContain("a person's follow-up whose steer was refused waits as its copy");
     expect(leaving).not.toContain("the copy waits, as its queue row says");
     expect(leaving).not.toContain("the copy left the queue unsent");
   });

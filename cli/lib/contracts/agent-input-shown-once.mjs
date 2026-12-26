@@ -24,15 +24,20 @@ function noticeGivenAgain(body) {
 
 /** Shows once the input Dure queued again under its second ID.
  *
- * Dure does that when a turn did not take its input: a notice whose steer was
- * refused, and the message of a turn whose provider ended before reading it
- * (#3633). The journal keeps the first row. The conversation shows the words
- * where they wait and then run, also once they left the queue and only its
- * state row remains. So the first notice leaves the page, and so do the start
- * and the message of the turn that was cut: of that turn only its failure row
- * shows, below the row of the session's exit. A provider that came back may
- * say again that the turn ended, as stopped: that row leaves too, for nobody
- * stopped it. What else the turn held stays.
+ * Dure does that when a turn did not take its input: a notice or a person's
+ * message whose steer was refused, and the message of a turn whose provider
+ * ended before reading it (#3633). The journal keeps the first row. The
+ * conversation shows the words where they wait and then run, also once they
+ * left the queue and only its state row remains. So the refused steer leaves
+ * the turn it joined, and so do the start and the message of the turn that
+ * was cut: of that turn only its failure row shows, below the row of the
+ * session's exit. A provider that came back may say again that the turn
+ * ended, as stopped: that row leaves too, for nobody stopped it. What else
+ * the turn held stays.
+ *
+ * A person's message is a refused steer where it joined a turn it did not
+ * begin and waits, or waited, under its second ID since. One that began its
+ * turn stays, whatever an older backend queued under its second ID.
  *
  * A message steered into that turn went unread with the one that began it,
  * and Dure queues each again: a steered one whose copy waits or ran leaves
@@ -68,10 +73,18 @@ export function showInputOnce(rows, queued) {
 	// Of those messages, the ones whose copy, queued since, still waits or
 	// ran, as its newest queue row says.
 	const given = new Set();
+	// The messages that began a turn, and a person's that joined one since.
+	const started = new Set();
+	const steered = new Set();
+	// Of those steered, the ones whose provider refused the steer: a copy was
+	// queued while no failure of the turn's was known.
+	const refused = new Set();
 	for (const { item } of rows) {
 		const { body, clientMessageId, turnId } = item;
 		if (!clientMessageId) continue;
-		if (
+		if (body.type === "lifecycle" && body.state === "turn_started") {
+			started.add(clientMessageId);
+		} else if (
 			body.type === "lifecycle" &&
 			body.state === "turn_failed" &&
 			body.detail === "runtime_replaced"
@@ -99,6 +112,8 @@ export function showInputOnce(rows, queued) {
 						given.add(message);
 					}
 			if (!turnId) continue;
+			if (body.type === "message" && !started.has(clientMessageId))
+				steered.add(clientMessageId);
 			const held = messages.get(turnId);
 			if (held) held.push(clientMessageId);
 			else messages.set(turnId, [clientMessageId]);
@@ -106,7 +121,10 @@ export function showInputOnce(rows, queued) {
 			const first = firstId(clientMessageId);
 			if (first === undefined) continue;
 			copies.add(first);
-			if (!failed.has(first)) continue;
+			if (!failed.has(first)) {
+				if (steered.has(first)) refused.add(first);
+				continue;
+			}
 			if (body.state === "canceled") {
 				given.delete(first);
 				copies.delete(first);
@@ -118,11 +136,16 @@ export function showInputOnce(rows, queued) {
 		const first = firstId(input.clientMessageId);
 		if (first === undefined) continue;
 		copies.add(first);
+		// A refused steer waits by the refusal, not by a cut of its turn.
+		if (refused.has(first)) continue;
 		if (failed.has(first)) given.add(first);
+		else if (steered.has(first)) refused.add(first);
 	}
 	const shown = ({ item: { body, clientMessageId } }) => {
 		if (!clientMessageId || !copies.has(clientMessageId)) return true;
 		if (body.type === "notice") return !noticeGivenAgain(body);
+		if (refused.has(clientMessageId))
+			return !(body.type === "message" && body.role === "user");
 		return !(
 			given.has(clientMessageId) &&
 			((body.type === "lifecycle" &&
@@ -152,8 +175,7 @@ const NONE = new Set();
  *
  * A refused steer of Dure's notice has no row of its own: the store's read
  * gives evidence in its place. A refused steer of a person's message keeps
- * its row, so that message stands there, and again where a turn took it, as
- * it does in every conversation whose provider refused a person's steer. */
+ * its row, and the message prints there until a turn takes its copy. */
 export function inputTakenAgain(rows) {
 	// What a turn took, as the queue of a reader that shows one would name it.
 	const took = [];
