@@ -181,22 +181,30 @@ enum Handover {
     FirstDelivery,
     TurnEnd,
     LateReceipt,
+    Replacement,
+    Crash,
+    NoConfirmation,
+    Refused,
 }
 
 async fn handover_while_typing(when: Handover) {
     use super::team_personal_files_tests::direct_with;
-    use super::team_personal_tests::{command, post, switch};
+    use super::team_personal_tests::{command, latest, post, query, switch};
     use crate::phone_hub::personal_ops::opened_at_home;
     use crate::phone_hub::personal_route::{Route, Runtimes, pass};
     use dure_team::conversation::DeliveryState;
     use dure_team::id::HomeId;
     use std::sync::Weak;
 
-    let (_root, mut state, _, prompts) = fixture_with_delivery(
-        vec![LaunchOutcome::Succeed],
-        vec![DeliveryOutcome::Succeed; 3],
-    )
-    .await;
+    let mut outcomes = vec![DeliveryOutcome::Succeed; 3];
+    let refused = matches!(when, Handover::Refused);
+    if refused {
+        outcomes[0] = DeliveryOutcome::Fail("hmux_input_draft_pending", false);
+    } else if matches!(when, Handover::NoConfirmation) {
+        outcomes[0] = DeliveryOutcome::Fail("hmux_prompt_timeout", true);
+    }
+    let (_root, mut state, _, prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], outcomes).await;
     let (child, _repository) = spawn_linked_child(&state).await;
     let agent = &child.plan.agent_id;
     let authority = state
@@ -270,15 +278,28 @@ async fn handover_while_typing(when: Handover) {
             );
         }
     }
-    hub.shutdown().await;
-    hub.host(Arc::downgrade(&state)).await.unwrap();
-    eventually(async || !prompts.requests().is_empty())
-        .await
-        .expect("route did not type");
-    assert_eq!(Arc::strong_count(&state), 2);
-
-    let outlasts_grace = matches!(when, Handover::LateReceipt);
-    if outlasts_grace {
+    let crash = matches!(when, Handover::Crash);
+    let outlasts_grace = matches!(when, Handover::LateReceipt | Handover::Replacement);
+    if crash {
+        // Drop the route with the Host request outstanding, before any drain.
+        let opened = opened_at_home(&state).await;
+        let mut route = Route::default();
+        tokio::select! {
+            result = pass(&state, &opened, &mut route, &Runtimes) =>
+                panic!("delivery ended without the receipt: {result:?}"),
+            result = eventually(async || !prompts.requests().is_empty()) => result.unwrap(),
+        }
+    } else {
+        hub.shutdown().await;
+        hub.host(Arc::downgrade(&state)).await.unwrap();
+        eventually(async || !prompts.requests().is_empty())
+            .await
+            .expect("route did not type");
+        assert_eq!(Arc::strong_count(&state), 2);
+    }
+    if crash {
+        hub.shutdown().await;
+    } else if outlasts_grace {
         tokio::time::timeout(Duration::from_secs(3), hub.shutdown())
             .await
             .expect("shutdown waited for the Host");
@@ -314,10 +335,26 @@ async fn handover_while_typing(when: Handover) {
         shutdown.await;
     }
 
+    // Only a re-host in the same process retains TypedMessages. The Host
+    // (and its record of actual requests) survives either kind of handover.
+    let state = if matches!(when, Handover::LateReceipt) {
+        state
+    } else {
+        state.store.close().await;
+        let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+        next.workflow_prompt_deliverer = Arc::new(prompts.clone());
+        Arc::new(next)
+    };
+    let hub = &state.phone_hub;
     // Run the next host's first pass explicitly, including any replay.
     hub.host(Weak::new()).await.unwrap();
     let opened = opened_at_home(&state).await;
-    if !outlasts_grace {
+    if refused {
+        assert_eq!(
+            opened.delivery(first).await.unwrap().state,
+            DeliveryState::Pending
+        );
+    } else if !outlasts_grace && !crash {
         assert_eq!(
             opened.delivery(first).await.unwrap().state,
             DeliveryState::Taken
@@ -346,11 +383,47 @@ async fn handover_while_typing(when: Handover) {
         );
     }
     let requests = prompts.requests();
+    let requests = if refused {
+        assert_eq!(requests.len(), 3, "retry the definite refusal");
+        assert_eq!(requests[0].handoff, requests[1].handoff);
+        &requests[1..]
+    } else {
+        &requests[..]
+    };
     assert_eq!(requests.len(), 2);
     assert_ne!(
         requests[0].delivery_idempotency_key,
         requests[1].delivery_idempotency_key
     );
+    assert!(requests[0].handoff.contains("> first"));
+    assert!(requests[1].handoff.contains("> second"));
+    let read = query(&state, None, &latest(&dm)).await.unwrap();
+    let messages = &read["answer"]["with"]["messages"];
+    let uncertain = crash || outlasts_grace || matches!(when, Handover::NoConfirmation);
+    assert_eq!(
+        messages[0]["notDelivered"][0]["limit"] == "delivery.unconfirmed",
+        uncertain,
+        "{read}"
+    );
+    assert_ne!(
+        messages[1]["notDelivered"][0]["limit"],
+        "delivery.unconfirmed"
+    );
+    if uncertain {
+        command(&state, None, &post(&dm, "first", "resend"))
+            .await
+            .unwrap();
+        pass(&state, &opened, &mut Route::default(), &Runtimes)
+            .await
+            .unwrap();
+        let resent = prompts.requests();
+        assert_eq!(resent.len(), 3);
+        assert!(resent[2].handoff.contains("> first"));
+        assert_ne!(
+            resent[0].delivery_idempotency_key,
+            resent[2].delivery_idempotency_key
+        );
+    }
     hub.shutdown().await;
 }
 
@@ -368,6 +441,26 @@ async fn handover_records_both_messages_released_when_a_turn_ends() {
 #[tokio::test]
 async fn handover_preserves_the_typing_claim_when_the_host_outlasts_the_grace() {
     handover_while_typing(Handover::LateReceipt).await;
+}
+
+#[tokio::test]
+async fn a_replacement_skips_the_late_prompt_and_types_the_waiting_message_once() {
+    handover_while_typing(Handover::Replacement).await;
+}
+
+#[tokio::test]
+async fn a_crash_during_typing_leaves_only_the_in_flight_message_unconfirmed() {
+    handover_while_typing(Handover::Crash).await;
+}
+
+#[tokio::test]
+async fn a_replacement_retries_a_prompt_the_host_refused_before_writing() {
+    handover_while_typing(Handover::Refused).await;
+}
+
+#[tokio::test]
+async fn a_prompt_the_host_may_have_written_can_be_sent_again_by_the_person() {
+    handover_while_typing(Handover::NoConfirmation).await;
 }
 
 /// A schedule's prompt takes a turn of its own: a terminal agent that works,

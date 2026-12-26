@@ -3,23 +3,24 @@
 //! decide. What goes to an agent's inbox is handed on before anything of
 //! the decision is kept, and the rest is kept once it is: a backend that
 //! stops in between decides the same again, and hands on the same, which
-//! the inbox takes once. What goes to no inbox is kept as it is decided,
-//! the home's records and the host's in one transaction.
+//! the inbox takes once. A terminal without an inbox needs a notice on
+//! the message before typing instead (#4108). What goes to no inbox is
+//! kept as it is decided, the home's records and the host's in one transaction.
 
 use std::collections::BTreeSet;
 
-use dure_team::ask::quoted;
-#[cfg(test)]
-use dure_team::conversation::Delivery;
-use dure_team::conversation::DeliveryState;
+use dure_team::ask::{Answers, quoted};
+use dure_team::conversation::{Delivery, DeliveryState, NotDelivered};
 use dure_team::home::{
     HomeChange, HomeFacts, InboxItem, Observed, Receipt, Released, Turn, TurnCause, observe,
     receive,
 };
 use dure_team::host::{Command, Dispatch, HostFacts, Served, Settlement, dispatch, serve_command};
-use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, TurnId};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId, TurnId};
 
 use super::{Home, Opened, PersonalError, local_caller, refused_as_unavailable};
+
+const UNCONFIRMED: &str = "delivery.unconfirmed";
 
 /// A mention that goes to an agent's inbox: what the home gives it, and
 /// what the host's records say of it besides.
@@ -36,6 +37,28 @@ pub(crate) struct Mention {
     /// a question they answered on its card, or the one open question
     /// their words settled.
     pub(crate) answers: Option<Answered>,
+    message: ResourceId,
+    principal: PrincipalId,
+    notices: Vec<NotDelivered>,
+}
+
+impl Mention {
+    /// The route is the only writer of delivery notices after a post. Keep
+    /// other recipients' notices, including limits set when it was posted.
+    pub(crate) fn typing(&self, unconfirmed: bool) -> HomeChange {
+        let mut notices = self.notices.clone();
+        if unconfirmed {
+            notices.push(NotDelivered {
+                agent: self.principal.clone(),
+                limit: LimitKind::new(UNCONFIRMED).expect("valid delivery reason"),
+                until_ms: None,
+            });
+        }
+        HomeChange::DeliveryNotices {
+            message: self.message.clone(),
+            notices,
+        }
+    }
 }
 
 /// The message a mention answers, as its agent is told: an agent with
@@ -64,7 +87,7 @@ pub(crate) enum AnsweredBy {
 #[derive(Debug, Default)]
 pub(crate) struct Planned {
     pub(crate) inbox: Vec<Mention>,
-    at_home: Vec<HomeChange>,
+    pub(crate) at_home: Vec<HomeChange>,
     settled: Vec<(DeliveryId, Settlement)>,
     /// Whether the agent's turn runs or is claimed once this is kept.
     pub(crate) busy: bool,
@@ -200,7 +223,9 @@ impl Opened {
             let (settlement, at_home) = match receive(&at, &deliver) {
                 Receipt::Taken { inbox, changes } => {
                     let planned = Planned {
-                        inbox: vec![mention(host.facts, &person, *inbox, found.seq)],
+                        inbox: mention(host.facts, &person, *inbox, found)
+                            .into_iter()
+                            .collect(),
                         at_home: changes,
                         settled: vec![(delivery, Settlement::Taken)],
                         // It joins the turn that runs, or claims the next.
@@ -296,11 +321,8 @@ impl Opened {
                 .filter_map(|released| match released {
                     Released::Team(item) => {
                         // Its record outlives it: a delivery is never removed.
-                        let seq = host
-                            .facts
-                            .delivery(&item.delivery)
-                            .map_or(item.thread, |found| found.seq);
-                        Some(mention(host.facts, &person, *item, seq))
+                        let delivery = host.facts.delivery(&item.delivery)?;
+                        mention(host.facts, &person, *item, delivery)
                     }
                     // Nothing here holds another agent's output.
                     Released::Produced(_) => None,
@@ -377,7 +399,23 @@ impl Opened {
 /// What the host's records say of a mention besides what its agent gets:
 /// where in the channel it is, the channel's name, which agent of this
 /// backend wrote it, if one did, and the message it answers.
-fn mention(facts: &dyn HostFacts, person: &PrincipalId, item: InboxItem, seq: u64) -> Mention {
+fn mention(
+    facts: &dyn HostFacts,
+    person: &PrincipalId,
+    item: InboxItem,
+    delivery: Delivery,
+) -> Option<Mention> {
+    let seq = delivery.seq;
+    let message = facts.message(&item.conversation, seq)?;
+    // Settle the interrupted decision without giving this recipient the
+    // words again, even if it has since moved to a different kind of inbox.
+    if message
+        .not_delivered
+        .iter()
+        .any(|notice| notice.agent == delivery.principal && notice.limit.as_str() == UNCONFIRMED)
+    {
+        return None;
+    }
     let channel = facts
         .conversation(&item.conversation)
         .and_then(|conversation| conversation.name);
@@ -385,25 +423,28 @@ fn mention(facts: &dyn HostFacts, person: &PrincipalId, item: InboxItem, seq: u6
     let by_agent = (author != person)
         .then(|| facts.agent_home(author).map(|(_, agent)| agent))
         .flatten();
-    let answers = answered(facts, &item, seq);
-    Mention {
+    let answers = answered(facts, &item, message.answers);
+    Some(Mention {
         item,
         seq,
         channel,
         by_agent,
         answers,
-    }
+        message: message.id,
+        principal: delivery.principal,
+        notices: message.not_delivered,
+    })
 }
 
-/// The message the mention at `seq` answers, read as it stands when the
+/// The message the mention answers, read as it stands when the
 /// mention goes to its agent: one deleted since is quoted no more, and
 /// nothing of it is kept with the mention. That the mention answers one
 /// is told all the same.
 ///
 /// What the person gave on a question's card is never quoted: a value
 /// given there is said once, to the agent that asked, and not again.
-fn answered(facts: &dyn HostFacts, item: &InboxItem, seq: u64) -> Option<Answered> {
-    let named = facts.message(&item.conversation, seq)?.answers?;
+fn answered(facts: &dyn HostFacts, item: &InboxItem, named: Option<Answers>) -> Option<Answered> {
+    let named = named?;
     let unshown = Answered {
         words: None,
         by: AnsweredBy::Other,

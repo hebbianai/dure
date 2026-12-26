@@ -106,6 +106,7 @@ impl MemoryHome {
                 }
                 // A name is the backend's to show: no home rule reads it.
                 HomeChange::Named { .. }
+                | HomeChange::DeliveryNotices { .. }
                 | HomeChange::SecretOffer { .. }
                 | HomeChange::SecretDeadline { .. } => {}
             }

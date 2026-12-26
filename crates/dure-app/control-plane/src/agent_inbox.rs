@@ -38,6 +38,7 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::agent_runtime_transition_apply::deferred;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
+use crate::phone_hub::personal_route::Typing;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
     dispatch_of_session, exact_orchestration_context, interaction_wake, now_ms,
@@ -263,6 +264,18 @@ impl AgentInbox {
         state: &ServiceState,
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
+        self.deliver_with(state, message, false, None).await
+    }
+
+    /// A Work delivery carries its receipt through a possible wake. Only
+    /// the terminal fallback needs it: the other inboxes persist the IDs.
+    pub(crate) async fn deliver_with(
+        self,
+        state: &ServiceState,
+        message: InboxMessage,
+        at_start: bool,
+        typing: Option<Typing<'_>>,
+    ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Session(session) => {
                 if message.hearing == Hearing::NextTurn {
@@ -271,10 +284,10 @@ impl AgentInbox {
                 open_message(state, session, message).await
             }
             Self::Terminal(session) => {
-                if message.hearing == Hearing::NextTurn {
+                if !at_start && message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                type_message(state, session, message, false).await
+                type_message(state, session, message, at_start, typing).await
             }
             Self::Conversation(binding) => {
                 give_input(
@@ -287,7 +300,7 @@ impl AgentInbox {
                 )
                 .await
             }
-            Self::Resting(resting) => wake_and_deliver(state, resting, message).await,
+            Self::Resting(resting) => wake_and_deliver(state, resting, message, typing).await,
         }
     }
 
@@ -300,10 +313,7 @@ impl AgentInbox {
         state: &ServiceState,
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
-        match self {
-            Self::Terminal(session) => type_message(state, session, message, true).await,
-            inbox => inbox.deliver(state, message).await,
-        }
+        self.deliver_with(state, message, true, None).await
     }
 
     /// [`Self::deliver`], then where the Message stands. Only a
@@ -342,11 +352,12 @@ impl AgentInbox {
 /// journal and the Message with its sender.
 ///
 /// Boxed: starting an agent delivers Messages of its own through this inbox.
-fn wake_and_deliver(
-    state: &ServiceState,
+fn wake_and_deliver<'a>(
+    state: &'a ServiceState,
     resting: Resting,
     message: InboxMessage,
-) -> BoxFuture<'_, Result<(), BackendDispatchError>> {
+    typing: Option<Typing<'a>>,
+) -> BoxFuture<'a, Result<(), BackendDispatchError>> {
     Box::pin(async move {
         let given = state
             .store
@@ -368,7 +379,7 @@ fn wake_and_deliver(
         AgentInbox::of(state, &recipient)
             .await?
             .ok_or(RECIPIENT_UNAVAILABLE)?
-            .deliver_at_start(state, message)
+            .deliver_with(state, message, true, typing)
             .await
     })
 }
@@ -537,6 +548,7 @@ async fn type_message(
     session: WorkflowSessionGenerationV1,
     message: InboxMessage,
     at_start: bool,
+    typing: Option<Typing<'_>>,
 ) -> Result<(), BackendDispatchError> {
     let key = message.ids.input_id;
     let claim = match state.typed_messages.claim(&key) {
@@ -561,13 +573,26 @@ async fn type_message(
             .await
             .map_err(BackendDispatchError::from)?
     };
-    match state.workflow_prompt_deliverer.deliver(request).await {
-        Err(failure) if !failure.may_have_written => Err(failure.code.into()),
-        _ => {
-            claim.keep();
-            Ok(())
-        }
+    if let Some(typing) = &typing {
+        typing.record(true).await?;
     }
+    match state.workflow_prompt_deliverer.deliver(request).await {
+        Err(failure) if !failure.may_have_written => {
+            if let Some(typing) = typing {
+                typing.record(false).await?;
+            }
+            return Err(failure.code.into());
+        }
+        Ok(_) => {
+            if let Some(typing) = typing {
+                typing.confirmed();
+            }
+        }
+        // The Host may have written it. Keep Work's notice for the person.
+        Err(_) => {}
+    }
+    claim.keep();
+    Ok(())
 }
 
 /// `text` as it is typed: lines, without what could steer a terminal.
@@ -589,8 +614,8 @@ const TYPED_MESSAGES_KEPT: usize = 4096;
 /// typed, the oldest first, and those being typed now. A sender hands a
 /// Message on again until all of its Messages are handed on, as an inbox's
 /// idempotency keys allow; a typed one must not be typed twice. Kept while
-/// the backend runs: one typed just before a restart that its sender had not
-/// yet recorded as handed on is typed once more.
+/// the backend runs. Work also records each attempt on the message itself
+/// before typing, so a new backend will not repeat it (#4108).
 #[derive(Default)]
 pub(crate) struct TypedMessages(Mutex<Keys>);
 

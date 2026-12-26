@@ -137,6 +137,9 @@ pub(crate) fn write(connection: &Connection, change: &HomeChange) -> Result<(), 
             let (kind, id) = key(item);
             sql::SEE.write(connection, [kind, id]).map(drop)
         }
+        HomeChange::DeliveryNotices { message, notices } => {
+            sql::DELIVERY_NOTICES.write_one(connection, params![message.as_str(), json(notices)?])
+        }
         HomeChange::SecretDeadline {
             message,
             deadline_ms,

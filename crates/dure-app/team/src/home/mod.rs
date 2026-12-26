@@ -260,6 +260,12 @@ pub enum HomeChange {
     },
     /// Remembers something, so receiving it again does nothing.
     Seen(InboxRef),
+    /// A personal message's delivery notices while its home types it into
+    /// a terminal without an inbox. Only the local route changes these.
+    DeliveryNotices {
+        message: ResourceId,
+        notices: Vec<crate::conversation::NotDelivered>,
+    },
     /// A local deadline on the original card, kept together with its answer.
     SecretDeadline {
         message: ResourceId,

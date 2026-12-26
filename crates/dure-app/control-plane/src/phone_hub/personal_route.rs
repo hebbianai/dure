@@ -8,7 +8,8 @@
 //! hands on what the rules give each agent. A mention goes to the agent's
 //! inbox before anything of the decision is kept, under IDs its delivery
 //! names, so a backend that stops in between hands on the same again and
-//! the inbox takes it once. Anyone else's mention for an agent whose turn
+//! the inbox takes it once. Without an inbox, [`Typing`] records the
+//! attempt before the Host call. Anyone else's mention for an agent whose turn
 //! runs waits at the home, on disk before the host hears so, until a reading
 //! of the agent's runtime says the turn ended. An agent whose turn ended
 //! with background work still running reads as working here, so such a
@@ -28,6 +29,7 @@ use std::time::Duration;
 
 use agent_orchestration::domain::{ChannelOrigin, InteractionSender, SenderOrigin};
 use dure_app::{AgentIdV1, DomainStore as _};
+use dure_team::home::HomeChange;
 use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, ResourceId, TurnId};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -810,13 +812,13 @@ async fn handed(
 }
 
 /// Hands on what goes to inboxes, then keeps the rest of the decision.
-/// Nothing is kept while a mention could not be handed on: the next pass
-/// decides the same again. Whether anything was kept.
+/// If one fails, the next pass decides again. Notices for earlier typing
+/// attempts survive even when the decision as a whole could not be kept.
 async fn hand_on(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
-    planned: Planned,
+    mut planned: Planned,
 ) -> Result<bool, PersonalError> {
     if planned.is_empty() {
         return Ok(false);
@@ -824,7 +826,7 @@ async fn hand_on(
     // A turn can release several messages. Only the whole decision is recorded.
     let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
-        if let Err(error) = give(state, opened, mention).await {
+        if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
@@ -841,7 +843,9 @@ async fn hand_on(
 #[cfg(test)]
 pub(crate) async fn hand_only(state: &ServiceState, opened: &Opened, planned: &Planned) {
     for mention in &planned.inbox {
-        give(state, opened, mention).await.expect("handed on");
+        give(state, opened, mention, &mut Vec::new())
+            .await
+            .expect("handed on");
     }
 }
 
@@ -863,11 +867,36 @@ pub(super) fn supports_automatic_reply(inbox: &AgentInbox) -> bool {
     }
 }
 
+/// Work's receipt for a terminal without an inbox. Only the final Host
+/// call can put the words on their way. A crash from then on leaves the
+/// notice in place, as does a lost receipt or a failed settlement.
+pub(crate) struct Typing<'a> {
+    opened: &'a Opened,
+    mention: &'a Mention,
+    at_home: &'a mut Vec<HomeChange>,
+}
+
+impl Typing<'_> {
+    pub(crate) async fn record(&self, unconfirmed: bool) -> Result<(), BackendDispatchError> {
+        self.opened
+            .keep_at_home(vec![self.mention.typing(unconfirmed)])
+            .await
+            .map_err(super::personal_ops::personal_error)
+    }
+
+    /// Clear the notice in the same transaction as Taken. Clearing it
+    /// earlier would let a restart replay a confirmed write.
+    pub(crate) fn confirmed(self) {
+        self.at_home.push(self.mention.typing(false));
+    }
+}
+
 /// Gives one mention to its agent's inbox.
 async fn give(
     state: &ServiceState,
     opened: &Opened,
     mention: &Mention,
+    at_home: &mut Vec<HomeChange>,
 ) -> Result<(), BackendDispatchError> {
     let agent_id = AgentIdV1::new(mention.item.agent.as_str())
         .map_err(|_| BackendDispatchError::from("team_route_agent_invalid"))?;
@@ -894,7 +923,14 @@ async fn give(
         BackendDispatchError::from(format!("team_route_files_not_received: {error}"))
     })?;
     let message = message(opened, mention, &author, sender_read, auto_reply, &files);
-    inbox.deliver(state, message).await
+    let typing = Typing {
+        opened,
+        mention,
+        at_home,
+    };
+    inbox
+        .deliver_with(state, message, false, Some(typing))
+        .await
 }
 
 /// A file a mention's message carries, as its agent is given it.
