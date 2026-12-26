@@ -246,6 +246,24 @@ impl FakeHosts {
         self.write();
     }
 
+    /// The checkpoint of `name` names the conversation `name-conversation`,
+    /// which recovery needs to move its agent to another account.
+    pub(crate) async fn converse(&self, name: &str) {
+        let store = &self.state.store;
+        let current = store
+            .agent_checkpoint_binding_authority(&AgentIdV1::new(name).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .converge_agent_checkpoint_provider_conversation(
+                &current,
+                &format!("{name}-conversation"),
+            )
+            .await
+            .unwrap();
+    }
+
     /// `name` resumes: a new Host generation replaces the one its checkpoint
     /// named, as Resume and rehost publish it.
     async fn resume(&self, name: &str) {
@@ -400,7 +418,7 @@ impl FakeHosts {
 
 /// The probe result for the Host of `name` with `status`, of the generation
 /// its checkpoint names. A session with no Host record names none.
-fn probed(name: &str, status: &str) -> Value {
+pub(crate) fn probed(name: &str, status: &str) -> Value {
     let mut result = json!({
         "sessionId": format!("{name}-session"),
         "workspaceId": format!("{name}-workspace"),
@@ -1112,7 +1130,7 @@ async fn archived_agents_leave_the_probe_batches() {
     assert_eq!(hosts.archived().len(), 692);
 
     // A restart: the backend starts with no archive.
-    hosts.state.host_absences = HostAbsences::default();
+    hosts.state.host_absences = Arc::new(HostAbsences::default());
     passes(&hosts, &[every.clone(), vec![117]]).await;
 
     // A day later the pass reads every archived Host once more.

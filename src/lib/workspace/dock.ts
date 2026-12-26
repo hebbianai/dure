@@ -500,6 +500,22 @@ export function movePaneToSpace(
   });
 }
 
+/** The pane menu's "Move to Space": the same move, made by the person, so one
+ * that failed says so at the pane that stayed. */
+export function movePaneToSpaceFromMenu(
+  panelId: string,
+  fromSpaceId: string,
+  spaceId: string,
+): Promise<void> {
+  return movePaneToSpace(panelId, fromSpaceId, spaceId).then(
+    () => undefined,
+    (error: unknown) => {
+      console.error(`[pane move:${spaceId}]`, error);
+      tellPaneMoveFailed([{ panelId, fromDesktopId: fromSpaceId }]);
+    },
+  );
+}
+
 /** Resolve one pane by durable Dockview identity without assuming which
  * terminal session it currently consumes. Transactional handoffs use this to
  * recover when the pane and Agent records are on opposite sides of a CAS. */

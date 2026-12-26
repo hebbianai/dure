@@ -29,7 +29,7 @@ export function useWorkAgentSignIn(agent: Agent) {
 	if (!place || !target) return undefined;
 	const onSignedIn = () => {
 		if (login.server) noteLoginSignedIn(login);
-		else noteProviderSignedIn(agent.provider, logins.localAccount(agentCredentialReferenceId(agent)));
+		else if (project?.kind !== "ssh" && !logins.backend) noteProviderSignedIn(agent.provider, logins.localAccount(agentCredentialReferenceId(agent)));
 	};
 	return { label: target.label, open: () => place({ ...target, onSignedIn }) };
 }

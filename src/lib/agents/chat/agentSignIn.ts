@@ -27,9 +27,10 @@ export function agentSignIn(
 		provider: agent.provider,
 		referenceId,
 		localAccount: logins.localAccount(referenceId),
-		...(remote && {
+		// A Chat without a folder has no project, only the backend it runs on.
+		...((remote || backend) && {
 			remote: {
-				host: remote.host,
+				host: remote?.host,
 				backendProfileId: backend?.profileId,
 				loginDirectory: backend?.loginDirectory(referenceId),
 			},
