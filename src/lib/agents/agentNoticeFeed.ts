@@ -199,7 +199,8 @@ function relayedAs(
 	);
 	const key = agent && agentSeatKey(agent);
 	if (!agent || !isNoticeId(key) || agentNotificationsMuted(agent)) return null;
-	return { key, onHost: agentOnHost(agent, projects) };
+	const hostIdByProfile = new Map([[profileId, server.onHost.boxId]]);
+	return { key, onHost: agentOnHost(agent, projects, hostIdByProfile) };
 }
 
 /** Hands a server's notice to this computer's backend for its phones: a
