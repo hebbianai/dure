@@ -374,16 +374,17 @@ impl StoreState {
         Ok(receipt)
     }
 
+    /// Reads only the target Dispatch, the interaction with the new one's ID,
+    /// this operation's idempotency entry with the deliveries its receipt
+    /// names, and the held deliveries the new Message may supersede: the
+    /// recipients' on the same Dispatch. An adapter may restore just those
+    /// rows, so a change that reads more must widen what adapters restore.
     pub fn open(
         &mut self,
         request: OpenInteractionRequest,
         fingerprint: String,
     ) -> Result<OpenInteractionReceipt, StoreError> {
-        let key = scoped_operation_key(
-            "open",
-            &request.interaction.common().target,
-            &request.idempotency_key,
-        );
+        let key = open_key(&request);
         if let Some(entry) = self.idempotency.get(&key) {
             return match (&entry.receipt, entry.fingerprint == fingerprint) {
                 (StoredReceipt::Open(receipt), true) => {
@@ -501,12 +502,14 @@ impl StoreState {
         Ok(receipt)
     }
 
+    /// Reads only the target Dispatch, the Decision and this operation's
+    /// idempotency entry with the deliveries its receipt names, as `open`.
     pub fn answer(
         &mut self,
         request: AnswerDecisionRequest,
         fingerprint: String,
     ) -> Result<AnswerDecisionReceipt, StoreError> {
-        let key = scoped_operation_key("answer", &request.target, &request.idempotency_key);
+        let key = answer_key(&request);
         if let Some(entry) = self.idempotency.get(&key) {
             return match (&entry.receipt, entry.fingerprint == fingerprint) {
                 (StoredReceipt::Answer(receipt), true) => {
@@ -636,12 +639,15 @@ impl StoreState {
         Ok(receipt)
     }
 
+    /// Reads only the target Dispatch, the interaction with the report's ID
+    /// and this operation's idempotency entry with the deliveries its receipt
+    /// names, as `open`.
     pub fn complete(
         &mut self,
         request: CompleteDispatchRequest,
         fingerprint: String,
     ) -> Result<CompleteDispatchReceipt, StoreError> {
-        let key = scoped_operation_key("complete", &request.target, &request.idempotency_key);
+        let key = complete_key(&request);
         if let Some(entry) = self.idempotency.get(&key) {
             return match (&entry.receipt, entry.fingerprint == fingerprint) {
                 (StoredReceipt::Complete(receipt), true) => {
@@ -947,6 +953,7 @@ impl StoreState {
         context.wake_capability = dispatch.worker_endpoint.wake_capability.clone();
     }
 
+    /// Reads only the interaction and its Dispatch.
     pub fn interaction(&self, request: &GetInteractionRequest) -> Option<InteractionRecord> {
         self.interactions
             .iter()
@@ -1177,6 +1184,25 @@ fn authority_operation_key(
     let scope = scope_key(authority);
     let scoped_operation = stable_key([operation, scope.as_str()]);
     operation_key(&scoped_operation, idempotency_key)
+}
+
+/// The key an `open`'s idempotency entry is recorded under.
+pub fn open_key(request: &OpenInteractionRequest) -> String {
+    scoped_operation_key(
+        "open",
+        &request.interaction.common().target,
+        &request.idempotency_key,
+    )
+}
+
+/// The key an `answer`'s idempotency entry is recorded under.
+pub fn answer_key(request: &AnswerDecisionRequest) -> String {
+    scoped_operation_key("answer", &request.target, &request.idempotency_key)
+}
+
+/// The key a `complete`'s idempotency entry is recorded under.
+pub fn complete_key(request: &CompleteDispatchRequest) -> String {
+    scoped_operation_key("complete", &request.target, &request.idempotency_key)
 }
 
 fn scoped_operation_key(
