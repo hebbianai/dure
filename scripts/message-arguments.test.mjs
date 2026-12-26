@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { RUN_FLAGS, SPAWN_FLAGS } from "../cli/lib/agent-run-help.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { classifyMessageArgs, flagTakenAsMessage } from "../cli/lib/message-arguments.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
@@ -23,7 +24,7 @@ describe("message options at the CLI boundary", () => {
   it.each([
     ["notify"], ["send", "worker"], ["send", "--to-client", "worker"],
     ["send", "--to-client", "--parent"], ["send", "--to-client", "--via", "remote", "worker"],
-    ["feedback"], ["channel", "post", "notes"], ["run"], ["spawn"],
+    ["feedback"], ["channel", "post", "notes"],
     ["schedule", "create"], ["schedule", "put"], ["schedules", "create"],
   ])("refuses an option after the message in %j with exit 2", (...command) => {
     const root = mkdtempSync(join(tmpdir(), "dure-message-options-"));
@@ -36,16 +37,23 @@ describe("message options at the CLI boundary", () => {
     }
   });
 
-  it("names a flag that would be the message instead of an option, except after --", () => {
+  it("keeps launch suggestions within the options the parser consumes or handles as help", () => {
+    for (const flag of new Set([...RUN_FLAGS, ...SPAWN_FLAGS])) {
+      if (flag === "--help") continue;
+      expect(parseOpts([flag], { run: true }).rest, flag).toEqual([]);
+    }
+  });
+
+  it("names a flag anywhere in parsed message text before --", () => {
     const flag = (...args) => flagTakenAsMessage(parseOpts(args), 1);
     for (const args of [["worker", "--version"], ["worker", "--version", "--json"], ["worker", "--version", "--"],
-      ["worker", "--project", "app", "--version"]]) {
+      ["worker", "--project", "app", "--version"], ["worker", "--version", "fails"], ["worker", "fix", "--version"],
+      ["worker", "--version", "--", "fails"]]) {
       expect(flag(...args), args.join(" ")).toBe("--version");
     }
     expect(flag("worker", "--project", "app", "--help", "me")).toBe("--help");
     for (const args of [["worker"], ["worker", "--", "--version"], ["worker", "--", "--help"], ["worker", "-1"],
-      ["worker", "-"], ["worker", "--version", "fails"], ["worker", "fix", "--version"],
-      ["worker", "--version", "--", "fails"], ["--worker"]]) {
+      ["worker", "-"], ["worker", "fix --version"], ["worker", "fix", "--", "--version"], ["--worker"]]) {
       expect(flag(...args), args.join(" ")).toBeUndefined();
     }
   });

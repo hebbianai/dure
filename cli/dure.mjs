@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
+import { RUN_HELP, RUN_FLAGS, SPAWN_FLAGS } from "./lib/agent-run-help.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -22,7 +22,7 @@ import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
-import { classifyMessageArgs, misplacedMessageOption } from "./lib/message-arguments.mjs";
+import { flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
@@ -2740,13 +2740,13 @@ async function cmdOrch(args) {
   return cmdOrchestrationStatus(subcommand, opts);
 }
 
-async function cmdSchedule(sub, opts) {
+async function cmdSchedule(args, opts) {
   const { runScheduleCli } = await import("./lib/schedule-cli.mjs");
   const removeAgent = async (selector, backend) => {
     const { collectAgentRemoval } = await import("./lib/agent-remove-command.mjs");
     return collectAgentRemoval({ selector, appServer: loadServer(), resolveBackend: async () => backend });
   };
-  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry: loadClientProjection, removeAgent });
+  await runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry: loadClientProjection, removeAgent });
 }
 
 // ---------- hooks (retired SessionStart hook removal) ----------
@@ -3982,27 +3982,14 @@ async function main() {
     }
   }
   const runOptions = cmd === "run" || cmd === "spawn" ? parseOpts(rest, { run: true }) : undefined;
-  const plannedSpawn = cmd === "spawn" && ["preview", "apply", "status"].includes(runOptions.rest[0]);
-  if (runOptions && !plannedSpawn) {
-    const options = cmd === "run" ? RUN_MESSAGE_OPTIONS : { ...RUN_MESSAGE_OPTIONS,
-      "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1 };
-    const classified = classifyMessageArgs(rest, { options, help: true, helpAfterMessage: true });
-    if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
-    if (classified.outcome === "help") {
+  const plannedSpawn = cmd === "spawn" && runOptions.literalStart !== 0 && ["preview", "apply", "status"].includes(runOptions.rest[0]);
+  if (runOptions) {
+    const flag = flagTakenAsMessage(runOptions);
+    if (isHelpFlag(flag) && !plannedSpawn) {
       process.stdout.write(`${RUN_HELP}\n`);
       return;
     }
-  }
-  if ((cmd === "schedule" || cmd === "schedules") && ["create", "put"].includes(parseOpts(rest).rest[0])) {
-    const { SCHEDULE_MESSAGE_OPTIONS } = await import("./lib/schedule-cli.mjs");
-    const first = classifyMessageArgs(rest, { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, help: true });
-    if (first.outcome === "error") fail(misplacedMessageOption(first.token), 2);
-    if (first.outcome !== "help") {
-      const literalCheck = classifyMessageArgs(parseOpts(rest).rest, {
-        options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, literal: true,
-      });
-      if (literalCheck.outcome === "error") fail(misplacedMessageOption(literalCheck.token), 2);
-    }
+    if (flag && !isHelpFlag(flag)) fail(unknownMessageFlag(flag, cmd === "run" ? RUN_FLAGS : SPAWN_FLAGS), 2);
   }
   if (
     (cmd === "checkpoint" || cmd === "comment") &&
@@ -4052,7 +4039,7 @@ async function main() {
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
   if (cmd === "projects") return await cmdProjects(opts.rest[0], opts);
-  if (cmd === "schedule" || cmd === "schedules") return await cmdSchedule(opts.rest[0], opts);
+  if (cmd === "schedule" || cmd === "schedules") return await cmdSchedule(rest, opts);
   if (cmd === "auto" || cmd === "automations") {
     fail("dure auto has been retired. Use dure schedule instead of file-based automations.json.");
   }

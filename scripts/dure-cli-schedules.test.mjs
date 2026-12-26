@@ -978,6 +978,10 @@ describe("schedule argv prompt option placement", () => {
         HMUX_DISCOVERY_ROOT: join(fixture.root, "hmux"), DURE_APP_CHANNEL: "stable",
         DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
     });
+    const typo = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", "hello", "--timezon", "UTC", "--json"]);
+    expect(typo.status).toBe(2);
+    expect(typo.stderr).toContain("Unknown flag --timezon. Did you mean --timezone?");
+    expect(existsSync(fixture.requestLog)).toBe(false);
     for (const message of [["--", "hello"], ["hello", "--"]]) {
       const result = run([...message, "--json"]);
       expect(result.status).toBe(2);
@@ -994,6 +998,7 @@ describe("schedule argv prompt option placement", () => {
       [["use --json here"], "use --json here"],
       [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
+      [["--", "--timezon", "UTC"], "--timezon UTC"],
       [["--", "run", "ls", "-a"], "run ls -a"],
     ]) {
       const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", "--json", ...args]);

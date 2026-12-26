@@ -85,6 +85,7 @@ The local or SSH control plane must be running; the IDE can be closed.`,
       about: ["create", "put"],
       text: `Options may follow the prompt before --. After --, a separate own option
 following prompt text is refused; put options before -- or quote them inside the prompt.
+Unknown flags are refused before -- unless quoted inside the prompt.
 A scheduled agent hibernates after 30 minutes of confirmed idle. Once it has stopped, its
 worktree is removed only if it is clean and every commit is on the default branch.
 Runs start on the provider's chat runtime when the host has one, like a new agent in the app;

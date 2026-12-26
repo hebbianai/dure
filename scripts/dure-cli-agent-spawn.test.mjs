@@ -2288,23 +2288,71 @@ describe("dure run and spawn CLI", () => {
     expect(operations).not.toContain("agent_spawn.child_result_policy.put");
   });
 
-  it.each(["run", "spawn"])("checks argv prompt options before %s starts anything", (command) => {
+  it.each(["run", "spawn"])("refuses unknown flags before %s contacts the app or backend", async (command) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root, { interactionPreference: "native_cli" });
+    const backend = ["--backend", "remote-a"];
+    try {
+      for (const [args, flag, suggestion] of [
+        [["--dry-run", "--project", "dure", ...backend, "--deadline-ms", "10000", "fix it"], "--dry-run"],
+        [["-p", "dure", "--worktre", "worker", ...backend, "--json", "fix it"], "--worktre", "--worktree"],
+        [[...backend, "--json", "fix it", "--word=value"], "--word=value"],
+        [[...backend, "fix", "-x", "it"], "-x"],
+        [[...backend, "fix it", "--assigne"], "--assigne"],
+        [[...backend, "--agnt", "codex", "fix it"], "--agnt", command === "spawn" ? "--agent" : undefined],
+        [[...backend, "--worktre=worker", "--", "fix it"], "--worktre=worker", "--worktree"],
+      ]) {
+        const result = await runCliAsync(root, [command, ...args], {
+          HOME: root, HMUX_DISCOVERY_ROOT: join(root, "hmux"), DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace", PATH: `${remote.bin}:${process.env.PATH}`,
+        });
+        expect(client.requests).toEqual([]);
+        expect(existsSync(remote.log)).toBe(false);
+        expect(result).toMatchObject({ status: 2, stdout: "" });
+        expect(result.stderr).toContain(`Unknown flag ${flag}`);
+        if (suggestion) expect(result.stderr).toContain(`Did you mean ${suggestion}?`);
+        else expect(result.stderr).not.toContain("Did you mean");
+        expect(result.stderr).toContain("after -- or quote it inside the prompt");
+      }
+    } finally { await client.close(); }
+  });
+
+  it("refuses unknown flags before spawn can reuse an agent", async () => {
+    const root = temporaryRoot();
+    const client = await installClientControlFixture(root);
+    try {
+      const result = await runCliAsync(root, ["spawn", "--reuse-session", "-p", "dure", "--name", "worker",
+        "-a", "codex", "--window-label", "main", "--dry-run", "fix it"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("Unknown flag --dry-run");
+      expect(client.requests).toEqual([]);
+    } finally { await client.close(); }
+  });
+
+  it.each(["run", "spawn"])("keeps %s prompt text separate from options and their values", (command) => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const environment = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
-    for (const message of [["--", "hello"], ["hello", "--"]]) {
-      const result = runCli(root, [command, ...message, "--json"], environment);
-      expect(result.status).toBe(2);
-      expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
-      expect(existsSync(remote.log)).toBe(false);
-    }
     for (const [args, text] of [
       [["use --json here"], "use --json here"],
       [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
+      [["--", "hello", "--json"], "hello --json"],
+      [["hello", "--", "--json"], "hello --json"],
+      [["--", "--dry-run", "--worktre", "--word=value", "-x"], "--dry-run --worktre --word=value -x"],
+      [["--", "preview", "--help"], "preview --help"],
+      [["--dry-run is a flag"], "--dry-run is a flag"],
+      [["explain --worktre here"], "explain --worktre here"],
+      [["-5"], "-5"],
+      [["-"], "--dry-run"],
+      [["--title", "--dry-run", "fix it"], "fix it"],
+      command === "spawn"
+        ? [["-a", "codex", "--no-worktree", "--prompt", "--dry-run"], "--dry-run"]
+        : [["--worktree", "worker", "--setup-command", "--dry-run", "fix it"], "fix it"],
     ]) {
       const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
-        "--json", ...args], environment);
+        "--json", ...args], environment, root, "--dry-run");
       expect(result.status, result.stderr).toBe(0);
       const requests = JSON.parse(readFileSync(remote.log, "utf8"));
       const submissions = requests.filter(({ request }) => command === "run"
@@ -3483,6 +3531,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.stdout).toContain("dure run");
     expect(result.stdout).toContain("--space");
     expect(result.stdout).toContain("A prompt holds at most 16,384 bytes (16 KiB)");
+    expect(result.stdout).toContain("Unknown flags");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });

@@ -23,12 +23,7 @@ const agent = { id: "agent-1", name: "lead", project: "fixture", sessionId: "ses
 function collaborators(target = agent, { environment = {}, agents } = {}) {
   const failures = [];
   return {
-    parseOptions: (args) => {
-      const terminator = args.indexOf("--");
-      const options = terminator < 0 ? args : args.slice(0, terminator);
-      return { rest: [...options.filter((arg) => !arg.startsWith("--")), ...(terminator < 0 ? [] : args.slice(terminator + 1))],
-        enter: !options.includes("--no-enter"), json: options.includes("--json") };
-    },
+    parseOptions: parseOpts,
     loadRegistry: () => ({ agents: agents ?? (typeof target === "string" ? [] : [target]) }),
     resolveAgent: () => target,
     send: vi.fn(async () => ({ sessionId: "session-1", workspaceId: "workspace-1", receipt: {} })),
@@ -429,7 +424,6 @@ describe("send message option placement", () => {
     "refuses %s if the send parser leaves it in the message", async (flag) => {
       quiet();
       const c = collaborators();
-      c.parseOptions = parseOpts;
       await runSendCommand(["lead", "hello", flag], c);
       expect(c.failures).toEqual([`${flag} came after the message; put options before the message or before --`]);
       expect(c.send).not.toHaveBeenCalled();

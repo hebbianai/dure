@@ -254,14 +254,22 @@ describe("scriptable dure send input", () => {
     expect(requests).toEqual([]);
   });
 
-  it("refuses a message that is only a flag-shaped word unless it follows --", async () => {
+  it("refuses unknown flags anywhere in the message unless they follow --", async () => {
     const { run, requests } = await fixture();
     const refused = await run(["worker", "--json", "--version"]);
     expect(refused.code).toBe(2);
     expect(failedReport(refused, "not_sent").message).toContain("--version reads as an option, not a message");
     expect(requests).toEqual([]);
 
-    for (const args of [["--", "--version"], ["--version prints what?"], ["--version", "fails"]]) {
+    for (const args of [["--version", "fails"], ["fix it", "--trak"]]) {
+      const result = await run(["worker", "--json", ...args]);
+      expect(result.code).toBe(2);
+      const error = failedReport(result, "not_sent");
+      expect(error.message).toContain("after -- or quote it inside the message");
+      if (args.includes("--trak")) expect(error.message).toContain("Did you mean --track?");
+      expect(requests).toEqual([]);
+    }
+    for (const args of [["--", "--version"], ["--version prints what?"], ["--", "--version", "fails"]]) {
       expect(await run(["worker", ...args])).toMatchObject({ code: 0 });
       expect(requests.pop().payload.text).toBe(HEADER + args.filter((arg) => arg !== "--").join(" "));
     }

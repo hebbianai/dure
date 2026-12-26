@@ -1,4 +1,4 @@
-import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -114,7 +114,7 @@ it names Agents the app's list records on the same conversation and Agents with 
 names; it does not show whether any of them runs now.
 Options may follow the message before --. After --, a separate own option
 following message text is refused; put options before -- or quote them inside the message.
-A message that is only a flag-shaped word, such as --version, is refused unless it follows --.
+Unknown flags are refused before -- unless quoted inside the message.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
 Terminal input never merges into text the user has typed but not submitted: text and
@@ -569,6 +569,9 @@ function asksForUsage(opts, source, leadingPositionals) {
     throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
   if (flag !== undefined) {
+    if (opts.rest.length > leadingPositionals + 1) {
+      throw misusedOption(unknownMessageFlag(flag, Object.keys(SEND_OPTIONS), "message"));
+    }
     throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);
   }
   return false;

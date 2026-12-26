@@ -10,7 +10,7 @@ const FLAG_SHAPED = /^--?[A-Za-z]\S*$/;
  */
 export function classifyMessageArgs(args, {
   options, leadingPositionals = 0, closed = false, help = false, inlineValues = false,
-  literal = false, helpAfterMessage = false, parseOptsImpl,
+  literal = false, parseOptsImpl,
 }) {
   let sawMessage = false;
   const text = [];
@@ -24,7 +24,7 @@ export function classifyMessageArgs(args, {
     if (own && sawMessage && (literal || closed)) return { outcome: "error", token };
     if (!literal) {
       if (own) {
-        const acceptsHelp = help && (!sawMessage || helpAfterMessage);
+        const acceptsHelp = help && !sawMessage;
         if (acceptsHelp && isHelpFlag(token)) return { outcome: "help" };
         const consume = options[token];
         if (acceptsHelp && consume > 0) {
@@ -58,14 +58,41 @@ export function classifyMessageArgs(args, {
 
 export const isHelpFlag = (token) => token === "--help" || token === "-h";
 
-/** The word that makes a parsed message (`rest` and `literalStart` as
- * parseOpts leaves them) an option its writer meant instead of text: a help
- * flag it starts with, or a flag-shaped word it consists of. After `--` every
- * word is text. */
+/** Only inspect words the parser left as text, before --. This skips all
+ * recognized options and their values, even values that look like flags. */
 export function flagTakenAsMessage({ rest, literalStart = rest.length }, leadingPositionals = 0) {
-  const [word = ""] = rest.slice(leadingPositionals, literalStart);
-  const alone = rest.length === leadingPositionals + 1;
-  return isHelpFlag(word) || (alone && FLAG_SHAPED.test(word)) ? word : undefined;
+  return rest.slice(leadingPositionals, literalStart).find((word) => FLAG_SHAPED.test(word));
+}
+
+function editDistance(left, right) {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= right.length; j++) {
+      row[j] = left[i - 1] === right[j - 1] ? previous[j - 1]
+        : 1 + Math.min(previous[j - 1], previous[j], row[j - 1]);
+    }
+    previous = row;
+  }
+  return previous[right.length];
+}
+
+/** Suggest only this command's options. Allow two edits for longer names
+ * and one for short names, where a second edit often gives an unrelated flag. */
+export function unknownMessageFlag(token, flags, subject = "prompt") {
+  const [name] = token.split("=", 1);
+  let limit = name.length >= 7 ? 2 : 1;
+  let suggestion;
+  for (const flag of flags) {
+    if (!flag.startsWith("--") || Math.abs(name.length - flag.length) > limit) continue;
+    const distance = editDistance(name, flag);
+    if (distance <= limit) {
+      suggestion = flag;
+      limit = distance - 1;
+    }
+  }
+  const hint = suggestion ? ` Did you mean ${suggestion}?` : "";
+  return `Unknown flag ${token}.${hint} To use it as text, put it after -- or quote it inside the ${subject}.`;
 }
 
 export const misplacedMessageOption = (token) =>
