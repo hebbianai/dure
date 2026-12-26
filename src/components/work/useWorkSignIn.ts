@@ -14,11 +14,14 @@ export interface WorkSignInTarget {
 }
 
 export interface WorkSignIn {
-	/** Absent where Work can't tell which login that is. */
-	readonly label?: string;
 	/** The sign-in under way; its terminal once that is there. */
 	readonly panel?: { readonly label: string; readonly shell?: Shell };
-	open(): Promise<void>;
+	/** Signs `target` in. `confirm` reads that login once more first: if it is
+	 * another one by then, nothing is signed in. */
+	open(
+		target: WorkSignInTarget,
+		confirm?: () => Promise<WorkSignInTarget | undefined>,
+	): Promise<void>;
 	close(): void;
 }
 
@@ -28,13 +31,8 @@ function end(shell?: Shell) {
 
 /** A sign-in in Work, beside the conversation it was asked for in. One click
  * owns one shell: an async open can outlive what asked for it or a later
- * click. `read` names the login as it is known now; the one the person
- * clicked is the only one signed in, also after `confirm` took a while. */
-export function useWorkSignIn(
-	target: WorkSignInTarget | undefined,
-	read: () => WorkSignInTarget | undefined,
-	confirm?: () => Promise<unknown>,
-): WorkSignIn {
+ * click. */
+export function useWorkSignIn(): WorkSignIn {
 	const current = useRef<{ shell?: Shell } | null>(null);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
 	useEffect(() => () => {
@@ -46,16 +44,15 @@ export function useWorkSignIn(
 		current.current = null;
 		setPanel(undefined);
 	};
-	const open = async () => {
-		if (current.current || !target) return;
+	const open: WorkSignIn["open"] = async (target, confirm) => {
+		if (current.current) return;
 		const attempt: { shell?: Shell } = {};
 		current.current = attempt;
 		const { label } = target;
 		setPanel({ label });
 		try {
-			await confirm?.();
+			const checked = confirm ? await confirm() : target;
 			if (current.current !== attempt) return;
-			const checked = read();
 			if (!checked || checked.label !== label || !sameCommand(target.action, checked.action)) {
 				throw new Error(t("ipc.dureBackend.generationChanged"));
 			}
@@ -69,7 +66,7 @@ export function useWorkSignIn(
 			showErrorToast(t("terminal.failure.create", { detail: errorMessage(cause) }));
 		}
 	};
-	return { label: target?.label, open, close, panel };
+	return { panel, open, close };
 }
 
 function sameCommand(a: ChatSignIn, b: ChatSignIn) {

@@ -7,12 +7,12 @@ import { useStore } from "@/store";
 export function useWorkStartSignIn(start: FailedStart, profile: string) {
 	const accounts = useStore((s) => s.accounts);
 	const hosts = useStore((s) => s.sshHosts);
-	return useWorkSignIn(
-		startSignIn(start, profile, accounts, hosts),
-		() => {
-			const { accounts, sshHosts } = useStore.getState();
-			return startSignIn(start, profile, accounts, sshHosts);
-		},
-		() => confirmStartLogin(start),
-	);
+	const signIn = useWorkSignIn();
+	const target = startSignIn(start, profile, accounts, hosts);
+	const open = target && (() => signIn.open(target, async () => {
+		await confirmStartLogin(start);
+		const { accounts, sshHosts } = useStore.getState();
+		return startSignIn(start, profile, accounts, sshHosts);
+	}));
+	return { label: target?.label, open, signIn };
 }

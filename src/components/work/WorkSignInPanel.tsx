@@ -7,10 +7,11 @@ import type { WorkSignIn } from "@/components/work/useWorkSignIn";
 import { WorkSignInSide } from "@/components/work/WorkConversationArea";
 import { t } from "@/lib/i18n";
 
-/** The terminal of a sign-in under way, beside the conversation. */
-export function WorkSignInPanel({ signIn: { panel, close }, onSignedIn }: {
+/** The terminal of a sign-in under way, beside the conversation. It closes once
+ * that worked, unless `onSignedIn` says what happens then. */
+export function WorkSignInPanel({ signIn: { panel, close }, onSignedIn = close }: {
 	signIn: WorkSignIn;
-	onSignedIn: () => void;
+	onSignedIn?: () => void;
 }) {
 	const side = useContext(WorkSignInSide);
 	if (!panel || !side?.current) return null;

@@ -13,12 +13,12 @@ export function WorkStartSignIn({ start, profile, busy }: {
 	busy: boolean;
 }) {
 	const side = useContext(WorkSignInSide);
-	const signIn = useWorkStartSignIn(start, profile);
-	const { label, panel, open } = signIn;
+	const { label, open, signIn } = useWorkStartSignIn(start, profile);
+	const { panel } = signIn;
 	if (!side || (!label && !panel)) return null;
 	return (
 		<>
-			<Button size="xs" variant="outline" disabled={busy || !!panel} onClick={() => { if (side.current) void open(); }}>
+			<Button size="xs" variant="outline" disabled={busy || !!panel} onClick={() => { if (side.current) void open?.(); }}>
 				{panel?.label ?? label}
 			</Button>
 			<WorkSignInPanel signIn={signIn} onSignedIn={() => useFailedStarts.getState().signedIn(start)} />

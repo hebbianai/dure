@@ -184,7 +184,7 @@ function WorkChatConversation({
 			if (step === "resume") repair.resume();
 			else if (step === "sign_in" && signIn) {
 				repair.noteSignIn();
-				void signIn.open();
+				signIn.start();
 			}
 		},
 	};
@@ -251,7 +251,7 @@ function WorkChatConversation({
 				placeholder={composerPlaceholder}
 				ariaLabel={composerLabel}
 			/>
-			{signIn && <WorkSignInPanel signIn={signIn} onSignedIn={signIn.close} />}
+			{signIn && <WorkSignInPanel signIn={signIn.signIn} />}
 		</AgentChatTranscript>
 	);
 }
@@ -535,7 +535,7 @@ function WorkEndedSession({ agent, paneId }: { agent: Agent; paneId?: string }) 
 				attachRecovery={recovery}
 				signInRequired={signInRequired}
 			/>
-			{signIn && <WorkSignInPanel signIn={signIn} onSignedIn={signIn.close} />}
+			{signIn && <WorkSignInPanel signIn={signIn.signIn} />}
 		</>
 	);
 }
@@ -605,7 +605,7 @@ function WorkTerminal({
 				attachRecovery={recovery}
 				onFirstPaint={focusTerminalInput}
 			/>
-			{signIn && <WorkSignInPanel signIn={signIn} onSignedIn={signIn.close} />}
+			{signIn && <WorkSignInPanel signIn={signIn.signIn} />}
 		</div>
 	);
 }

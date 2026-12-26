@@ -19,7 +19,7 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 	const ended = useEndedSessionRecovery(agent, {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),
-		signIn: () => void (signIn ? signIn.open() : revealAgent(agent.id)),
+		signIn: () => void (signIn ? signIn.start() : revealAgent(agent.id)),
 		close: () => closeSide(agentKey(profile, agent.id)),
 	});
 	return { ...ended, signIn };
