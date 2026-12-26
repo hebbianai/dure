@@ -27,6 +27,11 @@ interface WorkSideSelection {
 interface WorkSideState {
 	byRow: ReadonlyMap<string, WorkSideSelection>;
 	previewByRow: ReadonlyMap<string, WorkSidePreviewTarget>;
+	/** Rows whose agent's terminal the person opened in the column itself, and
+	 * whether the keyboard was in it when that column went away. It outlives
+	 * the column, which the agent's first message replaces. */
+	columnTerminals: ReadonlyMap<string, boolean>;
+	setColumnTerminal(key: string, keyboard: boolean | undefined): void;
 	openTab(key: string, tab: WorkSideTab): void;
 	openFilePreview(key: string, target: WorkSidePreviewTarget): void;
 	clearFilePreview(key: string): void;
@@ -53,6 +58,15 @@ export function createWorkSideStore(storage?: Storage) {
 	const store = create<WorkSideState>()((set) => ({
 		byRow: restoredPanels(storage),
 		previewByRow: new Map(),
+		columnTerminals: new Map(),
+		setColumnTerminal: (key, keyboard) =>
+			set((state) => {
+				if (state.columnTerminals.get(key) === keyboard) return state;
+				const columnTerminals = new Map(state.columnTerminals);
+				if (keyboard === undefined) columnTerminals.delete(key);
+				else columnTerminals.set(key, keyboard);
+				return { columnTerminals };
+			}),
 		openTab: (key, tab) =>
 			set(({ byRow }) => ({
 				byRow: new Map(byRow).set(key, { open: true, tab }),

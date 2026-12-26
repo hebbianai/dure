@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -496,7 +497,7 @@ describe("WorkSide right panel", () => {
 		});
 		useAgentAttention.setState({ displayStates: { [managedA.id]: "waiting" } });
 		useWorkSideStore.getState().openTab(directRow(managedA).key, "work");
-		renderConversation(directRow(managedA));
+		const { rerender } = renderConversation(directRow(managedA));
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(within(aside).getByTestId("work-session").getAttribute("data-force-terminal")).toBe("false");
@@ -513,9 +514,39 @@ describe("WorkSide right panel", () => {
 				within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
 			).toBe("true");
 		});
+		expect(
+			useStore.getState().agents.find((a) => a.id === managedA.id)?.nativeView,
+		).toBe("terminal");
+
+		// Visiting another conversation and returning keeps the Terminal choice
+		// instead of reverting to Conversation.
+		rerender(
+			<TooltipProvider>
+				<WorkDirectConversation row={directRow(agentB)} />
+			</TooltipProvider>,
+		);
+		const updatedManagedA = useStore
+			.getState()
+			.agents.find((a) => a.id === managedA.id)!;
+		rerender(
+			<TooltipProvider>
+				<WorkDirectConversation row={directRow(updatedManagedA)} />
+			</TooltipProvider>,
+		);
+		const returnedAside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(
+			within(returnedAside)
+				.getByTestId("work-session")
+				.getAttribute("data-force-terminal"),
+		).toBe("true");
 
 		// Switching back to Conversation restores the transcript in place.
-		fireEvent.keyDown(viewButton, { key: "Enter" });
+		const returnedViewButton = within(returnedAside).getByRole("button", {
+			name: t("agents.runtime.viewLabel"),
+		});
+		fireEvent.keyDown(returnedViewButton, { key: "Enter" });
 		fireEvent.click(
 			await screen.findByRole("menuitemradio", {
 				name: t("agents.nativeChat.conversation"),
@@ -523,15 +554,47 @@ describe("WorkSide right panel", () => {
 		);
 		await waitFor(() => {
 			expect(
-				within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+				within(returnedAside)
+					.getByTestId("work-session")
+					.getAttribute("data-force-terminal"),
 			).toBe("false");
 		});
 
+		// One press on the switch goes where its name says, and back.
+		const shown = () => within(returnedAside).getByTestId("work-session").getAttribute("data-force-terminal");
+		const goTo = (name: string) => fireEvent.click(within(returnedAside).getByRole("button", { name }));
+		goTo(t("common.terminal"));
+		await waitFor(() => expect(shown()).toBe("true"));
+		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		goTo(t("agents.nativeChat.conversation"));
+		await waitFor(() => expect(shown()).toBe("false"));
+
+		// So does the button above the conversation, pressed while it shows.
+		const own = screen.getByRole("button", { name: t("work.conversation.openTerminal") });
+		fireEvent.click(own);
+		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["true", "true"]);
+		fireEvent.click(own);
+		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
+
 		// In-conversation "Continue in terminal" also switches in place.
-		fireEvent.click(within(aside).getByTestId("continue-in-terminal"));
+		fireEvent.click(within(returnedAside).getByTestId("continue-in-terminal"));
 		expect(
-			within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+			within(returnedAside)
+				.getByTestId("work-session")
+				.getAttribute("data-force-terminal"),
 		).toBe("true");
+
+		// With nothing to read the terminal shows by itself: no switch offers it
+		// again, and the button that says so closes the side.
+		const reads = (readable: boolean) =>
+			act(() => mocks.conversationProps.mock.lastCall?.[0].onTranscriptReadable(readable));
+		fireEvent.click(own);
+		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
+		reads(false);
+		expect(own.getAttribute("aria-pressed")).toBe("true");
+		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		fireEvent.click(own);
+		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 	});
 
 	it("reuses AgentRuntimeProfileSwitch for structured Chat agents, handling busy confirmation and staying in Terminal in place", async () => {

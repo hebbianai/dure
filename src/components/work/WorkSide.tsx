@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import {
 	type KeyboardEvent,
 	type ReactNode,
+	useCallback,
 	useEffect,
 	useId,
 	useRef,
@@ -17,6 +18,7 @@ import {
 	WorkSideTerminalActions,
 } from "@/components/work/WorkSideTerminal";
 import {
+	type WorkSideTerminalShown,
 	WorkSideWork,
 	WorkSideWorkActions,
 } from "@/components/work/WorkSideWork";
@@ -50,6 +52,10 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideHeaderTab, string>> = {
 export interface WorkSideAttentionRequest {
 	readonly kind: "work_card" | "terminal";
 	readonly token: number;
+	/** Answering in the terminal also turns the agent's pane to it. */
+	readonly turnsPane?: boolean;
+	/** Shows it without taking the keyboard. */
+	readonly quiet?: boolean;
 }
 
 /** The right side of a Work conversation (#2651): one header aligned with the
@@ -70,6 +76,8 @@ export function WorkSide({
 	attentionRequest,
 	showDialog,
 	onSelectTab: selectTab,
+	onShowConversation,
+	onTerminalShown,
 	onOpenFilePreview,
 	onClearFilePreview,
 	onClose,
@@ -91,6 +99,10 @@ export function WorkSide({
 	/** A live Host dialog temporarily shows the terminal without a focus or preference change. */
 	showDialog?: boolean;
 	onSelectTab: (tab: WorkSideTab) => void;
+	/** The person turned the Work tab back to its conversation. */
+	onShowConversation?: () => void;
+	/** Whether the Work tab shows the agent's terminal now. Keep it stable. */
+	onTerminalShown?: (shown: WorkSideTerminalShown | undefined) => void;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
 	onClose: () => void;
@@ -120,6 +132,14 @@ export function WorkSide({
 	);
 	const workNativeView = showDialog ? "terminal" : chosenView;
 	const [workTransitioning, setWorkTransitioning] = useState(false);
+	const [terminalAlone, setTerminalAlone] = useState(false);
+	const reportTerminal = useCallback(
+		(shown: WorkSideTerminalShown | undefined) => {
+			setTerminalAlone(shown === "alone");
+			onTerminalShown?.(shown);
+		},
+		[onTerminalShown],
+	);
 
 	// Reset transient Work-tab view override when switching to another agent,
 	// while keeping it across a Chat → Terminal transition for the same agent.
@@ -138,12 +158,18 @@ export function WorkSide({
 	useEffect(() => {
 		if (!attentionRequest) return;
 		if (attentionRequest.kind === "terminal") {
-			setNativeAgentView(agent.id, "terminal");
+			if (attentionRequest.turnsPane) setNativeAgentView(agent.id, "terminal");
 			setWorkNativeView("terminal");
 		} else {
 			setWorkNativeView("conversation");
 		}
-	}, [agent.id, attentionRequest]);
+	}, [agent.id, attentionRequest?.token]);
+
+	const selectView = (view: NativeAgentViewV1) => {
+		setWorkNativeView(view);
+		if (view === "conversation") onShowConversation?.();
+	};
+	const focusToken = attentionRequest?.quiet ? undefined : attentionRequest?.token;
 
 	const onAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (!isUnclaimedEscape(event.nativeEvent)) return;
@@ -219,8 +245,9 @@ export function WorkSide({
 							agent={agent}
 							nativeView={workNativeView}
 							transitioning={workTransitioning}
-							onSelectNativeView={setWorkNativeView}
+							onSelectNativeView={selectView}
 							onTransitioningChange={setWorkTransitioning}
+							terminalAlone={terminalAlone}
 							reveal={0}
 						/>
 					)}
@@ -250,16 +277,13 @@ export function WorkSide({
 						agent={agent}
 						nativeView={workNativeView}
 						transitioning={workTransitioning}
-						onSelectNativeView={setWorkNativeView}
+						onSelectNativeView={selectView}
+						onTerminalShown={reportTerminal}
 						focusCardToken={
-							attentionRequest?.kind === "work_card"
-								? attentionRequest.token
-								: undefined
+							attentionRequest?.kind === "work_card" ? focusToken : undefined
 						}
 						focusTerminalToken={
-							attentionRequest?.kind === "terminal"
-								? attentionRequest.token
-								: undefined
+							attentionRequest?.kind === "terminal" ? focusToken : undefined
 						}
 					/>
 				) : active === "team" ? (

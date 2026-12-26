@@ -587,6 +587,25 @@ function controllerPendingInteractionCount(controller) {
 	return count;
 }
 
+/** Whether a live Query takes a pick of its model and effort without a
+ * restart (#3902). A controller that predates the pick has no word for it. */
+function controllerTakesTurnSettings(record) {
+	const controller = record.controller;
+	if (
+		!record.active ||
+		record.retiring ||
+		typeof controller?.takeTurnSettings !== "function" ||
+		typeof controller.takesTurnSettings !== "function"
+	) {
+		return false;
+	}
+	try {
+		return controller.takesTurnSettings() === true;
+	} catch {
+		return false;
+	}
+}
+
 /** Background tasks (shells, subagents, workflows, monitors) the provider
  * reports live after its turn. They end with the provider process, so a Query
  * running them is not idle even while it waits for input. */
@@ -813,6 +832,11 @@ class HostConnection {
 	interruptTurn(identity, request) {
 		this.#requireAttached();
 		return this.#host.interruptTurn(identity, request);
+	}
+
+	takeTurnSettings(identity, settings) {
+		this.#requireAttached();
+		return this.#host.takeTurnSettings(identity, settings);
 	}
 
 	answerInteraction(identity, answer) {
@@ -1183,6 +1207,10 @@ class SharedClaudeSdkHost {
 			interrupting: undefined,
 			replay: new QueryReplay(this.#replayLimits, replayBase),
 			replacementAuthority,
+			// The fence that names this Query as the exact target of the one it
+			// replaces. Its own events are checked against it for as long as
+			// it runs, also once the replacement is over.
+			replacementFence,
 			retiring: false,
 			state: "starting",
 			terminal: undefined,
@@ -1190,6 +1218,8 @@ class SharedClaudeSdkHost {
 			// the last turn's, is recorded.
 			turn: undefined,
 			turnEnded: undefined,
+			// The last pick of its model and effort, taken or refused.
+			turnSettings: undefined,
 		};
 		this.#queries.set(binding.identity.runtimeGeneration, record);
 		const emit = (kind, payload) => {
@@ -1552,6 +1582,63 @@ class SharedClaudeSdkHost {
 		return promise;
 	}
 
+	/** Has a live Query run a pick of its model and effort without a restart
+	 * (#3902). The pick is the Query's selection from then on, whether or not
+	 * its session takes it: a later bind or replacement of the Query is
+	 * compared with the selection, and the session's controller tells it
+	 * again. A pick that leaves a model or effort for the provider's default
+	 * is refused, since clearing the key gives Claude's own default and not
+	 * what a Query started without it runs; so is one for a Query that is
+	 * still starting or whose controller knows no pick. Picks of one Query
+	 * are taken one after the other. */
+	async takeTurnSettings(identity, value) {
+		if (this.#state === "failed") throw hostContractError("failed");
+		const record = this.#record(identity);
+		if (!value || typeof value !== "object" || Array.isArray(value)) {
+			throw hostContractError("turn_settings_invalid");
+		}
+		const pick = Object.freeze({
+			effort: effortSelection(value.effort),
+			model: optionalLaunchSelection(value.model, "model"),
+		});
+		const taken = (record.turnSettings ?? Promise.resolve()).then(async () => {
+			const selected = record.binding;
+			if (
+				(selected.effort !== null && pick.effort === null) ||
+				(selected.model !== null && pick.model === null) ||
+				(record.active && typeof record.controller?.takeTurnSettings !== "function")
+			) {
+				throw hostContractError("turn_settings_unsupported");
+			}
+			this.#rebind(record, Object.freeze({ ...selected, ...pick }));
+			if (!record.active) throw hostContractError("query_exited");
+			try {
+				await record.controller.takeTurnSettings(pick);
+			} catch (error) {
+				throw controllerActionError(error);
+			}
+			return pick;
+		});
+		record.turnSettings = taken.catch(() => {});
+		return taken;
+	}
+
+	/** Makes `binding` the one of `record`'s Query, also where a fence names
+	 * the Query as the exact target of the one it replaced. */
+	#rebind(record, binding) {
+		const previous = record.binding;
+		record.binding = binding;
+		const fences = [record.replacementFence];
+		if (record.replacementAuthority !== null) {
+			fences.push(this.#retired.get(record.replacementAuthority.source.runtimeGeneration));
+		}
+		for (const fence of fences) {
+			if (fence && fence.targetBinding !== null && sameBinding(fence.targetBinding, previous)) {
+				fence.targetBinding = binding;
+			}
+		}
+	}
+
 	async answerInteraction(identity, answer) {
 		if (this.#state === "failed") throw hostContractError("failed");
 		const record = this.#record(identity);
@@ -1595,6 +1682,7 @@ class SharedClaudeSdkHost {
 					pendingInteractionCount,
 					providerSessionId: record.binding.providerSessionId,
 					state: record.state,
+					takesTurnSettings: controllerTakesTurnSettings(record),
 					replay: record.replay.status(afterSequence),
 				});
 			})
