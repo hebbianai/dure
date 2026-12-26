@@ -31,7 +31,8 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
-import { withCheckout } from "@/lib/work/newAgentCheckout";
+import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
+import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
 import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
@@ -305,6 +306,9 @@ export function WorkNewRunLine({
 								}
 							/>
 							<DropdownMenuSeparator />
+							<DropdownMenuItem onSelect={onFolder}>
+								{t("work.new.folder")}
+							</DropdownMenuItem>
 							{state.folder && (
 								<div className="px-2 empty:hidden">
 									<ProjectRepositoryNotice {...state.repository} />
@@ -315,12 +319,14 @@ export function WorkNewRunLine({
 									folder={state.folder}
 									hosts={hosts}
 									checkout={state.checkout}
+									agentsIn={(path) =>
+										agentsWorkingIn(path, state.conversations.rows, state.profile).map(
+											readWorkRowName,
+										)
+									}
 									onChange={(checkout) => change(withCheckout(choices, checkout))}
 								/>
 							)}
-							<DropdownMenuItem onSelect={onFolder}>
-								{t("work.new.folder")}
-							</DropdownMenuItem>
 						</>
 					)}
 					<DropdownMenuSeparator />

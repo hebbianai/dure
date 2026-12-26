@@ -7,7 +7,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { RepoBranchState } from "@/lib/agents/repoBranchLoad";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import type { Project } from "@/types";
 import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
@@ -27,14 +27,17 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function open(checkout: NewAgentCheckout = { kind: "new" }) {
+async function open(
+	checkout: NewAgentCheckout = { kind: "new" },
+	agentsIn: (path: string) => readonly string[] = () => [],
+) {
 	const onChange = vi.fn();
 	await act(async () => {
 		render(
 			<DropdownMenu defaultOpen>
 				<DropdownMenuTrigger>menu</DropdownMenuTrigger>
 				<DropdownMenuContent>
-					<WorkNewPlaceMenu folder={folder} hosts={[]} checkout={checkout} onChange={onChange} />
+					<WorkNewPlaceMenu folder={folder} hosts={[]} checkout={checkout} agentsIn={agentsIn} onChange={onChange} />
 				</DropdownMenuContent>
 			</DropdownMenu>,
 		);
@@ -95,6 +98,19 @@ it("narrows a long list by what is typed, by keyboard alone", async () => {
 	fireEvent.keyDown(document.activeElement!, { key: "Enter" });
 	expect(onChange).toHaveBeenCalledExactlyOnceWith({ kind: "new", baseBranch: "agent/task-39" });
 });
+it("names who already works in a place, which can still be chosen", async () => {
+	const onChange = await open({ kind: "new" }, (path) =>
+		path === cache.path ? ["login-fix"] : path === folder.path ? ["lead", "docs"] : [],
+	);
+	await enter(t("work.new.worksIn"));
+	expect(options()).toEqual([
+		t("work.new.newWorktree"),
+		`${t("work.new.ownCheckout")}/work/cedar${t("work.new.agentsWorkHere", { names: listOf(["lead", "docs"]) })}`,
+		`agent/cache${cache.path}${t("work.new.agentWorksHere", { name: "login-fix" })}`,
+	]);
+	fireEvent.click(screen.getByRole("menuitemradio", { name: /login-fix/ }));
+	expect(onChange).toHaveBeenCalledOnce();
+});
 it("says when the repository can't be read, keeps the usual choices, and tries again", async () => {
 	read.mockRejectedValueOnce(new Error("offline"));
 	await open();
@@ -110,7 +126,7 @@ it("says when the repository can't be read, keeps the usual choices, and tries a
 });
 it("says on the run line only a place that isn't the usual one", () => {
 	expect(checkoutLine({ kind: "new" })).toBeUndefined();
-	expect(checkoutLine({ kind: "own" })).toBe(t("work.new.ownCheckout"));
+	expect(checkoutLine({ kind: "own" })).toBe(t("work.new.inOwnCheckout"));
 	expect(checkoutLine({ kind: "new", baseBranch: "dev" })).toBe(t("work.new.fromBranch", { branch: "dev" }));
 	expect(checkoutLine({ kind: "existing", path: cache.path, branch: cache.branch })).toBe(
 		t("work.new.inWorktree", { name: "agent/cache" }),

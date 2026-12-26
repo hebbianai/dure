@@ -9,6 +9,8 @@ import { NEW_AGENT_DRAFT, type NewAgentCheckout } from "@/lib/work/newAgentDraft
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentFixture } from "@/test/agentFixtures";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
@@ -17,7 +19,7 @@ const accountId = provider + "-personal";
 const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
 const worktreeCount = scene.includes("many") ? 60 : scene === "places-none" ? 0 : 3;
 const waits = scene.startsWith("waits");
-if (scene === "cloud") setLang("en");
+if (!scene.endsWith("-ko")) setLang("en");
 if (scene.endsWith("-ko")) {
   await ensureLangLoaded("ko");
   setLang("ko");
@@ -61,7 +63,13 @@ bridge.invoke = async (command, args = {}) => {
   return original(command, args);
 };
 const project = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local" as const, isRepo: true };
-useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], agents: [], sshHosts: scene === "cloud"
+// Who already works in the places the menu lists.
+const places = scene.startsWith("places-") && scene !== "places-none" || scene === "places"
+  ? [["login-fix", worktrees[1]!.path], ["Cedar lead", project.path], ["docs", project.path]].map(([name, worktreePath], index) =>
+      agentFixture({ id: `agent-${index}`, name, sessionId: `session-${index}`, projectId: project.id, worktreePath }))
+  : [];
+useAgentAttention.setState({ displayStates: Object.fromEntries(places.map(({ id }) => [id, "working"])) });
+useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ sessionId, name }) => [sessionId, name])), projects: scene === "empty" ? [] : [project], agents: places, sshHosts: scene === "cloud"
     ? [{ id: "lab", name: "Lab server", host: "lab.example.org", port: 22, user: "qa", auth: "auto" }] : [],
   accounts: [{ id: accountId, name: "Personal", provider, dir: `/qa/accounts/${accountId}` }],
   installedAgents: [provider], activeAccounts: { [provider]: accountId },

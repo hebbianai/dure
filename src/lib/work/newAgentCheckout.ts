@@ -8,6 +8,7 @@ import {
 } from "@/lib/scm/worktrees/baseCommit";
 import { defaultBranchName } from "@/lib/scm/worktrees/worktreePlan";
 import type { Project } from "@/types";
+import { normalizeWorktreePath } from "./workSideTeam";
 import type {
 	NewAgentCheckout,
 	NewAgentCheckouts,
@@ -57,6 +58,27 @@ export function newAgentFolder(
  * when it is on none. */
 export function worktreeName({ path, branch }: { path: string; branch: string }): string {
 	return branch && branch !== "(detached)" ? branch : pathBasename(path);
+}
+
+/** Work's rows of the agents that already work in a folder. One this app
+ * can't reach may still be at work there. */
+export function agentsWorkingIn<
+	Row extends {
+		agent?: {
+			profile: string;
+			session: "live" | "unreached" | "ended";
+			app: { worktreePath: string };
+		};
+	},
+>(path: string, rows: readonly Row[], profile: string | undefined): Row[] {
+	const folder = normalizeWorktreePath(path);
+	return rows.filter(
+		({ agent }) =>
+			agent !== undefined &&
+			agent.profile === profile &&
+			agent.session !== "ended" &&
+			normalizeWorktreePath(agent.app.worktreePath) === folder,
+	);
 }
 
 /** The start request's worktree. None leaves a new worktree from the current

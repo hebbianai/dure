@@ -7,6 +7,7 @@ import {
 	type StartNewAgentRequest,
 } from "./newAgentDraft";
 import {
+	agentsWorkingIn,
 	chosenCheckout,
 	newAgentFolder,
 	startWorktree,
@@ -123,6 +124,24 @@ describe("where a new agent works", () => {
 		expect(newAgentFolder(repo, [cedar])?.isRepo).toBe(true);
 		expect(newAgentFolder(changeNewAgentChoices(repo, { folderPath: "/srv/fern/docs" }), [])?.isRepo).toBe(false);
 		expect(newAgentFolder({ projectId: null, hostId: null }, [cedar])).toBeUndefined();
+	});
+	it("names the agents of this computer that have not ended in a folder", () => {
+		const row = (name: string, patch: object = {}) => ({
+			name,
+			agent: {
+				profile: "local", session: "live" as const,
+				app: { worktreePath: "/w/a/" }, ...patch,
+			},
+		});
+		const rows = [
+			row("one"),
+			row("two", { session: "unreached" }),
+			row("ended", { session: "ended" }),
+			row("server", { profile: "lab" }),
+			row("elsewhere", { app: { worktreePath: "/w/ab" } }),
+			{ name: "a conversation", agent: undefined },
+		];
+		expect(agentsWorkingIn("/w/a", rows, "local").map(({ name }) => name)).toEqual(["one", "two"]);
 	});
 	it("calls a worktree on no branch by its folder", () => {
 		expect(worktreeName({ path: "/w/a", branch: "agent/a" })).toBe("agent/a");

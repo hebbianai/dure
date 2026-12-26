@@ -14,7 +14,7 @@ import {
 	readRepoBranchState,
 	type RepoBranchState,
 } from "@/lib/agents/repoBranchLoad";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { worktreeName } from "@/lib/work/newAgentCheckout";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import type { Project, SshHostConfig } from "@/types";
@@ -27,7 +27,7 @@ const BRANCH = "from:";
 /** What the run line says of a checkout; nothing for the usual one, a new
  * worktree from the current commit. */
 export function checkoutLine(checkout: NewAgentCheckout): string | undefined {
-	if (checkout.kind === "own") return t("work.new.ownCheckout");
+	if (checkout.kind === "own") return t("work.new.inOwnCheckout");
 	if (checkout.kind === "existing")
 		return t("work.new.inWorktree", { name: worktreeName(checkout) });
 	return checkout.baseBranch && t("work.new.fromBranch", { branch: checkout.baseBranch });
@@ -59,11 +59,14 @@ export function WorkNewPlaceMenu({
 	folder,
 	hosts,
 	checkout,
+	agentsIn,
 	onChange,
 }: {
 	folder: Project;
 	hosts: readonly SshHostConfig[];
 	checkout: NewAgentCheckout;
+	/** The names of the agents that already work in a folder. */
+	agentsIn(path: string): readonly string[];
 	onChange(checkout: NewAgentCheckout): void;
 }) {
 	const repo = useRepoBranches(folder, hosts);
@@ -109,13 +112,14 @@ export function WorkNewPlaceMenu({
 				value={checkout.kind === "existing" ? EXISTING + checkout.path : checkout.kind}
 				usual={[
 					{ value: "new", label: t("work.new.newWorktree") },
-					{ value: "own", label: t("work.new.ownCheckout"), detail: folder.path },
+					{ value: "own", label: t("work.new.ownCheckout"), detail: folder.path, agents: agentsIn(folder.path) },
 				]}
 				listLabel={t("work.new.existingWorktrees")}
 				list={worktrees.map((worktree) => ({
 					value: EXISTING + worktree.path,
 					label: worktreeName(worktree),
 					detail: worktree.path,
+					agents: agentsIn(worktree.path),
 				}))}
 				status={status}
 				onChange={(value) => {
@@ -152,6 +156,8 @@ interface PlaceOption {
 	value: string;
 	label: string;
 	detail?: string;
+	/** Who works there already. */
+	agents?: readonly string[];
 }
 
 /** The usual choices, then the repository's own, which can be hundreds. */
@@ -181,7 +187,7 @@ function PlaceChoice({
 	const words = query.trim().toLowerCase();
 	const matches = words
 		? list.filter((option) =>
-				[option.label, option.detail].some((text) => text?.toLowerCase().includes(words)),
+				[option.label, option.detail, ...(option.agents ?? [])].some((text) => text?.toLowerCase().includes(words)),
 			)
 		: list;
 	// The menu's own first-letter search can't tell `agent/…` names apart.
@@ -264,12 +270,20 @@ function PlaceChoice({
 }
 
 function PlaceItem({ option }: { option: PlaceOption }) {
+	const agents = option.agents ?? [];
 	return (
 		<DropdownMenuRadioItem value={option.value}>
 			<span className="flex min-w-0 flex-col whitespace-normal [overflow-wrap:anywhere]">
 				<span>{option.label}</span>
 				{option.detail && (
 					<span className="text-meta text-muted-foreground">{option.detail}</span>
+				)}
+				{agents.length > 0 && (
+					<span className="text-meta text-muted-foreground">
+						{agents.length === 1
+							? t("work.new.agentWorksHere", { name: agents[0]! })
+							: t("work.new.agentsWorkHere", { names: listOf(agents) })}
+					</span>
 				)}
 			</span>
 		</DropdownMenuRadioItem>
