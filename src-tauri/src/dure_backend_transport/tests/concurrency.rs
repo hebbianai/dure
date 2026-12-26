@@ -31,6 +31,10 @@ fn through_gateway(root: &Path, profile: &mut Value, ssh_command: PathBuf) -> Ru
     }
 }
 
+/// Ends a test that hangs. The first request is held until the test releases
+/// it, so the order is certain however long a busy machine takes.
+const HANG_LIMIT: Duration = Duration::from_secs(30);
+
 async fn independent_request_progress(operation: &'static str, ssh: bool) {
     let temporary = tempfile::Builder::new()
         .prefix("dure-independent-request-")
@@ -150,9 +154,9 @@ with socket.socket(socket.AF_UNIX) as peer:
             )
             .await
     });
-    let admitted = tokio::time::timeout(Duration::from_secs(1), observed.recv()).await;
+    let admitted = tokio::time::timeout(HANG_LIMIT, observed.recv()).await;
     let independent = tokio::time::timeout(
-        Duration::from_millis(500),
+        HANG_LIMIT,
         state.request(
             root,
             &selected_route("local"),
@@ -163,7 +167,7 @@ with socket.socket(socket.AF_UNIX) as peer:
     )
     .await;
     let concurrent_ssh_closed = if ssh {
-        tokio::time::timeout(Duration::from_millis(500), closed_connections.recv())
+        tokio::time::timeout(HANG_LIMIT, closed_connections.recv())
             .await
             .ok()
             .flatten()
