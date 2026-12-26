@@ -212,7 +212,7 @@ export function WorkSide({
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
-					className="mr-1 flex shrink-0 items-center gap-1 @max-sm/chat:mr-0.5 @max-sm/chat:gap-0.5"
+					className="mr-1 flex shrink-0 items-center gap-1 @max-sm/chat:mr-0.5 @max-sm/chat:gap-0.5 @max-xs/chat:-ml-2 @max-xs/chat:gap-0"
 				>
 					{tabs.map((tab, index) => {
 						const selected = !showingReview && tab === active;
@@ -252,7 +252,7 @@ export function WorkSide({
 					})}
 				</div>
 				)}
-				<div className="flex flex-1 shrink-0 items-center gap-1 @max-sm/chat:gap-0.5">
+				<div className="flex flex-1 shrink-0 items-center gap-1 @max-sm/chat:gap-0.5 @max-xs/chat:-mr-1 @max-xs/chat:gap-0">
 					{tabs.length > 0 && <div className="flex-1" />}
 					{!showingReview && active === "work" && (
 						<WorkSideWorkActions
