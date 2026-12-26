@@ -113,20 +113,42 @@ pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
     !["agent_runtime_transition_store_failed", CONFLICT].contains(&refusal.code.as_str())
 }
 
-/// Only an account, a model and an effort may wait, and only for an Agent
-/// that stays what it is: a Terminal Agent, whose rest the Host pass reads,
-/// or a Chat, whose rest its continuation step reads. A change of permission
-/// mode never waits: an Agent must not leave itself a wider one for its next
-/// rest.
+/// Only an account, a model and an effort may wait, for an Agent that stays
+/// what it is or a terminal Agent that moves into Chat: the Host pass reads
+/// a Terminal Agent's rest and its continuation step a Chat's. The way back
+/// from Chat never waits. Nor does a change of permission mode: an Agent
+/// must not leave itself a wider one for its next rest.
 fn may_wait(
     source: &AgentRuntimeSelectionV1,
     target_interaction_profile: AgentInteractionProfileV1,
     moves_provider: bool,
     permission_mode: &ProviderPermissionModeV1,
 ) -> bool {
-    source.interaction_profile == target_interaction_profile
+    (target_interaction_profile == source.interaction_profile
+        || target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol)
         && !moves_provider
         && *permission_mode == source.permission_mode
+}
+
+/// Whether prompts its Agent scheduled for later hold this change's move
+/// into Chat: the move of a change that ends no work and may wait. Of a
+/// request that asked to wait and may not they hold nothing.
+pub(super) fn scheduled_prompts_hold_the_move(
+    never_ends_work: bool,
+    source: &AgentRuntimeSelectionV1,
+    target_interaction_profile: AgentInteractionProfileV1,
+    moves_provider: bool,
+    permission_mode: &ProviderPermissionModeV1,
+) -> bool {
+    never_ends_work
+        && target_interaction_profile != source.interaction_profile
+        && target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+        && may_wait(
+            source,
+            target_interaction_profile,
+            moves_provider,
+            permission_mode,
+        )
 }
 
 /// Whether the busy refusal `refusal` leaves this request's change waiting
@@ -227,7 +249,9 @@ struct AskedV1 {
 }
 
 /// The answer to a request whose change waits. It is sent only to a request
-/// that carried `atRest`, and has no receipt: nothing changed yet.
+/// that carried `atRest`, and has no receipt: it says what was asked to
+/// wait. What its Agent runs on since is in its projection, also where the
+/// terminal took part of the change at once.
 fn waiting(change: &AgentRuntimeAtRestChangeV1, reason_code: &str) -> serde_json::Value {
     serde_json::json!({
         "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
@@ -401,6 +425,18 @@ pub(crate) async fn ask(
     let chat = kept.source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol;
     state.at_rest.watch(&agent_id, chat);
     crate::agent_runtime_changes::announce(state, &agent_id).await;
+    // Work its turn left can hold a move into Chat where a terminal's change
+    // goes ahead: over prompts scheduled for later, or at its account's
+    // limit. What the person chose with the move is then applied now, as it
+    // would be without it, and the answer still says that the change waits:
+    // the move does.
+    let choice = &change.choice;
+    if choice.interaction_profile.is_some()
+        && (choice.account.is_some() || choice.model.is_some() || choice.effort.is_some())
+        && reason_code == AgentBusyReason::BackgroundWork.code()
+    {
+        Box::pin(try_locked(state, &agent_id, Look::AtRest)).await;
+    }
     Ok(waiting(&change, &reason_code))
 }
 
@@ -436,6 +472,7 @@ async fn kept_by_its_stop(
             Ok(KeptSource {
                 choice: AgentRuntimeAtRestChoiceV1::between(
                     &intent.source,
+                    intent.target_interaction_profile,
                     &intent.target_execution_profile,
                     &intent.effective_launch_selection(),
                 ),
@@ -454,6 +491,10 @@ pub(crate) enum Tried {
     Nothing,
     /// The Agent runs on the change, in a new session.
     Applied,
+    /// The Agent runs on what the change chose for its terminal, in a new
+    /// session. Its move into Chat waits on: prompts the Agent scheduled for
+    /// later hold that, and only that.
+    AppliedInPart,
     /// The change is over and the Agent's session is the one it was: it ran
     /// on what the change chose already, or took it in place.
     InPlace,
@@ -461,6 +502,13 @@ pub(crate) enum Tried {
     Waits,
     /// The change ended without applying. Its row keeps why.
     Ended,
+}
+
+impl Tried {
+    /// Whether the try started a new session for its Agent.
+    pub(crate) fn restarted(self) -> bool {
+        matches!(self, Self::Applied | Self::AppliedInPart)
+    }
 }
 
 /// How far a look at an Agent's waiting change goes.
@@ -491,8 +539,9 @@ pub(crate) async fn try_locked(state: &ServiceState, agent_id: &AgentIdV1, look:
     };
     // A change whose deadline passed ends with nothing written: the look
     // that first finds it over tells its clients, where only a tick did.
-    let watched = tried != Tried::Waits && state.at_rest.forget(agent_id);
-    if watched || matches!(tried, Tried::Applied | Tried::InPlace | Tried::Ended) {
+    let waits_on = matches!(tried, Tried::Waits | Tried::AppliedInPart);
+    let watched = !waits_on && state.at_rest.forget(agent_id);
+    if watched || !matches!(tried, Tried::Nothing | Tried::Waits) {
         crate::agent_runtime_changes::announce(state, agent_id).await;
     }
     tried
@@ -531,7 +580,11 @@ async fn look_locked(
         match journal.state {
             // Its commit removed the row with it. This is its own commit,
             // not another change made meanwhile.
-            AgentRuntimeTransitionStateV1::Committed => {
+            AgentRuntimeTransitionStateV1::Committed
+                if !change
+                    .choice
+                    .still_moves_from(journal.intent.target_interaction_profile) =>
+            {
                 return over(state, &change, Tried::Applied).await;
             }
             // At every look, until its way back is admitted and takes this
@@ -540,10 +593,14 @@ async fn look_locked(
                 return go_back(state, &change, &journal).await;
             }
             // The stop kept the source, or someone chose another target for
-            // it: the next try is a new request. A tick makes it for a Chat,
-            // not a step: nothing bounds how often a Chat's step comes, and
-            // this journal's own announcement brings the next one.
-            AgentRuntimeTransitionStateV1::SourceRetained
+            // it: the next try is a new request. So is the one after a try
+            // that applied all but the move into Chat, whose commit kept the
+            // row for the move, when a backend quit before it counted that.
+            // A tick makes it for a Chat, not a step: nothing bounds how
+            // often a Chat's step comes, and this journal's own announcement
+            // brings the next one.
+            AgentRuntimeTransitionStateV1::Committed
+            | AgentRuntimeTransitionStateV1::SourceRetained
             | AgentRuntimeTransitionStateV1::Superseded => {
                 if waits {
                     if look == Look::AtRest && is_chat(&journal.intent.source_authority) {
@@ -605,16 +662,34 @@ async fn look_locked(
         Ok(body) => body,
         Err(cause) => return end(state, &change, &cause).await,
     };
-    let attempt_id = format!("{}:{}", change.change_id, change.tries);
-    let tried = Box::pin(apply_marked(
-        state,
-        &attempt_id,
-        body,
-        TargetActivation::AtRest,
-        &AtRest::of(Kind::Applies, Some(change.change_id.clone())),
-    ))
-    .await;
+    let in_terminal = without_the_move(&source, &change, &body);
+    let mut tried = request(state, &change, body).await;
+    // Prompts scheduled for later hold the move into Chat where a terminal's
+    // change goes ahead, also at its account's limit. They hold the move,
+    // and only the move: what else the change chose is asked for in the
+    // terminal, under the same identity, since the refused request left
+    // nothing under it. Where a shell or a subagent still runs that request
+    // is refused too, and the whole change waits; at its account's limit it
+    // goes over them, as without the move. Its commit takes what it applied
+    // out of the row, so the next try finds only the move left.
+    let holds_the_move = matches!(&tried, Err(refusal)
+        if refusal.code == SOURCE_BUSY_CODE
+            && refusal_reason(refusal) == AgentBusyReason::BackgroundWork.code());
+    let mut in_part = false;
+    if holds_the_move && let Some(body) = in_terminal {
+        tried = request(state, &change, body).await;
+        in_part = true;
+    }
     match tried {
+        // Its commit kept the row for the move: the next try is a new
+        // request.
+        Ok(Applied::Receipt(_)) if in_part => {
+            store
+                .count_agent_runtime_at_rest_try(agent_id, &change.change_id)
+                .await
+                .map_err(store_error)?;
+            Ok(Tried::AppliedInPart)
+        }
         // A new session runs on it, unless its Agent ran on what it chose
         // already or took it in place: then nothing restarted.
         Ok(Applied::Receipt(receipt)) => {
@@ -636,6 +711,53 @@ async fn look_locked(
             _ => Ok(Tried::Waits),
         },
     }
+}
+
+/// One request of the current try, under the try's identity: the change
+/// applies itself.
+async fn request(
+    state: &ServiceState,
+    change: &AgentRuntimeAtRestChangeV1,
+    body: AgentRuntimeTransitionApplyBodyV1,
+) -> Result<Applied, crate::BackendDispatchError> {
+    let attempt_id = format!("{}:{}", change.change_id, change.tries);
+    Box::pin(apply_marked(
+        state,
+        &attempt_id,
+        body,
+        TargetActivation::AtRest,
+        &AtRest::of(Kind::Applies, Some(change.change_id.clone())),
+    ))
+    .await
+}
+
+/// The request `body` for an Agent that stays in its terminal: what the
+/// change chose without its move into Chat. `None` when the change has no
+/// move left to make, or nothing else that `source` does not run on
+/// already. Asked for all the same, that would be answered as unchanged,
+/// which reads as the whole change done and would take the move with it.
+fn without_the_move(
+    source: &AgentRuntimeSelectionV1,
+    change: &AgentRuntimeAtRestChangeV1,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+) -> Option<AgentRuntimeTransitionApplyBodyV1> {
+    if !change.choice.still_moves_from(source.interaction_profile) {
+        return None;
+    }
+    let account = body
+        .target_execution_profile
+        .as_ref()
+        .unwrap_or(&source.execution_profile);
+    let rest = AgentRuntimeAtRestChoiceV1::between(
+        source,
+        source.interaction_profile,
+        account,
+        &change.choice.launch_over(source),
+    );
+    (!rest.is_empty()).then(|| AgentRuntimeTransitionApplyBodyV1 {
+        target_interaction_profile: source.interaction_profile,
+        ..body.clone()
+    })
 }
 
 /// Whether the current try found its Agent on what the change chose
@@ -685,7 +807,8 @@ async fn journal_of_try(
 
 /// The request the change makes of `source`, what its Agent runs on now:
 /// only what the person chose changes, so a pick made meanwhile is not
-/// undone. An account is taken with the login it has now.
+/// undone. An account is taken with the login it has now, and an Agent that
+/// became a Chat meanwhile stays one.
 async fn body_over(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -711,7 +834,10 @@ async fn body_over(
     Ok(AgentRuntimeTransitionApplyBodyV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         agent_id: source.agent_id.clone(),
-        target_interaction_profile: source.interaction_profile,
+        target_interaction_profile: change
+            .choice
+            .interaction_profile
+            .unwrap_or(source.interaction_profile),
         expected_source_revision: Some(source.revision),
         expected_operation_id: None,
         expected_journal_revision: None,

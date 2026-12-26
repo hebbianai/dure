@@ -26,44 +26,8 @@ async fn rested_with(provider: &'static str, inbox: bool) -> Rested {
         invoke_orchestration(&state, "rested-inbox", "run.create", run).await;
     }
     let agent = AgentIdV1::new("coordinator-1").unwrap();
-    let source = state.store.agent_runtime_selection(&agent).await;
-    let source = source.unwrap().unwrap();
-    let authority = state.store.agent_checkpoint_binding_authority(&agent).await;
-    let operation_id = OperationIdV1::new("rest-once").unwrap();
-    let intent = AgentRuntimeTransitionIntentV1 {
-        schema_version: 1,
-        operation_id: operation_id.clone(),
-        idempotency_key: "rest-once-key".into(),
-        target_execution_profile: source.execution_profile.clone(),
-        source,
-        source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
-            authority: authority.unwrap().unwrap(),
-        },
-        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(CONVERSATION)
-            .unwrap(),
-        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-        target_launch_selection: None,
-        workspace_move: None,
-        requested_at_ms: 20,
-        pending_scheduled_prompts: None,
-        continues_turn_stopped_by: None,
-        target_provider_id: None,
-    };
-    let admitted = state.store.admit_deferred_agent_runtime_transition(&intent);
-    let admitted = admitted.await.unwrap();
-    let asleep = state
-        .store
-        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
-            schema_version: 1,
-            operation_id: operation_id.clone(),
-            expected_journal_revision: 1,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            advanced_at_ms: 21,
-        })
-        .await
-        .unwrap();
-    assert!(asleep.is_dormant(), "{admitted:?}");
+    let asleep = put_to_rest(&state, &agent, "rest-once").await;
+    let operation_id = asleep.intent.operation_id.clone();
     write_restart_inspection(&mut state, provider, json!({}), false, Some(&operation_id));
     Rested {
         _roots: (root, destination),
@@ -246,6 +210,40 @@ async fn a_followed_message_starts_no_agent_without_an_inbox() {
     };
     assert!(!resting.has_inbox);
     rested.assert_sleeps_on().await;
+}
+
+/// A Message is typed again until the terminal takes it, for up to 20 seconds.
+/// A Stop asked for meanwhile doesn't wait for that: it goes first, and the
+/// sender is told that its Message wasn't given.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_message_that_is_typed_again() {
+    let mut rested = rested_with("codex", false).await;
+    let refusing = FakePromptDeliverer::new(vec![DeliveryOutcome::Fail("not_ready", false); 40]);
+    let typed = Arc::clone(&refusing.requests);
+    rested.state.workflow_prompt_deliverer = Arc::new(refusing);
+    let body = rested.body("hello?");
+    let sending = async {
+        let started = std::time::Instant::now();
+        let answer = wake(&rested.state, "sender", body).await;
+        (answer, started.elapsed())
+    };
+    let stopping = async {
+        while typed.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let asked = std::time::Instant::now();
+        let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: rested.agent.clone(),
+        };
+        let stopped = agent_runtime_close_apply::apply(&rested.state, "stop-it", stop).await;
+        (stopped, asked.elapsed())
+    };
+    let ((answer, sent_in), (stopped, stopped_in)) = tokio::join!(sending, stopping);
+    let limit = std::time::Duration::from_secs(10);
+    assert!(stopped_in < limit, "{stopped_in:?}: {stopped:?}");
+    assert!(sent_in < limit, "{sent_in:?}");
+    assert!(answer.is_err(), "{answer:?}");
 }
 
 /// The backend bounds a Message itself, before it starts anything for it.

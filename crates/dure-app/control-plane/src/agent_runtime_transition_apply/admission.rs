@@ -49,7 +49,8 @@ impl TargetActivation {
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
             // Prompts scheduled for later hold no change that waits for rest
-            // either: an Agent that loops would never get it.
+            // either, as long as its Agent stays in a terminal: one that
+            // loops would never get it.
             Self::Immediate | Self::Recovery | Self::AtRest => true,
             Self::Deferred | Self::OnNextStart | Self::WakeEnded => false,
             Self::WakeAfterStop {
@@ -322,6 +323,11 @@ pub(super) async fn load_or_admit_with_activation(
         }
         observed => observed,
     };
+    let cloud = state
+        .store
+        .agent_runs_in_cloud(&body.agent_id)
+        .await
+        .map_err(store_error)?;
     let mut converged_stable_successor = false;
     let mut restarts_fresh = false;
     // The busy answer of a request that asked to wait for its Agent's rest
@@ -394,6 +400,9 @@ pub(super) async fn load_or_admit_with_activation(
         }
         // A move to another provider (#2857).
         let target_provider = body.provider_move_from(&source.provider_id).cloned();
+        if cloud && target_provider.is_some() {
+            return Err(cloud_move_refusal());
+        }
         let target_launch_selection = match &target_provider {
             Some(target_provider) => Some(
                 provider_move::admit(
@@ -423,16 +432,26 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_launch.model != source.model
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
-        if !source_already_stopped
-            && !activation.defers_target()
-            && source.interaction_profile == body.target_interaction_profile
+        let unchanged = source.interaction_profile == body.target_interaction_profile
             && source.execution_profile == target_execution_profile
-            && !launch_selection_changed
-        {
+            && !launch_selection_changed;
+        if !source_already_stopped && !activation.defers_target() && unchanged {
             return Ok(AdmissionOutcome::AlreadySelected {
                 source: Box::new((source, source_authority)),
                 retain: None,
             });
+        }
+        // Only the explicit successor of a kept stop can take the cloud
+        // conversation. Never admit a stop or a local launch on its behalf.
+        if cloud
+            && (!source_already_stopped
+                || !unchanged
+                || source.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
+                || activation != TargetActivation::Immediate
+                || body.source_stop_policy != AgentRuntimeSourceStopPolicyV1::Preserve
+                || body.share_conversations)
+        {
+            return Err(cloud_move_refusal());
         }
         let kind = transition_kind(
             &source,
@@ -442,7 +461,10 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        // Only into a terminal session its launch can tell.
+        // Only into a terminal session, whose first prompt says what became
+        // of them (`successor_prompt`). A Chat is told nothing, so a move
+        // into Chat waits for them, and what its row holds besides goes
+        // ahead in the terminal (`at_rest::look_locked`).
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
             && activation.may_end_scheduled_prompts()
@@ -621,6 +643,33 @@ pub(super) async fn load_or_admit_with_activation(
                         provider_conversation_ref.as_option(),
                     )
                     .await;
+                }
+                // A move into Chat that waits for rest ends no prompt its
+                // Agent scheduled for later either, nor a wakeup it set
+                // (#3902). Its Host holds the move while it shows that those
+                // are all that is pending, which it does only after a turn
+                // that ended normally: not after one that settled on an
+                // error or stopped at its account's limit, nor in a session
+                // that just resumed its conversation, as the one this very
+                // change started for its terminal. There the records name
+                // them, and where its login's reading named the limit the
+                // Host's word still stands. The move then waits, and what
+                // else the change chose goes ahead in the terminal, at a
+                // limit at once and over unsent text, as without the move.
+                // A person's change that asks for no wait goes into Chat as
+                // before, and so does one that may not wait.
+                if busy.is_none()
+                    && !inspection.is_exited_exact()
+                    && at_rest::scheduled_prompts_hold_the_move(
+                        at_rest.never_ends_work(),
+                        &source,
+                        body.target_interaction_profile,
+                        target_provider.is_some(),
+                        &effective_permission,
+                    )
+                {
+                    let conversation = provider_conversation_ref.as_option();
+                    busy = scheduled_work(state, &source, &inspection, conversation).await;
                 }
                 if let Some(refusal) = busy {
                     if replacing.is_some()
@@ -824,6 +873,15 @@ pub(super) async fn load_or_admit_with_activation(
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
+        if cloud {
+            crate::managed_structured_runtime::cloud::preflight_resume(
+                state,
+                &source,
+                provider_conversation_ref.as_option(),
+            )
+            .await?;
+            return Ok(None);
+        }
         preflight_transition_target(
             state,
             &source,
@@ -879,6 +937,7 @@ pub(super) async fn load_or_admit_with_activation(
         return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
             choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
                 &source,
+                body.target_interaction_profile,
                 &target_execution_profile,
                 &effective_launch,
             ),
@@ -1135,6 +1194,26 @@ fn names_target_provider(
     body.provider_move_from(&intent.source.provider_id) == intent.target_provider_id.as_ref()
 }
 
+fn cloud_move_refusal() -> crate::BackendDispatchError {
+    crate::BackendDispatchError::terminal("cloud_runtime_unsupported")
+        .with_message("This cloud agent needs its original runtime and login.")
+}
+
+pub(super) async fn require_local(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<(), crate::BackendDispatchError> {
+    if state
+        .store
+        .agent_runs_in_cloud(agent)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(cloud_move_refusal());
+    }
+    Ok(())
+}
+
 /// `provider_conversation_ref` is the conversation the target resumes, and
 /// `target_provider` the provider that runs it.
 #[allow(clippy::too_many_arguments)]
@@ -1149,19 +1228,6 @@ pub(super) async fn preflight_transition_target(
     source_already_stopped: bool,
     provider_conversation_ref: &AgentProviderConversationPlanV1,
 ) -> Result<(), crate::BackendDispatchError> {
-    // A local replacement would give a cloud thread ID to a different
-    // runtime or login. Refuse before admitting a stop or preparing a profile.
-    if state
-        .store
-        .agent_runs_in_cloud(&source.agent_id)
-        .await
-        .map_err(store_error)?
-    {
-        return Err(
-            crate::BackendDispatchError::terminal("cloud_runtime_unsupported")
-                .with_message("This cloud agent needs its original runtime and login."),
-        );
-    }
     let effective_permission = effective_launch
         .permission_mode
         .as_ref()

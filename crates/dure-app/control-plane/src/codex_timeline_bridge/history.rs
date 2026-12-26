@@ -674,7 +674,7 @@ where
                 projection.provider_items.insert(provider_key.clone());
                 projection
                     .tools
-                    .insert(provider_key, candidate.body.clone());
+                    .insert(provider_key, ProjectedTool::from_body(&candidate.body));
                 Ok(vec![AgentTimelineMutationV1::Append { item: candidate }])
             }
             _ => Ok(Vec::new()),
@@ -730,7 +730,8 @@ where
         match existing {
             Some(ProjectedText::Completed {
                 kind: existing_kind,
-                text: existing_text,
+                len: existing_len,
+                digest: existing_digest,
             }) => {
                 if kind == AgentTimelineTextKindV1::Assistant && existing_kind != kind {
                     return Err(history_conflict(
@@ -740,27 +741,24 @@ where
                 // The timeline cannot rewrite a finished answer, and refusing
                 // the snapshot would refuse every later launch of the
                 // conversation (#2467). The answer stays as it was shown.
-                if kind == AgentTimelineTextKindV1::Assistant && existing_text != snapshot_text {
-                    self.report_kept_answer(&existing_text, &snapshot_text);
+                if kind == AgentTimelineTextKindV1::Assistant
+                    && (existing_len != snapshot_text.len()
+                        || existing_digest != text_digest(&snapshot_text))
+                {
+                    self.report_kept_answer_len(existing_len, snapshot_text.len());
                 }
                 projection.text.insert(
                     provider_key,
                     ProjectedText::Completed {
                         kind: existing_kind,
-                        text: existing_text,
+                        len: existing_len,
+                        digest: existing_digest,
                     },
                 );
             }
             Some(ProjectedText::Live(mut streams)) => {
                 if kind == AgentTimelineTextKindV1::Reasoning {
                     if terminal {
-                        let text = streams
-                            .values()
-                            .filter(|stream| stream.kind == kind)
-                            .map(|stream| stream.text.as_str())
-                            .filter(|text| !text.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
                         mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                             provider_message_id,
                             finished_at_ms: context.observed_at_ms,
@@ -768,7 +766,7 @@ where
                         });
                         projection
                             .text
-                            .insert(provider_key, ProjectedText::Completed { kind, text });
+                            .insert(provider_key, ProjectedText::completed(kind, ""));
                     } else {
                         projection
                             .text
@@ -819,10 +817,7 @@ where
                     });
                     projection.text.insert(
                         provider_key,
-                        ProjectedText::Completed {
-                            kind,
-                            text: plan.final_text,
-                        },
+                        ProjectedText::completed(kind, &plan.final_text),
                     );
                 } else {
                     projection
@@ -852,13 +847,9 @@ where
                         finished_at_ms: context.observed_at_ms,
                         recorded_answer: None,
                     });
-                    projection.text.insert(
-                        provider_key,
-                        ProjectedText::Completed {
-                            kind,
-                            text: snapshot_text,
-                        },
-                    );
+                    projection
+                        .text
+                        .insert(provider_key, ProjectedText::completed(kind, &snapshot_text));
                 } else {
                     projection.text.insert(
                         provider_key,
@@ -917,10 +908,14 @@ where
     /// Logs an answer the timeline keeps although Codex's snapshot of it
     /// differs (#2467): both lengths, never its text.
     fn report_kept_answer(&self, kept: &str, snapshot: &str) {
+        self.report_kept_answer_len(kept.len(), snapshot.len());
+    }
+
+    fn report_kept_answer_len(&self, kept_len: usize, snapshot_len: usize) {
         crate::backend_log::record(crate::backend_log::event::answer_kept_as_shown(
             crate::backend_log::event::ConversationId::of(&self.binding.interaction_session_id),
-            crate::backend_log::event::Count::of(kept.len()),
-            crate::backend_log::event::Count::of(snapshot.len()),
+            crate::backend_log::event::Count::of(kept_len),
+            crate::backend_log::event::Count::of(snapshot_len),
         ));
     }
 }

@@ -1735,7 +1735,10 @@ async function cmdAgentSpawn(sub, opts) {
     backend, deadlineMs, previewWait,
     verbose: opts.verbose === true,
   });
-  writeAgentSpawnReport(report, opts, {
+  const { withReceiptStartWait } = await import("./lib/start-wait.mjs");
+  const answer = action !== "apply" ? report : await withReceiptStartWait(report, { backend, hmuxCommand: hmuxCommand(),
+    ...(deadlineMs === undefined ? {} : { within: startedAt + deadlineMs - Date.now() }) });
+  writeAgentSpawnReport(answer, opts, {
     agentSpawnQueryExitCode,
     formatAgentSpawnQuery,
   });
@@ -2083,19 +2086,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }
-  // The summary leads the receipt so agentId/sessionId/panelId/state are the
-  // first keys an agent reads; every existing key keeps its name and place.
-  const output = {
-    summary: runReceiptSummary(report, presentation),
-    ...report,
-    presentation,
-    ...(registration ? { registration } : {}),
-  };
-  process.stdout.write(
-    opts.json
-      ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(report, { presentation, registration })}\n`,
-  );
+  const { runAnswer } = await import("./lib/run-answer.mjs");
+  process.stdout.write(await runAnswer(report, {
+    presentation, registration, json: opts.json, backend, hmuxCommand: hmuxCommand(),
+  }));
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }
 
@@ -3882,7 +3876,7 @@ async function main() {
       parseOptions: parseOpts,
       loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
       send: sendText,
-      sendExactSession,
+      sendExactSession, readSession: async (binding, backend) => (await import("./lib/exact-session-input.mjs")).readSession(binding, { hmuxCommand: hmuxCommand(), backend }),
       targetBackend: listedAgentBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts, backend) => {

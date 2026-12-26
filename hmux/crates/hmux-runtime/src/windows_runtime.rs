@@ -1480,7 +1480,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     let capability_token = Uuid::new_v4().to_string();
     // This launch does not carry the session it replaces, so only a
     // conversation says that it goes on with an agent.
-    let declined_prompts = first_run_prompt::declined(
+    let declined_prompts = provider_start::declined(
         &packet.provider_id,
         packet.conversation_identity.is_some(),
         &packet.provider_state_environment,
@@ -1560,19 +1560,22 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
         },
     )?;
-    if declined_prompts.is_empty()
-        && first_run_prompt::unanswered(
-            &packet.provider_id,
-            &packet.first_run_prompts,
-            &packet.provider_state_environment,
-        )
-    {
-        // ConPTY may drop the program's own status (OSC 7501), so the
-        // provider's first report ends the question here too.
-        session_host.expect_first_run_prompt(
-            &fence,
-            hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatusOrReport,
-        )?;
+    // ConPTY may drop the program's own status (OSC 7501).
+    if let Some(start) = provider_start::expected(
+        &provider_start::Launch {
+            provider_id: &packet.provider_id,
+            program: &packet.provider_program,
+            arguments: &packet.provider_args,
+            provider_state: &packet.provider_state_environment,
+            first_run_prompts: if declined_prompts.is_empty() {
+                &packet.first_run_prompts
+            } else {
+                &[]
+            },
+        },
+        false,
+    ) {
+        session_host.expect_start(&fence, start)?;
     }
     #[cfg(feature = "terminal-state-stream")]
     if let Some(agent) = launched_agent {
@@ -1630,7 +1633,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     });
     let ready = ReadyManifest {
         common: common.clone(),
-        provider_process,
+        provider_process: provider_process.clone(),
         terminal_epoch,
         ready_output_seq: 0,
         endpoint: endpoint.clone(),
@@ -1659,18 +1662,20 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         }
         let now = Instant::now();
         if now >= next_agent_runtime_expiry {
-            state.expire_agent_runtime_state(now)?;
+            // A failed expiry must not end the wait: the exit still has to be recorded.
+            let _ = state.expire_agent_runtime_state(now);
             next_agent_runtime_expiry = now + AGENT_RUNTIME_EXPIRY_POLL;
         }
     };
-    provider.terminate_job()?;
-    provider.wait_for_job_exit(PROVIDER_JOB_EXIT_TIMEOUT)?;
-    provider.close_console()?;
-    output_thread
-        .join()
-        .map_err(|_| "Windows Hmux output worker panicked")??;
-
-    let status = ProviderExitStatus {
+    let exited_unix_ms = unix_time_ms();
+    let exit = provider_exit::Finalization(|code: &'static str| {
+        use std::io::Write as _;
+        // Without HMUX_RUNTIME_LOG nobody reads this pipe once the Host is
+        // ready, and `eprintln!` panics on it before the exit is recorded.
+        let _ = writeln!(io::stderr(), "hmux-runtime: {code}");
+    });
+    exit.best_effort("terminate_job", provider.terminate_job());
+    let mut status = ProviderExitStatus {
         exit_code: Some(exit_code as i32),
         platform_status: Some(format!("windows_exit_code_{exit_code}")),
         kind: if terminated {
@@ -1685,37 +1690,103 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         } else {
             format!("provider exited with Windows status {exit_code}")
         },
-        created_unix_ms: unix_time_ms(),
+        created_unix_ms: exited_unix_ms,
         failure: None,
     };
-    let completed = lock(&state.host)?.complete_provider(&fence, status)?;
-    #[cfg(feature = "terminal-state-stream")]
-    state
-        .agent_prompt_admission
-        .seal_and_wait_for_publications()?;
-    state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
-    listener_interrupt.interrupt();
-    let _ = accept_thread.join();
-    discovery.publish_exited(
+    let mut job_empty = false;
+    let mut drained = false;
+    let finish = || {
+        // A surviving descendant may keep ConPTY open indefinitely.
+        provider_exit::step(
+            "job_exit",
+            provider.wait_for_job_exit(PROVIDER_JOB_EXIT_TIMEOUT),
+        )?;
+        job_empty = true;
+        drain_console(provider, output_thread)?;
+        drained = true;
+        let completed = {
+            let mut host = provider_exit::step("host_lock", state.host.lock())?;
+            provider_exit::step(
+                "complete_provider",
+                host.complete_provider(&fence, status.clone()),
+            )?
+        };
+        #[cfg(feature = "terminal-state-stream")]
+        provider_exit::step(
+            "publication_seal",
+            state
+                .agent_prompt_admission
+                .seal_and_wait_for_publications(),
+        )?;
+        state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
+        Ok(completed.tombstone)
+    };
+    let tombstone = finish().unwrap_or_else(|code| {
+        exit.degraded(code);
+        if !job_empty {
+            status.reason.push_str("; ");
+            status
+                .reason
+                .push_str(hmux_host::provider_epoch::PROCESS_SESSION_CLEANUP_INCOMPLETE_REASON);
+        }
+        if !drained {
+            status.reason.push_str("; terminal output incomplete");
+            if matches!(status.kind, ProviderExitKind::Normal) {
+                status.kind = ProviderExitKind::ProviderError;
+            }
+        }
+        // Never wait on a stalled output worker to publish the exit.
+        let sequence = state
+            .host
+            .try_lock()
+            .map_or(0, |host| host.current_output_seq());
+        provider_exit::fallback(fence, provider_process, status, sequence)
+    });
+    let published = exit.publish(
+        &discovery,
         &lifetime_lock,
         ExitedManifest {
             common,
-            tombstone: Box::new(completed.tombstone),
+            tombstone: Box::new(tombstone),
             endpoint,
             capability_token,
-            exited_unix_ms: unix_time_ms(),
+            exited_unix_ms,
         },
-    )?;
-    if terminated && packet.session_class == SessionClass::Standalone {
+    );
+    listener_interrupt.interrupt();
+    exit.best_effort("accept_worker", accept_thread.join());
+    published?;
+    if job_empty && terminated && packet.session_class == SessionClass::Standalone {
         // `terminate_standalone` observes this exact Exited generation before
         // treating retirement as complete. Keep it authoritative for the same
         // grace period as the Unix Host instead of exposing a session
         // directory whose current manifest has already disappeared.
         thread::sleep(EXIT_GRACE);
-        let exited_generation = discovery.read_manifest()?.generation();
-        discovery.retire_exited_current(&lifetime_lock, &exited_generation)?;
+        exit.retire(&discovery, &lifetime_lock);
     }
     Ok(())
+}
+
+// ClosePseudoConsole can block as well as the output read. Bound both with
+// one deadline while keeping normal publication after the last output.
+fn drain_console(
+    provider: Arc<ConPtyProcess>,
+    output: thread::JoinHandle<Result<()>>,
+) -> std::result::Result<(), &'static str> {
+    let (done, drained) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .spawn(move || {
+            let result = provider
+                .close_console()
+                .map_err(|_| "close_console")
+                .and_then(|()| output.join().map_err(|_| "output_worker"))
+                .and_then(|result| result.map_err(|_| "output_drain"));
+            let _ = done.send(result);
+        })
+        .map_err(|_| "output_worker")?;
+    drained
+        .recv_timeout(PROVIDER_JOB_EXIT_TIMEOUT)
+        .map_err(|_| "output_drain")?
 }
 
 enum WindowsOutboundRecord {

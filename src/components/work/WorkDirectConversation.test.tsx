@@ -64,17 +64,20 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/window/windows")>()),
 	openAgentSessionWindow: (...args: unknown[]) => mocks.open(...args),
 }));
+vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/nextUpNavigation")>()),
 	revealAgent: mocks.revealAgent,
 }));
 
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
+import { chooseFromSideMore, sideMore } from "@/test/workSideMore";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -164,7 +167,7 @@ beforeEach(() => {
 		displayStates: { d: "waiting", solo: "waiting" },
 	});
 	useWindowSidebarStore.getState().setTab("work");
-	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
+	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
 	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
@@ -176,7 +179,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
-	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
+	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 
@@ -324,7 +327,7 @@ describe("the terminal the agent runs in (#4106)", () => {
 		render(<WorkDirectConversation row={row} />);
 		const button = screen.getByRole("button", openTerminal);
 		const side = () => screen.queryByRole("complementary", { name: t("work.side.label") });
-		const about = () => within(side()!).getByRole("tab", { name: t("work.side.tab.about") });
+		const about = t("work.side.tab.about");
 		expect(button.getAttribute("aria-pressed")).toBe("false");
 		fireEvent.click(button);
 		expect(button.getAttribute("aria-pressed")).toBe("true");
@@ -336,12 +339,12 @@ describe("the terminal the agent runs in (#4106)", () => {
 		fireEvent.click(button);
 		expect(screen.getByTestId("terminal")).toBeTruthy();
 		// Behind another tab it doesn't show, so the button opens it again.
-		fireEvent.click(about());
+		chooseFromSideMore(side()!, about);
 		expect(button.getAttribute("aria-pressed")).toBe("false");
 		fireEvent.click(button);
 		expect(button.getAttribute("aria-pressed")).toBe("true");
 		fireEvent.click(button);
-		expect(about().getAttribute("aria-selected")).toBe("true");
+		expect(sideMore(side()!).textContent).toBe(about);
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 
@@ -377,19 +380,33 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
 	});
 
-	it("is offered beside a message the resting agent hasn't taken", async () => {
+	it("is offered beside a message the resting agent hasn't taken or one waiting on a step", async () => {
 		const app = agent("solo", { worktreePath: "/app" });
 		const source = directSource(app, "dm", {
 			author: "prn-me",
 			notDelivered: [{ agent: "prn-d", reason: "delivery.waiting" }],
 		});
-		render(
+		const { unmount } = render(
 			<TeamChannelsProvider source={source}>
 				<WorkDirectConversation row={directRow(app)} />
 			</TeamChannelsProvider>,
 		);
 		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
 		fireEvent.click(within(line).getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+		unmount();
+
+		const stepSource = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "agent.step" }],
+		});
+		render(
+			<TeamChannelsProvider source={stepSource}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const stepLine = (await screen.findByText(t("team.notDelivered.agentStep", { agent: "Agent solo" }))).closest("li")!;
+		fireEvent.click(within(stepLine).getByRole("button", openTerminal));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
 	});
 
@@ -400,9 +417,10 @@ describe("the terminal the agent runs in (#4106)", () => {
 		fireEvent.click(screen.getByRole("button", openTerminal));
 		const input = () => screen.getByRole("textbox", { name: "terminal input" });
 		expect(document.activeElement).toBe(input());
-		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
-		about.focus();
-		fireEvent.click(about);
+		chooseFromSideMore(
+			screen.getByRole("complementary", { name: t("work.side.label") }),
+			t("work.side.tab.about"),
+		);
 		const work = screen.getByRole("tab", { name: t("work.side.tab.work") });
 		work.focus();
 		fireEvent.click(work);
@@ -459,6 +477,111 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("button", { name: t("agents.nativeChat.conversation") })).toBeNull();
 	});
 
+	describe("opened for an agent that waits on it (#4173)", () => {
+		const terminalOnly: HmuxAgentRuntimeState = {
+			...idleRuntime,
+			attention: "approval_required",
+			attentionId: "att-1",
+			approvalRequest: { toolName: "Bash", summary: "pnpm test", choices: [] },
+		};
+		const reads = (runtime?: HmuxAgentRuntimeState) =>
+			useStore.setState({ sessionAgentRuntimeState: runtime ? { "s-d": runtime } : {} });
+		const ask = (runtime?: HmuxAgentRuntimeState) =>
+			act(async () => {
+				reads(runtime);
+				expect(openWaitingAgent("d")).toBe(true);
+			});
+		const input = () => screen.getByRole("textbox", { name: "terminal input" });
+
+		it("comes up in Work with the keyboard, in place of the work of an agent that never wrote", async () => {
+			useWindowSidebarStore.getState().setTab("spaces");
+			useWorkConversationStore.setState({ selected: "local\nsolo" });
+			render(<WorkMain />);
+			await ask(terminalOnly);
+			await waitFor(() => expect(document.activeElement).toBe(input()));
+			expect(screen.getByTestId("terminal").textContent).toBe("s-d");
+			expect(useWindowSidebarStore.getState().tab).toBe("work");
+			expect(mocks.revealAgent).not.toHaveBeenCalled();
+			expect(useWorkConversationStore.getState().answerAsked).toBeNull();
+		});
+
+		it("comes up beside its conversation, each time it is asked for", async () => {
+			const [app] = useStore.getState().agents;
+			render(
+				<TeamChannelsProvider source={directSource(app, "dm")}>
+					<WorkDirectConversation row={directRow(app)} />
+				</TeamChannelsProvider>,
+			);
+			const card = async () => {
+				const text = await screen.findByText(t("agents.nativeChat.approval.inTerminal"));
+				return within(text.closest<HTMLElement>('[data-slot="work-agent-asks"]')!);
+			};
+			const cardButton = { name: t("agents.nativeChat.answer.openTerminal") };
+			for (let time = 0; time < 2; time += 1) {
+				await ask(terminalOnly);
+				const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+				expect(within(aside).getByTestId("terminal").textContent).toBe("s-d");
+				await waitFor(() => expect(document.activeElement).toBe(input()));
+				// The card still says where, and offers no way to what shows already.
+				expect((await card()).queryByRole("button", cardButton)).toBeNull();
+				fireEvent.click(within(aside).getByRole("button", { name: t("common.close") }));
+				expect(screen.queryByTestId("terminal")).toBeNull();
+				expect((await card()).getByRole("button", cardButton)).toBeTruthy();
+			}
+		});
+
+		it("stays away where the conversation's card takes the answer", async () => {
+			const [app] = useStore.getState().agents;
+			render(
+				<TeamChannelsProvider source={directSource(app, "dm")}>
+					<WorkDirectConversation row={directRow(app)} />
+				</TeamChannelsProvider>,
+			);
+			await ask({
+				...terminalOnly,
+				approvalRequest: { toolName: "Bash", summary: "pnpm test", choices: ["approve", "deny"], dialogName: "approve Bash" },
+			});
+			expect(screen.queryByTestId("terminal")).toBeNull();
+		});
+
+		it("comes up once the agent's state is read, as after an alert that started the app", async () => {
+			const [app] = useStore.getState().agents;
+			render(
+				<TeamChannelsProvider source={directSource(app, "dm")}>
+					<WorkDirectConversation row={directRow(app)} />
+				</TeamChannelsProvider>,
+			);
+			await ask();
+			expect(screen.queryByTestId("terminal")).toBeNull();
+			act(() => reads(terminalOnly));
+			await waitFor(() => expect(document.activeElement).toBe(input()));
+		});
+
+		it("is asked for only until the person goes to another conversation, and only a moment", () => {
+			vi.useFakeTimers();
+			try {
+				const { close, openBeside, select, selectToAnswer } = useWorkConversationStore.getState();
+				const asked = () => useWorkConversationStore.getState().answerAsked;
+				selectToAnswer("local\nd");
+				select("local\nd");
+				expect(asked()).toBe("local\nd");
+				select("local\nsolo");
+				expect(asked()).toBeNull();
+				selectToAnswer("local\nd");
+				openBeside("local\nsolo");
+				expect(asked()).toBeNull();
+				selectToAnswer("local\nd");
+				close("local\nd");
+				expect(asked()).toBeNull();
+				selectToAnswer("local\nd");
+				vi.advanceTimersByTime(10_000);
+				expect(asked()).toBeNull();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+	});
+
 	it("goes on beside the conversation once the agent writes its first message", async () => {
 		const [app] = useStore.getState().agents;
 		const row = directRow(app);
@@ -511,8 +634,8 @@ describe("the terminal the agent runs in (#4106)", () => {
 		rerender(<div />);
 		await act(async () => {});
 		rerender(<WorkDirectConversation key="local" row={row} />);
-		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
-		expect(about.getAttribute("aria-selected")).toBe("true");
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(sideMore(aside).textContent).toBe(t("work.side.tab.about"));
 		expect(document.activeElement).toBe(document.body);
 		fireEvent.click(screen.getByRole("tab", { name: t("work.side.tab.work") }));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-d");

@@ -959,9 +959,19 @@ fn project(
                             &failure.item_id,
                         )
                 });
+                // Messages that one notice of a cut gave again were sent
+                // apart, each with what Dure wrote around it: they are not
+                // sent again as one.
+                let user_input =
+                    user_input.and_then(|input| {
+                        match dure_app::cut_notice_messages(input).as_slice() {
+                            [message] => Some((*message).to_owned()),
+                            _ => None,
+                        }
+                    });
                 AgentChatLatestFailure {
                     sequence: sequence(row.cursor.sequence),
-                    user_input: user_input.map(|input| without_cut_notice(input).to_string()),
+                    user_input,
                 }
             })
     });
@@ -978,6 +988,21 @@ fn project(
         // can draw a typed `/compact` as its summary's row across the pages
         // it holds, as the desktop does.
         let prompt = row.item.client_message_id.as_ref().map(ToString::to_string);
+        // A phone reads SessionExited as "The agent stopped." Only this
+        // turn's client ended. Keep lifecycle detail on the backend.
+        if let Some(lost) = row.item.codex_cloud_client_exit(&binding.provider_id) {
+            items.push(AgentChatItem::Error {
+                sequence: at,
+                message: format!(
+                    "{} {}",
+                    dure_app::CODEX_CLOUD_CONTACT_LOST,
+                    lost.next_step()
+                ),
+                code: None,
+                client_message_id: prompt,
+            });
+            continue;
+        }
         if let Some(summary) = AgentConversationSummaryV1::read(&row.item.body) {
             items.push(AgentChatItem::ConversationSummary {
                 sequence: at,
@@ -1031,7 +1056,7 @@ fn project(
                 let (role, text) = match role {
                     AgentTimelineMessageRoleV1::User => (
                         AgentChatRole::User,
-                        without_cut_notice(&markdown).to_string(),
+                        without_cut_notice(&markdown).into_owned(),
                     ),
                     AgentTimelineMessageRoleV1::Assistant => (AgentChatRole::Agent, markdown),
                 };

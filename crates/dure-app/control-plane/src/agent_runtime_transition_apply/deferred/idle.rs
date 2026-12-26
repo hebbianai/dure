@@ -5,16 +5,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dure_app::{AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1};
+use dure_app::{
+    AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentStartCauseV1,
+};
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{HibernateBodyV1, ObservedIdleV1, hibernate, idle_policy};
+use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy, session_has_inbox};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_transition_apply::source_background_work::work_records_readable;
 use crate::agent_runtime_transition_apply::{
-    converge_native_provider_conversation, inspect_native_source, refusal_reason,
-    runtime_operation_identity,
+    AgentRuntimeProjectionInspectObservationV1, converge_native_provider_conversation,
+    inspect_native_source, refusal_reason, runtime_operation_identity,
 };
 
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
@@ -485,7 +488,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 }
                 // Each interval reuses the journal's exact attempt.
                 let result = if state.is_mutation_authority() {
-                    hibernate(&state, &attempt, body).await
+                    rest(&state, &attempt, body).await
                 } else {
                     Err("runtime_idle_authority_unavailable".into())
                 };
@@ -517,15 +520,91 @@ pub(crate) async fn hibernate_if_host_idle(
     if !state.is_mutation_authority() {
         return Err("runtime_idle_authority_unavailable".into());
     }
-    hibernate(state, &attempt, body)
+    rest(state, &attempt, body)
         .await
         .map(|_| ())
         .map_err(|error| refusal_reason(&error).to_owned())
 }
 
+/// Refuses an Agent that somebody keeps awake (#3928). A store that can't say
+/// keeps it awake too.
+async fn refuse_kept_awake(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
+    match state.store.agent_kept_awake(agent_id).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("runtime_idle_kept_awake".into()),
+        Err(_) => Err("runtime_idle_source_unavailable".into()),
+    }
+}
+
+/// The stop every idle rule ends in, terminal or chat. The rule read the
+/// Agent's source under an earlier guard, so the Agent may be kept awake
+/// since: that is asked again here, under the guard that stops it, with
+/// [`refuse_what_a_rest_would_lose`].
+pub(crate) async fn rest(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    refuse_kept_awake(state, &body.agent_id).await?;
+    if let AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = read_locked(state, &body.agent_id).await?
+    {
+        refuse_what_a_rest_would_lose(state, &selection, &authority).await?;
+    }
+    hibernate_locked(state, attempt_id, body, AgentStartCauseV1::Request).await
+}
+
+/// Refuses an Agent that would miss something in its sleep, which nobody asked
+/// for (#3928): one whose records of scheduled wakes can't be read, and a
+/// terminal without an inbox whose child may still report, since a result
+/// wakes only an Agent that has one. A message from another computer waits for
+/// an inbox whether or not the Agent runs, so it holds nothing here.
+async fn refuse_what_a_rest_would_lose(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+) -> Result<(), String> {
+    if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority
+        && !session_has_inbox(state, authority, &selection.provider_id).await
+        && crate::run_links::waits_for_a_child(state, &selection.agent_id)
+            .await
+            .map_err(|_| "runtime_idle_source_unavailable".to_owned())?
+    {
+        return Err("runtime_idle_waits_for_child".into());
+    }
+    if let Some(conversation) = authority.provider_conversation_ref()
+        && !work_records_readable(state, selection, conversation).await
+    {
+        return Err("runtime_idle_records_unreadable".into());
+    }
+    Ok(())
+}
+
+/// [`lock_stable_source`] for an idle rule, which leaves an Agent that
+/// somebody keeps awake alone.
+pub(crate) async fn lock_restable_source(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<
+    (
+        OwnedMutexGuard<()>,
+        Box<AgentRuntimeSelectionV1>,
+        Box<AgentRuntimeBindingAuthorityV1>,
+    ),
+    String,
+> {
+    let source = lock_stable_source(state, agent_id).await?;
+    refuse_kept_awake(state, agent_id).await?;
+    Ok(source)
+}
+
 /// Take the Agent's operation lock within an idle scan's budget and read its
-/// stable runtime source. Every idle rule, terminal or chat, starts here and
-/// keeps the guard for as long as it inspects that source.
+/// stable runtime source. Every idle rule, terminal or chat, starts here, as
+/// does a Chat's move to this build, and keeps the guard for as long as it
+/// inspects that source.
 pub(crate) async fn lock_stable_source(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -562,7 +641,7 @@ async fn capture(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<(HibernateBodyV1, Duration), String> {
-    let (_guard, mut selection, mut authority) = lock_stable_source(state, agent_id).await?;
+    let (_guard, mut selection, mut authority) = lock_restable_source(state, agent_id).await?;
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {
         return Err("runtime_idle_source_unsupported".into());
     };

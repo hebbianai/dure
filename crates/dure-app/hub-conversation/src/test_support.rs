@@ -50,6 +50,7 @@ pub fn runtime(
         lifecycle: AgentRuntimeLifecycle::Running,
         activity,
         attention,
+        attention_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: "3".into(),

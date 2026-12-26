@@ -12,7 +12,7 @@ import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { currentLang, t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import type { NamedWorkRow, WorkConversationRow } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -127,7 +127,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 			? t("common.backend.thisComputer")
 			: (sources.find((source) => source.profile === profile)?.server ?? t("common.remote"));
 	const rows = shown.slice(0, limit).map(({ row, waits }): WorkListedRow => {
-		const profile = row.agent?.profile ?? row.direct?.source.profile ?? LOCAL_BACKEND_PROFILE;
+		const profile = row.agent?.profile ?? row.direct?.source.profile ?? row.child?.profile ?? LOCAL_BACKEND_PROFILE;
 		const organization = row.direct && direct.workspaceOf(row.direct.source.profile)?.organization;
 		const app = row.agent?.app;
 		return {
@@ -191,8 +191,6 @@ export function followWorkListedRows(changed: () => void): () => void {
 		// The rows the person hid, marked unread or put in a section.
 		useWorkListChoices.subscribe(changed),
 		subscribeConversationPresentation(changed),
-		directConversations().subscribe(changed),
-		watchDirectConversations(),
 	];
 	return () => {
 		for (const stop of stops) stop();

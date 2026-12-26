@@ -46,7 +46,7 @@ mod stretch;
 
 pub(crate) use direct::{Due, Said};
 pub(crate) use files::{Beginning, Carried, UploadError};
-pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
+pub(crate) use route::{AnsweredBy, Mention, Planned, Reading, UNCONFIRMED};
 pub(crate) use secret::{Offered, SecretState};
 
 use super::cursor::{CursorKey, SealedCursors};
@@ -760,10 +760,8 @@ impl Opened {
         look(&self.store, read).await
     }
 
-    /// Keeps what the home rules decided, without asking them: for a test
-    /// to set where an agent is between turns.
-    #[cfg(test)]
-    pub(crate) async fn keep_at_home(&self, changes: Vec<HomeChange>) {
+    /// Commits local changes without settling a delivery.
+    pub(crate) async fn keep_at_home(&self, changes: Vec<HomeChange>) -> Result<(), PersonalError> {
         let kept = self.store.serve_home(move |_, _, _| {
             let done = Served {
                 answer: Ok(()),
@@ -772,7 +770,7 @@ impl Opened {
             };
             (done, changes)
         });
-        kept.await.expect("stored").expect("kept");
+        refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
     }
 
     /// Reads the workspace as this backend, the home of `present`, sees it:

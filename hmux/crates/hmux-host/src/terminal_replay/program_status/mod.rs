@@ -9,12 +9,15 @@
 //! the agent's activity and attention, and when a reported end settles, only
 //! as the last four items below say; nothing else lets them. The one key
 //! they ever lead the Host to write is a brief's Enter the program never read
-//! (`brief_submit`, below). The Host reads them in ten places:
+//! (`brief_submit`, below). The Host reads them in eleven places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
 //!   (`TerminalReplay::terminal_dialog_open`);
 //! - during a turn it admits a prompt only while the program says `working`;
+//! - before the provider's first report it admits a prompt to the conversation
+//!   the launch named only while the program says `idle` or `done`
+//!   (`TerminalReplay::rests_before_its_first_report`);
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, as does a key the dialog surely took
 //!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
@@ -466,7 +469,7 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        self.program_reported_past_first_run_prompt();
+        self.program_reported_past_start();
         self.held_brief_start_moved(now);
         self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the

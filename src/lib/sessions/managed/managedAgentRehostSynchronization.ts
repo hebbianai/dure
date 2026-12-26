@@ -26,8 +26,8 @@ import type { Agent } from "@/types";
 export { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 
 export interface ManagedAgentRehostCommitOptions {
-	/** A recovery the person runs from one pane selects it; the reboot pass,
-	 * Restore all and a deferred account switch must not. */
+	/** A recovery the person runs from one pane selects it; the reboot pass and
+	 * a deferred account switch must not. */
 	activate?: boolean;
 }
 
@@ -309,7 +309,10 @@ async function projectManagedAgentRehostReceipt(
 		return pendingManagedAgentRehostCommitReceipt(payload, "pending");
 	}
 
-	const resolved = await resolvePaneById(payload.panelId).catch(() => null);
+	const resolved =
+		payload.sourcePaneState === "absent"
+			? null
+			: await resolvePaneById(payload.panelId).catch(() => null);
 	if (!hasCommittedManagedAgentProjection(payload)) {
 		return pendingManagedAgentRehostCommitReceipt(payload, "pending");
 	}

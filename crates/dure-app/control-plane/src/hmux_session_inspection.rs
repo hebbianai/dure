@@ -100,6 +100,8 @@ pub(crate) struct HmuxSessionInspection {
     pub(crate) provider_conversation_identity: Option<ProviderConversationIdentity>,
     #[serde(default)]
     provider_process: Option<ProviderProcess>,
+    #[serde(default, rename = "exitReason")]
+    exit_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -155,6 +157,18 @@ impl HmuxSessionInspection {
     /// finished turn.
     pub(crate) fn before_first_turn(&self) -> bool {
         self.provider_conversation_identity.is_none() && self.turn_completed_count() == Some(0)
+    }
+
+    /// Whether this ended session's record shows that nothing was ever said in
+    /// it: its Host wrote the exit itself and had heard of no conversation. A
+    /// Host found dead left no word of one. A conversation only the launch
+    /// named may have had messages before that launch.
+    pub(crate) fn nothing_was_said(&self) -> bool {
+        self.provider_conversation_identity.is_none()
+            && self
+                .exit_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.starts_with("abandoned_"))
     }
 
     /// Why a restart can't start this source fresh, beyond a turn or a
@@ -630,11 +644,6 @@ impl AgentRuntimeState {
         self.attention_id.as_deref()
     }
 
-    /// Whether the provider itself has reported its state from this process.
-    pub(crate) fn provider_reported(&self) -> bool {
-        self.source.as_deref() == Some("provider_event")
-    }
-
     /// Whether the provider's own foreground turn is running, rather than only
     /// background work left beside a ready prompt (`hostTurnRuns`,
     /// `row_state::turn_runs`).
@@ -1002,6 +1011,27 @@ mod tests {
             host_instance_id: "host-instance-1",
             terminal_epoch: "terminal-epoch-1",
         }
+    }
+
+    #[test]
+    fn only_a_record_that_can_tell_shows_that_nothing_was_said() {
+        let nothing_was_said = |named: bool, exit: Option<&str>| {
+            let mut value = inspection();
+            value["lifecycle"] = json!("exited");
+            value["health"] = json!("exited");
+            value["exitReason"] = json!(exit);
+            if !named {
+                value["providerConversationIdentity"] = serde_json::Value::Null;
+            }
+            serde_json::from_value::<HmuxSessionInspection>(value)
+                .unwrap()
+                .nothing_was_said()
+        };
+        assert!(nothing_was_said(false, Some("provider_exit")));
+        assert!(!nothing_was_said(true, Some("provider_exit")));
+        // Its Host died without a word, or the record doesn't say how it ended.
+        assert!(!nothing_was_said(false, Some("abandoned_ready_generation")));
+        assert!(!nothing_was_said(false, None));
     }
 
     #[test]

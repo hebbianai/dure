@@ -26,6 +26,7 @@ interface AgentRuntimeProjectionRecoveryDependencies {
 }
 
 interface AgentRuntimeProjectionRecoveryOptions {
+	readonly backendProfileId?: string;
 	readonly expectedRouteAuthority?: DureBackendRouteAuthorityV1;
 	readonly dependencies?: AgentRuntimeProjectionRecoveryDependencies;
 }
@@ -138,17 +139,16 @@ export async function inspectStructuredAgentRuntimeProjectionContext(
 	return observation;
 }
 
-/** Observes a route-less Agent through one selected exact backend lease. The
- * optional expected authority pins convergence after a Transitioning result;
- * selected reads before and after every observation prevent a replaced profile
- * from becoming pane authority. */
+/** Without a project route, pin the Agent's named backend or, if it has
+ * none, the window's selection. Check the same profile around every read
+ * and keep its first authority while the runtime converges. */
 export async function inspectSelectedAgentRuntimeProjection(
 	agentId: string,
 	options: AgentRuntimeProjectionRecoveryOptions = {},
 ): Promise<DureAgentRuntimeProjectionInspectResultV1> {
 	const dependencies = options.dependencies ?? defaultDependencies;
 	const selectedBeforeInspect =
-		await dependencies.resolveSelectedRoute(undefined);
+		await dependencies.resolveSelectedRoute(options.backendProfileId);
 	const routeAuthority =
 		options.expectedRouteAuthority ?? selectedBeforeInspect;
 	if (!sameDureBackendRouteAuthority(routeAuthority, selectedBeforeInspect)) {
@@ -159,7 +159,7 @@ export async function inspectSelectedAgentRuntimeProjection(
 		.inspectExact(agentId, routeAuthority);
 
 	const selectedAfterInspect =
-		await dependencies.resolveSelectedRoute(undefined);
+		await dependencies.resolveSelectedRoute(options.backendProfileId);
 	if (!sameDureBackendRouteAuthority(routeAuthority, selectedAfterInspect)) {
 		throw backendChanged();
 	}

@@ -10,8 +10,8 @@ import { partyAgentId } from "@/lib/work/conversationList";
  * conversations list rests while no window is seen (#2825), and the number
  * beside the icon does not, so the dots follow the number. One with unread
  * words keeps its own count, else counts one; a question still open keeps
- * its mark. A server's stay as the list last read them: the number does not
- * count them either (#2997). */
+ * its mark. Server messages already come from the same rows the number
+ * counts (#2997), even when an agent here has the same id. */
 export function unreadAsCounted(
 	directs: readonly DirectConversation[],
 	unreadFrom: readonly string[],

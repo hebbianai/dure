@@ -531,6 +531,17 @@ impl ControllerDraft {
         *self == Self::Empty
     }
 
+    /// Whether characters the Host counted are in it.
+    fn has_counted_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Counted(_)
+                | Self::Uncounted {
+                    with_counted_text: true
+                }
+        )
+    }
+
     /// The text, while the Host counts every character of it.
     #[must_use]
     pub(super) fn counted(&self) -> Option<&DraftText> {
@@ -676,7 +687,7 @@ impl TerminalReplay {
     /// prompt (`apply_controller_draft_edit`).
     pub fn record_controller_write(&mut self) {
         if self.provider_start == ProviderStart::Ready {
-            if !self.first_run_prompt_may_show() {
+            if !self.start_held() {
                 self.spend_fresh_prompt();
             }
         } else {
@@ -749,9 +760,12 @@ impl TerminalReplay {
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
         // Text the person typed is a prompt of theirs even before the
-        // provider reported anything; only keys that choose are left for its
-        // first report to settle (`record_controller_write`).
-        if matches!(edit, ControllerDraftEdit::Inserted(_)) {
+        // provider reported anything; only keys that choose and what its
+        // sign-in takes are left for its first report to settle
+        // (`record_controller_write`).
+        if matches!(edit, ControllerDraftEdit::Inserted(_))
+            && !self.sign_in_takes_text(Instant::now())
+        {
             self.spend_fresh_prompt();
         } else if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
@@ -956,7 +970,7 @@ impl TerminalReplay {
     /// reports a question or approval prompt it has not moved past and the
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
     /// (`terminal_dialog_open`), a first-run question the provider shows
-    /// before it says anything may be on screen (`first_run_prompt_may_show`),
+    /// before it says anything may be on screen (`start_held`),
     /// what their last Enter opened may stand where the prompt was
     /// (`person_enter_holds_keys`), or the brief they started the agent with is
     /// still on its way (`fresh_prompt_on_its_way`). A write over their draft
@@ -965,7 +979,7 @@ impl TerminalReplay {
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
-            || self.first_run_prompt_may_show()
+            || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
     }
@@ -1234,6 +1248,14 @@ impl TerminalReplay {
                 .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
     }
 
+    /// Whether a report says that the person signed in at the provider's
+    /// onboarding, ahead of its start: Claude Code reports that sign-in seconds
+    /// before its session starts, with more screens to answer in between. It
+    /// shows no start.
+    pub(super) fn signs_in_before_start(&self, report: &AgentStateReportObservation) -> bool {
+        self.provider_start == ProviderStart::Unreported && self.signs_in_at_no_gate(report)
+    }
+
     /// Folds a report that `signs_in_at_no_gate`: its confirmation opens,
     /// raised as a terminal dialog unless an approval or a question stands, and
     /// the submit nothing acknowledged yet was taken up.
@@ -1243,6 +1265,7 @@ impl TerminalReplay {
         now: Instant,
         arrival: ReportArrival,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        let shows_start = !self.signs_in_before_start(report);
         let previous = self.sign_in_confirmation;
         self.sign_in_confirmation = SignInConfirmation::Open;
         let projection = self
@@ -1251,8 +1274,8 @@ impl TerminalReplay {
         if arrival == ReportArrival::Delivered {
             self.remember_report_causality(report);
         }
-        let released =
-            report.expected_observation.is_none() && self.acknowledge_provider_report(false, true);
+        let released = report.expected_observation.is_none()
+            && self.acknowledge_provider_report(false, shows_start);
         let projection = if released {
             self.republish_presentation(now)?.or(projection)
         } else {
@@ -1282,20 +1305,23 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // A sender's write through an admission check, a brief among them,
         // and text submitted with its Enter use the fresh attempt up,
-        // whatever the provider reported.
-        if matches!(
-            write,
-            SubmitWrite::Admitted
-                | SubmitWrite::Brief
-                | SubmitWrite::BriefResubmit
-                | SubmitWrite::OrdinaryText
-        ) {
-            self.spend_fresh_prompt();
+        // whatever the provider reported, unless its sign-in took the text.
+        match write {
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => {
+                self.spend_fresh_prompt();
+            }
+            SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
+                self.spend_fresh_prompt();
+            }
+            SubmitWrite::OrdinaryText | SubmitWrite::OrdinaryEnter => {}
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
         let pressed_at = self.enter_reached_line(write);
+        if self.submits_a_persons_line(write) {
+            self.person_line_past_start(Instant::now());
+        }
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
@@ -1310,6 +1336,7 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
+        self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();
         let provider_reports_turns = self.pending_turn_completion.is_some()
@@ -1380,7 +1407,7 @@ impl TerminalReplay {
     /// its dialog yet, or never reports one, leaves the stricter answer.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
         if !(write == SubmitWrite::OrdinaryEnter
-            && (self.terminal_dialog_open() || self.first_run_prompt_may_show()))
+            && (self.terminal_dialog_open() || self.start_held()))
         {
             return SubmittedInput::Prompt;
         }
@@ -1396,6 +1423,20 @@ impl TerminalReplay {
                 with_counted_text: true,
             }
             | ControllerDraft::Counted(_) => SubmittedInput::Prompt,
+        }
+    }
+
+    /// Whether `write` submits a line of text a person wrote. A single
+    /// character, digits, or a line with keys the Host cannot count in it may
+    /// have picked options instead.
+    fn submits_a_persons_line(&self, write: SubmitWrite) -> bool {
+        match write {
+            SubmitWrite::OrdinaryText => true,
+            SubmitWrite::OrdinaryEnter => match &self.unsubmitted_controller_draft {
+                ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
+                ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
+            },
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => false,
         }
     }
 
@@ -1507,9 +1548,12 @@ impl TerminalReplay {
     fn finish_provider_start(&mut self, reports_turn: bool) {
         self.provider_start = ProviderStart::Ready;
         if self.input_before_provider_start {
-            if reports_turn {
+            // What a sign-in took was submitted there, so text still unsent
+            // now is the person's own, typed at the prompt.
+            if reports_turn || self.unsubmitted_controller_draft.has_counted_text() {
                 self.spend_fresh_prompt();
-            } else {
+            }
+            if !reports_turn {
                 // Navigation during startup belongs to the dialog. Text typed
                 // after its answer has already spent the brief and stays put.
                 if !self.fresh_agent_prompt_consumed {

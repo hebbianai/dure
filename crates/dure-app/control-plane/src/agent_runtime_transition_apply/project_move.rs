@@ -4,6 +4,7 @@
 pub(crate) mod background;
 
 use super::*;
+use crate::backend_log::event::{MoveProbe, ProbeFailure};
 use crate::provider_executable::{MoveVersion, VERSION_UNSUPPORTED};
 use dure_app::{
     AgentRuntimeWorkspaceMoveV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
@@ -209,6 +210,7 @@ async fn plan(
         .await?
         .into_explicit_successor_source()
         .map_err(|_| "agent_project_move_source_unavailable".to_string())?;
+    admission::require_local(state, agent_id).await?;
     let mut own_terminal = None;
     let (source_stop_policy, conversation, source_authority) = match &source.authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -485,7 +487,10 @@ pub(super) async fn preflight(
         credential.as_ref(),
     );
     if background.is_some() && folder.is_none() {
-        return Err(crate::provider_executable::VERSION_UNAVAILABLE.into());
+        return Err(MoveProbe::WorkerRecord
+            .failed(ProbeFailure::MissingFolder)
+            .record()
+            .into());
     }
     let mut accounts: Vec<_> = folder
         .map(|folder| background::Account {

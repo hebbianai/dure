@@ -2,6 +2,7 @@ mod login_wait;
 mod stops;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
+use super::client_outbox_tests::{COMPUTER, outbox_request, read_body_accepting};
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::agent_inbox::AgentInbox;
@@ -274,12 +275,14 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         .await
         .unwrap();
     assert!(prompt_deliverer.requests().is_empty());
+    assert!(!state.run_links.is_settled(&child.operation_id));
 
     // A finished turn opens one Message on the parent and wakes it once.
     report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
+    assert!(state.run_links.is_settled(&child.operation_id));
     let turn = child_result_delivery::interaction_id(
         &child.operation_id,
         &parent,
@@ -375,13 +378,16 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         "fix-12 exited"
     );
     assert_eq!(prompt_deliverer.requests().len(), 4);
+    assert!(state.run_links.is_settled(&child.operation_id));
 
-    // An exited Run is finished; nothing more is observed or sent.
+    // An exited Run is finished; nothing more is observed or sent, and its
+    // parent goes on waiting for nothing.
     report_child(&state, &authority, "ready", "waiting", ("none", None), "3");
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 4);
+    assert!(state.run_links.is_settled(&child.operation_id));
 }
 
 #[tokio::test]
@@ -951,8 +957,15 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
     assert_eq!(prompt_deliverer.requests().len(), 5);
     parent_reads_inbox(&state, &context, "read-error").await;
 
+    // A manager feed opened after launch can still discover the child,
+    // but not once it has stopped, even though its Run still succeeded.
+    assert_eq!(
+        state.store.current_run_children().await.unwrap().as_slice(),
+        std::slice::from_ref(&agent)
+    );
     // A stop ends the Run's reports.
     let close = chat.stop(&state).await;
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -2167,6 +2180,179 @@ async fn a_moved_lead_hears_what_an_old_run_does_next_not_what_it_did_weeks_ago(
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+/// Starts a child whose provider refused its first prompt, with the given
+/// parent fields on its request (#4183).
+async fn spawn_child_with_failed_prompt(
+    state: &mut ServiceState,
+    mut fields: Value,
+) -> (
+    AgentSpawnJournalReceiptV1,
+    AgentCheckpointBindingAuthorityV1,
+    TempDir,
+) {
+    let repository = register_child_project(state).await;
+    // Claude's brief never rides its launch command: the Host is given it to type.
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude", "/bin/sh", false,
+    ));
+    fields["providerId"] = json!("claude");
+    let child = apply_registered_child(state, fields, Some("fix the issue")).await;
+    assert_eq!(
+        child.state,
+        dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    (child, authority, repository)
+}
+
+/// What the Host of a Claude child shows.
+fn report_claude_child(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    revision: &str,
+    attention: (&str, Option<&str>),
+    turns: &str,
+) {
+    report_child_at(
+        state, authority, revision, "ready", "waiting", attention, turns,
+    );
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", authority.binding.session_id));
+    let mut shown: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    shown["provider_id"] = json!("claude");
+    fs::write(path, shown.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_child_whose_first_prompt_failed_reports_its_error_to_its_parent() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![
+            DeliveryOutcome::Fail("provider_refused", true),
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let parent = AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let (child, authority, _repository) =
+        spawn_child_with_failed_prompt(&mut state, json!({ "parent": parent })).await;
+    let launch_deliveries = prompt_deliverer.requests().len();
+    report_claude_child(&state, &authority, "3", ("error", Some("attention-1")), "0");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        let heard = prompt_deliverer.requests().split_off(launch_deliveries);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].session.session_id, PARENT_SESSION);
+    }
+    let interaction_id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(parent),
+        &format!("error:{}:0:attention-1", authority.terminal_epoch),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &interaction_id).await["common"]["title"],
+        "fix-12 stopped on an error"
+    );
+}
+
+/// An earlier backend never told of such a Run, so what an old one did then is
+/// no news, and what it does next is, for a lead here or on another computer.
+#[tokio::test]
+async fn an_old_run_whose_first_prompt_failed_is_not_caught_up_on() {
+    for parent in [
+        json!({ "parent": { "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE } }),
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "remote-lead" } }),
+    ] {
+        let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed],
+            vec![
+                DeliveryOutcome::Fail("provider_refused", true),
+                DeliveryOutcome::Succeed,
+            ],
+        )
+        .await;
+        prepare_exact_session_run(&state).await;
+        let (_, authority, _repository) =
+            spawn_child_with_failed_prompt(&mut state, parent.clone()).await;
+        let launch_deliveries = prompt_deliverer.requests().len();
+        let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+        let mut pass = HostPass::default();
+        for (revision, turns, heard) in [("3", "1", 0), ("4", "2", 1)] {
+            report_claude_child(&state, &authority, revision, ("none", None), turns);
+            host_pass_reads_child(&state, &mut pass, &authority, true).await;
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+            let page = outbox_request(
+                &state,
+                "client_outbox.read",
+                read_body_accepting(0, &["child_result"]),
+            )
+            .await
+            .unwrap();
+            let left = page["entries"].as_array().unwrap().len();
+            assert_eq!(
+                prompt_deliverer.requests().len() - launch_deliveries + left,
+                heard,
+                "{parent} {turns}"
+            );
+        }
+    }
+}
+
+/// What a computer was told of such a Run goes on after a restart, so no
+/// question it waits on stays there once the child went on.
+#[tokio::test]
+async fn a_computer_told_of_an_old_run_whose_first_prompt_failed_hears_the_rest() {
+    let (_root, mut state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Fail("provider_refused", true)],
+    )
+    .await;
+    let read = || read_body_accepting(0, &["child_result"]);
+    outbox_request(&state, "client_outbox.read", read())
+        .await
+        .unwrap();
+    let (_, authority, _repository) = spawn_child_with_failed_prompt(
+        &mut state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "remote-lead" } }),
+    )
+    .await;
+    let mut pass = HostPass::default();
+    for (revision, attention, turns, outcome) in [
+        ("3", ("error", Some("attention-1")), "0", "error"),
+        ("4", ("none", None), "1", "turn_completed"),
+    ] {
+        report_claude_child(&state, &authority, revision, attention, turns);
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+        // Each reading is a restarted backend's first.
+        let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        let page = outbox_request(&state, "client_outbox.read", read())
+            .await
+            .unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{page}");
+        assert_eq!(entries[0]["content"]["outcome"], outcome);
+    }
 }
 
 #[tokio::test]

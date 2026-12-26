@@ -22,6 +22,8 @@ mod durable_window_exit;
 #[cfg(windows)]
 mod durable_writes;
 #[cfg(windows)]
+mod file_drafts;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 #[allow(
@@ -78,6 +80,8 @@ mod remote_git_checkout_helper;
 mod remote_platform;
 #[cfg(windows)]
 mod remote_path;
+#[cfg(windows)]
+mod remote_save;
 #[cfg(windows)]
 mod secrets;
 #[cfg(windows)]

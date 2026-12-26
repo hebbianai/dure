@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { readNewAgentAttempt } from "./newAgentAttempt";
+import type { NewAgentCheckout } from "./newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	startNewAgent,
@@ -122,6 +123,26 @@ beforeEach(() => {
 	});
 	fixture.listAgent.mockResolvedValue(true);
 	fixture.request.mockResolvedValue(response());
+});
+
+it("sends the place chosen for this project, and none for the usual worktree", async () => {
+	fixture.projects = [{ id: "cedar", path: "/work/cedar" }];
+	const sent = async (checkout?: NewAgentCheckout) => {
+		fixture.request.mockClear();
+		await startNewAgent(
+			request({ projectId: "cedar", ...(checkout && { checkouts: { cedar: checkout, grove: { kind: "own" } } }) }),
+		);
+		const [, body] = fixture.request.mock.calls[0] as [string, { place: unknown; worktree?: unknown }];
+		expect(body.place).toEqual({ kind: "folder", path: "/work/cedar" });
+		return body.worktree;
+	};
+	expect(await sent()).toBeUndefined();
+	expect(await sent({ kind: "new" })).toBeUndefined();
+	expect(await sent({ kind: "own" })).toEqual({ kind: "project_root" });
+	expect(await sent({ kind: "existing", path: "/work/cedar-fix", branch: "fix" })).toEqual({
+		kind: "existing_checkout_path",
+		path: "/work/cedar-fix",
+	});
 });
 
 describe("New's account preview", () => {
@@ -390,6 +411,20 @@ describe("New's shared start adapter", () => {
 		expect(fixture.request.mock.calls[0]?.[1].attachments).toEqual([
 			"/saved/note.txt",
 		]);
+	});
+	it.each([
+		[{}, { kind: "no_project" }],
+		[{ folderPath: "/chosen" }, { kind: "folder", path: "/chosen" }],
+		[{ projectId: "app-project" }, { kind: "folder", path: "/work/cedar" }],
+	] as const)("sends only folder or no_project for a desktop start with %j", async (selection, place) => {
+		// The backend recognizes a person's start by these places even with "Reports to".
+		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];
+		await startNewAgent(request({ ...selection, name: "Review", reportsTo: "lead-1" }));
+		const [preview, start] = fixture.request.mock.calls;
+		expect(preview?.[1].place).toEqual(place);
+		expect(start?.[1].place).toEqual(place);
+		expect(preview?.[1]).not.toHaveProperty("parentClient");
+		expect(start?.[1]).not.toHaveProperty("parentClient");
 	});
 	it("passes an exact folder and explicit parent and never derives a branch from the name", async () => {
 		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];

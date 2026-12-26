@@ -22,6 +22,7 @@ import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent, Project, SshHostConfig } from "@/types";
+import { chooseFromSideMore, sideMore } from "@/test/workSideMore";
 
 const mocks = vi.hoisted(() => ({
 	createLocalShellSession: vi.fn(),
@@ -362,11 +363,8 @@ describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () 
 		);
 
 		// Switch back to Terminal tab and explicitly end ONLY the personal shell.
-		fireEvent.click(
-			within(asideReopened).getByRole("tab", {
-				name: t("work.side.tab.terminal"),
-			}),
-		);
+		chooseFromSideMore(asideReopened, t("work.side.tab.terminal"));
+		expect(sideMore(asideReopened).textContent).toBe(t("work.side.tab.terminal"));
 		fireEvent.click(
 			within(asideReopened).getByRole("button", {
 				name: t("work.side.terminal.end"),

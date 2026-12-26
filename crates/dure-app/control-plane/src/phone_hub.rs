@@ -723,8 +723,8 @@ impl Hosting {
     /// Keep the workspace open during the grace to record the whole decision.
     /// Let outstanding work finish under the host lock so a blocking Host call
     /// keeps its typing claim and a Chat steer can still record a refusal.
-    /// A delivery that outlasts the grace cannot be recorded in the closed
-    /// workspace, so a new process with empty `TypedMessages` types it again.
+    /// A receipt that outlasts the grace cannot be recorded in the closed
+    /// workspace. A typed Work message keeps its unconfirmed notice.
     async fn stop_personal(&mut self) {
         self.stop_sweep.notify_one();
         let drain = async { while self.personal_tasks.join_next().await.is_some() {} };

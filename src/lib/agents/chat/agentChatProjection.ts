@@ -8,6 +8,7 @@ import {
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
+import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	isTurnFailureCauseRow,
@@ -26,7 +27,10 @@ type AgentChatTurnState =
 	| "completed"
 	| "failed"
 	| "canceled"
-	| "interrupted";
+	| "interrupted"
+	/** Dure lost its client of a cloud turn, which may still run. The row
+	 * after the turn says so; the turn itself claims no outcome. */
+	| "contact_lost";
 
 export interface AgentChatTurnBlock {
 	kind: "turn";
@@ -572,7 +576,12 @@ export function projectAgentChatTranscript(
 				sessionTransitionInterruptsTurn(body.state, active.session)
 			) {
 				blocks.push(
-					finishTurn(active, interruptedTurnState(rows.slice(at + 1), active)),
+					finishTurn(
+						active,
+						cloudContactLost(body)
+							? "contact_lost"
+							: interruptedTurnState(rows.slice(at + 1), active),
+					),
 				);
 				active = undefined;
 			} else if (active) {

@@ -328,10 +328,9 @@ pub(crate) async fn before_prompt(
     else {
         return true;
     };
-    !matches!(
-        look(state, &agent_id, Look::AtRest).await,
-        None | Some(Tried::Applied)
-    )
+    !look(state, &agent_id, Look::AtRest)
+        .await
+        .is_none_or(Tried::restarted)
 }
 #[cfg(test)]
 mod tests {

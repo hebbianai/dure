@@ -11,10 +11,6 @@ import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
-import {
-  RestoreAllAgentsNotice,
-  useRestoreAllState,
-} from "@/components/common/RestoreAllAgentsNotice";
 import { TelemetryNotice } from "@/components/common/TelemetryNotice";
 import {
   LowDiskSpaceNotice,
@@ -66,9 +62,9 @@ function ToastText({ text, path }: ToastItem) {
  * centre, not the window's — with the sidebar open a window-centred toast
  * sat half a sidebar to the left; owner call 2026-09-13); a secondary window
  * has no sidebar and lets Toaster fix it to the window. With `paneId` it is
- * a pane's own column: every pane mounts one at its bottom edge, and a
- * report made in that pane lands there (owner call 2026-09-13), above the
- * pane's composer where it has one. */
+ * a pane's own column: a pane that is seen, and wide enough to show a report
+ * whole, mounts one at its bottom edge, and a report made in that pane lands
+ * there (owner call 2026-09-13), above the pane's composer where it has one. */
 export function BriefToasts({
   className,
   paneId,
@@ -199,15 +195,12 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const updateCard = updates.open && !modalOpen && !personAsked;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
-  // Agents to restore outrank the telemetry question; an update outranks both.
-  const restoreAllPhase = useRestoreAllState().phase;
-  const restoreAll = mainWindow && restoreAllPhase !== "idle";
-  // Agents that still run an older Dure come after an update, agents to
-  // restore and a filling disk, before the telemetry question (#2694).
+  // Agents that still run an older Dure come after an update and a filling
+  // disk, before the telemetry question (#2694).
   const agentUpdateCard = useAgentUpdateCard();
   const agentUpdate = mainWindow && agentUpdateCard !== null;
   // Finished worktrees to remove on a filling disk outrank the telemetry
-  // question; an update and agents to restore outrank both.
+  // question; an update outranks both.
   const lowDiskOffer = useLowDiskOffer();
   const lowDisk = mainWindow && lowDiskOffer !== null;
   return (
@@ -221,16 +214,10 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         </CornerNotice>
       ) : null}
       {mainWindow ? (
-        <RestoreAllAgentsNotice
-          hidden={modalOpen || personAsked || updateCard}
-        />
-      ) : null}
-      {mainWindow ? (
         <AgentUpdateNotice
           hidden={
             modalOpen ||
             updateCard ||
-            restoreAll ||
             personAsked ||
             lowDisk
           }
@@ -265,7 +252,6 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           hidden={
             modalOpen ||
             updateCard ||
-            restoreAll ||
             personAsked
           }
         />
@@ -279,7 +265,6 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             modalOpen ||
             updateCard ||
             onboarding ||
-            restoreAll ||
             agentUpdate ||
             personAsked ||
             lowDisk

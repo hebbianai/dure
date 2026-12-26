@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
+import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
 import {
 	type AgentManagerLinkSyncDependencies,
 	holdAgentManagerChoices,
+	installAgentFactSync,
 	installAgentManagerLinkSync,
 } from "@/lib/agents/agentManagerLinkSync";
 import {
@@ -10,6 +12,9 @@ import {
 	withReportedAgentManagerLinks,
 } from "@/lib/agents/relations/agentManagerLink";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { DureAgentChangeEventV1 } from "@/lib/ipc/dureAgentChanges";
+import * as manager from "@/lib/ipc/dureAgentManager";
+import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -70,8 +75,7 @@ function fixture(agents: Agent[]) {
 			recorded.push(reported);
 			write(withReportedAgentManagerLinks(current, reported));
 		},
-		names: { ask: () => () => undefined },
-		watch: (listener) => {
+		names: { ask: () => () => undefined },		watch: (listener) => {
 			announce = listener;
 			return () => {
 				announce = () => undefined;
@@ -223,6 +227,40 @@ describe("an Agent of a server under one of this computer's", () => {
 		stop();
 	});
 
+	it("knows whether its lead is told of it, from its server and from this computer (#4149)", async () => {
+		const f = fixture(agents());
+		const notTold = () => f.agent("worker-there")?.leadNotTold;
+		const reads = async (server: AgentManagerLinkV1, here: AgentManagerLinkV1) => {
+			answers(f, {
+				"build-box": { "worker-there": server },
+				"here: build-box": { "worker-there": here },
+			});
+			await f.announce("build-box", ["worker-there"]);
+			await f.announce("local", ["worker-there"]);
+			return notTold();
+		};
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		const told = { leadNotTold: false };
+		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		// Its Run reports nothing.
+		expect(await reads({ leadNotTold: true }, { ...started, ...told })).toBe(true);
+		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		// Messages from that server are off here.
+		expect(await reads(told, { ...started, leadNotTold: true })).toBe(true);
+		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		expect(await reads(told, { ...started, leadNotTold: true })).toBe(true);
+		// Asking everything again doesn't clear it meanwhile.
+		const records = f.recorded.length;
+		await f.announce("local");
+		expect(notTold()).toBe(true);
+		expect(f.recorded).toHaveLength(records);
+		// They were turned off: this computer keeps the Run no more.
+		expect(await reads(told, told)).toBe(true);
+		expect(worker(f)).toEqual(started);
+		stop();
+	});
+
 	it("leaves a place this computer's record has no more, also while its server can't be reached", async () => {
 		const [here, there] = agents();
 		const f = fixture([here, { ...there, ...chosen }]);
@@ -346,7 +384,125 @@ describe("an Agent of a server under one of this computer's", () => {
 	});
 });
 
+it("resets the real manager watch before its first batch, once per opening and again before resync", async () => {
+	vi.useFakeTimers();
+	const before = useStore.getState();
+	useStore.setState({ agents: [chatAgent("lead", "local")] });
+	const feeds: ((event: DureAgentChangeEventV1) => void)[] = [];
+	const close = vi.fn(async () => {});
+	vi.spyOn(manager, "subscribeDureAgentManagerChanges").mockImplementation(async (_, send) => {
+		feeds.push(send);
+		// The first connection delivers its snapshot before subscribe resolves.
+		if (feeds.length === 1) send({ kind: "changed", agentIds: ["early"] });
+		return { backend: { id: "here", generation: "one" }, close };
+	});
+	const read = vi.spyOn(manager, "readAgentManagerLinks").mockImplementation(async (_, ids) => ({
+		links: new Map(ids.filter((id) => id !== "lead").map((id) => [id, { runParent: { agentId: "lead" } }])),
+		unread: new Set(),
+	}));
+	let children: string[] = [];
+	const stop = installAgentFactSync((named) => { children = [...named.keys()]; });
+	try {
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["early"]);
+		expect(read.mock.calls.map(([, ids]) => ids)).toEqual([["lead"], ["early"]]);
+		feeds[0]({ kind: "changed", agentIds: ["next"] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["early", "next"]);
+		feeds[0]({ kind: "resync" });
+		feeds[0]({ kind: "changed", agentIds: ["fresh"] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["fresh"]);
+		feeds[0]({ kind: "error", error: capabilityMissing() });
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(close).toHaveBeenCalledOnce();
+		expect(children).toEqual([]);
+		feeds[0]({ kind: "changed", agentIds: ["stale"] });
+		feeds[1]({ kind: "changed", agentIds: ["late"] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["late"]);
+		expect(read.mock.calls.map(([, ids]) => ids)).toEqual([
+			["lead"], ["early"], ["next"], ["lead"], ["fresh"], ["lead"], ["late"],
+		]);
+	} finally {
+		stop();
+		vi.restoreAllMocks();
+		useStore.setState(before, true);
+		vi.useRealTimers();
+	}
+});
+
 describe("installAgentManagerLinkSync", () => {
+	it.each(["manager", "runtime"])("lists a revived child on a new %s announcement but skips a replayed snapshot", async (feed) => {
+		const f = fixture([chatAgent("lead", "local")]);
+		answers(f, { local: { child: { runParent: { agentId: "lead" } } } });
+		let runtime!: (profile: string, ids: readonly string[]) => void;
+		let stopSync!: () => void;
+		let live = false;
+		const listed: string[] = [];
+		const stop = installUnlistedManagerListing({
+			readManagers: () => [], subscribe: () => () => {}, now: Date.now, setTimeout, clearTimeout,
+			list: async (id, scope) => {
+				listed.push(id);
+				if (!live) scope?.child?.absent("ended");
+				return live;
+			},
+		}, (children) => {
+			stopSync = installAgentManagerLinkSync({ ...f.deps, children, followRuntime: (tell) => { runtime = tell; } });
+		});
+		try {
+			await f.announce("local", ["child"]);
+			await f.announce("local");
+			await f.announce("local", ["child"]);
+			expect(listed).toEqual(["child"]);
+			f.read.mockClear();
+			runtime("other", ["child"]);
+			await settle();
+			expect(f.asked()).toEqual([]);
+			live = true;
+			if (feed === "manager") await f.announce("local", ["child"]);
+			else runtime("local", ["child"]);
+			await settle();
+			expect(listed).toEqual(["child", "child"]);
+		} finally {
+			stopSync();
+			stop();
+		}
+	});
+
+	it("rediscovers a child after reconnect only if the runtime is still offered", async () => {
+		const f = fixture([chatAgent("lead", "local")]);
+		answers(f, { local: { child: { runParent: { agentId: "lead" } } } });
+		const children = vi.fn();
+		const stop = installAgentManagerLinkSync({ ...f.deps, children });
+		await f.announce("local", ["child"]);
+		expect(children).toHaveBeenLastCalledWith(new Map([["child", { profile: "local", lead: "local\nlead" }]]));
+		f.read.mockClear();
+		await f.announce("local");
+		expect(f.asked()).toEqual([["local", ["lead"]]]);
+		expect(children).toHaveBeenLastCalledWith(new Map());
+		stop();
+	});
+
+	it("names missing children only under a listed lead, including a server's first child", async () => {
+		const f = fixture([chatAgent("lead", "local"), chatAgent("taken", "local")]);
+		const started = { runParent: { agentId: "lead" } };
+		answers(f, {
+			local: { private: started, away: { runParent: { agentId: "someone-else" } } },
+			server: { collision: started },
+			"here: server": { remote: started, taken: started },
+		});
+		const children = vi.fn();
+		const stop = installAgentManagerLinkSync({ ...f.deps, children });
+		await f.announce("local", ["private", "away", "person"]);
+		await f.announce("server", ["remote", "collision", "taken"]);
+		expect(children).toHaveBeenLastCalledWith(new Map([["private", { profile: "local", lead: "local\nlead" }], ["remote", { profile: "server", lead: "local\nlead" }]]));
+		f.setAgents([chatAgent("lead", "local"), chatAgent("private", "local"), chatAgent("taken", "local")]);
+		await settle();
+		expect(children).toHaveBeenLastCalledWith(new Map([["remote", { profile: "server", lead: "local\nlead" }]]));
+		stop();
+	});
+
 	it("asks each backend once about the Agents it runs and records the answer", async () => {
 		const f = fixture([
 			managedAgentFixture({ id: "worker-1" }),

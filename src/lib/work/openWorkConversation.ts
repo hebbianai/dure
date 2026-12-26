@@ -24,11 +24,11 @@ export async function openWorkConversation({
 }
 
 /** Opens one of the app's agents in Work in this window, whether or not it
- * wrote to the person yet, as the in-app list of what waits does (#3113).
- * Its caller knows that Work shows conversations. */
+ * wrote to the person yet, where the person answers it: as its alert and the
+ * in-app list of what waits do (#3113, #4173). */
 export async function openAgentInWork(agent: Agent): Promise<void> {
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
-	useWorkConversationStore.getState().select(workRowKeyOf(agent));
+	useWorkConversationStore.getState().selectToAnswer(workRowKeyOf(agent));
 	useWindowSidebarStore.getState().setTab("work");
 }

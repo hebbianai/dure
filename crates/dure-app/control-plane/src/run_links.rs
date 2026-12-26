@@ -10,11 +10,13 @@ use std::sync::Mutex;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
-    AgentSpawnJournalStore, AgentSpawnParentClientV1, AgentSpawnPreviewRequestV1, OperationIdV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnParentClientV1,
+    AgentSpawnPreviewRequestV1, OperationIdV1,
 };
 
 use crate::agent_final_response::AgentInterface;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from, read_unwaited};
+use crate::agent_spawn_parents::session_lead;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeLifecycle, HmuxSessionInspection};
 use crate::host_pass::HostAbsences;
@@ -31,6 +33,8 @@ pub(crate) struct RunLink {
     pub(crate) project_id: String,
     pub(crate) parent: LinkedParent,
     pub(crate) created_at_ms: i64,
+    /// Whether the child's first prompt had failed when its Run was learned.
+    pub(crate) prompt_failed: bool,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
@@ -66,6 +70,11 @@ struct Known {
     index: BTreeMap<OperationIdV1, usize>,
     /// Listed Runs whose receipt names no parent.
     unlinked: BTreeSet<OperationIdV1>,
+    /// The Runs whose parent has nothing more to hear for now, as the last
+    /// pass of the child-result delivery found them.
+    settled: BTreeSet<OperationIdV1>,
+    /// Last scanned `(count, max_updated_at_ms)` of launched spawn receipts.
+    watermark: Option<(i64, i64)>,
 }
 
 impl RunLinks {
@@ -78,6 +87,14 @@ impl RunLinks {
     /// Learns every parent-linked Run not yet known.
     pub(crate) async fn refresh(&self, state: &ServiceState) -> Result<(), BackendDispatchError> {
         let unavailable = |_| BackendDispatchError::from("run_links_unavailable");
+        let watermark = state
+            .store
+            .launched_agent_spawn_watermark()
+            .await
+            .map_err(unavailable)?;
+        if self.known().watermark == Some(watermark) {
+            return Ok(());
+        }
         let mut after = None;
         for _ in 0..MAX_LISTING_PAGES {
             let page = state
@@ -114,6 +131,7 @@ impl RunLinks {
                             project_id: request.project_id.as_str().to_owned(),
                             parent,
                             created_at_ms: receipt.created_at_ms,
+                            prompt_failed: receipt.state != AgentSpawnJournalStateV1::Succeeded,
                             ended_on: None,
                         });
                     }
@@ -128,6 +146,7 @@ impl RunLinks {
             }
             after = page.last().cloned();
         }
+        self.known().watermark = Some(watermark);
         Ok(())
     }
 
@@ -146,6 +165,18 @@ impl RunLinks {
         if let Some(&at) = known.index.get(operation_id) {
             known.links[at].ended_on = ended_on;
         }
+    }
+
+    /// Keeps which Runs' parents have nothing more to hear for now.
+    pub(crate) fn record_settled(&self, settled: BTreeSet<OperationIdV1>) {
+        self.known().settled = settled;
+    }
+
+    /// Whether the Run's parent has nothing more to hear for now: its child
+    /// works on nothing, and the parent was told of the last thing it did or
+    /// asked not to be. No for a Run the delivery hasn't looked at yet.
+    pub(crate) fn is_settled(&self, operation_id: &OperationIdV1) -> bool {
+        self.known().settled.contains(operation_id)
     }
 
     /// The Runs started in these projects.
@@ -259,6 +290,42 @@ pub(crate) fn child_ended(
         }
         ChildRuntime::Chat(_) | ChildRuntime::Changing => false,
     }
+}
+
+/// Whether an Agent that `agent_id` started may yet report to it. One that
+/// rests reported before. An error when the records can't say.
+pub(crate) async fn waits_for_a_child(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<bool, BackendDispatchError> {
+    state.run_links.refresh(state).await?;
+    for run in state.run_links.since(0).0 {
+        if state.run_links.is_settled(&run.operation_id) {
+            continue;
+        }
+        let started_here = match &run.parent {
+            LinkedParent::Here(ChildParent::Agent { agent_id: lead, .. }) => lead == agent_id,
+            LinkedParent::Here(ChildParent::Session(session)) => {
+                session_lead(&state.store, session, &run.agent_id)
+                    .await?
+                    .as_ref()
+                    == Some(agent_id)
+            }
+            LinkedParent::Client(_) => false,
+        };
+        if !started_here {
+            continue;
+        }
+        let rests = matches!(
+            read_from(&state.store, &run.agent_id).await,
+            Ok(AgentRuntimeObservedV1::Transitioning { transition, source_close: None })
+                if transition.is_dormant()
+        );
+        if !rests {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

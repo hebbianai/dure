@@ -135,15 +135,16 @@ export async function readAgentManagerLinks(
 		return links;
 	};
 	try {
-		const { links, ...said } = await read("agent_manager.links", "links");
+		const { links, leadsNotTold, ...said } = await read("agent_manager.links", "links");
 		// It keeps the choices, so that an Agent has none is an answer too.
 		const facts = agentIds
 			.filter((agentId) => !said.unread.has(agentId))
-			.map((id) => [id, { managerChoice: null, ...links.get(id) }] as const);
+			.map((id) => [id, { managerChoice: null, leadNotTold: leadsNotTold.has(id), ...links.get(id) }] as const);
 		return { ...said, links: new Map(facts) };
 	} catch (error) {
 		if (source.serverProfileId || !agentManagerUnsupported(error)) throw error;
-		return read("agent_spawn.parents", "runParents");
+		const { links, unread } = await read("agent_spawn.parents", "runParents");
+		return { links, unread };
 	}
 }
 
@@ -153,7 +154,7 @@ function parseLinks(
 	value: unknown,
 	entries: string,
 	requested: ReadonlySet<string>,
-): AgentManagerLinksReadV1 | undefined {
+): (AgentManagerLinksReadV1 & { readonly leadsNotTold: ReadonlySet<string> }) | undefined {
 	const result = asRecord(value);
 	const answers = result?.[entries];
 	if (
@@ -208,7 +209,15 @@ function parseLinks(
 		}
 		unread.add(agentId);
 	}
-	if (result.names === undefined) return { links, unread };
+	const { leadsNotTold: untold = [] } = result;
+	if (
+		!Array.isArray(untold) ||
+		!untold.every((id): id is string => typeof id === "string" && requested.has(id))
+	) {
+		return undefined;
+	}
+	const leadsNotTold = new Set(untold);
+	if (result.names === undefined) return { links, unread, leadsNotTold };
 	const names = Object.entries(asRecord(result.names) ?? { "": undefined });
 	const schedules = Object.entries(asRecord(result.scheduleNames ?? {}) ?? { "": undefined });
 	return names.every(
@@ -220,7 +229,7 @@ function parseLinks(
 			(entry): entry is [string, string] =>
 				requested.has(entry[0]) && typeof entry[1] === "string",
 		)
-		? { links, unread, names: new Map(names), scheduleNames: new Map(schedules) }
+		? { links, unread, leadsNotTold, names: new Map(names), scheduleNames: new Map(schedules) }
 		: undefined;
 }
 

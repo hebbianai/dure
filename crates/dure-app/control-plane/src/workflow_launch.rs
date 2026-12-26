@@ -131,6 +131,9 @@ pub(crate) enum LaunchPromptObservation {
     /// The Host raised a first-run question the launch asked for, which holds
     /// the provider before it reads anything (`first_run_prompt`).
     FirstRunPrompt,
+    /// The Host raised the provider's silence since its start, which nothing
+    /// it reads explains (`start_held`).
+    StartHeld,
 }
 
 /// What the start of a provider's first turn proves about its launch prompt.
@@ -144,10 +147,10 @@ pub(crate) enum LaunchPromptWatch {
     /// login and ends that same turn at sign-in when the login is missing or
     /// expired.
     TurnStartUnrefusedFor(Duration),
-    /// The Host's own wait for a first-run question the launch named, which
-    /// it raises at most this long from now, over a brief it holds. A turn
-    /// start shows the provider got past any such question.
-    FirstRunPromptWithin(Duration),
+    /// The Host's own wait for what the provider's own state says stands in
+    /// the way of its start, which it raises at most this long from now, over
+    /// a brief it holds. A turn start shows the provider got past it.
+    StartWaitWithin(Duration),
 }
 
 pub(crate) type LaunchPromptObservationFuture<'a> =
@@ -378,7 +381,7 @@ fn observe_launch_prompt(
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
     let mut deadline = std::time::Instant::now() + timeout;
-    if let LaunchPromptWatch::FirstRunPromptWithin(within) = watch {
+    if let LaunchPromptWatch::StartWaitWithin(within) = watch {
         deadline = deadline.min(std::time::Instant::now() + within);
     }
     let mut observer = LocalSessionObserver::connect(
@@ -503,6 +506,10 @@ fn launch_prompt_state(
     {
         LaunchPromptState::Settled(LaunchPromptObservation::FirstRunPrompt)
     } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
+        && state.input_reason == Some(hmux_client::AgentInputReason::StartHeld)
+    {
+        LaunchPromptState::Settled(LaunchPromptObservation::StartHeld)
+    } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
         // A wait the Host raises itself (a dialog in the terminal, prompts
         // unsent text holds) is no sign-in gate. A reason this build does not
         // know reads as a plain input wait.
@@ -535,7 +542,7 @@ fn launch_prompt_step(
 ) -> LaunchPromptStep {
     match (launch_prompt_state(state, terminal_epoch), watch) {
         (LaunchPromptState::Pending, _) => LaunchPromptStep::Pending,
-        (LaunchPromptState::TurnStarted, LaunchPromptWatch::FirstRunPromptWithin(_)) => {
+        (LaunchPromptState::TurnStarted, LaunchPromptWatch::StartWaitWithin(_)) => {
             LaunchPromptStep::Settled(None)
         }
         (LaunchPromptState::TurnStarted, LaunchPromptWatch::TurnStart) => {
@@ -577,6 +584,7 @@ mod launch_prompt_tests {
             lifecycle,
             activity,
             attention,
+            attention_since_unix_ms: None,
             attention_id: (attention != Attention::None).then(|| "attention-1".into()),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: turns.into(),
@@ -710,6 +718,15 @@ mod launch_prompt_tests {
             read(&first_run),
             Some(Some(LaunchPromptObservation::FirstRunPrompt))
         );
+        // So does a silence since the start that nothing explains.
+        let start_held = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::StartHeld),
+            ..first_run
+        };
+        assert_eq!(
+            read(&start_held),
+            Some(Some(LaunchPromptObservation::StartHeld))
+        );
         // A reason a newer Host adds is a plain input wait.
         let unknown = AgentRuntimeStateDescriptor {
             input_reason: Some(hmux_client::AgentInputReason::Unknown),
@@ -783,7 +800,7 @@ mod launch_prompt_tests {
             launch_prompt_step(
                 state,
                 "terminal-1",
-                LaunchPromptWatch::FirstRunPromptWithin(Duration::from_secs(10)),
+                LaunchPromptWatch::StartWaitWithin(Duration::from_secs(10)),
             )
         };
         assert_eq!(
@@ -1654,16 +1671,30 @@ fn deliver_agent_prompt(
             provider_conversation_id,
             limit_resets_at_ms,
             held_messages,
-        } => surface.send_existing_agent_message_confirmed(
-            request.handoff.clone(),
-            &expected_conversation(request, provider_conversation_id)?,
-            dure_provider_adapter::native_provider_accepts_input_while_working(
-                &request.session.provider_id,
-            ),
-            limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
-            held_messages.as_ref().map(hmux_held_messages).as_ref(),
-            PROMPT_DELIVERY_TIMEOUT,
-        ),
+        } => {
+            let expected = expected_conversation(request, provider_conversation_id)?;
+            surface
+                .send_existing_agent_message_confirmed(
+                    request.handoff.clone(),
+                    &expected,
+                    dure_provider_adapter::native_provider_accepts_input_while_working(
+                        &request.session.provider_id,
+                    ),
+                    limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
+                    held_messages.as_ref().map(hmux_held_messages).as_ref(),
+                    PROMPT_DELIVERY_TIMEOUT,
+                )
+                .or_else(|refused| {
+                    TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+                        &catalog,
+                        &fence,
+                        &expected,
+                        &request.handoff,
+                        refused,
+                        PROMPT_DELIVERY_TIMEOUT,
+                    )
+                })
+        }
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))

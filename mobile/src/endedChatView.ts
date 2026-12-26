@@ -4,10 +4,9 @@
  * Work view shows it once the agent reads Exited (#820).
  *
  * It stands on the chats' own frame and log (`chatFrame.ts`,
- * `createTranscriptLog`). Where the composer stands, one quiet line says the
- * session ended and when the agent was last active. Nothing in it moves, so
- * it reads once when first shown and again when pulled, and never polls or
- * watches.
+ * `createTranscriptLog`). Where the composer stands, the closing line dates
+ * the session and can lead to the person's conversation with a resting agent.
+ * The transcript reads once when first shown and again when pulled.
  */
 
 import "./chatView.css";
@@ -21,6 +20,7 @@ import { element, loader } from "./dom";
 import { ENDED_LINE, type EndedRead, endedRead } from "./endedChat";
 import { t } from "./i18n";
 import type { ConversationTranscriptAnswer } from "./ipc";
+import type { OpenProblem } from "./personalCommands";
 import { relativeTime } from "./relativeTime";
 
 export interface EndedChatOptions {
@@ -36,10 +36,13 @@ export interface EndedChatOptions {
   readonly activityAt?: number;
   /** Since when the agent rests, for one whose computer put it to rest. */
   readonly restingSinceMs?: number;
+  /** Opens Work, or returns why the conversation could not open. */
+  readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
   readonly now?: () => number;
 }
 
 export interface EndedChatController {
+  listed?(): void;
   mount(container: HTMLElement): void;
   /** Reads the conversation the first time it is shown. */
   setVisible(visible: boolean): void;
@@ -55,10 +58,11 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
   let disposed = false;
 
   const older = element("p", "chat__older", t("chat.older"));
+  const closed = closedLine(options, (options.now ?? Date.now)());
   const frame = createChatFrame({
     className: "ended-chat",
     top: older,
-    closed: closedLine(options, (options.now ?? Date.now)()),
+    closed: closed.line,
     refresh: () => void ask(),
   });
   const log = createTranscriptLog(frame, older, options);
@@ -109,6 +113,7 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
   paintStatus();
 
   return {
+    listed: closed.listed,
     mount(container) {
       frame.mount(container);
     },
@@ -127,18 +132,60 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 /** Where the composer stands: the session ended, and when the agent was last
  * active; or that the agent rests, and for how long (#3928). */
 function closedLine(
-  { activityAt, restingSinceMs }: Pick<EndedChatOptions, "activityAt" | "restingSinceMs">,
+  { activityAt, restingSinceMs, write }: EndedChatOptions,
   now: number,
-): HTMLElement {
+): { line: HTMLElement; listed?: () => void } {
   const line = element("p", "chat__closed");
   const resting = recoveryText({ restingSinceMs }, now);
-  line.append(element("span", undefined, resting ?? t("chat.ended")));
-  // Nothing here wakes it, so the line says where that is done.
+  const state = element("span", undefined, resting ?? t("chat.ended"));
+  line.append(state);
   const then = resting ? t("chat.restingWake") : activityAt !== undefined && relativeTime(activityAt, now);
-  if (then) {
-    const dot = element("span", undefined, "·");
-    dot.setAttribute("aria-hidden", "true");
-    line.append(dot, element("span", undefined, then));
+  if (!then) return { line };
+  const dot = element("span", undefined, "·");
+  dot.setAttribute("aria-hidden", "true");
+  const hint = element("span", undefined, then);
+  line.append(dot, hint);
+  if (resting && write) {
+    const problem = element("span");
+    problem.className = "chat__closed-problem";
+    problem.setAttribute("role", "alert");
+    problem.hidden = true;
+    let gone = false;
+    const button = element("button", "pair-button pair-button--outline");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      const action = write();
+      if (!action || button.disabled) return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      const busy = loader(16);
+      button.prepend(busy);
+      problem.hidden = true;
+      const failure = await action.open();
+      busy.remove();
+      button.removeAttribute("aria-busy");
+      button.disabled = false;
+      if (failure) {
+        problem.textContent = failure.text;
+        problem.hidden = false;
+        gone = failure.gone;
+        // Nobody is left to write to, so no later listing brings the button back.
+        if (gone) line.replaceChildren(problem);
+      }
+    });
+    // Keep the same button and its in-flight state across listing changes.
+    const listed = () => {
+      if (gone) return;
+      const action = write();
+      if (action && !button.parentNode) {
+        if (!button.disabled) button.textContent = t("chat.writeTo", { name: action.name });
+        line.replaceChildren(state, problem, button);
+      } else if (!action && button.parentNode) {
+        line.replaceChildren(state, dot, hint);
+      }
+    };
+    listed();
+    return { line, listed };
   }
-  return line;
+  return { line };
 }

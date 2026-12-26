@@ -34,6 +34,7 @@ use sqlx::SqlitePool;
 mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
+mod agent_kept_awake;
 mod agent_last_starts;
 mod agent_lifecycle;
 mod agent_manager_choices;
@@ -184,26 +185,6 @@ impl SqliteDomainStore {
         Ok(store)
     }
 
-    /// Whether a delegate-once Dispatch launched its worker in this runtime
-    /// Session: that worker's lead follows its turns and questions, so the
-    /// person is not alerted to them.
-    pub async fn delegate_once_worker_session(
-        &self,
-        session_id: &str,
-        workspace_id: &str,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        workflow::launched_worker_in(&self.pool, session_id, workspace_id).await
-    }
-
-    /// [`Self::delegate_once_worker_session`] for an Agent that may have left
-    /// the Session its Dispatch launched, as one switched to chat did.
-    pub async fn delegate_once_worker_agent(
-        &self,
-        agent_id: &AgentIdV1,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        workflow::launched_worker(&self.pool, agent_id).await
-    }
-
     /// When a row of a conversation's timeline was written, in Unix
     /// milliseconds: the one at `sequence`, or the one that holds `item_id`.
     /// `None` once that timeline holds no such row.
@@ -273,8 +254,15 @@ impl SqliteDomainStore {
         agent_spawn::list_receipts(&self.pool, after, listing).await
     }
 
-    /// Succeeded Runs with a recorded parent Session or parent Agent, paged
-    /// by operation ID.
+    /// Change watermark `(count, max_updated_at_ms)` for the Runs
+    /// [`Self::parent_linked_agent_spawn_operations`] lists, so periodic link
+    /// refreshers can skip listing them when idle.
+    pub async fn launched_agent_spawn_watermark(&self) -> Result<(i64, i64), DomainStoreErrorV1> {
+        agent_spawn::launched_watermark(&self.pool).await
+    }
+
+    /// Runs with a recorded parent whose launch left a child running, also one
+    /// whose first prompt failed, paged by operation ID.
     pub async fn parent_linked_agent_spawn_operations(
         &self,
         after: Option<&OperationIdV1>,

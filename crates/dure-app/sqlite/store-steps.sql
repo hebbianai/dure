@@ -2454,3 +2454,27 @@ CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
     cause TEXT,
     tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0)
 );
+
+-- step 97 -> 98 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agents_kept_awake (
+    agent_id TEXT PRIMARY KEY NOT NULL
+);
+
+-- step 98 -> 99 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT;
+
+-- step 99 -> 100 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_id TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.agentId')
+    END
+) VIRTUAL;
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_name TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.request.agentName')
+    END
+) VIRTUAL;
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_planned_agent_id ON agent_spawn_receipts(planned_agent_id);
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_planned_agent_name ON agent_spawn_receipts(planned_agent_name);

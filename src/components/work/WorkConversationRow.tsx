@@ -1,6 +1,8 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
+import { memo, useCallback, useSyncExternalStore } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
@@ -14,7 +16,7 @@ import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
-import { t } from "@/lib/i18n";
+import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
@@ -116,20 +118,7 @@ function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
 }
 
-/** Single conversation row in the Work sidebar list. Supports both full preview
- * rows and compact single-line density while preserving hover cards, menus,
- * drag-to-open-beside, and Resume actions. */
-export function WorkConversationRow({
-	row,
-	menu,
-	under,
-	indented = false,
-	compact = false,
-	pinMark,
-	markedUnread,
-	selected,
-	onSelect,
-}: {
+interface WorkConversationRowProps {
 	readonly row: WorkRow;
 	readonly menu: {
 		names: readonly string[];
@@ -146,26 +135,68 @@ export function WorkConversationRow({
 	readonly pinMark: boolean;
 	readonly markedUnread: boolean;
 	readonly selected: boolean;
-	onSelect(): void;
-}) {
+	/** Local calendar day token so memoized rows update after midnight. */
+	readonly day?: number;
+	/** UI language token so memoized rows update on language switch. */
+	readonly lang?: string;
+	onSelect?(): void;
+	onSelectRow?(row: WorkRow): void;
+}
+
+/** Single conversation row in the Work sidebar list. Supports both full preview
+ * rows and compact single-line density while preserving hover cards, menus,
+ * drag-to-open-beside, and Resume actions. */
+export const MemoWorkConversationRow = memo(function WorkConversationRowContent({
+	row,
+	menu,
+	under,
+	indented = false,
+	compact = false,
+	pinMark,
+	markedUnread,
+	selected,
+	need,
+	day,
+	lang,
+	onSelect,
+	onSelectRow,
+}: WorkConversationRowProps & { readonly need: NeedsPerson | undefined }) {
+	// Keep day and lang consumed in render; React.memo compares them as props so
+	// timestamps ("Yesterday") and localized copy update without unmemoizing.
+	void day;
+	void lang;
 	const name = useRowName(row);
 	const notice = useScheduleNotice(row.agent?.app, name);
-	const opens = useOpenBesideRow(row, onSelect);
+	const handleSelect = useCallback(() => {
+		if (onSelectRow) onSelectRow(row);
+		else onSelect?.();
+	}, [onSelectRow, onSelect, row]);
+	const opens = useOpenBesideRow(row, handleSelect);
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
-	// Why its agent needs the person, if it does: read once for the row.
-	const need = useNeedsPerson().get(row.agent?.id ?? "");
+	// Its request is still its lead's to answer: the row stays where it is.
+	const waitsForLead = useAgentAttention((state) =>
+		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
+	);
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
 	const said = useAgentWords(row, markedUnread, need);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
+	// A failed child is listed only while it needs a sign-in.
+	const startWords = row.child
+		? "agents.row.signInExit"
+		: row.startWaits
+			? "work.conversations.notStartedMessageWaits"
+			: "work.conversations.notStarted";
 	const words = failedStart
-		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
+		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: (said.words ?? rowWords(row));
+			: waitsForLead && !row.waits
+				? t("work.conversations.waitsForLead")
+				: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -197,7 +228,7 @@ export function WorkConversationRow({
 						data-under={under || undefined}
 						data-compact={compact || undefined}
 						className={cn(
-							"flex w-full min-w-0 gap-2 rounded-md pr-2 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring",
+							"flex w-full min-w-0 gap-2 rounded-md pr-2 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
 							compact ? "items-center py-1" : "items-start py-1.5",
 							paddingLeft,
 							selected
@@ -212,7 +243,7 @@ export function WorkConversationRow({
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -233,6 +264,7 @@ export function WorkConversationRow({
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
+								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}
@@ -309,6 +341,20 @@ export function WorkConversationRow({
 				</div>
 			</WorkRowHoverCard>
 		</WorkRowMenu>
+	);
+});
+
+export function WorkConversationRow(props: WorkConversationRowProps) {
+	const need = useNeedsPerson().get(props.row.agent?.id ?? "");
+	const day = useLocalDayTick();
+	const lang = useSyncExternalStore(subscribeLang, currentLang, currentLang);
+	return (
+		<MemoWorkConversationRow
+			{...props}
+			need={need}
+			day={props.day ?? day}
+			lang={props.lang ?? lang}
+		/>
 	);
 }
 

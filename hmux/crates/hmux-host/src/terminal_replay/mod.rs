@@ -15,7 +15,6 @@ mod draft_resolution;
 mod draft_text;
 mod dropped_prompt;
 mod execution_location;
-mod first_run_prompt;
 mod frame_tables;
 mod ghostty_core;
 mod ghostty_state_projection;
@@ -31,6 +30,7 @@ mod program_status;
 mod provider_prompt;
 mod queued_turn;
 mod reported_prompt;
+mod start_hold;
 mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
@@ -62,8 +62,6 @@ pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
-use first_run_prompt::FirstRunPrompt;
-pub use first_run_prompt::FirstRunPromptEnd;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
@@ -72,6 +70,8 @@ pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
+use start_hold::StartHold;
+pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -86,6 +86,15 @@ const IDENTIFIED_TURN_COMPLETION_SETTLE_MS: u64 = 250;
 struct WorkingDeadline {
     expires_at: Instant,
     state_revision: u64,
+}
+
+/// The Host's clock now, in Unix milliseconds.
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// When the end of a turn settles that nothing follows from `now` on.
@@ -231,7 +240,7 @@ struct TerminalPromptFacts {
     program_working: bool,
     /// A dialog holds the terminal's keys; see
     /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
-    /// question may (`TerminalReplay::first_run_prompt_may_show`).
+    /// question may (`TerminalReplay::start_held`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
     /// raised: a person may have answered it there.
@@ -310,7 +319,7 @@ fn runtime_agent_prompt_admission(
     // So would a dialog that holds the terminal's keys: one the program
     // itself reports open, whether or not its adapter reported it, or the
     // confirmation a provider shows after its sign-in, or a first-run
-    // question that may still be on screen (`first_run_prompt_may_show`). A
+    // question that may still be on screen (`start_held`). A
     // fresh agent's one-shot brief waits for the person to close it, as for a
     // start still converging: a program may open one before its first turn
     // (Claude Code's auto-mode offer). A prompt to a running conversation
@@ -607,6 +616,14 @@ pub struct TerminalReplay {
     /// report, including idle announcements (`causal_identity_matches`) that
     /// leave `report_causality` untouched.
     conversation_identity_sequence: Option<u64>,
+    /// The agent may be in another conversation than the one the launch named,
+    /// so the launch's word no longer counts (`rests_before_its_first_report`).
+    /// The provider named another one, in a report that is refused as a whole
+    /// but for this; or something was submitted at the prompt, by the person or
+    /// a sender, where a command opens another one that a provider may not
+    /// report before its first turn there. A message begins the turn that
+    /// brings the provider's report, so it needs the launch's word only once.
+    launch_conversation_in_doubt: bool,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
@@ -723,12 +740,10 @@ pub struct TerminalReplay {
     // projection raises it as a terminal dialog unless a provider attention
     // stands. See `SignInConfirmation`.
     sign_in_confirmation: SignInConfirmation,
-    // A first-run question the runtime expects from provider state the
-    // provider shows before it reports anything. Host-owned and not on the
-    // wire: once due, the published projection raises it as the person's
-    // wait. See `FirstRunPrompt`.
-    first_run_prompt: FirstRunPrompt,
-    first_run_prompt_end: FirstRunPromptEnd,
+    // The start the runtime expects its provider to report. Host-owned and
+    // not on the wire: once due, the published projection raises it as the
+    // person's wait. See `start_hold`.
+    start_hold: StartHold,
     limits: TerminalReplayLimits,
 }
 
@@ -1022,6 +1037,7 @@ impl TerminalReplay {
             begun_turns: Default::default(),
             provider_conversation_identity: None,
             conversation_identity_sequence: None,
+            launch_conversation_in_doubt: false,
             process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
@@ -1050,8 +1066,7 @@ impl TerminalReplay {
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
-            first_run_prompt: FirstRunPrompt::Unexpected,
-            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
+            start_hold: StartHold::default(),
             limits,
         })
     }
@@ -1420,6 +1435,8 @@ impl TerminalReplay {
                 || observation.previous_conversation_id.as_deref()
                     != Some(current.conversation_id.as_str())
             {
+                self.launch_conversation_in_doubt |= current.provider_id == observation.provider_id
+                    && observation.source == ProviderConversationIdentitySource::ProviderEvent;
                 return Err(TerminalReplayError::ProviderConversationIdentityConflict);
             }
         } else if observation.previous_conversation_id.is_some() {
@@ -1473,13 +1490,9 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.first_run_prompt_may_show(),
+            dialog_open: self.terminal_dialog_open() || self.start_held(),
             attention_input_since_raised: self.keys_since_raised.any(),
-            now_unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| {
-                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-                }),
+            now_unix_ms: unix_ms_now(),
         }
     }
 
@@ -1528,7 +1541,7 @@ impl TerminalReplay {
             // anything else refuses it.
             let waits = if target.is_fresh() {
                 self.terminal_dialog_open()
-                    || self.first_run_prompt_may_show()
+                    || self.start_held()
                     || self.agent_startup_gate().is_some()
                     || (self.provider_start != ProviderStart::Ready && target.started_by_report())
             } else {
@@ -1594,7 +1607,8 @@ impl TerminalReplay {
                 _ => target.unresolved_authority(),
             };
         };
-        if identity.source != ProviderConversationIdentitySource::ProviderEvent {
+        let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
+        if !reported && !self.rests_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1619,9 +1633,40 @@ impl TerminalReplay {
         runtime_agent_prompt_admission(
             target,
             runtime,
-            AgentRuntimeStateSource::ProviderEvent,
+            if reported {
+                AgentRuntimeStateSource::ProviderEvent
+            } else {
+                runtime.source
+            },
             self.terminal_prompt_facts(),
         )
+    }
+
+    /// Whether a prompt to the conversation the launch named may go in though
+    /// the provider has reported nothing since it started. Some report only
+    /// with their first turn, which the prompt is to begin, so waiting for
+    /// that report never ends. The program's own status then has to say that
+    /// it rests at its prompt: one that says nothing may show a sign-in or a
+    /// question to trust its folder. An Enter that answered such a question
+    /// counts as work until its lease ends. Once the agent may be in another
+    /// conversation, only the provider's report says which
+    /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
+    /// report.
+    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh()
+            && !self.launch_conversation_in_doubt
+            && matches!(
+                self.program_state(),
+                Some(ProgramStatusState::Idle | ProgramStatusState::Done)
+            )
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Waiting
+                    && matches!(
+                        runtime.source,
+                        AgentRuntimeStateSource::ProcessLifecycle
+                            | AgentRuntimeStateSource::ControllerInput
+                    )
+            })
     }
 
     /// Prepares the exact provider target under the caller's serialized PTY
@@ -1674,10 +1719,12 @@ impl TerminalReplay {
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
         }
+        if !self.signs_in_before_start(&report) {
+            self.provider_reported_past_start();
+        }
         if report.names_resumed_turn() {
             return self.follow_resumed_turn(&report, now);
         }
-        self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
             && report.activity != AgentRuntimeActivity::Waiting)
             || (report.background_work
@@ -2021,6 +2068,7 @@ impl TerminalReplay {
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.refresh_start_obstacle(now);
         // A held end waits for the program (`queued_turn`), while the rest of
         // the Host's time-based steps go on.
         if let Some(pending) = self
@@ -2486,7 +2534,7 @@ impl TerminalReplay {
         } else if agent_started {
             self.program_status.agent_started(now);
             self.forget_queued_prompts();
-            self.first_run_prompt_agent_started(now);
+            self.start_hold_agent_started(now);
         }
         let projection = AgentRuntimeStateProjection {
             progress,
@@ -2496,6 +2544,7 @@ impl TerminalReplay {
             lifecycle: observation.lifecycle,
             activity: observation.activity,
             attention: observation.attention,
+            attention_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,

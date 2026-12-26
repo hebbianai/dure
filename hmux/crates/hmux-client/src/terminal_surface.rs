@@ -63,6 +63,9 @@ pub fn agent_prompt_receipt_margin(timeout: Duration) -> Duration {
     )
 }
 
+/// The Host's refusal of an agent prompt over the agent's own state.
+const AGENT_PROMPT_RUNTIME_CHANGED: &str = "hmux_agent_prompt_runtime_changed";
+
 /// Pause between definite draft refusals when the Host answered before the
 /// caller's wait budget elapsed.
 const DRAFT_GUARD_RETRY_INTERVAL: Duration = Duration::from_millis(250);
@@ -776,6 +779,70 @@ impl TerminalSurfaceAttachment {
         });
         let _ = surface.detach();
         answered
+    }
+
+    /// Sends `prompt` once more after the Host refused it (`refused`) only
+    /// because the provider has not reported its conversation since it
+    /// started. Such a provider reports with its first turn, which this prompt
+    /// is to begin, so waiting for the report never ends. The Host still knows
+    /// the conversation the launch named, and the program says itself that it
+    /// rests (`rests_before_its_first_report`, read on a new attach): then the
+    /// prompt goes in as one draft-guarded write, which the Host keeps out
+    /// while the person has unsent text or a question, an approval or a dialog
+    /// is open. Everything else keeps `refused`, with nothing written. Only
+    /// for Hosts of 0.3.68 and older: a newer one takes such a prompt itself.
+    #[cfg(feature = "local-runtime")]
+    pub fn send_local_agent_prompt_before_first_report(
+        catalog: &LocalSessionCatalog,
+        fence: &SessionFence,
+        expected: &crate::ProviderConversationIdentitySeed,
+        prompt: &str,
+        refused: TerminalAgentPromptError,
+        timeout: Duration,
+    ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        if refused.code() != AGENT_PROMPT_RUNTIME_CHANGED {
+            return Err(refused);
+        }
+        let attached = open_exact_local_managed(
+            catalog,
+            fence,
+            "hmux_agent_prompt_requires_managed",
+            "agent prompt input requires a managed session",
+        )
+        .and_then(|session| {
+            session.connect_with_options(Self::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+        })
+        .and_then(Self::from_connection);
+        let Ok(mut surface) = attached else {
+            return Err(refused);
+        };
+        let admitted = rests_before_its_first_report(
+            surface.initial_provider_conversation_identity(),
+            surface.initial_agent_runtime_state(),
+            expected,
+        ) && surface.supports_draft_guarded_keys(&[]);
+        let sent = if admitted {
+            let terminal_epoch = surface.current.terminal_epoch.clone();
+            surface
+                .send_draft_guarded_confirmed(
+                    DraftGuardedInputIntent {
+                        utf8: prompt.as_bytes().to_vec(),
+                        submit: true,
+                        ..DraftGuardedInputIntent::default()
+                    },
+                    Duration::ZERO,
+                    timeout,
+                )
+                .map_err(TerminalAgentPromptError::new)
+                .and_then(|input| written_agent_prompt(terminal_epoch, input, None))
+        } else {
+            Err(refused)
+        };
+        let _ = surface.detach();
+        sent
     }
 
     /// Opens one exact local managed generation to answer the attention it
@@ -2521,6 +2588,39 @@ fn open_exact_local_managed(
     Ok(session)
 }
 
+/// Whether the agent rests at its prompt on `expected` though its provider
+/// has reported nothing since it started: the launch named that conversation,
+/// the process runs with nothing to attend to, and the program's own status
+/// says that it rests. A program that says nothing may show a sign-in or a
+/// question to trust its folder, so silence is not rest. Nothing was
+/// submitted since the start either (`ProcessLifecycle`): an Enter may have
+/// opened another conversation, and the Host drops the provider's report of
+/// one the launch did not name, without a word to this client.
+#[cfg(feature = "local-runtime")]
+fn rests_before_its_first_report(
+    identity: Option<&crate::ProviderConversationIdentityDescriptor>,
+    runtime: Option<&crate::AgentRuntimeStateDescriptor>,
+    expected: &crate::ProviderConversationIdentitySeed,
+) -> bool {
+    use hmux_session_protocol::ProgramStatusState;
+    identity.is_some_and(|identity| {
+        identity.source == crate::ProviderConversationIdentitySource::LaunchRequest
+            && identity.provider_id == expected.provider_id()
+            && identity.conversation_id == expected.conversation_id()
+    }) && runtime.is_some_and(|runtime| {
+        runtime.source == crate::AgentRuntimeStateSource::ProcessLifecycle
+            && runtime.lifecycle == crate::AgentRuntimeLifecycle::Running
+            && runtime.activity == crate::AgentRuntimeActivity::Waiting
+            && runtime.attention == crate::AgentRuntimeAttention::None
+            && runtime.program_status.as_ref().is_some_and(|program| {
+                matches!(
+                    program.state,
+                    ProgramStatusState::Idle | ProgramStatusState::Done
+                )
+            })
+    })
+}
+
 /// The approval the runtime state names as `attention_id`, when it offers
 /// `choice` with its dialog on the terminal
 /// (`AgentApprovalRequest::offered_choices`).
@@ -2746,7 +2846,7 @@ fn require_written_agent_prompt(
             if refused.reason == InputRefusalReason::AgentRuntimeChanged as i32 =>
         {
             Err(ClientError::transport(
-                "hmux_agent_prompt_runtime_changed",
+                AGENT_PROMPT_RUNTIME_CHANGED,
                 "the Host refused the agent prompt because the provider runtime changed",
             ))
         }
@@ -2849,6 +2949,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::ApprovalRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
@@ -2942,6 +3043,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),

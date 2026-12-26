@@ -8,7 +8,7 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -16,6 +16,7 @@ import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListViewStore } from "@/lib/work/workListViewStore";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -253,6 +254,15 @@ describe("a Work row whose agent never started (#3532)", () => {
 		expect(dotTone("fine")).toBeUndefined();
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
+	});
+
+	it("names the sign-in a child waits for, not a message or a bare failure", () => {
+		listed.rows = [{ key: "login", child: { agentId: "login", name: "review", profile: "local" }, waits: true, startWaits: true }];
+		useFailedStarts.setState({ starts: new Map([["login", { onlyRemove: true } as FailedStart]]) });
+		render(<WorkConversationList />);
+		expect(screen.getByText(t("agents.row.signInExit"))).toBeTruthy();
+		expect(screen.queryByText(t("work.conversations.notStarted"))).toBeNull();
+		expect(screen.queryByText(t("work.conversations.notStartedMessageWaits"))).toBeNull();
 	});
 
 	it("says it waits for the person's answer about its folder (#3460)", () => {
@@ -615,6 +625,80 @@ describe("hovering a Work row", () => {
 		} finally {
 			vi.useRealTimers();
 			useStore.setState({ projects: [], sshHosts: [], agentRuntimeLaunchPresentation: {} });
+		}
+	});
+});
+
+describe("a row whose agent asks its lead first (#4149)", () => {
+	afterEach(() => useAgentAttention.setState({ waitsForLead: {} }));
+
+	it("says it waits for its lead, with no mark of work or attention, until the person is needed", () => {
+		listed.rows = [agentRow("asks", 0, "blocked"), agentRow("works", 0, "working")];
+		useAgentAttention.setState({ waitsForLead: { asks: true } });
+		render(<WorkConversationList />);
+		const button = screen.getByText(t("work.conversations.waitsForLead")).closest("button") as HTMLButtonElement;
+		const tone = (of: HTMLElement) => of.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
+		expect(tone(button)).toBeUndefined();
+		expect(dotTone("works")).toBe("live");
+		// It stays listed among those at work.
+		act(() => useWorkListViewStore.setState({ filterBy: "working" }));
+		expect(screen.queryByText(t("work.conversations.waitsForLead"))).not.toBeNull();
+		act(() => useWorkListViewStore.setState({ filterBy: "all" }));
+
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
+		expect(screen.queryByText(t("work.conversations.waitsForLead"))).toBeNull();
+		expect(dotTone("asks")).toBe("attention");
+	});
+});
+
+describe("memoized Work row day rollover and language changes", () => {
+	it("updates a row's timestamp to Yesterday after midnight and re-renders localized copy on language switch", async () => {
+		const previousLang = currentLang();
+		const previousStoreLang = useStore.getState().language;
+		await ensureLangLoaded("ko");
+		setLang("en");
+		useStore.setState({ language: "en" });
+		vi.useFakeTimers();
+		try {
+			// 23:59:45 local time: message sent earlier today shows clock time.
+			const beforeMidnight = new Date(2026, 5, 15, 23, 59, 45).getTime();
+			const sentEarlierToday = new Date(2026, 5, 15, 14, 30, 0).getTime();
+			vi.setSystemTime(beforeMidnight);
+
+			listed.rows = [
+				{
+					...row("midnight-row", 0, {
+						newest: { seq: 1, author: "prn-self", text: "done", atMs: sentEarlierToday, files: 0 },
+					}),
+					atMs: sentEarlierToday,
+				},
+			];
+			render(<WorkConversationList />);
+			const button = screen.getByRole("button", { name: /midnight-row/ });
+			const timeEl = () => button.querySelector("time")?.textContent;
+			const initialTime = timeEl();
+			expect(initialTime).toBeTruthy();
+			expect(initialTime).not.toBe(t("team.day.yesterday"));
+
+			// Advance past midnight so useLocalDayTick fires (30s interval).
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(35_000);
+			});
+			expect(timeEl()).toBe(t("team.day.yesterday"));
+
+			// Switch UI language to Korean; memoized row must update its copy.
+			const englishYesterday = t("team.day.yesterday");
+			await act(async () => {
+				setLang("ko");
+				useStore.getState().setLanguage("ko");
+			});
+			const koreanYesterday = t("team.day.yesterday");
+			expect(koreanYesterday).not.toBe(englishYesterday);
+			expect(timeEl()).toBe(koreanYesterday);
+		} finally {
+			vi.useRealTimers();
+			setLang(previousLang);
+			useStore.setState({ language: previousStoreLang });
 		}
 	});
 });

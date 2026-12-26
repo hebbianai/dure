@@ -14,6 +14,7 @@ vi.mock("@/lib/ipc", () => ({
   uploadSshFilesToDirectory: vi.fn(),
   invoke: vi.fn(),
 }));
+vi.mock("@/lib/ipc/fileDrafts", () => ({ removeFileDraftsUnder: vi.fn(async () => {}) }));
 vi.mock("@/lib/ipc/process", () => ({ runShell: vi.fn() }));
 vi.mock("@/lib/toast", () => ({
   showErrorToast: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/lib/platform/share", () => ({ shareFileAtPointer: vi.fn(async () => {
 import { FileTree } from "@/components/files/FileTree";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { listDir, sshExecOnce } from "@/lib/ipc";
+import { removeFileDraftsUnder } from "@/lib/ipc/fileDrafts";
 import { runShell } from "@/lib/ipc/process";
 import { useFileTreeExpansion } from "@/lib/files/fileTreeExpansionStore";
 import {
@@ -235,13 +237,7 @@ describe("FileTree", () => {
       user: "dev",
       auth: "auto",
     };
-    useStore.setState({
-      sshHosts: [host],
-      fileDrafts: {
-        "ssh:ssh-1:/repo/README.md": "unsaved",
-        "ssh:ssh-2:/repo/README.md": "other host",
-      },
-    });
+    useStore.setState({ sshHosts: [host] });
     render(
       <FileTree cwd="/repo" source="ssh" hostId={host.id} onOpenFile={() => {}} />,
     );
@@ -267,9 +263,7 @@ describe("FileTree", () => {
       }),
     );
     await waitFor(() => expect(listRemoteDir).toHaveBeenCalledTimes(2));
-    expect(useStore.getState().fileDrafts).toEqual({
-      "ssh:ssh-2:/repo/README.md": "other host",
-    });
+    expect(removeFileDraftsUnder).toHaveBeenCalledExactlyOnceWith("ssh:ssh-1:/repo/README.md");
   });
 
   it("does not intercept internal file-tree drags", async () => {

@@ -183,6 +183,8 @@ function NewComposer({
 			return;
 		const attempt = state.attempt ?? {
 			...state.choices,
+			// What the menu doesn't offer here isn't sent either.
+			...(state.isRepo ? {} : { checkouts: undefined }),
 			requestId: crypto.randomUUID(),
 			body: current.body,
 			files: current.files,
@@ -536,8 +538,8 @@ function NewComposer({
 				<AddRemoteProjectDialog
 					hostId={state.choices.hostId}
 					onClose={() => setFolderOpen(false)}
-					onChoosePath={(folderPath) =>
-						state.change({ projectId: null, folderPath })
+					onChoosePath={(folderPath, folderIsRepo) =>
+						state.change({ projectId: null, folderPath, folderIsRepo })
 					}
 				/>
 			)}
@@ -547,7 +549,11 @@ function NewComposer({
 					onReturnFocus={() => input.current?.focus()}
 					onClose={() => setFolderOpen(false)}
 					onSelected={(project) => {
-						state.change({ projectId: null, folderPath: project.path });
+						state.change({
+							projectId: null,
+							folderPath: project.path,
+							folderIsRepo: project.isRepo,
+						});
 						setFolderOpen(false);
 					}}
 				/>

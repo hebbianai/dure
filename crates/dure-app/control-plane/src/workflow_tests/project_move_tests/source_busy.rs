@@ -17,6 +17,17 @@ pub(super) fn write_restart_inspection(
     pending: bool,
     target: Option<&OperationIdV1>,
 ) {
+    write_restart_inspection_for(state, provider, runtime, pending, target, CONVERSATION);
+}
+
+pub(super) fn write_restart_inspection_for(
+    state: &mut ServiceState,
+    provider: &str,
+    runtime: Value,
+    pending: bool,
+    target: Option<&OperationIdV1>,
+    conversation: &str,
+) {
     let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
         "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
         "attention": "none", "attention_id": null, "source": "provider_event", "turn_completed_count": "1"});
@@ -38,7 +49,7 @@ pub(super) fn write_restart_inspection(
             "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
                 "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
                 "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
-                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": CONVERSATION, "source": "provider_event"}
+                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": conversation, "source": "provider_event"}
         })),
     );
     let target = target.map_or(Value::Null, |operation| {
@@ -46,7 +57,7 @@ pub(super) fn write_restart_inspection(
         let generation = json!({"session_id": identity.session_id, "workspace_id": "workspace-1",
             "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2",
             "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider,
-            "conversation_id": CONVERSATION});
+            "conversation_id": conversation});
         let mut target = generation.clone();
         target.as_object_mut().unwrap().extend(
             json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy",
@@ -129,11 +140,11 @@ fn switch_to(
 }
 
 /// What a Host reports while only prompts scheduled to run later are pending.
-fn only_scheduled() -> Value {
+pub(super) fn only_scheduled() -> Value {
     json!({"activity": "working", "background_work": true, "scheduled_only": true})
 }
 
-async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTransitionRecordV1> {
+pub(super) async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTransitionRecordV1> {
     state
         .store
         .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
@@ -376,7 +387,7 @@ async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_be
 
 /// This host's latest reading of the source's login, as the app's usage
 /// check records it: weekly `windows` that reset in an hour.
-fn read_login(state: &ServiceState, windows: &[(&str, Option<&str>, f64)]) {
+pub(super) fn read_login(state: &ServiceState, windows: &[(&str, Option<&str>, f64)]) {
     read_login_of(state, "move-account", 3_600, windows);
 }
 
@@ -482,6 +493,7 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
             "claude",
             AgentInteractionProfileV1::NativeCli,
             model,
+            CONVERSATION,
         )
         .await;
         make_fixture_mutation_authority(&mut state);
@@ -632,6 +644,7 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
             "claude",
             AgentInteractionProfileV1::NativeCli,
             selected,
+            CONVERSATION,
         )
         .await;
         make_fixture_mutation_authority(&mut state);
@@ -833,7 +846,7 @@ fn record_shell(root: &std::path::Path) {
 
 /// Claude's own record of a recurring cron job the conversation scheduled,
 /// as Claude Code writes it, in the account's copy of the conversation.
-fn record_cron_job(root: &std::path::Path, job: &str) {
+pub(super) fn record_cron_job(root: &std::path::Path, job: &str) {
     let now = u64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -860,9 +873,23 @@ fn record_cron_job(root: &std::path::Path, job: &str) {
     append_records(root, &lines);
 }
 
+/// Claude's own record that the conversation removed the cron job `job`.
+pub(super) fn record_cron_delete(root: &std::path::Path, job: &str) {
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms().unwrap())
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    append_records(
+        root,
+        &[json!({"type": "assistant", "timestamp": at, "message": {
+            "id": format!("message-delete-{job}"), "role": "assistant", "content": [{
+                "type": "tool_use", "id": format!("tool-delete-{job}"), "name": "CronDelete",
+                "input": {"id": job}}]}})],
+    );
+}
+
 /// Claude's own record of a `ScheduleWakeup` call, as Claude Code (2.1.353)
 /// writes it, due `due_in_ms` from now.
-fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
+pub(super) fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1042,6 +1069,154 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
                 assert!(admitted.is_some(), "{label}: {refused:?}");
             }
             assert!(launcher.requests().is_empty(), "{label}");
+        }
+    }
+}
+
+/// An agent somebody keeps awake (#3928) is not even asked to rest, however
+/// long its Host has seen it idle.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_kept_awake() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = std::time::Duration::from_secs(60);
+    state.store.keep_agent_awake(&agent_id, true).await.unwrap();
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("runtime_idle_kept_awake".to_owned())
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    state
+        .store
+        .keep_agent_awake(&agent_id, false)
+        .await
+        .unwrap();
+    let _ = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+    assert!(active_switch(&state).await.is_some());
+}
+
+/// Only the records name a wake that a Claude agent scheduled for itself
+/// (#3928): while they can't be read, no idle rule takes it.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = std::time::Duration::from_secs(60);
+    let records = root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    let away = root.path().join("records-away.jsonl");
+    fs::rename(&records, &away).unwrap();
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("runtime_idle_records_unreadable".to_owned())
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    fs::rename(&away, &records).unwrap();
+    let _ = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+    assert!(active_switch(&state).await.is_some());
+}
+
+/// An adopted session's account can lack its generation (#3928). Its records
+/// are those of the folder registered for that account.
+#[tokio::test]
+async fn the_records_of_an_account_without_a_generation_can_be_read() {
+    use agent_runtime_transition_apply::source_background_work::work_records_readable;
+    use std::os::unix::fs::PermissionsExt as _;
+    let (root, _destination, state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let mut source = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let accounts = root.path().join("accounts");
+    let folder = accounts.join("claude-adopted");
+    fs::create_dir_all(&folder).unwrap();
+    for private in [&accounts, &folder] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registration = provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+        schema_version: 1,
+        provider_id: "claude".into(),
+        reference_id: "adopted".into(),
+        profile_directory_name: "claude-adopted".into(),
+    };
+    state
+        .credential_profiles
+        .register(registration)
+        .await
+        .unwrap();
+    source.execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "adopted".into(),
+        credential_generation: None,
+    };
+    assert!(!work_records_readable(&state, &source, CONVERSATION).await);
+    fs::rename(
+        root.path().join(".claude/projects"),
+        folder.join("projects"),
+    )
+    .unwrap();
+    assert!(work_records_readable(&state, &source, CONVERSATION).await);
+}
+
+/// A child's result wakes only an agent that has an inbox (#3928), so one
+/// without stays awake while a child of its may still report.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() {
+    use super::super::child_result_delivery_tests::spawn_child_linked_to;
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let idle_after = std::time::Duration::from_secs(60);
+    for (inbox, child_ended, told) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, false),
+    ] {
+        let label = format!("inbox {inbox}, child ended {child_ended}, told {told}");
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "codex").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "codex", json!({}), false, None);
+        if inbox {
+            let mut run = existing_session_run_body();
+            run["session"]["providerId"] = json!("codex");
+            invoke_orchestration(&state, "lead-inbox", "run.create", run).await;
+        }
+        let lead = json!({ "parentAgent": { "agentId": "coordinator-1" } });
+        let (child, _repository) = spawn_child_linked_to(&state, lead).await;
+        if child_ended {
+            let child = &child.plan.agent_id;
+            let authority = state.store.agent_checkpoint_binding_authority(child).await;
+            state.host_absences.record(&authority.unwrap().unwrap());
+        }
+        if told {
+            let settled = [child.operation_id.clone()].into();
+            state.run_links.record_settled(settled);
+        }
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        let refused = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+        if inbox || told {
+            assert!(
+                active_switch(&state).await.is_some(),
+                "{label}: {refused:?}"
+            );
+        } else {
+            assert_eq!(
+                refused,
+                Err("runtime_idle_waits_for_child".into()),
+                "{label}"
+            );
+            assert_eq!(active_switch(&state).await, None, "{label}");
         }
     }
 }
@@ -1545,20 +1720,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
 }
 
 async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransitionRecordV1 {
-    let _ = agent_runtime_transition_apply::apply(
-        state,
-        "scheduled-inbox",
-        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-            target_execution_profile: None,
-            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
-                effort: None,
-                permission_mode: None,
-            }),
-            ..switch_to(AgentInteractionProfileV1::NativeCli)
-        },
-    )
-    .await;
+    let _ = agent_runtime_transition_apply::apply(state, "scheduled-inbox", another_model()).await;
     let admitted = active_switch(state).await.unwrap();
     write_restart_inspection(
         state,
@@ -1585,6 +1747,112 @@ async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransit
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
     ));
     admitted
+}
+
+/// Claude deletes old transcripts by itself. A session started again after
+/// that begins empty, and hears that instead of what carried over (#4047).
+#[tokio::test]
+async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone() {
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    delete_transcript(root.path());
+    write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
+    restart_over_schedules(&mut state).await;
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    assert_starts_empty(&launches[0]);
+    let told = deliverer.requests();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].session.session_id, launches[0].session_id);
+    assert_told_gone(&told[0].handoff);
+}
+
+/// An agent whose session ended is told so by what the record of that end
+/// says: nothing where its Host wrote the exit and had heard of no
+/// conversation, for then nothing was said in it.
+#[tokio::test]
+async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
+    for (case, named, exit, told) in [
+        ("never written", false, "provider_exit", false),
+        ("Host found dead", false, "abandoned_ready_generation", true),
+        ("named", true, "provider_exit", true),
+    ] {
+        let (root, _destination, mut state, launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new(told.then_some(DeliveryOutcome::Succeed));
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        delete_transcript(root.path());
+        let (operation, _) = dure_app::agent_runtime_transition_identity("ended-gone").unwrap();
+        write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
+        let mut record = json!({ "exitReason": exit });
+        if named {
+            record["providerConversationIdentity"] = json!({"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
+                "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
+                "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
+                "observed_through_output_seq": "9", "provider_id": "claude", "conversation_id": CONVERSATION, "source": "launch_request"});
+        }
+        fs::write(
+            state
+                .hmux_identity
+                .discovery_root
+                .join("session-coordinator-session.json"),
+            source_inspection("claude", "exited", Some(record)).to_string(),
+        )
+        .unwrap();
+        agent_runtime_transition_apply::apply(&state, "ended-gone", another_model())
+            .await
+            .unwrap();
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 1, "{case}");
+        assert_starts_empty(&launches[0]);
+        let sent = deliverer.requests();
+        assert_eq!(sent.len(), usize::from(told), "{case}");
+        if let Some(sent) = sent.first() {
+            assert_told_gone(&sent.handoff);
+        }
+    }
+}
+
+/// A restart on the same account, with another model.
+fn another_model() -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: None,
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
+            effort: None,
+            permission_mode: None,
+        }),
+        ..switch_to(AgentInteractionProfileV1::NativeCli)
+    }
+}
+
+fn assert_told_gone(handoff: &str) {
+    assert!(
+        handoff.contains("the earlier conversation is gone"),
+        "{handoff}"
+    );
+    assert!(!handoff.contains("carried over"), "{handoff}");
+}
+
+fn delete_transcript(root: &std::path::Path) {
+    fs::remove_file(root.join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    )))
+    .unwrap();
+}
+
+fn assert_starts_empty(launch: &dure_app::WorkflowSessionLaunchRequestV1) {
+    let arguments = &launch.provider_arguments;
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--session-id", CONVERSATION]),
+        "{arguments:?}"
+    );
 }
 
 async fn schedule_notice(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) -> Value {
@@ -1902,7 +2170,10 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
 
 /// Commits `admitted` through the journal, without a Host: its target is a
 /// terminal session the fake Host never started.
-async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) {
+pub(super) async fn commit_to_a_terminal(
+    state: &ServiceState,
+    admitted: &AgentRuntimeTransitionRecordV1,
+) {
     let started = start_a_terminal(state, admitted).await;
     state
         .store
@@ -1918,8 +2189,8 @@ async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTrans
 }
 
 /// Starts `admitted`'s target through the journal, without a Host: a
-/// terminal session the fake Host never started, on the provider's default
-/// login. The change is left for its commit.
+/// terminal session the fake Host never started, on the login the change
+/// names. The change is left for its commit.
 async fn start_a_terminal(
     state: &ServiceState,
     admitted: &AgentRuntimeTransitionRecordV1,
@@ -1935,8 +2206,16 @@ async fn start_a_terminal(
         .unwrap();
     authority.binding.binding_generation += 1;
     authority.binding.session_id = launch.session_id;
-    // The switch is to the provider's default login.
-    authority.binding.credential_reference_id = None;
+    // A switch is to the provider's default login. Any other change stays on
+    // the login its Agent runs on.
+    if admitted
+        .intent
+        .target_execution_profile
+        .reference_id()
+        .is_none()
+    {
+        authority.binding.credential_reference_id = None;
+    }
     authority.binding.bound_at_ms = at_ms;
     authority.host_instance_id = "switched-host".into();
     authority.terminal_epoch = "switched-terminal".into();

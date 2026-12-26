@@ -397,12 +397,19 @@ async fn send(
             .map_err(|error| BackendDispatchError::from(error.code()))?;
         // Host admission and the single body+submit write share one transaction.
         // Raw PTY writes can be lost while a provider initializes its terminal.
-        let delivery = surface.send_existing_agent_prompt_confirmed(
-            text,
-            &expected,
-            accepts_input_while_working,
-            std::time::Duration::from_secs(30),
-        );
+        let timeout = std::time::Duration::from_secs(30);
+        let delivery = surface
+            .send_existing_agent_prompt_confirmed(
+                text.clone(),
+                &expected,
+                accepts_input_while_working,
+                timeout,
+            )
+            .or_else(|refused| {
+                TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+                    &catalog, &fence, &expected, &text, refused, timeout,
+                )
+            });
         let result = delivery.map(|receipt| {
             json!({ "schemaVersion": 1, "receipt": {
             "terminalEpoch": receipt.terminal_epoch(),
@@ -551,16 +558,60 @@ async fn native_transcript_roots(
     Ok(transcript::TranscriptRoots::in_state_directory(&home))
 }
 
+/// Read the beginning, never a tail that could mistake a later prompt for
+/// the first. Return its record offset so the turn reader can start at the
+/// same prompt, past any commands that didn't start a turn.
+pub(super) async fn native_initial_prompt(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<(dure_app::AgentSpawnPromptDigestV1, u64)> {
+    let roots = native_transcript_roots(state, selection).await.ok()?;
+    let provider = selection.provider_id.clone();
+    let conversation = conversation.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let parse = transcript::turn_parser(provider.as_str())?;
+        let path =
+            transcript::newest_conversation_file(&roots, &[], provider.as_str(), &conversation)
+                .ok()?;
+        let prefix = transcript::bounded_prefix(&path, 512 * 1024)?;
+        let mut asks_nothing = false;
+        let mut offset = 0;
+        for line in prefix.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len() as u64;
+            if line.trim().is_empty() {
+                continue;
+            }
+            // An unreadable earlier record may itself have been the prompt.
+            let record = serde_json::from_str(line).ok()?;
+            asks_nothing |= transcript::claude_command_caveat(&record);
+            if let Some((transcript::ConversationTurnRole::User, text)) = parse(&record) {
+                // Such as `/model`: it starts no turn, so it isn't the first prompt.
+                if std::mem::take(&mut asks_nothing) && text.starts_with('/') {
+                    continue;
+                }
+                return Some((dure_app::AgentSpawnPromptDigestV1::sha256(text), at));
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub(super) async fn native_final_turn(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     conversation_id: &str,
+    initial_prompt_at: Option<u64>,
 ) -> Result<Option<transcript::final_turn::FinalTurn>, BackendDispatchError> {
     let roots = native_transcript_roots(state, selection).await?;
     let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        transcript::final_turn::read(&roots, &provider, &conversation)
+        transcript::final_turn::read_for_reply(&roots, &provider, &conversation, initial_prompt_at)
     })
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?

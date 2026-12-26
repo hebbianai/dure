@@ -13,8 +13,8 @@ use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::{
-    close_owner_on, effective_close_for_agent_on, ensure_runtime_successor_source_on,
-    ensure_transition_source_on, transition_follows_close_on,
+    EFFECTIVE_CLOSE, close_owner_on, effective_close_for_agent_on,
+    ensure_runtime_successor_source_on, ensure_transition_source_on, transition_follows_close_on,
 };
 use crate::agent_timeline::binding_for_agent_on;
 use crate::checkpoint_bindings::authority_on;
@@ -126,7 +126,7 @@ async fn query_recovery_candidates(
     pool: &SqlitePool,
     include_stable_structured: bool,
 ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         r#"
         SELECT agent_id FROM (
             SELECT agent_id
@@ -141,13 +141,17 @@ async fn query_recovery_candidates(
                OR (state = 'source_stopped'
                    AND COALESCE(json_extract(record_json, '$.deferredTarget.state'), '') != 'waiting')
             UNION
-            SELECT agent_id FROM agent_runtime_selections AS selection
+            SELECT agent_id FROM agent_runtime_selections AS selections
             WHERE ?1 AND interaction_profile = 'structured_protocol'
               AND NOT EXISTS (
                   SELECT 1 FROM agent_runtime_transitions AS transition
-                  WHERE transition.agent_id = selection.agent_id
+                  WHERE transition.agent_id = selections.agent_id
                     AND transition.state = 'source_stopped'
                     AND json_extract(transition.record_json, '$.deferredTarget.state') = 'waiting'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_runtime_closes AS closes
+                  WHERE {EFFECTIVE_CLOSE} AND closes.state = 'stopped'
               )
             UNION
             SELECT agent.agent_id FROM agents AS agent
@@ -157,8 +161,8 @@ async fn query_recovery_candidates(
                               WHERE selected.agent_id = agent.agent_id)
         )
         ORDER BY agent_id
-        "#,
-    )
+        "#
+    )))
     .bind(include_stable_structured)
     .fetch_all(pool)
     .await
@@ -1150,7 +1154,8 @@ fn transition_from_row(
     Ok(record)
 }
 
-fn profile_name(profile: AgentInteractionProfileV1) -> &'static str {
+/// An interaction profile as the store names it, which is its serde name.
+pub(crate) fn profile_name(profile: AgentInteractionProfileV1) -> &'static str {
     match profile {
         AgentInteractionProfileV1::NativeCli => "native_cli",
         AgentInteractionProfileV1::StructuredProtocol => "structured_protocol",

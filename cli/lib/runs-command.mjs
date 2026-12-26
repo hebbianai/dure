@@ -25,15 +25,17 @@ import { collectRunConversationResume, formatRunConversationResume, newAgentNoti
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
+import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
-import { collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
+import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
+import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -55,6 +57,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
+  dure runs keep-awake <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
   dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent | --run-parent)
@@ -134,6 +137,10 @@ operation Hmux is still applying. A resume is finished, with ok true and exit 0,
 only after the native rehost and its binding publication both complete. If Hmux
 is still applying it, resume returns ok false, state running and exit 75 with its
 finish/status/publish commands; do not act on the Agent until it is finished.
+A resume that started Claude also watches that it gets past its start, usually a few
+seconds and at most 45. If Claude waits for a person there, the resume still succeeded
+and is not repeated: text says what it waits on and how to show it to them, and
+startWait.on in --json is login, code_mode, approval or terminal (something else).
 Finish waits on that exact operation and publishes it once; it never starts
 another, so repeat it until it exits 0. While Hmux holds a restart for the
 Agent's source, resume previews and continues that operation instead.
@@ -239,6 +246,11 @@ held the same way until on lets recovery move it. It applies from the Agent's ne
 limit, and off also to a recovery that has not moved the Agent yet. Recovery never
 moves any Agent to an account of another organization unless both are on personal
 plans or a recovery group names both; see dure recovery --help.
+Keep-awake shows, or with on or off sets, whether the Agent stays awake however long it
+is idle, for example because a program it started has to keep running. Without it the
+backend's idle rule may stop the Agent; its conversation is kept and a message wakes it
+(dure runtime --help). It starts nothing: an Agent that rests already goes on resting.
+An ephemeral Agent is not removed after its pull requests merge while this is on.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.
@@ -315,14 +327,15 @@ const NO_RUNTIME_CODES = Object.freeze({
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(["notify", "recovery", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(action === "move" ? ["--project", opts.project] : []),
     "--backend", backendId];
 }
 // Actions whose optional third word sets a value.
-const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES, lifecycle: AGENT_LIFECYCLE_MODES });
+const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
+  "keep-awake": KEEP_AWAKE_SWITCHES, lifecycle: AGENT_LIFECYCLE_MODES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 /** How long --when-idle waits by default, and at most, in seconds. */
@@ -348,7 +361,7 @@ function withTypedRunsError(subreport) {
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
-  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
+  presentRuntime = presentAgentRuntime, watch = watchStart, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
@@ -358,8 +371,13 @@ export async function collectRunsCommand({
   const chosenBackend = opts.backendSpecified ? { backendProfileId: opts.backend } : {};
   const asked = { selector, ...chosenBackend };
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error: typedRunsError(error) });
+  // A resume that started its Agent also says what that start waits on.
+  const withStartWait = async (report, { agentId, providerId }, backend) => {
+    const startWait = report.ok ? await watch({ agentId, providerId, backend, requestBackend, hmuxCommand: command, now, pause }) : null;
+    return startWait ? { ...report, startWait } : report;
+  };
   if (opts.conversation !== undefined) {
-    return collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
+    return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
       requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
   }
   if (action === "parent") {
@@ -380,7 +398,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "lifecycle", "response", "rename"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "lifecycle", "response", "rename"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -459,6 +477,11 @@ export async function collectRunsCommand({
         pinned: opts.rest[2] === undefined ? undefined : opts.rest[2] === "off" });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
+    if (action === "keep-awake") {
+      const { keepAwake, error } = await requestKeepAwake({ backend, requestBackend, agentId: selected.agentId,
+        keepAwake: opts.rest[2] === undefined ? undefined : opts.rest[2] === "on" });
+      return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), keepAwake };
+    }
     if (action === "lifecycle") {
       const { lifecycle, error } = await requestAgentLifecycle({ backend, requestBackend, agentId: selected.agentId,
         mode: opts.rest[2] });
@@ -470,11 +493,14 @@ export async function collectRunsCommand({
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
+      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result);
+      if (refused) return failure(refused, owner());
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
         command, run, settle }));
-      return { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+      const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+      return opts.confirmRestart ? withStartWait(report, selected, backend) : report;
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
     if (action === "open" && !selected.operationId && !appPresentsAgentRuntime(app)) {
@@ -507,11 +533,12 @@ export async function collectRunsCommand({
         ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
     if (action === "show") {
+      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, runtime: runtime.result };
+        ...launch, ...manager, ...(refused && { resumeRefusal: refused }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -532,7 +559,7 @@ export async function collectRunsCommand({
 /** What the Apply of a preview that found no Agent carries as --agent. */
 const NO_AGENT = "none";
 
-async function collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
+async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
   requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
@@ -561,8 +588,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (raw) => {
       const conversationResume = withTypedRunsError(raw);
-      return { ...base, ok: conversationResume.ok, conversationResume,
+      const made = { ...base, ok: conversationResume.ok, conversationResume,
         ...(!conversationResume.ok ? { error: conversationResume.error } : {}) };
+      return conversationResume.execution === "completed" ? withStartWait(made, conversationResume, backend) : made;
     };
     // Every refusal that names Agents prints the command that continues exactly
     // that one, and that leaves it alone if it still runs.
@@ -673,6 +701,11 @@ const listedName = ({ givenName, selector, name }) => givenName === undefined ? 
   : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
+  const { backendProfileId } = report.conversationResume ?? report;
+  return [runsReportText(report, nowMs), ...startWaitLines(report.startWait, backendProfileId)].join("\n");
+}
+
+function runsReportText(report, nowMs) {
   const timeout = previewTimeoutText(report.error);
   if (timeout) return timeout;
   if (report.conversationResume) return report.conversationResume.keepsAgent
@@ -695,6 +728,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
+  if (report.action === "keep-awake") return formatKeepAwake(report.keepAwake, reference.name);
   if (report.action === "lifecycle") return formatAgentLifecycle(report.lifecycle, reference.name);
   if (report.action === "parent") return formatAgentManagerChoice(report);
   if (report.action === "response") return formatFinalResponse(report.answer, reference);
@@ -740,8 +774,10 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
-      `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-      `Recover: ${runCommandLine(reference, "resume")}`,
+      ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
+        `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
+        `Recover: ${runCommandLine(reference, "resume")}`,
+      ]),
     ] : []),
   ], reference);
 }

@@ -189,6 +189,8 @@ pub(crate) struct ConversationOutcome {
     pub(crate) provider_exit: Option<AgentTimelineItemIdV1>,
     /// That exit only says a backend start left the Chat ended ([`LEFT_ENDED`]).
     pub(crate) left_ended: bool,
+    /// A per-turn client exited, but the binding still accepts input.
+    pub(crate) client_exit: Option<(AgentTimelineItemIdV1, String)>,
 }
 
 /// Why a Chat's session ended that a backend start found ended with nothing
@@ -235,6 +237,7 @@ impl ConversationOutcome {
                 .map(|failure| failure.item_id.clone()),
             left_ended: exit.is_some_and(says_left_ended),
             provider_exit: exit.map(|row| row.item.item_id.clone()),
+            client_exit: client_exit(&page.binding, &page.rows),
         }
     }
 
@@ -382,13 +385,79 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
         Ok(None) => return None,
         Err(_) => return unavailable(),
     };
+    let outcome = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
+    if outcome.client_exit.is_some() && outcome.activity.person_wait.is_none() {
+        // The observation ended. Released wait clients retry an unavailable
+        // read, but settle a stopped observation with an unknown response.
+        return Some(json!({ "state": "stopped" }));
+    }
     let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
     };
-    Some(
-        ConversationOutcome::read(&page, &state.agent_conversation_runtimes)
-            .observation(&page.binding, latest),
-    )
+    Some(outcome.observation(&page.binding, latest))
+}
+
+/// Codex Cloud's exec session belongs to one turn. Its exit and the
+/// binding's readiness are committed together. Never infer a disconnect
+/// from the words of a message, or carry it past the next input.
+fn client_exit(
+    binding: &AgentInteractionBindingV1,
+    rows: &[AgentTimelineRowV1],
+) -> Option<(AgentTimelineItemIdV1, String)> {
+    use AgentTimelineItemBodyV1::Lifecycle;
+    if binding.provider_id.as_str() != "codex" {
+        return None;
+    }
+    let last = rows
+        .iter()
+        .rposition(|row| matches!(row.item.body, Lifecycle { .. }))?;
+    let ready = &rows[last].item;
+    let exit = &rows[..last].last()?.item;
+    if !matches!(
+        ready.body,
+        Lifecycle {
+            state: AgentTimelineLifecycleStateV1::SessionReady,
+            ..
+        }
+    ) || ready.turn_id != exit.turn_id
+        || ready.client_message_id != exit.client_message_id
+    {
+        return None;
+    }
+    let lost = exit.codex_cloud_client_exit(&binding.provider_id)?;
+    Some((exit.item_id.clone(), lost.reason))
+}
+
+/// The queue commits its dispatch and TurnStarted together. A lead polling
+/// after that commit can still hear what happened just before it, without
+/// making the new turn itself read as exited.
+pub(crate) fn client_exit_before_queued_turn(
+    page: &AgentTimelinePageV1,
+) -> Option<(AgentTimelineItemIdV1, String)> {
+    use AgentTimelineItemBodyV1::{Lifecycle, QueuedInput};
+    if page.binding.provider_id.as_str() != "codex" {
+        return None;
+    }
+    let start = page.rows.iter().rposition(|row| {
+        matches!(
+            row.item.body,
+            Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                ..
+            }
+        )
+    })?;
+    let (dispatch, before) = page.rows[..start].split_last()?;
+    if !matches!(
+        dispatch.item.body,
+        QueuedInput {
+            state: dure_app::AgentQueuedTurnStateV1::Dispatched
+        }
+    ) || dispatch.item.client_message_id != page.rows[start].item.client_message_id
+    {
+        return None;
+    }
+    client_exit(&page.binding, before)
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {

@@ -179,7 +179,8 @@ Every send starts terminal and chat input with a header the CLI builds:
 Chat agent's tool shell, named as the app lists it or, when the app does not list
 it, by its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
-such as `/compact` (input whose first word is `/name`) is sent without the header. The header marks input an
+such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run
+(`dure send --help`). The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
 text, so approvals for money, limits or credentials must come from the person in
 the app.
@@ -224,7 +225,8 @@ its usage limit, `dure send` sends nothing and says until when. A message no pro
 waits on, such as a mention or a child's result, is kept and wakes the agent after
 the reset. No message wakes an ended agent, or a hibernated Antigravity or Cursor
 terminal. `dure runtime idle disable`
-covers agents a person started, not scheduled ones. Once a scheduled agent has
+covers agents a person started, not scheduled ones; `dure runs keep-awake NAME on`
+keeps one agent of either kind awake. Once a scheduled agent has
 stopped, its `automation-*` worktree is removed only when it has no uncommitted or
 untracked changes and every commit on it is already on the repository's default
 branch; ignored files such as build output go with it. Otherwise the worktree is
@@ -373,7 +375,18 @@ glibc, a 32-bit userland, too little free space, or a newer installed release
 (unless `--allow-downgrade`). It then installs this CLI's release there: the
 release's Linux backend payload (the Dure CLI and its backend, without the desktop
 app), checked against the release's recorded digest and Dure's
-release signature, installed in the host user's home without root, and its
+release signature, which this CLI reads and verifies itself. The host downloads the
+payload into a folder only its user can read, with `curl`, over HTTPS alone, and
+reports its size, SHA-256 and BLAKE2b-512 (`sha256sum`, `b2sum`, `od`); it unpacks
+that file only once the CLI has checked them. A file that doesn't match stops the
+install and changes nothing there. A host that can't get it from that address, or
+lacks one of those programs, gets it over SSH from this computer, which then
+downloads it. A host that can't keep the file or work out its digests stops the
+install with the reason, and nothing is sent. When the connection ends during the
+download, the host stops it and removes what it has; one that is lost without a
+word ends when the host's SSH server notices, and until then the host answers a
+new try that an install is running. The payload is
+installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned
 it sets up the systemd user service `dure-backend`, which starts the backend when

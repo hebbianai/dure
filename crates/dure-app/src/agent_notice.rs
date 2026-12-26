@@ -65,6 +65,14 @@ impl AgentNoticeKindV1 {
             Self::AccountMove | Self::Unknown => AGENT_NOTICE_SUMMARY_READ_VERSION,
         }
     }
+
+    /// Whether Dure gives a notice of this kind again under a second ID, as
+    /// the notice it was, when its agent never had it: every kind this build
+    /// knows. One a newer Dure wrote is left as it is.
+    #[must_use]
+    pub const fn given_again(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
 }
 
 /// What one notice says, in the terms a client words itself: the client

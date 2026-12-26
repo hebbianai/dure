@@ -3,7 +3,7 @@ use super::{TerminalColdHistoryCheckpoint, TerminalReplayError};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 #[cfg(test)]
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 /// Move-only supplier side of the hot-to-cold history transaction.
 ///
@@ -72,7 +72,7 @@ impl TerminalHistoryTransfer {
         store: ColdHistoryStore,
         maximum_pending_bytes: usize,
     ) -> Result<Self, TerminalReplayError> {
-        let commit_worker = ColdHistoryCommitWorker::new(store.clone())?;
+        let commit_worker = ColdHistoryCommitWorker::spawn(None)?;
         Ok(Self {
             store,
             commit_worker: Some(commit_worker),
@@ -89,8 +89,7 @@ impl TerminalHistoryTransfer {
         maximum_pending_bytes: usize,
         commit_gate: CommitGate,
     ) -> Result<Self, TerminalReplayError> {
-        let commit_worker =
-            ColdHistoryCommitWorker::new_with_commit_gate(store.clone(), commit_gate)?;
+        let commit_worker = ColdHistoryCommitWorker::spawn(Some(commit_gate))?;
         Ok(Self {
             store,
             commit_worker: Some(commit_worker),
@@ -107,9 +106,7 @@ impl TerminalHistoryTransfer {
 
     pub fn abandon(&mut self, source: &mut dyn TerminalHistoryTransferSource) {
         source.abandon_history_transfer();
-        if let Some(worker) = self.commit_worker.take() {
-            worker.abandon();
-        }
+        self.commit_worker = None;
         self.in_flight_transfer_id = None;
         self.pending_acknowledgement = None;
         self.backpressured = None;
@@ -243,7 +240,7 @@ impl TerminalHistoryTransfer {
         self.commit_worker
             .as_ref()
             .ok_or(TerminalReplayError::ColdHistoryRecoveryRequired)?
-            .try_schedule(offer)?;
+            .try_schedule(self.store.clone(), offer)?;
         self.in_flight_transfer_id = Some(transfer_id);
         if pending_bytes > self.maximum_pending_bytes {
             Ok(self.mark_backpressured(Some(transfer_id), pending_bytes))
@@ -371,42 +368,33 @@ struct ColdHistoryCommitCompletion {
     result: Result<HistoryTransferAck, TerminalReplayError>,
 }
 
+// Dropping the channels stops the worker after any outstanding write. Never
+// join storage on the Host thread, even when completion failed before exit.
+// Only a request holds a store clone, so an idle worker cannot pin its lease.
 struct ColdHistoryCommitWorker {
-    requests: Option<SyncSender<HistoryTransferOffer>>,
+    requests: SyncSender<(ColdHistoryStore, HistoryTransferOffer)>,
     completions: Receiver<ColdHistoryCommitCompletion>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl ColdHistoryCommitWorker {
-    fn new(store: ColdHistoryStore) -> Result<Self, TerminalReplayError> {
-        Self::spawn(store, None)
-    }
-
-    #[cfg(test)]
-    fn new_with_commit_gate(
-        store: ColdHistoryStore,
-        commit_gate: CommitGate,
-    ) -> Result<Self, TerminalReplayError> {
-        Self::spawn(store, Some(commit_gate))
-    }
-
     fn spawn(
-        store: ColdHistoryStore,
         #[cfg(test)] commit_gate: Option<CommitGate>,
         #[cfg(not(test))] _commit_gate: Option<()>,
     ) -> Result<Self, TerminalReplayError> {
-        let (request_tx, request_rx) = mpsc::sync_channel::<HistoryTransferOffer>(1);
+        let (request_tx, request_rx) =
+            mpsc::sync_channel::<(ColdHistoryStore, HistoryTransferOffer)>(1);
         let (completion_tx, completion_rx) = mpsc::sync_channel::<ColdHistoryCommitCompletion>(1);
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name("hmux-cold-history".to_owned())
             .spawn(move || {
-                while let Ok(offer) = request_rx.recv() {
+                while let Ok((store, offer)) = request_rx.recv() {
                     let transfer_id = offer.transfer_id;
                     #[cfg(test)]
                     if let Some(commit_gate) = &commit_gate {
                         commit_gate.wait();
                     }
                     let result = store.commit_offer(&offer);
+                    drop(store);
                     if completion_tx
                         .send(ColdHistoryCommitCompletion {
                             transfer_id,
@@ -420,42 +408,26 @@ impl ColdHistoryCommitWorker {
             })
             .map_err(|_| TerminalReplayError::ColdHistoryJournalUnavailable)?;
         Ok(Self {
-            requests: Some(request_tx),
+            requests: request_tx,
             completions: completion_rx,
-            thread: Some(worker),
         })
     }
 
-    fn try_schedule(&self, offer: HistoryTransferOffer) -> Result<(), TerminalReplayError> {
-        match &self.requests {
-            Some(requests) => requests.try_send(offer).map_err(|error| match error {
+    fn try_schedule(
+        &self,
+        store: ColdHistoryStore,
+        offer: HistoryTransferOffer,
+    ) -> Result<(), TerminalReplayError> {
+        self.requests
+            .try_send((store, offer))
+            .map_err(|error| match error {
                 TrySendError::Full(_) => TerminalReplayError::ColdHistoryInvariant,
                 TrySendError::Disconnected(_) => TerminalReplayError::ColdHistoryRecoveryRequired,
-            }),
-            None => Err(TerminalReplayError::ColdHistoryRecoveryRequired),
-        }
+            })
     }
 
     fn try_complete(&self) -> Result<ColdHistoryCommitCompletion, TryRecvError> {
         self.completions.try_recv()
-    }
-
-    fn abandon(mut self) {
-        self.requests.take();
-        // A storage syscall must not regain authority over the provider by
-        // blocking the terminal actor during degradation. Dropping a join
-        // handle detaches this already-isolated worker; closing `requests`
-        // makes it exit after the current bounded commit attempt returns.
-        self.thread.take();
-    }
-}
-
-impl Drop for ColdHistoryCommitWorker {
-    fn drop(&mut self) {
-        self.requests.take();
-        if let Some(worker) = self.thread.take() {
-            let _ = worker.join();
-        }
     }
 }
 

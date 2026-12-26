@@ -4,6 +4,9 @@
 use super::*;
 use dure_app::{AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 
+#[path = "agent_unread_notice_tests.rs"]
+mod notices;
+
 fn session() -> AgentInteractionSessionIdV1 {
     interaction_binding().interaction_session_id
 }
@@ -87,21 +90,29 @@ fn exited(detail: &str) -> AgentTimelineItemBodyV1 {
 
 const KILLED: &str = r#"{"code":null,"signal":"SIGKILL"}"#;
 
-/// A recovery's replacement of runtime `source` by `target`, on the same
-/// conversation.
-fn replacement(source: u32, target: u32, revision: i64, at_ms: i64) -> AgentRuntimeReplacementV1 {
-    AgentRuntimeReplacementV1 {
-        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-        interaction_session_id: session(),
-        expected_binding_revision: revision,
-        source: runtime(source),
-        source_execution_profile: interaction_binding().execution_profile,
-        target: runtime(target),
-        target_execution_profile: interaction_binding().execution_profile,
-        provider_conversation_ref: Some("conversation-1".into()),
-        replaced_at_ms: at_ms,
-        target_provider_id: None,
-    }
+/// The provider on runtime `generation` is up: its session start, which
+/// every structured provider records once it is, is that runtime's event
+/// `sequence`.
+async fn provider_is_up(store: &SqliteDomainStore, generation: u32, sequence: i64) {
+    let mut event = provider_event(
+        sequence,
+        vec![AgentTimelineMutationV1::StartSession {
+            item: AgentTimelineItemDraftV1 {
+                item_id: AgentTimelineItemIdV1::new(format!("session-ready-{generation}")).unwrap(),
+                turn_id: None,
+                client_message_id: None,
+                provider_message_id: None,
+                body: AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::SessionReady,
+                    detail: None,
+                },
+                created_at_ms: 120 + sequence,
+            },
+        }],
+    );
+    event.event.runtime = runtime(generation);
+    event.source_fingerprint = format!("session-ready-{generation}");
+    store.apply_agent_provider_event(&event).await.unwrap();
 }
 
 /// The input that waits in the conversation's queue, in its order.
@@ -190,6 +201,7 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
         ["client-message-1-queued", "client-message-later"]
     );
 
+    provider_is_up(&store, 3, 1).await;
     let again = store
         .prepare_queued_agent_turn(&session(), &runtime(3), 170)
         .await
@@ -205,7 +217,7 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
 
     // That provider is killed on the message too.
     acknowledge(&store, 3, "client-message-1-queued").await;
-    host_records(&store, 3, 1, exited(KILLED)).await;
+    host_records(&store, 3, 2, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(3, 4, 3, 180))
         .await
@@ -304,6 +316,7 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
             .unwrap();
         assert_eq!(waiting(&store).await, both);
 
+        provider_is_up(&store, 2, 1).await;
         let first = store
             .prepare_queued_agent_turn(&session(), &runtime(2), 170)
             .await
@@ -342,7 +355,7 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
         ] {
             acknowledge(&store, 2, message).await;
         }
-        host_records(&store, 2, 1, exited(KILLED)).await;
+        host_records(&store, 2, 2, exited(KILLED)).await;
         store
             .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
             .await
@@ -803,6 +816,7 @@ async fn what_the_person_sends_after_a_stop_waits_for_a_turn_of_its_own() {
         .unwrap();
     assert_eq!(waiting(&store).await, ["client-message-later"]);
 
+    provider_is_up(&store, 2, 1).await;
     let own = store
         .prepare_queued_agent_turn(&session(), &runtime(2), 170)
         .await
@@ -811,4 +825,116 @@ async fn what_the_person_sends_after_a_stop_waits_for_a_turn_of_its_own() {
     assert_eq!(own.intent.client_message_id, id("client-message-later"));
     assert_eq!(own.intent.turn_id, later().turn_id);
     assert!(waiting(&store).await.is_empty());
+}
+
+/// The host has recorded that the provider's process ended, and for a moment
+/// its commands are still there to call. No turn starts in that moment: a
+/// direct start is refused with nothing kept under its ID, so its sender
+/// queues it, and a queued start finds nothing to start. What started then
+/// was spent on a process that was gone, and with the turns of two messages
+/// open the message of the cut turn was not given again (#3633). The
+/// replacement alone does not open the conversation: the session start of
+/// the provider that is up does. The message given again is then the first
+/// to start, ahead of what waited behind it.
+#[tokio::test]
+async fn no_turn_starts_once_the_providers_process_ended_until_a_provider_is_up() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("exit-gap.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    let ended = tail(&store).await.final_cursor;
+
+    let refused = store
+        .record_agent_turn_intent(&later(), Some(dure_app::AgentInputOriginV1::Person))
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(dure_app::DomainStoreErrorV1::IdentityConflict { reason, .. })
+                if reason == "the provider's process has ended"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(tail(&store).await.final_cursor, ended);
+    assert_eq!(
+        store
+            .inspect_agent_input(&session(), &later().client_message_id)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        store
+            .prepare_agent_continuation_turn(&dure_app::AgentContinueTurnRequestV1 {
+                intent: later(),
+                expected_cursor: ended.clone(),
+            })
+            .await
+            .unwrap()
+            .is_none(),
+        "a turn of Dure's own started on a provider whose process had ended"
+    );
+
+    store
+        .enqueue_agent_turn(&later(), Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(&session(), &runtime(1), 130)
+            .await
+            .unwrap()
+            .is_none(),
+        "input started on a provider whose process had ended"
+    );
+    assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(&session(), &runtime(2), 165)
+            .await
+            .unwrap()
+            .is_none(),
+        "no provider is up yet"
+    );
+    provider_is_up(&store, 2, 1).await;
+    let again = store
+        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .await
+        .unwrap()
+        .expect("the provider that is up starts the message given again");
+    assert_eq!(
+        again.intent.client_message_id,
+        id("client-message-1-queued")
+    );
+    assert_eq!(waiting(&store).await, ["client-message-later"]);
+}
+
+/// Only the exit status of the provider's process closes the start. A
+/// session Dure lost says so with its reason, and proves nothing about the
+/// process: input starts as it did.
+#[tokio::test]
+async fn a_session_dure_lost_does_not_close_the_start() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("lost.sqlite")).await;
+    host_records(
+        &store,
+        1,
+        1,
+        exited(r#"{"reason":"relay_transport_error"}"#),
+    )
+    .await;
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .expect("a turn starts after a session Dure lost");
 }

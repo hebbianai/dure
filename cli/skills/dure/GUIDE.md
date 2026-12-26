@@ -749,7 +749,10 @@ the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start
 its provider (`repair_required` in `dure runtime get`) restarts as it was before
 that change, with the same account and conversation, through the app's repair.
-All work without an open app and publish the new binding. A retained
+All work without an open app and publish the new binding. A resume that started
+Claude also says when Claude waits for a person before it works: `startWait.on` is
+`login`, `code_mode`, `approval` or `terminal` (something else in its terminal). The
+resume succeeded, so don't repeat it: show the person that terminal. A retained
 Run record alone does not prove reboot recovery is possible. A `retry_required` or `failed` launch whose
 Agent never got a runtime does not make its name ambiguous.
 
@@ -956,7 +959,9 @@ or a hibernated Antigravity or Cursor terminal. Input queued in a hibernated cha
 such as a `dure send` through the app, wakes it where it stopped on a current
 backend, and the input starts there. `dure runs resume --confirm-restart` wakes a
 hibernated agent of either runtime. `dure runtime idle disable` does
-not cover scheduled agents. Once a scheduled agent has stopped, its `automation-*`
+not cover scheduled agents. `dure runs keep-awake NAME on` keeps one agent, scheduled
+or not, awake however long it is idle; use it for an agent whose own program has to
+keep running, and set it `off` when that is over. Once a scheduled agent has stopped, its `automation-*`
 worktree is removed only when it has no uncommitted or untracked changes and every
 commit on it is on the default branch; ignored files go with it. Otherwise it is
 kept. The branch always stays, and a wake restores a removed worktree at its path.
@@ -1677,7 +1682,12 @@ someone's behalf. A `--track` message carries the header as its title and keeps
 its body exact, but for the line that says how to answer a sender on another
 computer (Runs on another backend). A provider command such as `/compact`, input
 whose first word is `/name`, is sent without the header and cannot take
-`--from`.
+`--from`. One that would not run is refused with nothing sent
+(`dure_send_target_unavailable`): a durable inbox (`--track`, `--to-client`, or `--backend` to a
+terminal agent) and a Chat of a provider other than Claude Code would hand it to
+the agent as a message, and such a provider's terminal may drop it during a turn;
+`dure wait` for the turn, then send it again. Claude Code runs one sent during a
+turn by itself.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
@@ -1724,11 +1734,11 @@ Only a provider with Dure's durable inbox takes it (`claude`, `codex` and
 0.2.139 or later; `dure run` refuses anything else
 (`run_send_delivery_unsupported`) before anything starts. An agy agent's
 inbox also needs Dure's stable CLI on its host: without it the agent opens
-none, and `--track` is refused. After a restart, an agy agent takes tracked
-messages but isn't woken for them until it runs a turn: agy doesn't say when
-its prompt is ready, so the wake waits (`provider_wake_awaits_first_turn`)
-and the message is read on the agent's next turn, if that comes within 24
-hours of the message.
+none, and `--track` is refused. After a restart, an agy agent is woken for a
+tracked message once its terminal says that it rests at its prompt. At its
+sign-in or another startup question the wake waits for up to 24 hours. Once
+something was entered in its terminal before its first turn, the wake may wait
+for that turn.
 Before a send without `--track`, and before any send to a Chat agent, the CLI
 reads the target's Run records from its backend. A backend that refuses the read
 because it is busy or switching to a new generation is asked again for about four
@@ -1747,6 +1757,8 @@ that nothing reached the terminal. Direct input is never automatically retried.
 `hmux_input_draft_pending` is different: it is a definite non-write because the
 terminal is the person's right now. They have unsubmitted input there, or the
 agent shows a question, approval prompt or other dialog only they should answer, or
+it isn't reading yet because it has not got past its start (an account that is not
+signed in, for example), or
 it has not taken the brief it was started with yet, or they pressed Enter and what
 that opened, such as a `/model` list, may still be on screen. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves

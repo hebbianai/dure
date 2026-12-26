@@ -87,6 +87,11 @@ pub(crate) struct AgentActivityV1 {
     /// or the failed turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention_id: Option<String>,
+    /// When the open request `attention_id` names began, in Unix
+    /// milliseconds. The feed doesn't send it: the released apps refuse a
+    /// record with a field they don't know.
+    #[serde(skip)]
+    pub(crate) attention_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
     /// The row of the newest finished turn, as a decimal; `0` before the
     /// first. It grows exactly when a turn finishes.
@@ -188,7 +193,7 @@ impl ActivityFeed {
     pub(crate) async fn open(
         state: &ServiceState,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
-        let notifications = state.agent_conversations.notifications();
+        let notifications = state.agent_conversations.state_notifications();
         let runtimes = Arc::clone(&state.agent_conversation_runtimes);
         Self::open_with(&state.store, runtimes, notifications, COALESCE).await
     }
@@ -411,6 +416,7 @@ async fn activity(
     binding: AgentInteractionBindingV1,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
+    let mut attention_since_ms = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
         let page = read_tail(store, &binding, 1)
             .await
@@ -422,7 +428,14 @@ async fn activity(
             (ConversationAttention::Error, None) => outcome
                 .latest_failure
                 .map(|failure| failure.as_str().to_owned()),
-            _ => outcome.attention_id.map(|id| id.as_str().to_owned()),
+            _ => {
+                attention_since_ms = page
+                    .pending_requests
+                    .iter()
+                    .find(|open| Some(&open.request.request_id) == outcome.attention_id.as_ref())
+                    .and_then(|open| u64::try_from(open.request.created_at_ms).ok());
+                outcome.attention_id.map(|id| id.as_str().to_owned())
+            }
         };
         (
             outcome.activity.working,
@@ -452,6 +465,7 @@ async fn activity(
         },
         attention: attention.as_str(),
         attention_id,
+        attention_since_ms,
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
         background_work: None,
@@ -589,6 +603,7 @@ mod tests {
             activity: "waiting",
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
+            attention_since_ms: Some(1),
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
@@ -645,6 +660,7 @@ mod tests {
             activity: "waiting",
             attention: "error",
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
+            attention_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
@@ -691,6 +707,7 @@ mod tests {
             activity: "waiting",
             attention: "error",
             attention_id: Some(format!("wait:{code}:message-1")),
+            attention_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,

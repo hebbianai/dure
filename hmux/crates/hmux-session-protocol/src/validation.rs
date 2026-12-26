@@ -647,6 +647,9 @@ fn validate_agent_runtime_state_projection(
             false,
         )?,
     }
+    if projection.attention_since_unix_ms.is_some() && projection.attention_id.is_none() {
+        return Err(inconsistent("agent_runtime_state.attention_since_unix_ms"));
+    }
     if projection.attention != AgentRuntimeAttention::None
         && projection.activity != AgentRuntimeActivity::Waiting
     {
@@ -2019,6 +2022,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2121,6 +2125,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2214,6 +2219,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::ApprovalRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2315,6 +2321,15 @@ mod tests {
                 },
                 "agent_runtime_state.attention_id",
             ),
+            (
+                AgentRuntimeStateProjection {
+                    attention: AgentRuntimeAttention::None,
+                    attention_id: None,
+                    attention_since_unix_ms: Some(1_700_000_000_000),
+                    ..valid.clone()
+                },
+                "agent_runtime_state.attention_since_unix_ms",
+            ),
         ] {
             let result = frame(FrameBody::AgentRuntimeState(projection.clone()))
                 .validate(&FrameLimits::default());
@@ -2386,6 +2401,7 @@ mod tests {
                 lifecycle: AgentRuntimeLifecycle::Running,
                 activity: AgentRuntimeActivity::Waiting,
                 attention: AgentRuntimeAttention::None,
+                attention_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
@@ -2595,6 +2611,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2834,6 +2851,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2980,6 +2998,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::Error,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3147,6 +3166,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
@@ -3182,17 +3202,20 @@ mod tests {
                 .get("startup_gate")
                 .is_none()
         );
-        for source in [
-            AgentRuntimeStateSource::OrchestrationEvent,
-            AgentRuntimeStateSource::ControllerInput,
-            AgentRuntimeStateSource::ProcessLifecycle,
+        // The Host raises the gate over a start the provider said nothing of.
+        for (source, settled) in [
+            (AgentRuntimeStateSource::ProcessLifecycle, true),
+            (AgentRuntimeStateSource::OrchestrationEvent, false),
+            (AgentRuntimeStateSource::ControllerInput, false),
         ] {
-            assert!(
-                !AgentRuntimeStateProjection {
+            assert_eq!(
+                AgentRuntimeStateProjection {
                     source,
                     ..signed_out.clone()
                 }
-                .is_settled_startup_gate()
+                .is_settled_startup_gate(),
+                settled,
+                "{source:?}"
             );
         }
         for projection in [
@@ -3222,10 +3245,10 @@ mod tests {
         }
     }
 
-    /// A reader released before `first_run_prompt`, with the reasons it
-    /// knew then, reads the Host's new wait as a plain input wait.
+    /// A reader released before a reason, with the reasons it knew then, reads
+    /// the Host's new wait as a plain input wait.
     #[test]
-    fn a_reader_that_predates_first_run_prompt_reads_it_as_a_plain_wait() {
+    fn a_reader_that_predates_a_reason_reads_it_as_a_plain_wait() {
         #[derive(Debug, serde::Deserialize, Eq, PartialEq)]
         #[serde(rename_all = "snake_case")]
         enum ReleasedAgentInputReason {
@@ -3234,12 +3257,17 @@ mod tests {
             #[serde(other)]
             Unknown,
         }
-        let published = serde_json::to_value(crate::AgentInputReason::FirstRunPrompt).unwrap();
-        assert_eq!(published, serde_json::json!("first_run_prompt"));
-        assert_eq!(
-            serde_json::from_value::<ReleasedAgentInputReason>(published).unwrap(),
-            ReleasedAgentInputReason::Unknown
-        );
+        for (reason, name) in [
+            (crate::AgentInputReason::FirstRunPrompt, "first_run_prompt"),
+            (crate::AgentInputReason::StartHeld, "start_held"),
+        ] {
+            let published = serde_json::to_value(reason).unwrap();
+            assert_eq!(published, serde_json::json!(name));
+            assert_eq!(
+                serde_json::from_value::<ReleasedAgentInputReason>(published).unwrap(),
+                ReleasedAgentInputReason::Unknown
+            );
+        }
     }
 
     #[test]
@@ -3256,6 +3284,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3347,6 +3376,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,

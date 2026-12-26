@@ -152,6 +152,7 @@ function resetAttentionStore(): void {
 		signedOutSwitches: {},
 		recoveryUnknown: {},
 		switchingAccount: {},
+		waitsForLead: {},
 	});
 }
 
@@ -1222,4 +1223,66 @@ it("restores the live Host conversation identity if a store rehydration drops it
 	} finally {
 		stopRuntime();
 	}
+});
+
+it("tells the person once, only when a worker's lead left its request open for a minute (#4149)", async () => {
+	const worker = { ...agent, runParent: { agentId: "agent-lead" } };
+	const lead = agentFixture({ id: "agent-lead", name: "lead", projectId: agent.projectId, sessionId: "session-lead" });
+	useStore.setState({
+		agents: [lead, worker],
+		agentActivity: { [agent.id]: "working", [lead.id]: "working" },
+	});
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
+	await flushMicrotasks();
+	let revision = 1;
+	const tell = (change: Partial<HmuxAgentRuntimeState>) => {
+		revision += 1;
+		connections[0].emit({
+			...working,
+			revision: String(revision),
+			observedThroughOutputSeq: String(revision + 10),
+			source: "provider_event",
+			...change,
+		});
+	};
+	const ask = (attentionId: string) =>
+		tell({
+			activity: "waiting",
+			attention: "approval_required",
+			attentionId,
+			attentionSinceUnixMs: Date.now(),
+		});
+	const quiet = () => {
+		expect(readNeedsPerson().size).toBe(0);
+		expect(useAgentAttention.getState().episodes[agent.id]).toBeUndefined();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+	};
+
+	for (let turn = 0; turn < 10; turn += 1) {
+		ask(`approval-${turn}`);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe("blocked");
+		quiet();
+		await vi.advanceTimersByTimeAsync(2_000);
+		quiet();
+		tell({});
+		quiet();
+	}
+
+	ask("approval-left");
+	const beganAtMs = Date.now();
+	await vi.advanceTimersByTimeAsync(59_999);
+	quiet();
+	await vi.advanceTimersByTimeAsync(1);
+	expect([...readNeedsPerson()]).toEqual([[agent.id, { reason: "approval", sinceMs: beganAtMs }]]);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	await vi.advanceTimersByTimeAsync(120_000);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
 });

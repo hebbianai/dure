@@ -48,6 +48,7 @@ interface HoverSshHost {
 interface HoverWorkRow {
 	readonly agent?: { readonly app: Agent };
 	readonly direct?: { readonly source: { readonly profile: string } };
+	readonly child?: { readonly profile: string };
 }
 
 /** Long direct-only titles can still clip in the sidebar even without a local
@@ -60,7 +61,7 @@ export function canShowWorkRowHoverCard(
 	title: string,
 ): boolean {
 	if (row.agent) return true;
-	const profile = row.direct?.source.profile;
+	const profile = row.direct?.source.profile ?? row.child?.profile;
 	if (profile !== undefined && profile !== LOCAL_BACKEND_PROFILE) return true;
 	return title.trim().length > LONG_TITLE_CHARS;
 }
@@ -108,7 +109,7 @@ export function resolveWorkRowHoverInfo({
 }): WorkRowHoverInfo {
 	const agent = row.agent?.app;
 	if (!agent) {
-		const profile = row.direct?.source.profile;
+		const profile = row.direct?.source.profile ?? row.child?.profile;
 		if (profile && profile !== LOCAL_BACKEND_PROFILE) {
 			const hostName =
 				sshHosts.find((host) => host.id === profile)?.name ?? profile;

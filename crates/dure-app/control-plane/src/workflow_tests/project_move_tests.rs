@@ -19,7 +19,7 @@ pub(super) async fn setup_provider_mode(
     provider: &'static str,
     mode: AgentInteractionProfileV1,
 ) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
-    setup_provider_running(outcomes, provider, mode, None).await
+    setup_provider_running(outcomes, provider, mode, None, CONVERSATION).await
 }
 
 /// As `setup_provider_mode`, with the Agent selecting `model`.
@@ -28,6 +28,7 @@ pub(super) async fn setup_provider_running(
     provider: &'static str,
     mode: AgentInteractionProfileV1,
     model: Option<&str>,
+    conversation: &str,
 ) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
     let (root, mut state, launcher, _, _) = fixture_with_source_launch_authority(
         outcomes,
@@ -38,7 +39,7 @@ pub(super) async fn setup_provider_running(
         SourceLaunchAuthorityFixture {
             agent_provider_id: ProviderIdV1::new(provider).unwrap(),
             source_provider_id: provider,
-            conversation_id: Some(CONVERSATION.into()),
+            conversation_id: Some(conversation.into()),
             credential_reference_id: Some("move-account".into()),
             ..Default::default()
         },
@@ -68,8 +69,8 @@ pub(super) async fn setup_provider_running(
             profile.join("projects"),
         )
         .unwrap();
-        fs::write(profile.join(format!("projects/original-project/{CONVERSATION}.jsonl")),
-            format!("{{\"type\":\"user\",\"sessionId\":\"{CONVERSATION}\",\"message\":{{\"content\":\"retained context\"}}}}\n")).unwrap();
+        fs::write(profile.join(format!("projects/original-project/{conversation}.jsonl")),
+            format!("{{\"type\":\"user\",\"sessionId\":\"{conversation}\",\"message\":{{\"content\":\"retained context\"}}}}\n")).unwrap();
     } else {
         let sessions = root.path().join(".codex/sessions");
         fs::create_dir_all(&sessions).unwrap();
@@ -79,8 +80,8 @@ pub(super) async fn setup_provider_running(
         )
         .unwrap();
         fs::write(
-            profile.join(format!("sessions/rollout-{CONVERSATION}.jsonl")),
-            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{CONVERSATION}\"}}}}\n"),
+            profile.join(format!("sessions/rollout-{conversation}.jsonl")),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{conversation}\"}}}}\n"),
         )
         .unwrap();
     }
@@ -145,7 +146,7 @@ pub(super) async fn setup_provider_running(
                 agent_id: agent,
                 provider_id: ProviderIdV1::new(provider).unwrap(),
                 execution_profile: selection.execution_profile,
-                provider_conversation_ref: Some(CONVERSATION.into()),
+                provider_conversation_ref: Some(conversation.into()),
                 runtime: AgentProviderRuntimeFenceV1 {
                     runtime_generation: "move-source".into(),
                     provider_epoch: "source-epoch".into(),
@@ -176,7 +177,7 @@ pub(super) async fn setup_provider_running(
             .into(),
     )
     .unwrap();
-    write_provider_inspection(&state, provider, "exited", None, None);
+    write_provider_inspection(&state, provider, conversation, "exited", None, None);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,
@@ -196,12 +197,13 @@ fn write_observed_inspection(
     plan: Option<&Value>,
     observed: Option<Value>,
 ) {
-    write_provider_inspection(state, "codex", lifecycle, plan, observed);
+    write_provider_inspection(state, "codex", CONVERSATION, lifecycle, plan, observed);
 }
 
 fn write_provider_inspection(
     state: &ServiceState,
     provider: &str,
+    conversation: &str,
     lifecycle: &str,
     plan: Option<&Value>,
     observed: Option<Value>,
@@ -211,7 +213,7 @@ fn write_provider_inspection(
         let operation: OperationIdV1 = serde_json::from_value(plan["operationId"].clone()).unwrap();
         let identity = dure_app::agent_runtime_native_launch_identity_v1(&operation);
         let workspace = &plan["workspaceMove"]["targetWorkspace"];
-        let generation = json!({"session_id": identity.session_id, "workspace_id": workspace["workspaceId"], "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider, "conversation_id": CONVERSATION});
+        let generation = json!({"session_id": identity.session_id, "workspace_id": workspace["workspaceId"], "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider, "conversation_id": conversation});
         let mut target = generation.clone();
         target.as_object_mut().unwrap().extend(json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy", "output_seq": "0", "providerConversationIdentity": generation,
             "workingDirectory": {"path": workspace["rootPath"], "terminal_epoch": "worker-terminal", "observed_through_output_seq": "0", "source": "launch_fallback"}}).as_object().unwrap().clone());
@@ -731,7 +733,7 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
         plan["source"]["executionProfile"],
         plan["targetExecutionProfile"]
     );
-    write_provider_inspection(&state, "claude", "exited", Some(&plan), None);
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,
@@ -810,20 +812,128 @@ fn background_claude(root: &Path, state: &mut ServiceState, list: &str) {
     ));
 }
 
-fn background_entry(state: &str) -> String {
-    json!([{"kind": "background", "sessionId": CONVERSATION, "id": &CONVERSATION[..8], "state": state,
-        "cwd": "/private/folder", "name": "private words", "startedAt": 1}])
-    .to_string()
+/// The process check sees other tests' short-lived fixture writers, whose
+/// arguments include their scripts. None may name this conversation (#4030).
+struct BackgroundConversation(String);
+
+impl BackgroundConversation {
+    fn new() -> Self {
+        let nonce = crate::agent_spawn_support::random_nonce().unwrap();
+        Self(format!("{}-0000-7000-8000-{}", &nonce[..8], &nonce[8..20]))
+    }
+
+    async fn setup(
+        &self,
+        outcomes: Vec<LaunchOutcome>,
+    ) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
+        setup_provider_running(
+            outcomes,
+            "claude",
+            AgentInteractionProfileV1::NativeCli,
+            None,
+            &self.0,
+        )
+        .await
+    }
+
+    fn entry(&self, state: &str) -> String {
+        json!([{"kind": "background", "sessionId": self.0, "id": &self.0[..8], "state": state,
+            "cwd": "/private/folder", "name": "private words", "startedAt": 1}])
+        .to_string()
+    }
+}
+
+#[tokio::test]
+async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
+    let (root, _destination, mut state, _) = BackgroundConversation::new().setup(Vec::new()).await;
+    for (script, step, reason, code) in [
+        (
+            "#!/missing/interpreter",
+            "version",
+            "spawn",
+            Some(libc::ENOENT),
+        ),
+        ("#!/bin/sh\nsleep 10", "version", "timed_out", None),
+        (
+            "#!/bin/sh\necho private-output",
+            "version",
+            "unreadable",
+            None,
+        ),
+        (
+            "echo private-output; exit 7",
+            "session_list",
+            "exited",
+            Some(7),
+        ),
+        ("echo private-output", "session_list", "unreadable", None),
+        (
+            "echo private-error >&2; kill -TERM $$",
+            "session_list",
+            "signaled",
+            Some(libc::SIGTERM),
+        ),
+    ] {
+        if step == "version" {
+            write_fixture_executable(root.path().join("codex-fixture"), format!("{script}\n"));
+        } else {
+            background_claude(root.path(), &mut state, script);
+        }
+        let _ = crate::backend_log::take_recorded();
+        let refused = preview(&state, "probe-failed").await.unwrap_err();
+        assert_eq!(
+            refused.code,
+            "agent_project_move_provider_version_unavailable"
+        );
+        assert_eq!(refused.message, refused.code);
+        assert_eq!(refused.disposition, BackendFailureDispositionV1::RetrySame);
+        assert_eq!(refused.details, None);
+        let events = crate::backend_log::take_recorded();
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|event| event.name() == "project_move_probe_failed")
+            .collect();
+        let [event] = failed[..] else {
+            panic!("the log must say once which probe failed: {failed:?}");
+        };
+        assert_eq!(event.field("step"), Some(&json!(step)));
+        assert_eq!(event.field("reason"), Some(&json!(reason)));
+        assert_eq!(event.field("code"), Some(&json!(code)));
+        let line = format!("{event:?}");
+        for private in [
+            "private-output",
+            "private-error",
+            "claude-move",
+            root.path().to_str().unwrap(),
+        ] {
+            assert!(!line.contains(private));
+        }
+    }
+}
+
+#[tokio::test]
+async fn background_previews_have_their_own_conversation_to_find_in_the_process_table() {
+    let mut seen = vec![CONVERSATION.to_owned()];
+    for _ in 0..2 {
+        let (root, _destination, mut state, _) =
+            BackgroundConversation::new().setup(Vec::new()).await;
+        background_claude(root.path(), &mut state, "echo '[]'");
+        let answer = preview(&state, "separate-conversation").await.unwrap();
+        let id = answer["plan"]["providerConversationRef"].as_str().unwrap();
+        assert!(!seen.iter().any(|other| other == id));
+        seen.push(id.to_owned());
+    }
 }
 
 /// From 2.1.285 `--resume` can open Claude's own background session in its old
 /// folder, so a move needs proof that none runs (#3893).
 #[tokio::test]
 async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conversation() {
-    let running = background_entry("working");
+    let conversation = BackgroundConversation::new();
+    let running = conversation.entry("working");
     for (list, refusal) in [
         ("echo '[]'".to_owned(), None),
-        (format!("echo '{}'", background_entry("stopped")), None),
+        (format!("echo '{}'", conversation.entry("stopped")), None),
         (
             format!("echo '{running}'"),
             Some(("agent_project_move_background_session", Some(json!({})))),
@@ -842,7 +952,7 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
             Some(("agent_project_move_provider_version_unavailable", None)),
         ),
     ] {
-        let (root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
         background_claude(root.path(), &mut state, &list);
         let answer = preview(&state, "background-claude").await;
         match refusal {
@@ -897,7 +1007,8 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
 /// conversation to another one, and only that account's list shows it (#3893).
 #[tokio::test]
 async fn a_background_session_on_an_account_the_conversation_left_holds_the_move_back() {
-    let (root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    let conversation = BackgroundConversation::new();
+    let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
     let left = root.path().join("accounts/claude-left");
     fs::create_dir(&left).unwrap();
     fs::set_permissions(&left, fs::Permissions::from_mode(0o700)).unwrap();
@@ -914,7 +1025,7 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
         .await
         .unwrap();
     let answers = root.path().join("left-list");
-    fs::write(&answers, background_entry("working")).unwrap();
+    fs::write(&answers, conversation.entry("working")).unwrap();
     background_claude(
         root.path(),
         &mut state,
@@ -955,10 +1066,10 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
         refused.details.unwrap()["accountFolder"],
         json!(left.canonicalize().unwrap())
     );
-    fs::write(&answers, background_entry("stopped")).unwrap();
+    fs::write(&answers, conversation.entry("stopped")).unwrap();
     preview(&state, "left-account-stopped").await.unwrap();
     // A folder that is gone lists nothing, and holds no later move back.
-    fs::write(&answers, background_entry("working")).unwrap();
+    fs::write(&answers, conversation.entry("working")).unwrap();
     fs::rename(&left, root.path().join("claude-left-gone")).unwrap();
     preview(&state, "left-account-gone").await.unwrap();
     assert!(launcher.requests().is_empty());
@@ -968,7 +1079,8 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
 /// and the stop, which then keeps the running source.
 #[tokio::test]
 async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
-    let (root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    let conversation = BackgroundConversation::new();
+    let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
     let count = root.path().join("lists.count");
     background_claude(
         root.path(),
@@ -976,11 +1088,18 @@ async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
         &format!(
             "if [ \"$(wc -c < '{}')\" -gt 2 ]; then echo '{}'; else echo '[]'; fi",
             count.display(),
-            background_entry("working")
+            conversation.entry("working")
         ),
     );
     // It runs, at rest.
-    source_busy::write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    source_busy::write_restart_inspection_for(
+        &mut state,
+        "claude",
+        json!({}),
+        false,
+        None,
+        &conversation.0,
+    );
     let plan = preview(&state, "early-background-claude").await.unwrap()["plan"].clone();
     // A replay of the kept move answers the same, and stops nothing either.
     for _ in 0..2 {
@@ -1013,8 +1132,9 @@ async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
 async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_starting() {
     // A refusal is looked at again, as it may be the launch's own target.
     for (clear_lists, launches, lists) in [(9, 1, "xxx"), (2, 0, "xxxxx")] {
+        let conversation = BackgroundConversation::new();
         let (root, _destination, mut state, launcher) =
-            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+            conversation.setup(vec![LaunchOutcome::Succeed]).await;
         let count = root.path().join("lists.count");
         background_claude(
             root.path(),
@@ -1022,11 +1142,18 @@ async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_s
             &format!(
                 "if [ \"$(wc -c < '{}')\" -gt {clear_lists} ]; then echo '{}'; else echo '[]'; fi",
                 count.display(),
-                background_entry("working")
+                conversation.entry("working")
             ),
         );
         let plan = preview(&state, "late-background-claude").await.unwrap()["plan"].clone();
-        write_provider_inspection(&state, "claude", "exited", Some(&plan), None);
+        write_provider_inspection(
+            &state,
+            "claude",
+            &conversation.0,
+            "exited",
+            Some(&plan),
+            None,
+        );
         state.hmux_identity = resolve_hmux_toolchain_identity(
             &state.hmux_identity.executable_path,
             &state.hmux_identity.runtime_executable_path,
@@ -1138,7 +1265,7 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
             .await
             .unwrap()["plan"]
             .clone();
-        write_provider_inspection(&state, provider, "exited", Some(&plan), None);
+        write_provider_inspection(&state, provider, CONVERSATION, "exited", Some(&plan), None);
         state.hmux_identity = resolve_hmux_toolchain_identity(
             &state.hmux_identity.executable_path,
             &state.hmux_identity.runtime_executable_path,
@@ -1172,5 +1299,6 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
     }
 }
 
+mod chat_move;
 mod source_busy;
 mod structured;

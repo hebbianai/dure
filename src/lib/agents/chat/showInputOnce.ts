@@ -1,3 +1,4 @@
+import { cutNoticeMessages } from "@/lib/agents/attachmentPrompt";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 
 /** What ends the second ID under which Dure queues input again
@@ -9,6 +10,17 @@ function firstId(id: string): string | undefined {
 	return id.endsWith(SECOND_ID_SUFFIX)
 		? id.slice(0, -SECOND_ID_SUFFIX.length)
 		: undefined;
+}
+
+/** Whether `body` is a notice of Dure's own of a kind Dure gives again under
+ * a second ID (`AgentNoticeKindV1::given_again` in dure-app). */
+function noticeGivenAgain(body: AgentTimelineRowV1["item"]["body"]): boolean {
+	return (
+		body.type === "notice" &&
+		(body.notice.kind === "remote_message" ||
+			body.notice.kind === "child_results" ||
+			body.notice.kind === "account_move")
+	);
 }
 
 /** A page that shows once the input it holds under two IDs. */
@@ -35,13 +47,20 @@ export interface InputShownOnce {
  * A message steered into that turn went unread with the one that began it,
  * and Dure queues each again: a steered one whose copy waits or ran leaves
  * the page as well. The turn is one line only where the copy of the message
- * that began it does.
+ * that began it does. A notice of Dure's own in such a turn is one of its
+ * messages.
+ *
+ * Where Dure could not tell whether the agent had begun on the messages, the
+ * copy is its notice of the cut with them inside it, under the second ID of
+ * the one that began the turn. Where that notice holds more than one message
+ * it is the copy of each: one steered into the turn has none of its own, and
+ * leaves the page once the notice runs.
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
  * given by no reader. And a copy that left the queue unsent, taken back by
  * its person or dropped, shows nowhere else. Either way the cut turn stays as
- * it was.
+ * it was, a notice in it too.
  *
  * The phone hub leaves the same rows out (`dure_app::input_shown_once`), held
  * with this rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
@@ -74,7 +93,23 @@ export function showInputOnce(
 			if (turnId) messages.delete(turnId);
 			for (const message of [clientMessageId, ...held])
 				failed.set(message, item.itemId);
-		} else if (body.type === "message" && body.role === "user") {
+		} else if (
+			(body.type === "message" && body.role === "user") ||
+			noticeGivenAgain(body)
+		) {
+			// Dure's notice of a cut that holds more than one message is the copy
+			// of each message of the turn it tells of.
+			const failure =
+				body.type === "message" &&
+				cutNoticeMessages(body.markdown).length > 1
+					? failed.get(firstId(clientMessageId) ?? "")
+					: undefined;
+			if (failure !== undefined)
+				for (const [message, of] of failed)
+					if (of === failure) {
+						copies.add(message);
+						given.add(message);
+					}
 			if (!turnId) continue;
 			const held = messages.get(turnId);
 			if (held) held.push(clientMessageId);
@@ -84,8 +119,10 @@ export function showInputOnce(
 			if (first === undefined) continue;
 			copies.add(first);
 			if (!failed.has(first)) continue;
-			if (body.state === "canceled") given.delete(first);
-			else given.add(first);
+			if (body.state === "canceled") {
+				given.delete(first);
+				copies.delete(first);
+			} else given.add(first);
 		}
 	}
 	// The queue holds only what a reader gives.
@@ -97,12 +134,7 @@ export function showInputOnce(
 	}
 	const shown = ({ item: { body, clientMessageId } }: AgentTimelineRowV1) => {
 		if (!clientMessageId || !copies.has(clientMessageId)) return true;
-		if (body.type === "notice")
-			return (
-				body.notice.kind !== "remote_message" &&
-				body.notice.kind !== "child_results" &&
-				body.notice.kind !== "account_move"
-			);
+		if (body.type === "notice") return !noticeGivenAgain(body);
 		return !(
 			given.has(clientMessageId) &&
 			((body.type === "lifecycle" &&
