@@ -1,4 +1,7 @@
-import { t } from "@/lib/i18n";
+import type { CloudInputRefusal } from "./agentChatConnectionError";
+import type { AgentTimelineSettledPageV1 } from "./agentConversationContract";
+import { turnErrorDetail } from "./turnFailureReason";
+import { resolveText, t } from "@/lib/i18n";
 
 /** Backend failure tokens the composer banner can explain in words. The raw
  * token stays attached as the diagnostic detail — humanizing must never cost
@@ -29,9 +32,23 @@ export interface ActionErrorPresentation {
 	readonly cause?: string;
 	/** When the action failed, where that is known. */
 	readonly atMs?: number;
+	/** The same refusal can reach the transcript before or after the receipt. */
+	readonly cloudRow?: CloudInputRefusal;
 }
 
-export function presentActionError(raw: string): ActionErrorPresentation {
+export function shownInTranscript(
+	{ cloudRow }: ActionErrorPresentation,
+	rows: AgentTimelineSettledPageV1["rows"] | undefined,
+): boolean {
+	return !!cloudRow?.clientMessageId && !!rows?.some(({ item }) =>
+		item.clientMessageId === cloudRow.clientMessageId &&
+		item.body.type === "error" && item.body.code === cloudRow.code,
+	);
+}
+
+export function presentActionError(raw: string | CloudInputRefusal): ActionErrorPresentation {
+	if (typeof raw !== "string")
+		return { message: resolveText(turnErrorDetail(raw)), cloudRow: raw };
 	const key = KNOWN_ACTION_ERRORS[raw];
 	if (!key) return { message: raw };
 	return { message: t(key), detail: raw };
