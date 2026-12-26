@@ -486,7 +486,8 @@ describe("agent transcript policy", () => {
           exited(3, '{"code":null,"signal":"SIGKILL"}'),
           exited(4, '{"code":143,"signal":null}'),
           exited(5, '{"reason":"sdk_stream_failed:result_without_turn"}'),
-          row(6, { type: "lifecycle", state: "session_ready", detail: null }),
+          exited(6, '{"reason":"future_reason:some_detail"}'),
+          row(7, { type: "lifecycle", state: "session_ready", detail: null }),
         ]),
     });
 
@@ -495,10 +496,42 @@ describe("agent transcript policy", () => {
       ["session_exited", "signal SIGKILL"],
       ["session_exited", "exit 143"],
       ["session_exited", "sdk_stream_failed:result_without_turn"],
+      ["session_exited", "future_reason:some_detail"],
     ]);
-    expect(formatAgentTranscript(transcript)).toContain(
-      "## Session ended\n\nsdk_stream_failed:result_without_turn",
-    );
+    const json = JSON.parse(formatAgentTranscript(transcript, { json: true }));
+    expect(json.entries).toEqual(transcript.entries);
+    const text = formatAgentTranscript(transcript);
+    expect(text).toContain("## Session ended\n\nDure lost track of Claude.\n\n    sdk_stream_failed:result_without_turn");
+    expect(text).toContain("## Session ended\n\nDure couldn't tell why the chat ended.\n\n    future_reason:some_detail");
+    expect(text).toContain("## Session ended\n\nsignal SIGKILL");
+    expect(text).toContain("## Session ended\n\nexit 143");
+    expect(text).not.toContain("exit 0");
+    expect(text.match(/## Session ended/g)).toHaveLength(4);
+  });
+
+  it.each([
+    ["chat_move_failed:agent_runtime_transition_conflict", "Dure tried to restart the chat after a Dure update, but it didn't start."],
+    ["chat_move_interrupted", "Restarting the chat after a Dure update was interrupted."],
+    ["sdk_stream_failed:initialize_cwd_mismatch", "Dure lost track of Claude."],
+    ["process_exit_invalid", "Claude stopped without saying why."],
+    ["relay_transport_error", "Dure lost contact with Claude."],
+    ["runtime_start_failed", "This session couldn't start several times in a row."],
+    ["managed_provider_launch_failed: codex", "Codex couldn't restart the session."],
+    ["managed_provider_launch_failed: codex: thread/resume refused", "Codex couldn't restart the session and reported “thread/resume refused”."],
+  ])("prints the cause followed by the complete reason for %s", async (reason, sentence) => {
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([row(1, {
+        type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason }),
+      })]),
+    });
+    expect(formatAgentTranscript(transcript)).toContain(`## Session ended\n\n${sentence}\n\n    ${reason}`);
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries).toMatchObject([
+      { kind: "session_exited", text: reason },
+    ]);
   });
 
   it("pages backward until it has the requested transcript entries", async () => {

@@ -327,12 +327,8 @@ fn a_verified_request_that_outlives_the_registry_wait_mutates_nothing() {
     let now = UNIX_EPOCH + Duration::from_secs(1_000);
     let mut session = PairingSession::new(PairingToken::generate(), now, Duration::from_secs(1));
     let request = signed_request(session.token(), "phone", &phone_public_key());
-    let verified = match verify_request(
-        &mut session,
-        &request,
-        now,
-        Instant::now() + PAIRING_EXCHANGE_BUDGET,
-    ) {
+    let deadline = Instant::now() + PAIRING_EXCHANGE_BUDGET;
+    let verified = match verify_request(&mut session, &request, now, &deadline) {
         Ok(verified) => verified,
         Err(_) => panic!("the request is valid before the simulated lease wait"),
     };

@@ -3,6 +3,7 @@
 // name, or a beginning of 6 or more characters of its ID (short-id.mjs).
 // Text names a project by the word that selects it, so a printed command
 // works as it is. `--json`, the store and the protocol keep whole IDs.
+import { MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { collectProjectCommand } from "./project-client.mjs";
 import { beginsWith, idBeginning, shortForm, shortIds } from "./short-id.mjs";
 
@@ -52,23 +53,25 @@ export function selectProject(projects, typed) {
 
 /** The projects on `backend` as projects.list gives them, as `{ projects }`,
  * or `{ error }`: the one read of them for selecting by name. */
-export async function listProjects({ backend, requestBackend }) {
-  const report = await collectProjectCommand({ action: "list", backend, requestBackend });
+export async function listProjects({ backend, requestBackend, previewWait }) {
+  // Transport uses the smaller of the profile and request deadlines. Use
+  // the preview limit for this list alone, leaving the launch profile intact.
+  const timing = previewWait ? {
+    backend: { ...backend, profile: { ...backend.profile, deadlineMs: previewWait.deadlineMs } },
+    deadlineMs: previewWait.deadlineMs, maxListDeadlineMs: MAX_AGENT_SPAWN_DEADLINE_MS,
+  } : { backend };
+  const report = await collectProjectCommand({ action: "list", requestBackend, ...timing });
   return report.kind === "dure.projects.list" ? { projects: report.projects } : { error: report.error };
 }
 
-/** The projects `backend` has, or null when it cannot list them. A profile
- * that doesn't declare `projects.list` isn't asked, as the transport refuses
- * to send it there. */
-async function backendProjects(scope) {
-  if (scope.backend?.profile?.expected?.capabilities?.includes("projects.list") !== true) return null;
-  return (await listProjects(scope)).projects ?? null;
-}
-
-/** selectProject over the projects of `backend`. `typed` is kept when there
- * is none, or when they cannot be listed, as by a backend before
- * `projects.list`. */
+/** Keep the typed selector for backends that cannot list projects. During
+ * a Run preview, a timeout must stop the command before it tries a name as
+ * an ID. Other commands keep their best-effort lookup. */
 export async function wholeProjectId(typed, scope) {
-  if (typeof typed !== "string" || typed === "") return { projectId: typed, word: typed };
-  return selectProject(await backendProjects(scope) ?? [], typed);
+  if (typeof typed !== "string" || typed === "" ||
+      !scope.backend?.profile?.expected?.capabilities?.includes("projects.list")) return { projectId: typed, word: typed };
+  const { previewWait } = scope;
+  const listing = previewWait ? await previewWait.waitFor(() => listProjects(scope)) : await listProjects(scope);
+  const error = previewWait?.timeout(listing.error);
+  return error ? { error } : selectProject(listing.projects ?? [], typed);
 }

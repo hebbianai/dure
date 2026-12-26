@@ -52,7 +52,7 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
+use super::personal_replies::how_to_answer;
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -369,7 +369,11 @@ pub(super) fn digest(parts: &[&str]) -> String {
 /// passes again soon after it moved something, less often the longer what
 /// waits stays as it is, and not at all while nothing waits, until the
 /// workspace wakes it or an agent that stopped has its runtime changed.
-pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalWorkspace>) {
+pub(super) async fn follow(
+    backend: Weak<ServiceState>,
+    workspace: Arc<PersonalWorkspace>,
+    _lock: Arc<super::HostLock>,
+) {
     let wake = workspace.route_wake();
     // A stopped agent's Resume or Start commits a change to its runtime,
     // and a Chat agent's relaunched provider records its start in its
@@ -387,7 +391,7 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
     let mut conversations_open = true;
     let mut route = Route::default();
     let mut rest = FIRST_REST;
-    loop {
+    while !workspace.stopping() {
         let Some(state) = backend.upgrade() else {
             return;
         };
@@ -399,6 +403,9 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
             Err(error) => Err(error),
         };
         drop(state);
+        if workspace.stopping() {
+            return;
+        }
         // How long to wait, and how long after that if nothing moves.
         let (wait, next) = match passed {
             Ok(Passed { moved: true, .. }) => (Some(FIRST_REST), FIRST_REST),
@@ -507,14 +514,24 @@ const SWEEP_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Drops, now and then, the files that waited a day for a message to carry
 /// them (#2651), while the workspace is hosted here.
-pub(crate) async fn sweep_files(workspace: Weak<PersonalWorkspace>) {
+pub(super) async fn sweep_files(
+    workspace: Weak<PersonalWorkspace>,
+    stop: Arc<tokio::sync::Notify>,
+    _lock: Arc<super::HostLock>,
+) {
     loop {
-        tokio::time::sleep(SWEEP_FILES_EVERY).await;
+        tokio::select! {
+            () = stop.notified() => return,
+            () = tokio::time::sleep(SWEEP_FILES_EVERY) => {}
+        }
         let Some(workspace) = workspace.upgrade() else {
             return;
         };
         match workspace.opened_if_kept().await {
             Ok(Some(opened)) => {
+                let Ok(_sweep) = opened.begin_work() else {
+                    return;
+                };
                 if let Err(error) = opened.sweep_files().await
                     && !error.is_let_go()
                 {
@@ -804,6 +821,8 @@ async fn hand_on(
     if planned.is_empty() {
         return Ok(false);
     }
+    // A turn can release several messages. Only the whole decision is recorded.
+    let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
         if let Err(error) = give(state, opened, mention).await {
             if Away::of(&error).is_none() {
@@ -1008,11 +1027,7 @@ fn message(
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
         (None, Author::Person) => {
-            let how = if auto_reply {
-                HOW_TO_ANSWER
-            } else {
-                HOW_TO_ANSWER_MANUALLY
-            };
+            let how = how_to_answer(auto_reply);
             format!(
                 "The person is waiting for your answer. {how} If the answer takes longer \
                  than about a minute, first say in one line what you are going to check."

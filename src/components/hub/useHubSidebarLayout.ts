@@ -307,6 +307,11 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				branch: branchOf(space.agentId, space.cwd),
 				presentation: sessionPresentation({
 					...listed,
+					// What its session does: the row's own state marks a resting
+					// agent idle, which the phone can't tell from a live one.
+					...(agent && {
+						displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+					}),
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
@@ -318,7 +323,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
+		[spaces, agents, displayStates, activity, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
 	);
 
 	useEffect(() => {

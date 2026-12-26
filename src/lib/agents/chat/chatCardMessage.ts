@@ -31,9 +31,10 @@ export function chatCardMessage(
 			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
 		> &
 		Pick<AgentChatSessionView, "runtimeWait">,
+	restingSinceMs?: number,
 ): ChatCardMessage | undefined {
 	const exit = currentProviderExit(session);
-	const ended = exit && presentProviderExit(exit, exitResume(session, exit));
+	const ended = exit && presentProviderExit(exit, exitResume(session, exit), false, undefined, restingSinceMs);
 	// Resume reads the conversation again as it goes; that is not another event
 	// until it fails.
 	if (ended?.pending && session.phase !== "error") {
@@ -55,7 +56,7 @@ export function chatCardMessage(
 		text:
 			ended.outcome?.message ??
 			(exit.wait?.kind === "person" ? ended.cause?.message : undefined) ??
-			t("sessions.recovery.ended"),
+			ended.ended.message,
 		action: { run: "resumeProvider", label: ended.action },
 	};
 }

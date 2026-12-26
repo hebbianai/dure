@@ -14,7 +14,7 @@ import {
   withReadMarks,
   withReadThrough,
 } from "@/lib/agents/agentReadMarks";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { type AgentDisplayState, restingMarkState } from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -56,6 +56,9 @@ export interface AgentRecoveryFacts {
   /** agentId → when the quota group whose limit stopped the terminal Agent
    *  runs again (Unix ms), while nothing continues it by itself. */
   readonly limitsReached?: Record<string, number>;
+  /** agentId → since when it rests (Unix ms): Dure stopped it while it was
+   *  idle and keeps its conversation, until a message or a person wakes it. */
+  readonly restingSince?: Record<string, number>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -117,6 +120,8 @@ interface AgentAttentionStore extends AgentReadFacts {
    *  again, as its backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
   recoveryLimits: Record<string, number>;
+  /** agentId → since when it rests, as its backend last listed. */
+  restingSince: Record<string, number>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -197,6 +202,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryKept: {},
   limitMoves: [],
   recoveryLimits: {},
+  restingSince: {},
   setRecoveryFacts: ({
     waits,
     signedOutSwitches,
@@ -205,6 +211,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     kept = {},
     limitsReached = {},
     limitMoves = [],
+    restingSince = {},
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
@@ -220,6 +227,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (!sameRecord(s.recoveryLimits, limitsReached)) {
         next.recoveryLimits = limitsReached;
       }
+      if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -362,6 +370,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
+        restingSince: filterKeys(s.restingSince, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,
@@ -369,6 +378,32 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       return unchanged ? s : next;
     }),
 }));
+
+type RestingFacts = Pick<
+	ReturnType<typeof useAgentAttention.getState>,
+	"displayStates" | "restingSince" | "recoveryUnknown"
+>;
+let listed: (RestingFacts & { readonly states: RestingFacts["displayStates"] }) | undefined;
+
+/** Each Agent's state for a list that puts ended ones away: one that its
+ * backend put to rest (#3928) counts as idle there, since a message wakes it,
+ * and an exit counts as one only once its backend said whether it rests.
+ * Same facts, same map, so a store selector can return it. */
+export function listedDisplayStates({ displayStates, restingSince, recoveryUnknown }: RestingFacts): RestingFacts["displayStates"] {
+	if (
+		listed?.displayStates !== displayStates ||
+		listed.restingSince !== restingSince ||
+		listed.recoveryUnknown !== recoveryUnknown
+	) {
+		const states = { ...displayStates };
+		for (const agentId of Object.keys(recoveryUnknown))
+			if (states[agentId] === "exited") states[agentId] = "unknown";
+		for (const [agentId, since] of Object.entries(restingSince))
+			states[agentId] = restingMarkState(states[agentId] ?? "unknown", since);
+		listed = { displayStates, restingSince, recoveryUnknown, states };
+	}
+	return listed.states;
+}
 
 /** Whether the Agent has a result nobody has read (`resultUnread`). A wait
  *  for a person is not one: it stays open until it is answered, and its own

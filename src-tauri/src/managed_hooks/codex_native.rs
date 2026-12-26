@@ -63,14 +63,13 @@ pub(super) fn launcher_path() -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::fixture_executable::write_fixture_executable;
 
     #[test]
     fn launcher_preserves_the_pinned_program_resume_and_profile_override() {
         let root = tempfile::tempdir().unwrap();
         let companion = root.path().join("fixture companion");
-        std::fs::write(&companion, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&companion, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&companion, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
         let launcher = root.path().join("launcher");
         std::fs::write(
             &launcher,

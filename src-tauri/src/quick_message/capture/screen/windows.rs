@@ -123,9 +123,13 @@ fn seen(window: HWND, screen: Area) -> Option<Listed> {
     })?;
     // SAFETY: a question, as above.
     let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    // The desktop's window. As the person has the desktop shown, it comes in
+    // front of the apps' windows, or a `WorkerW` does so in its place.
+    let desktop = matches!(class(window).as_str(), "Progman" | "WorkerW");
     Some(Listed {
         id: window.0 as isize,
-        helper: style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
+        helper: style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || desktop,
+        desktop,
         aside: style & WS_EX_TOPMOST.0 != 0,
         area: Area {
             x: frame.left,
@@ -137,20 +141,33 @@ fn seen(window: HWND, screen: Area) -> Option<Listed> {
     })
 }
 
+/// What the system answers in words: `ask` writes them into the buffer and
+/// says how long they are.
+fn words(ask: impl Fn(&mut [u16]) -> i32) -> String {
+    let mut text = [0u16; 256];
+    let length = usize::try_from(ask(&mut text)).unwrap_or(0);
+    String::from_utf16_lossy(&text[..length.min(text.len())])
+}
+
+/// The name its program gave the kind of window that `window` is.
+fn class(window: HWND) -> String {
+    // SAFETY: the system writes at most the buffer it is given.
+    words(|text| unsafe { GetClassNameW(window, text) })
+}
+
+fn title(window: HWND) -> String {
+    // SAFETY: as above. Another program's title comes from the system, which
+    // does not ask that program.
+    words(|text| unsafe { GetWindowTextW(window, text) })
+}
+
 /// The name of the app window `id` is of, or empty where none is known.
 pub(super) fn app(id: isize) -> String {
     let window = window(id);
-    let read = |ask: &dyn Fn(&mut [u16]) -> i32| {
-        let mut text = [0u16; 256];
-        let length = usize::try_from(ask(&mut text)).unwrap_or(0);
-        String::from_utf16_lossy(&text[..length.min(text.len())])
-    };
-    // SAFETY: the system writes at most the buffer it is given. Another
-    // program's title comes from the system, which does not ask that program.
-    match read(&|text| unsafe { GetClassNameW(window, text) }).as_str() {
+    match class(window).as_str() {
         // A Store app's window is held by a program of the system's own,
         // the same for all of them. Its title names the app.
-        "ApplicationFrameWindow" => read(&|text| unsafe { GetWindowTextW(window, text) }),
+        "ApplicationFrameWindow" => title(window),
         // The system's stand-in for the window of an app that stands still.
         "Ghost" => String::new(),
         _ => program(window).map_or_else(String::new, |path| {

@@ -163,6 +163,8 @@ export function agentRuntimeWakeTarget(
   value: unknown,
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
+export function agentRuntimeRestingSinceMs(value: unknown): number | undefined;
+
 export function agentRuntimeRepairTarget(
   value: unknown, stage?: "repair_required" | "admitted",
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
@@ -238,6 +240,12 @@ export interface RuntimeHibernateIntent {
    * (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
    * with `wakeAfterStop` and never with `scheduledWorkHolds`. */
   readonly stopBackgroundWork?: boolean;
+  /** Start an agent whose session already ended by itself again, on this
+   * conversation or, with `null`, on a new one
+   * (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`). The
+   * backend refuses a session that still runs, and a conversation other than
+   * the one it knows. Only with `wakeAfterStop` and neither other option. */
+  readonly endedConversation?: { readonly id: string | null };
 }
 
 export interface RuntimeWakeIntent {

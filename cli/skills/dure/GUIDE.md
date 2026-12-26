@@ -943,7 +943,11 @@ and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
 before anything is saved.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. A `dure send` wakes a hibernated
+keeping its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
+show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
+`dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which
+read `exited` before. The `state` of a candidate in an ambiguous-name refusal
+reads `resting` too, where it read `dormant`. A `dure send` wakes a hibernated
 terminal agent, and a hibernated chat-runtime agent it reaches through its backend,
 as where no app runs. While the account of a hibernated terminal agent is at its
 usage limit, `dure send` sends nothing and says until when; a mention or a child's
@@ -1785,11 +1789,13 @@ dure notify --file ./chart.png "The chart you asked for"
 ```
 
 The conversation shows your message as Markdown, as Chat does: headings,
-lists, tables, **bold**, `code` and links. A command the person should paste
-into a terminal goes in a fenced code block, which gets a copy button, never
-inside a sentence. Begin with a plain sentence that says what you need: the
-notification shows the message's beginning as written. Pass several lines as
-one argument:
+lists, tables, **bold**, `code` and links. Begin with a plain sentence
+that says what you need because the notification shows the beginning as
+written.
+
+Give a command the person should run in a fenced code block of its own: the
+exact text to paste, without `$`. Say why first. The block gets a copy
+button. Short references stay inline. Pass several lines as one argument:
 
 ````sh
 dure notify "$(cat <<'EOF'

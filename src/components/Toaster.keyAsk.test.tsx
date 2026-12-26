@@ -8,7 +8,7 @@ import type { SshKeyAsk } from "@/lib/ipc";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import type { PairedDevice } from "@/lib/ipc/system";
 import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
-import { resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
+import { openUpdateCard, resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -184,6 +184,7 @@ describe("Toaster key ask card", () => {
 			impact: "No restart",
 			primaryAction: { label: "Open Settings", progressLabel: "Opening", completion: "retain", run: vi.fn() },
 		});
+		openUpdateCard();
 		const { rerender } = render(<Toaster brief={false} />);
 		const path = screen.getByText((_, element) => element?.tagName === "CODE");
 		expect(path.textContent).toBe("/work/outside");

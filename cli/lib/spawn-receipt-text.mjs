@@ -1,6 +1,7 @@
 // A spawn receipt as text: whole for `dure spawn`, whose next step takes its
 // operation ID and plan token, and with short IDs for `dure run`.
 import { normalizedLaunch } from "./agent-spawn-query.mjs";
+import { previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { shortIds } from "./short-id.mjs";
 import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 
@@ -33,7 +34,9 @@ function receiptOutcomeLines(receipt) {
  * which its next step takes, or each Session and Agent ID as `show` gives it.
  * The operation stays whole, as --operation-id takes it. */
 export function formatAgentSpawnQuery(report, show = (id) => id) {
-  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
+  if (report.kind === "dure.agent_spawn.error") {
+    return previewTimeoutText(report.error) ?? spawnUnavailableText(report.error);
+  }
   if (!report.found) return "Agent spawn receipt not found.";
   const receipt = report.receipt;
   const launch = normalizedLaunch(receipt.plan);

@@ -55,6 +55,13 @@ describe("readWorkConversationList", () => {
 		expect(ids()).toEqual(["first", "newest", "middle"]);
 	});
 
+	it("keeps an agent that its backend put to rest where an idle one is, and leaves an ended one out (#3928)", () => {
+		useStore.setState({ agents: [agent("resting", 1_000), agent("ended", 2_000)] });
+		useAgentAttention.setState({ displayStates: { resting: "exited", ended: "exited" }, restingSince: { resting: 5 } });
+		const { rows } = readWorkConversationList([]);
+		expect(rows.map((row) => [row.agent?.id, row.agent?.session])).toEqual([["resting", "live"]]);
+	});
+
 	it("calls a row by the app's title for its agent, else by its conversation's name for it", () => {
 		const titled = agent("titled", 1_000);
 		useStore.setState({ agents: [titled] });

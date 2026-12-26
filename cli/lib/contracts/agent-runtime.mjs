@@ -152,6 +152,13 @@ export function agentRuntimeWakeTarget(value) {
     : undefined;
 }
 
+/** Since when a runtime that agentRuntimeWakeTarget can wake has rested;
+ * undefined for any other, or where its backend doesn't say (#3928). */
+export function agentRuntimeRestingSinceMs(value) {
+  return agentRuntimeWakeTarget(value) && Number.isSafeInteger(value.restingSinceMs) && value.restingSinceMs >= 0
+    ? value.restingSinceMs : undefined;
+}
+
 /** The exact operation and journal revision fence a repair or pending switch read. */
 export function agentRuntimeRepairTarget(value, stage = "repair_required") {
   return record(value) && value.schemaVersion === 1 && value.state === "transitioning" &&
@@ -344,15 +351,22 @@ export function agentRuntimeHibernateBody({
   wakeAfterStop = false,
   scheduledWorkHolds = false,
   stopBackgroundWork = false,
+  endedConversation,
 }) {
   return isDureDomainIdV1(agentId) && Number.isSafeInteger(expectedSourceRevision) &&
     expectedSourceRevision > 0 && typeof wakeAfterStop === "boolean" &&
     typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds) &&
     typeof stopBackgroundWork === "boolean" &&
-    (!stopBackgroundWork || (wakeAfterStop && !scheduledWorkHolds))
+    (!stopBackgroundWork || (wakeAfterStop && !scheduledWorkHolds)) &&
+    (endedConversation === undefined ||
+      (wakeAfterStop && !scheduledWorkHolds && !stopBackgroundWork && record(endedConversation) &&
+        (endedConversation.id === null ||
+          (typeof endedConversation.id === "string" && endedConversation.id.length > 0 &&
+            endedConversation.id.trim() === endedConversation.id))))
     ? { schemaVersion: 1, agentId, expectedSourceRevision, ...(wakeAfterStop ? { wakeAfterStop } : {}),
         ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}),
-        ...(stopBackgroundWork ? { stopBackgroundWork } : {}) }
+        ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
+        ...(endedConversation ? { endedConversation: { id: endedConversation.id } } : {}) }
     : undefined;
 }
 

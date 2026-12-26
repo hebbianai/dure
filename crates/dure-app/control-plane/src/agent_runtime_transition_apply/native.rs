@@ -1187,12 +1187,13 @@ async fn target_launch(
     prepared_profile: &PreparedProviderCredentialLaunchV1,
 ) -> Result<NativeTargetLaunch, TargetStartFailure> {
     let source = &transition.intent.source;
+    let provider_home = crate::provider_credential_profile::provider_state_directory(
+        &source.provider_id,
+        prepared_profile.resolved(),
+    );
     let launch = super::session_settings::successor_launch_selection(
         &transition.intent,
-        crate::provider_credential_profile::provider_state_directory(
-            &source.provider_id,
-            prepared_profile.resolved(),
-        ),
+        provider_home.clone(),
     )
     .await;
     let permission_mode = transition.intent.effective_permission_mode();
@@ -1224,7 +1225,7 @@ async fn target_launch(
         account_moved,
         launch_features: provider_defaults.launch_features(&source.provider_id),
     };
-    let provider = match &transition.intent.workspace_move {
+    let mut provider = match &transition.intent.workspace_move {
         Some(movement) => state.agent_providers.project_move_session_launch_plan(
             request,
             std::path::Path::new(&movement.target_workspace.root_path),
@@ -1238,6 +1239,12 @@ async fn target_launch(
         )
     })?
     .ok_or_else(|| TargetStartFailure::retryable("agent_runtime_native_profile_unavailable"))?;
+    super::session_settings::start_unwritten_conversation(
+        &transition.intent,
+        provider_home,
+        &mut provider.launch.arguments,
+    )
+    .await;
     let provider_executable = crate::resolve_provider_executable(&provider.launch.executable)
         .map_err(|_| TargetStartFailure::retryable("agent_runtime_native_profile_unavailable"))?;
     let provider_executable = provider_executable

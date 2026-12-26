@@ -42,6 +42,9 @@ export interface TerminalAttachRecovery {
 	/** Selects honest presentation and the matching named pane action. */
 	readonly intent: "resume" | "start_fresh" | "reconnect";
 	readonly resume: () => Promise<unknown>;
+	/** Since when its backend says that the Agent rests (#3928): its session
+	 * ended on purpose, and Resume wakes it. */
+	readonly restingSinceMs?: number;
 	readonly context: string;
 	/** The owning pane is replacing this runtime. Keep its surface mounted,
 	 * but do not offer or automatically start a competing recovery. */

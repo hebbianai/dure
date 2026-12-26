@@ -570,6 +570,8 @@ fn valid_digest(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
 
     /// The catalog variables `command` sets, in order.
     pub(super) fn app_catalog_environment(command: &CommandSpec) -> Vec<(&str, &str)> {
@@ -653,15 +655,14 @@ mod tests {
         version: &str,
         digest: &str,
     ) -> DureCliIdentity {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
 
         let root = channel_install_root(channel, home);
         let version_root = root.join("versions").join(version);
         let bin = version_root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let cli = bin.join("dure");
-        fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&cli, "#!/bin/sh\nexit 0\n");
         fs::write(
             version_root.join("install.json"),
             format!(
@@ -721,8 +722,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn packaged_retry_bootstraps_before_reading_the_legacy_install() {
-        use std::os::unix::fs::PermissionsExt;
-
         let home = tempfile::tempdir().unwrap();
         let resources = tempfile::tempdir().unwrap();
         let installed = install_test_payload(home.path(), "stable", "0.1.4+old", &"a".repeat(64));
@@ -736,13 +735,12 @@ mod tests {
         let bin = resources.path().join("resources/dure-cli/current/bin");
         fs::create_dir_all(&bin).unwrap();
         let node = bin.join("node");
-        fs::write(&node, concat!(
+        write_fixture_executable(&node, concat!(
             "#!/bin/sh\n",
             "[ \"$3\" = stable ] || exit 91\n",
             "sed 's/\"schemaVersion\":2/\"schemaVersion\":3/' \"$2/.local/share/hebbian-ide-cli/current/install.json\" > \"$2/repaired.json\"\n",
             "mv \"$2/repaired.json\" \"$2/.local/share/hebbian-ide-cli/current/install.json\"\n",
-        )).unwrap();
-        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        ));
 
         install_for_channel("stable", home.path(), resources.path()).unwrap();
         assert_eq!(
@@ -793,20 +791,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_reconcile_logs_the_error_the_cli_wrote() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let cli = root.path().join("dure");
         let receipt = reconcile_error_receipt(
             "recovering",
             "the local backend is switching to a verified generation; retry this operation",
         );
-        fs::write(
+        write_fixture_executable(
             &cli,
             format!("#!/bin/sh\nprintf '%s\\n' '{receipt}' >&2\nexit 2\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let command = backend_reconcile_command(&cli, "stable", root.path(), None).unwrap();
 
         let error = run_backend_reconcile(&command, None).unwrap_err();
@@ -881,7 +875,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolves_only_an_immutable_channel_payload() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
 
         let home = tempfile::tempdir().unwrap();
         let channel = "dev-test-a1b2c3d4";
@@ -889,8 +883,7 @@ mod tests {
         let version = root.join("versions/0.1.4+test/bin");
         fs::create_dir_all(&version).unwrap();
         let cli = version.join("dure");
-        fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&cli, "#!/bin/sh\nexit 0\n");
         symlink("versions/0.1.4+test", root.join("current")).unwrap();
 
         assert_eq!(
@@ -902,8 +895,7 @@ mod tests {
         let outside = home.path().join("outside-version/bin");
         fs::create_dir_all(&outside).unwrap();
         let outside_cli = outside.join("dure");
-        fs::write(&outside_cli, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&outside_cli, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&outside_cli, "#!/bin/sh\nexit 0\n");
         symlink(outside.parent().unwrap(), root.join("current")).unwrap();
         assert!(resolve_channel_dure_payload(channel, home.path())
             .unwrap_err()
@@ -922,7 +914,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolves_only_the_verified_channel_launcher_for_pane_commands() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
 
         let home = tempfile::tempdir().unwrap();
         let channel = "dev-launcher-a1b2c3d4";
@@ -931,8 +923,7 @@ mod tests {
         let commands = root.join("bin");
         fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         fs::create_dir_all(&commands).unwrap();
-        fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&launcher, "#!/bin/sh\nexit 0\n");
         symlink("../launcher/dure.mjs", commands.join("dure")).unwrap();
 
         let resolved = resolve_channel_dure_command(channel, home.path())
@@ -944,8 +935,7 @@ mod tests {
         fs::remove_file(commands.join("dure")).unwrap();
         let bypass = root.join("versions/old/bin/dure.mjs");
         fs::create_dir_all(bypass.parent().unwrap()).unwrap();
-        fs::write(&bypass, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&bypass, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&bypass, "#!/bin/sh\nexit 0\n");
         symlink("../versions/old/bin/dure.mjs", commands.join("dure")).unwrap();
         assert!(resolve_channel_dure_command(channel, home.path())
             .unwrap_err()

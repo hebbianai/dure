@@ -4,8 +4,8 @@
 //! provider left nothing to say, so that session is reported as unknown.
 
 use crate::{
-    LocalSessionCatalog, ProviderConversationIdentityDescriptor, SessionDescriptor, SessionHealth,
-    SessionSelector, inspect_local_sessions,
+    ClientError, LocalSessionCatalog, ProviderConversationIdentityDescriptor, SessionDescriptor,
+    SessionHealth, SessionSelector, inspect_local_sessions,
 };
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -49,7 +49,8 @@ pub fn sessions_of_conversation(
         .map(|inspection| {
             let identity = if inspection.health == SessionHealth::Exited {
                 (started.elapsed() < total_budget)
-                    .then(|| exited_conversation(catalog, &inspection.descriptor))
+                    .then(|| exited_conversation(catalog, &inspection.descriptor).ok())
+                    .flatten()
                     .flatten()
             } else {
                 inspection
@@ -76,19 +77,22 @@ pub fn sessions_of_conversation(
         .collect()
 }
 
-fn exited_conversation(
+/// The conversation the exited generation `descriptor` names last had, as its
+/// Host recorded it with the exit. `None` when that record names none; an error
+/// when the record can't be read any more.
+pub(crate) fn exited_conversation(
     catalog: &LocalSessionCatalog,
     descriptor: &SessionDescriptor,
-) -> Option<ProviderConversationIdentityDescriptor> {
-    let session = catalog
-        .open(&SessionSelector::new(
-            descriptor.session_id.clone(),
-            Some(descriptor.workspace_id.clone()),
-        ))
-        .ok()?;
-    session
-        .descriptor()
-        .same_generation(descriptor)
-        .then(|| session.exited_conversation_identity())
-        .flatten()
+) -> Result<Option<ProviderConversationIdentityDescriptor>, ClientError> {
+    let session = catalog.open(&SessionSelector::new(
+        descriptor.session_id.clone(),
+        Some(descriptor.workspace_id.clone()),
+    ))?;
+    if !session.descriptor().same_generation(descriptor) {
+        return Err(ClientError::transport(
+            "hmux_identity_mismatch",
+            "the session's record is another generation's now",
+        ));
+    }
+    Ok(session.exited_conversation_identity())
 }

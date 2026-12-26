@@ -8,7 +8,7 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
@@ -54,7 +54,7 @@ export function useTeamUnmanagedServerAgents(
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
 	const relations = useAgentRelations();
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const displayStates = useAgentAttention(listedDisplayStates);
 	return useMemo(
 		() =>
 			unmanagedServerAgents(
@@ -78,7 +78,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	const titles = useAgentRowTitles(managedIds);
 	const places = useAgentsOnServers(managedIds);
 	const needsPerson = useNeedsPerson();
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const displayStates = useAgentAttention(listedDisplayStates);
 	const direct = useDirectConversations();
 	// Re-evaluates relative times and the 7-day finished cutoff on day rollovers.
 	const dayStart = useLocalDayTick();

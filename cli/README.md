@@ -216,7 +216,8 @@ older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
-conversation is kept and `dure runtime wake` resumes it. A `dure send` wakes a
+conversation is kept and `dure runtime wake` resumes it. `dure ls` and
+`dure runs list` show it as `resting`, and for how long. A `dure send` wakes a
 hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
 backend, as where no app runs. While the account of a hibernated terminal agent is at
 its usage limit, `dure send` sends nothing and says until when. A message no program

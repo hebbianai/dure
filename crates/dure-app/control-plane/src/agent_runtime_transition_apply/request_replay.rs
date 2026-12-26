@@ -157,10 +157,10 @@ pub(super) async fn apply_marked(
         admission::load_or_admit_with_activation(
             state,
             &body,
-            operation_id,
-            idempotency_key.clone(),
+            (operation_id, idempotency_key.clone()),
             &fingerprint,
             activation,
+            None,
             at_rest,
         )
         .await?

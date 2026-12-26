@@ -4,7 +4,7 @@
 //
 //   hmux-control-plane-smoke.mjs <part of a test name>   the tests it matches
 //   hmux-control-plane-smoke.mjs --all                   every one the nightly
-//     can run, of each library in lib/on-demand-backend-tests.mjs. Linux only:
+//     can run, of all that lib/on-demand-backend-tests.mjs covers. Linux only:
 //     on a Mac one of them opens the system's own prompt.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, statSync } from "node:fs";
@@ -13,7 +13,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
-import { LIBRARIES, listedTests, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
+import { LIBRARIES, listedTests, PROVIDER_TESTS, selectOnDemandTests, TEST_FILES } from "./lib/on-demand-backend-tests.mjs";
+import { builtPrograms } from "./managed-provider-fixture.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
@@ -60,7 +61,7 @@ const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
   ...(all ? LIBRARIES : ["dure-control-plane"]).flatMap((library) => ["--package", library])];
 const testCommand = suppliedTest
   ? [suppliedTest]
-  : [...buildSlot, "cargo", "test", ...backend, "--lib"];
+  : [...buildSlot, "cargo", "test", ...backend, "--lib", ...(all ? TEST_FILES.flatMap((file) => ["--test", file]) : [])];
 const environment = {
   ...process.env,
   CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
@@ -96,11 +97,28 @@ function runAll() {
     DURE_CODEX_APP_SERVER_FIXTURE_BIN: join(programs, "examples/codex_app_server_fixture"),
   });
   run("cli", [...testCommand, "--no-run"], native);
-  const [program, ...args] = [...testCommand, "--", "--ignored", "--list", "--format", "terse"];
-  const listed = listedTests(execFileSync(program, args, {
+  const printed = ([program, ...args]) => execFileSync(program, args, {
     cwd: root, encoding: "utf8", env: native, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
-  }));
-  const selected = selectOnDemandTests(listed);
+  });
+  native.DURE_QA_CONTROL_PLANE_TEST_BINARY = builtPrograms(printed([...testCommand, "--no-run", "--message-format=json"]))
+    .find((built) => built.target.name === "dure_control_plane").executable;
+  const list = ["--ignored", "--list", "--format", "terse"];
+  const listed = listedTests(printed([...testCommand, "--", ...list]));
+  const controlPlane = listedTests(printed([native.DURE_QA_CONTROL_PLANE_TEST_BINARY, ...list]));
+  const selected = selectOnDemandTests(listed, controlPlane);
   console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
-  run("cli", [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected], native);
+  const failed = [];
+  for (const tests of [
+    [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected],
+    // Two files of Claude's driver have tests that skip themselves without the built relay.
+    [process.execPath, "--test", `${claudeDriver}/relay-spawned-process.test.mjs`, `${claudeDriver}/shared-sdk-host-relay.test.mjs`],
+    ...Object.values(PROVIDER_TESTS).map((script) => [process.execPath, script]),
+  ]) {
+    try {
+      run("cli", tests, native);
+    } catch (error) {
+      failed.push(error);
+    }
+  }
+  if (failed.length > 0) throw failed[0];
 }

@@ -89,6 +89,7 @@ export function fitCells(value, width) {
 // where one runs. A Host that cannot be reached says nothing about its
 // processes, so it reads unknown rather than exited.
 function agentState(session) {
+  if (session.resting) return "resting";
   if (session.liveness.state === "exited") return "exited";
   if (session.liveness.state !== "alive") return "unknown";
   const runtime = sessionAgentState(session);
