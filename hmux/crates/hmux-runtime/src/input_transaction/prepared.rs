@@ -13,7 +13,6 @@ pub(crate) struct PreparedInput<'a> {
     written: usize,
     effect: ControllerInputEffect,
     admission: InputAdmission,
-    #[cfg(feature = "terminal-state-stream")]
     admitted_revision: Option<u64>,
 }
 
@@ -37,7 +36,6 @@ impl<'a> PreparedInput<'a> {
             written: 0,
             effect,
             admission,
-            #[cfg(feature = "terminal-state-stream")]
             admitted_revision: None,
         })
     }
@@ -59,7 +57,7 @@ impl<'a> PreparedInput<'a> {
         }
     }
 
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn admitted_revision(&self) -> Option<u64> {
         self.admitted_revision
     }
@@ -74,7 +72,6 @@ impl<'a> PreparedInput<'a> {
     ) -> Result<InputStep, InputTransactionFailure> {
         // The caller holds the serialized PTY input frame here, so no other
         // keystroke can land between this check and the first written byte.
-        #[cfg(feature = "terminal-state-stream")]
         if self.written == 0 {
             if let Some(reason) = self
                 .admission
@@ -88,7 +85,6 @@ impl<'a> PreparedInput<'a> {
                 }));
             }
         }
-        #[cfg(feature = "terminal-state-stream")]
         let prepared_revision = if self.written == 0 {
             if let Some((target, _)) = self.admission.agent_prompt() {
                 let Some(revision) = host
@@ -113,14 +109,11 @@ impl<'a> PreparedInput<'a> {
         } else {
             self.admitted_revision
         };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = &self.admission;
 
         let progress = write(&self.encoded[self.written..]);
         let start = self.written;
         self.written += progress.bytes_written;
         let prefix = &self.encoded[start..self.written];
-        #[cfg(feature = "terminal-state-stream")]
         if !prefix.is_empty() {
             self.admitted_revision = prepared_revision;
         }
@@ -182,7 +175,6 @@ impl<'a> PreparedInput<'a> {
                 Err(reason) => self.failure(reason),
             },
             runtime_state,
-            #[cfg(feature = "terminal-state-stream")]
             admitted_agent_runtime_revision: self.admitted_revision,
         }))
     }

@@ -24,7 +24,7 @@ esac
 # name the same packages, so the second reuses the first's build.
 packages="-p hmux-cli -p hmux-runtime -p hmux-runtime-contract"
 sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build --locked --manifest-path hmux/Cargo.toml \
-  $packages --features hmux-runtime/terminal-state-stream
+  $packages
 sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo test --locked --manifest-path hmux/Cargo.toml \
-  $packages --features hmux-runtime/terminal-state-stream \
+  $packages \
   --test launching_client_environment --no-fail-fast -- --nocapture

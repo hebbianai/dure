@@ -1,6 +1,6 @@
 import type { RecoveryPolicy } from "@/lib/agents/accountRecoveryContract";
 import { forgetAccountName } from "@/lib/agents/accountRename";
-import { openProviderAccountRemoval } from "@/lib/agents/providerSignIn";
+import { providerAccountRemoval } from "@/lib/agents/providerSignIn";
 import {
 	loginLeavesWithAccount,
 	loginReferenceIds,
@@ -10,7 +10,7 @@ import {
 	type RecoverySettingsSnapshot,
 } from "@/lib/ipc/dureAccountRecovery";
 import { useStore } from "@/store";
-import { type AccountProfile, PROVIDERS } from "@/types";
+import type { AccountProfile } from "@/types";
 
 type Snapshots = readonly Pick<
 	RecoverySettingsSnapshot,
@@ -106,8 +106,8 @@ async function leaveRecovery(
  * Removes one of this computer's accounts from the app's list, as a person
  * confirmed (#2659). Its login leaves automatic recovery first; when Dure
  * can't make sure it did, the account stays (`recovery_failed`). An
- * account whose sign-in Dure keeps is then removed with it in a pane
- * (`unopened` when no pane could open); another keeps its folder and login,
+ * account whose sign-in Dure keeps is then removed with it in the terminal
+ * `run` opens (`unopened` when it could not); another keeps its folder and login,
  * and the name its backend keeps goes. Either way the backend forgets the
  * account's own ID (#3202), so it stops checking the account's usage and a
  * phone no longer offers it; agents running on it keep running.
@@ -115,19 +115,19 @@ async function leaveRecovery(
 export async function removeAccountFromApp(
 	account: AccountProfile,
 	snapshots: Snapshots | undefined,
+	run: (
+		removal: NonNullable<ReturnType<typeof providerAccountRemoval>>,
+	) => Promise<boolean>,
 ): Promise<"removed" | "unopened" | "recovery_failed"> {
 	try {
 		await leaveRecovery(account, snapshots);
 	} catch {
 		return "recovery_failed";
 	}
-	// Its sign-in goes with it; the pane says how that went, and a removal
+	// Its sign-in goes with it; the terminal says how that went, and a removal
 	// that failed brings the account back on the next sync.
-	if (
-		PROVIDERS[account.provider].accountsThroughDure &&
-		!openProviderAccountRemoval(account)
-	)
-		return "unopened";
+	const removal = providerAccountRemoval(account);
+	if (removal && !(await run(removal))) return "unopened";
 	// The backend finds the name by the account's ID, so the name goes first;
 	// the removal queues the forget of the ID, which the account publication
 	// sends (#3202).

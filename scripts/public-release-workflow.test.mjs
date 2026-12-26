@@ -1123,6 +1123,8 @@ test("the launch check counts only on a Mac that stops what no profile vouches f
 const DEVELOPMENT_BUILDS = [
   // The debug backend that a QA run asks for by commit.
   ".github/workflows/control-plane-macos-artifact.yml",
+  // The phone library that CI links for iOS and throws away (#4211).
+  "package.json mobile-rust:ios",
   // The app on the maintainer's own iPhone.
   "scripts/ios-device-dev.mjs",
   // A helper that development scripts on Windows build for themselves.

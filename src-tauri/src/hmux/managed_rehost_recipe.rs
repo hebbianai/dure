@@ -44,6 +44,8 @@ pub(crate) fn with_session_settings(
             provider_state_environment,
             &home,
             conversation_id,
+            // The app's launch command names no model, so every turn counts.
+            None,
         )
     });
     match selected {

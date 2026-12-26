@@ -20,8 +20,8 @@ const installTitle = (entry: ProviderInstallCommand) =>
 /** The one install action, as a command pane: the provider's official
  *  installer runs visibly and the pane closes once it succeeds; a failure stays
  *  open to read. When it ends, the app detects CLIs again, so the provider is
- *  offered everywhere without a restart. Onboarding, Add Agent and Settings
- *  each place this pane with the opener that fits where they are. */
+ *  offered everywhere without a restart. Onboarding and Add Agent each place
+ *  this pane with the opener that fits where they are. */
 export function providerInstallPane(
 	entry: ProviderInstallCommand,
 ): OpenCommandTerminalOptions {
@@ -35,8 +35,8 @@ export function providerInstallPane(
 
 type InstallHost = Pick<SshHostConfig, "id" | "name">;
 
-/** Install beside where Work asks for it (#4173), as a sign-in opens there: on
- *  this computer, or in a terminal on `host`. */
+/** Install where Work or Settings asks for it (#4173), as a sign-in opens
+ *  there: on this computer, or in a terminal on `host`. */
 export function providerInstallBeside(entry: ProviderInstallCommand, host?: SshHostConfig): { action: ChatSignIn; label: string } {
 	const label = installTitle(entry);
 	return host

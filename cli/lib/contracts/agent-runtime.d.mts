@@ -105,6 +105,15 @@ export function parseAgentRuntimeWaitingEnvelope(
   value: unknown,
 ): { readonly atRest: RuntimeAtRest; readonly reasonCode: string } | undefined;
 
+export const AGENT_RUNTIME_AT_REST_CAPABILITY: "agent_runtime.transition.at_rest.v1";
+
+export function agentRuntimeLaunchSelectionWith<
+  Selection extends { readonly model: string | null; readonly effort: string | null },
+>(
+  choice: Pick<RuntimeAtRest["choice"], "model" | "effort"> | undefined,
+  source: Selection,
+): Selection;
+
 export interface RuntimeTransitionLineageV1 {
   readonly operationId: string;
   readonly predecessorOperationId?: string;

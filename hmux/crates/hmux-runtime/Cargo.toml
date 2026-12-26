@@ -7,17 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-default = []
-# Product-shaped dark path: one Host-owned Ghostty actor emits the neutral
-# structured terminal protocol directly. Keeping this explicit until the
-# renderer cutover prevents a half-upgraded runtime from advertising frames
-# that current clients cannot consume.
-terminal-state-stream = [
-    "hmux-client/terminal-state-stream",
-    "dep:terminal-state-protocol",
-]
-
 [[bin]]
 name = "hmux-runtime"
 path = "src/main.rs"
@@ -27,7 +16,7 @@ path = "src/main.rs"
 # the rules the desktop applies to local sessions (serde_json/std only).
 dure-provider-hooks = { path = "../../../crates/dure-app/provider-hooks" }
 fs2.workspace = true
-hmux-client = { path = "../hmux-client" }
+hmux-client = { path = "../hmux-client", features = ["terminal-state-stream"] }
 # The Host runs sessions, with their terminal core.
 hmux-host = { path = "../hmux-host", features = ["session-host"] }
 hmux-local-platform = { path = "../hmux-local-platform" }
@@ -36,7 +25,7 @@ portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-terminal-state-protocol = { path = "../terminal-state-protocol", optional = true }
+terminal-state-protocol = { path = "../terminal-state-protocol" }
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]

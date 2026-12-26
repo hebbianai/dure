@@ -78,6 +78,14 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("Accounts")).toBeTruthy();
   });
 
+  it("keeps its page when Settings is asked for again without one, as by ⌘,", () => {
+    const { rerender } = render(<SettingsDialog onClose={vi.fn()} initialPage="accounts" />);
+    rerender(<SettingsDialog onClose={vi.fn()} />);
+    expect(screen.getByText("Accounts")).toBeTruthy();
+    rerender(<SettingsDialog onClose={vi.fn()} initialPage="appearance" />);
+    expect(screen.queryByText("Accounts")).toBeNull();
+  });
+
   it("finds folded settings from Basic and opens the matching section only on Enter", () => {
     render(<SettingsDialog onClose={vi.fn()} />);
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));

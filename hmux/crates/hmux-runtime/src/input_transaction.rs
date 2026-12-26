@@ -1,8 +1,6 @@
-#[cfg(feature = "terminal-state-stream")]
 use std::time::Duration;
 use std::{borrow::Cow, fmt};
 
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AgentPromptCapabilitySelection,
     LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
@@ -13,20 +11,18 @@ use hmux_host::local_protocol::{
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
 
-#[cfg(any(windows, all(test, feature = "terminal-state-stream")))]
+#[cfg(any(windows, test))]
 use crate::controller_input::SubmitScanner;
 use crate::controller_input_effect::ControllerInputEffect;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum InputAdmission {
     Ordinary,
-    #[cfg(feature = "terminal-state-stream")]
     AgentPrompt(ParsedAgentPromptAdmission),
     /// Automated body plus optional submit, admitted only while the
     /// terminal is not its person's within `scope`: no unsubmitted draft, or
     /// for a write over the draft only what holds the keys
     /// (`TerminalReplay::input_reserved_within`).
-    #[cfg(feature = "terminal-state-stream")]
     DraftGuarded {
         wait: Duration,
         scope: hmux_host::terminal_replay::DraftGuardScope,
@@ -34,26 +30,23 @@ pub(crate) enum InputAdmission {
     /// Keys that answer one pending attention, admitted only while that
     /// attention is current, no key input reached the PTY since it was raised
     /// and, for an approval, the terminal shows the dialog they answer.
-    #[cfg(feature = "terminal-state-stream")]
     AttentionResponse(hmux_host::terminal_replay::AttentionResponse),
     /// The person's Enter or Backspaces for the unsent draft the Host
     /// counted, admitted only while that exact draft revision is current and
     /// no dialog, question or approval holds the keys.
-    #[cfg(feature = "terminal-state-stream")]
     DraftResolution {
         expected_draft_revision: u64,
     },
     /// The Host's own Enter for a fresh brief whose Enter the program never
     /// read (`brief_resubmit`), admitted only while it still waits on that
     /// Enter alone (`SessionHost::brief_resubmit_admitted`).
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     BriefResubmit,
 }
 
 /// The fenced writes one writable attachment may send, as the capabilities
 /// it selected grant them. Each one that is not granted refuses rather than
 /// degrading to ordinary keys.
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct FencedInputGrants {
     pub(crate) draft_guarded: hmux_runtime_contract::DraftGuardedInput,
@@ -61,7 +54,6 @@ pub(crate) struct FencedInputGrants {
     pub(crate) draft_resolution: bool,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParsedAgentPromptAdmission {
     target: hmux_host::terminal_replay::AgentPromptTarget,
@@ -78,7 +70,6 @@ pub(crate) struct ParsedAgentPromptAdmission {
 
 /// The distinct messages an inbox wake's sender counted behind it, as the
 /// Host keeps them. The intent was validated, so the bounds hold.
-#[cfg(feature = "terminal-state-stream")]
 fn held_messages(
     held: &terminal_state_protocol::HeldMessages,
 ) -> hmux_host::terminal_replay::HeldMessages {
@@ -105,7 +96,6 @@ fn held_messages(
 }
 
 impl InputAdmission {
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn from_validated_structured(
         intent: &terminal_state_protocol::input_intent::Intent,
         agent_prompt_selection: Option<AgentPromptCapabilitySelection>,
@@ -267,15 +257,12 @@ impl InputAdmission {
         match self {
             Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
             Self::Ordinary => SubmitWrite::OrdinaryEnter,
-            #[cfg(feature = "terminal-state-stream")]
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
-            #[cfg(feature = "terminal-state-stream")]
             Self::AgentPrompt(prompt) if prompt.target.is_fresh() => SubmitWrite::Brief,
-            #[cfg(feature = "terminal-state-stream")]
             Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse(_) => {
                 SubmitWrite::Admitted
             }
-            #[cfg(all(unix, feature = "terminal-state-stream"))]
+            #[cfg(unix)]
             Self::BriefResubmit => SubmitWrite::BriefResubmit,
         }
     }
@@ -283,7 +270,7 @@ impl InputAdmission {
     /// Whether this is a prompt to the conversation whose sender may wait
     /// for the person's own Enter (`own_enter_wait_ms`): such prompts wait in
     /// line, so they are written in the order they came (`PlaceInLine`).
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn waits_in_line(&self) -> bool {
         matches!(
             self,
@@ -291,7 +278,6 @@ impl InputAdmission {
         )
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn agent_prompt(
         &self,
     ) -> Option<(&hmux_host::terminal_replay::AgentPromptTarget, Duration)> {
@@ -317,7 +303,6 @@ impl InputAdmission {
     /// (`SessionHost::hold_agent_prompt`). Returns the projection to publish
     /// when that count changed. A fresh prompt keeps its own reason: any
     /// earlier write has used its one-shot authority.
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn agent_prompt_refusal(
         &self,
         host: &mut SessionHost,
@@ -373,7 +358,6 @@ impl InputAdmission {
     /// An open prompt refuses with the draft's reason: either way the
     /// terminal's input is the person's now, and the wire keeps one stable
     /// refusal that older clients already retry.
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn refusal_before_first_byte(
         &self,
         host: &mut SessionHost,
@@ -409,7 +393,7 @@ impl InputAdmission {
     /// (`terminal_dialog_open`, read only then): its keys count as that
     /// dialog's answer, which a report of rest still in the PTY would
     /// correct.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn settles_before_write(
         &self,
         before_first_byte: bool,
@@ -428,7 +412,7 @@ impl InputAdmission {
 
     /// The text of a fresh prompt its sender asked the Host to hold for its
     /// start (`held_fresh_prompt`), or `None` for every other write.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn held_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
         match self {
             Self::AgentPrompt(prompt) if prompt.hold_until_admitted => Some(prompt.key),
@@ -443,7 +427,7 @@ impl InputAdmission {
 
     /// Whether this is a fresh brief whose attempt is over in the Host
     /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn fresh_prompt_attempt_over(
         &self,
         host: &SessionHost,
@@ -461,7 +445,7 @@ impl InputAdmission {
 
     /// The same admission for the Host's own write of a held prompt: each
     /// pass waits `pass` for its start, and it is never held again.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn for_held_write(&self, pass: Duration) -> Self {
         match self {
             Self::AgentPrompt(prompt) => Self::AgentPrompt(ParsedAgentPromptAdmission {
@@ -476,7 +460,7 @@ impl InputAdmission {
     /// What remains of the sender's Host wait after `elapsed`, for a write
     /// the settled output still holds back. `None` once it is spent: the
     /// write then refuses as a wait that ran out instead of waiting again.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn remaining_host_wait(&self, elapsed: Duration) -> Option<Duration> {
         self.host_wait()?
             .checked_sub(elapsed)
@@ -486,7 +470,7 @@ impl InputAdmission {
     /// The bounded Host wait for an unsubmitted draft, when this write is
     /// draft-guarded. Only the Unix Host waits; the Windows Host refuses at
     /// once and the client retries within its own budget.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn draft_guard_wait(&self) -> Option<Duration> {
         match self {
             Self::DraftGuarded { wait, .. } => Some(*wait),
@@ -504,7 +488,7 @@ impl InputAdmission {
     /// (`APPROVAL_ANSWER_DELAY`). The Host offers an answer only once it
     /// follows since when the dialog takes one, so that moment began before
     /// the answer came; the rest is for a dialog drawn again meanwhile.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn host_wait(&self) -> Option<Duration> {
         self.agent_prompt()
             .map(|(_, wait)| wait)
@@ -518,7 +502,7 @@ impl InputAdmission {
     /// When an approval's answer may be written, if it waits for its dialog
     /// to take keys (`SessionHost::attention_response_ready_at`). Nothing
     /// signals that moment, so the waiter sleeps until it.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn answer_ready_at(
         &self,
         host: &SessionHost,
@@ -542,7 +526,7 @@ impl InputAdmission {
     /// draft-guarded write waits while the terminal's input is the person's.
     /// The bounded wait outside the PTY writer and the check under it, once
     /// the provider's output is settled, read this one answer.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn host_readiness(
         &self,
         host: &SessionHost,
@@ -573,7 +557,7 @@ impl InputAdmission {
     /// projection to publish when an unsubmitted draft now holds the prompt.
     /// A draft-guarded write that ran out of time names the person's input
     /// (`UnsubmittedDraft`), the stable reason older clients retry.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn wait_refusal(
         &self,
         host: &mut SessionHost,
@@ -618,7 +602,6 @@ impl InputAdmission {
 #[derive(Clone, Copy)]
 pub(crate) enum PtyInput<'a> {
     Bytes(&'a [u8]),
-    #[cfg(feature = "terminal-state-stream")]
     Structured(&'a terminal_state_protocol::InputIntent),
 }
 
@@ -630,7 +613,6 @@ impl<'a> PtyInput<'a> {
     ) -> Result<Cow<'a, [u8]>, SessionHostError> {
         match self {
             Self::Bytes(bytes) => Ok(Cow::Borrowed(bytes)),
-            #[cfg(feature = "terminal-state-stream")]
             Self::Structured(intent) => {
                 Ok(Cow::Owned(_host.encode_structured_input(_fence, intent)?))
             }
@@ -641,7 +623,6 @@ impl<'a> PtyInput<'a> {
 pub(crate) struct InputTransaction {
     pub(crate) outcome: InputTransactionOutcome,
     pub(crate) runtime_state: Option<AgentRuntimeStateProjection>,
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) admitted_agent_runtime_revision: Option<u64>,
 }
 
@@ -656,7 +637,6 @@ pub(crate) enum InputTransactionOutcome {
 }
 
 impl InputTransactionOutcome {
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn is_written(self) -> bool {
         self == Self::Written
     }
@@ -780,7 +760,7 @@ pub(crate) use prepared::{InputStep, PreparedInput};
 
 /// Windows supplies one complete blocking write; Unix advances the same
 /// transaction in nonblocking steps without retaining Host state while waiting.
-#[cfg(any(windows, all(test, feature = "terminal-state-stream")))]
+#[cfg(any(windows, test))]
 /// Applies one input with a writer that completes synchronously, as the
 /// Windows Host does. It can not apply the provider's readable output before
 /// deciding, so its read is `Unsettled`, and an approval's answer goes out
@@ -881,5 +861,5 @@ mod failure_phase_tests {
     }
 }
 
-#[cfg(all(test, feature = "terminal-state-stream"))]
+#[cfg(test)]
 mod tests;
