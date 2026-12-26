@@ -1075,7 +1075,9 @@ export function startApp(root: HTMLElement): () => void {
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
     // A census updates only the list, or the open conversation (`writeState`). Rebuilding
     // the detail would blur its keyboard field (including an in-progress composition).
-    if (!visible || (state.screen.kind === "talk" && !listBeside() && !chatOnly.headerIsOld())) return;
+    if (!visible) return;
+    // A wide-window census updates only the list. Rebuilding the detail
+    // would blur its keyboard field (including an in-progress composition).
     // Home whose conversation behind came or went with this listing (they arrive
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");

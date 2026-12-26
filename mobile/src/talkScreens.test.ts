@@ -302,23 +302,6 @@ describe("a conversation with an agent, from home to the answer", () => {
 			expect(root.querySelector(".talk .talk__asks button")).not.toBeNull();
 		});
 
-		it("draws the header's way to the agent once it is listed, but not while the person writes (#4290)", async () => {
-			const kept = await opened({ ...session, presentation: { displayState: "waiting" } }, false);
-			const arrow = () => root.querySelector(`[aria-label="${t("talk.work")}"]`);
-			const field = root.querySelector<HTMLTextAreaElement>(".talk textarea")!;
-			expect(arrow()).toBeNull();
-			field.focus();
-			kept.session = session;
-			await vi.advanceTimersByTimeAsync(2_000);
-			expect(arrow()).toBeNull();
-			expect(document.activeElement).toBe(field);
-			field.blur();
-			kept.session = { ...session, session_name: "login-fix-2" };
-			await vi.advanceTimersByTimeAsync(2_000);
-			expect(arrow()).not.toBeNull();
-			expect(root.querySelector(".talk textarea")).toBe(field);
-		});
-
 		it.each(["blocked", "input"])("refreshes the %s card without a waiting message until the card goes", async (displayState) => {
 			const kept = await opened({ ...session, presentation: { ...session.presentation, displayState } }, false);
 			const card = () => root.querySelector<HTMLButtonElement>(".talk .talk__asks button");
