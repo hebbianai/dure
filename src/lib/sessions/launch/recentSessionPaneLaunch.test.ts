@@ -156,7 +156,7 @@ describe("launchRecentSessionPane", () => {
 		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
 	});
 
-	it("leaves a drop whose move failed to the notice the drop gives, and stays where it is", async () => {
+	it("raises no error of its own for a drop whose move failed, which the drop tells of", async () => {
 		useStore.setState({ agents: [agent], projects: [project] });
 		mocks.mountedEntries.mockReturnValue([["desktop-source", mountedPane()]]);
 		mocks.moveAcross.mockResolvedValueOnce({
@@ -171,6 +171,20 @@ describe("launchRecentSessionPane", () => {
 			),
 		).resolves.toBe(agent);
 		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
+
+		// A pane that moved all the same is shown where it went.
+		mocks.moveAcross.mockResolvedValueOnce({
+			movedPanelIds: ["agent:agent-owner"],
+			error: { code: "move_execution_failed", desktopId: "desktop-target" },
+		});
+		await launchRecentSessionPane(
+			{ ...payload, ownerAgentId: agent.id },
+			{ desktopId: "desktop-target", position },
+		);
+		expect(mocks.navigateToPanel).toHaveBeenCalledWith(
+			"desktop-target",
+			"agent:agent-owner",
+		);
 
 		// A move that did not happen without saying why is still an error.
 		mocks.moveAcross.mockResolvedValueOnce({ movedPanelIds: [] });

@@ -14,6 +14,9 @@ import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
+const dialog = vi.hoisted(() => ({ message: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => dialog);
+
 const sections: PaneActionMenuSection[] = [
   {
     id: "split",
@@ -250,51 +253,6 @@ describe("pane action menu basic-mode folding", () => {
 		// Pro mode lists pin as a pane action already.
 		expect(narrow({})?.items.map((item) => item.id)).toEqual(["maximize"]);
 		expect(narrow({})?.hiddenOn).toBe("context");
-	});
-
-	it("says at the pane that its move to another Space did not happen", async () => {
-		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-		const before = useStore.getState();
-		useStore.setState({
-			spaces: [{ id: "space-1", name: "One" }],
-			layouts: {
-				"space-1": {
-					panels: {
-						"agent:agent-1": {
-							id: "agent:agent-1",
-							contentComponent: "terminal",
-							params: {},
-						},
-					},
-				},
-			},
-		});
-		try {
-			const move = buildPaneActionMenuSections(
-				builderArgs({
-					spaces: [
-						{ id: "space-1", name: "One" },
-						{ id: "removed", name: "Removed" },
-					],
-				}),
-			)
-				.flatMap((section) => section.items)
-				.find((item) => item.id === "move-to-space");
-			// The Space it is sent to was removed while the menu was open.
-			const removed = move && "groups" in move ? move.groups[0]?.items[0] : undefined;
-			expect(removed?.label).toBe("Removed");
-			removed?.onSelect();
-			await waitFor(() =>
-				expect(
-					shownToasts().map((toast) => [toast.text, toast.paneId]),
-				).toEqual([[t("workspace.paneMove.failed"), "agent:agent-1"]]),
-			);
-			expect(logged).toHaveBeenCalledTimes(1);
-		} finally {
-			dismissShownToasts();
-			useStore.setState(before);
-			logged.mockRestore();
-		}
 	});
 
 	it("keeps pin while pinned and the popout return path in a popout window", () => {
@@ -718,4 +676,52 @@ describe("pane action menu surfaces", () => {
       screen.getByRole("menuitem", { name: /Pane 숨기기/ }).className,
     ).toContain("pr-2.5");
   });
+});
+
+describe("pane action menu's Move to Space", () => {
+	it("says at the pane that the move did not happen, and opens no dialog", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		const before = useStore.getState();
+		useStore.setState({
+			spaces: [{ id: "space-1", name: "One" }],
+			layouts: {
+				"space-1": {
+					panels: {
+						"agent:agent-1": {
+							id: "agent:agent-1",
+							contentComponent: "terminal",
+							params: {},
+						},
+					},
+				},
+			},
+		});
+		try {
+			const move = buildPaneActionMenuSections(
+				builderArgs({
+					spaces: [
+						{ id: "space-1", name: "One" },
+						{ id: "removed", name: "Removed" },
+					],
+				}),
+			)
+				.flatMap((section) => section.items)
+				.find((item) => item.id === "move-to-space");
+			// The Space it is sent to was removed while the menu was open.
+			const removed = move && "groups" in move ? move.groups[0]?.items[0] : undefined;
+			expect(removed?.label).toBe("Removed");
+			removed?.onSelect();
+			await waitFor(() =>
+				expect(
+					shownToasts().map((toast) => [toast.text, toast.paneId]),
+				).toEqual([[t("workspace.paneMove.failed"), "agent:agent-1"]]),
+			);
+			expect(logged).toHaveBeenCalledTimes(1);
+			expect(dialog.message).not.toHaveBeenCalled();
+		} finally {
+			dismissShownToasts();
+			useStore.setState(before);
+			logged.mockRestore();
+		}
+	});
 });

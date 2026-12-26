@@ -102,6 +102,24 @@ it("speaks of all of them when several panes stayed, and of the one when the oth
 	expect(said()).toEqual([[t("workspace.paneMove.failed"), "term:b"]]);
 });
 
+it("does not count a Chat pane whose draft move its Space shows", () => {
+	useStore.setState({
+		chatDraftMoves: {
+			chat: {
+				role: "source",
+				transfer: {
+					source: { desktopId: "source", paneId: "agent:chat" },
+					destination: { desktopId: "other" },
+				},
+			} as AgentChatDraftMove,
+		},
+	});
+	tellPaneMoveFailed([at("agent:chat"), at("term:a")]);
+	expect(shownToasts().map((toast) => [toast.text, toast.paneId])).toEqual([
+		[t("workspace.paneMove.failed"), "term:a"],
+	]);
+});
+
 it("takes it back when the pane leaves its Space after all", () => {
 	tellPaneMoveFailed([at("term:a")]);
 	tellPaneMoveFailed([at("term:far", "other")]);
