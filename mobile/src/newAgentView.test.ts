@@ -648,6 +648,7 @@ describe("phone New", () => {
 			"computer",
 			"agent-lead",
 			"Please check the footer",
+			{ name: "website-lead", label: "Laptop" },
 		);
 		expect(ports.start).not.toHaveBeenCalled();
 	});

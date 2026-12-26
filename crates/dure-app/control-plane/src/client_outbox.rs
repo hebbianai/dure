@@ -31,7 +31,7 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
     ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
     ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
-    ClientOutboxSettleRequestV1, DomainStore,
+    ClientOutboxSettleRequestV1, DomainStore, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -331,6 +331,18 @@ pub(crate) async fn leave_child_result(
         Err(ClientOutboxSendRefusalV1::Full) => Err(refused(ClientOutboxSendRefusalV1::Full)),
         Err(_) => Ok(()),
     }
+}
+
+/// Whether a computer was ever left a result of this Run.
+pub(crate) async fn child_result_was_left(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<bool, BackendDispatchError> {
+    state
+        .store
+        .client_outbox_child_result_was_left(operation_id)
+        .await
+        .map_err(|error| WIRE.store_error(error))
 }
 
 /// The agent that sends: the one the sending process claims to run as, when

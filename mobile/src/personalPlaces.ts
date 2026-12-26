@@ -5,8 +5,8 @@
  * computer asks a server for this phone; only the commands take the ID apart.
  */
 
-import type { HubSessions } from "./allSessions";
-import type { HeldAccounts } from "./hostAccounts";
+import type { HubSessions, ListingInput, UnifiedSource } from "./allSessions";
+import { accountId, type HeldAccounts } from "./hostAccounts";
 import { OWN_BOX } from "./hostListing";
 
 export interface Place {
@@ -20,6 +20,22 @@ export interface Place {
  *  ID for its own box, which is what this phone kept of it before servers. */
 export function placeId(hubId: string, boxId: string): string {
 	return boxId === OWN_BOX ? hubId : JSON.stringify([hubId, boxId]);
+}
+
+/** Match messages by the account the listing found, even when a different
+ * computer supplied the session or identified its account. */
+export function agentPlace(source: UnifiedSource): string {
+	if (source.kind === "ssh") return source.holder?.hubId ?? "";
+	const { account, hubId, session } = source;
+	return account?.hubId ?? source.holder?.hubId ?? placeId(hubId, session.runs_on ?? session.box_id);
+}
+
+/** A pairing that can take a message now. The account's first pairing
+ * may no longer answer after the Host was set up again. */
+export function writablePlace(place: string, { hubs, held }: Pick<ListingInput, "hubs" | "held">): Place | undefined {
+	const { hubId, boxId } = placeOf(place);
+	const hub = hubs.find((hub) => hub.reachable && hub.personal && accountId(hub.hubId, held?.hubs) === hubId);
+	return hub && { id: placeId(hub.hubId, boxId), hubId: hub.hubId, label: hub.hubLabel };
 }
 
 /** The computer a place is asked through, and the box that keeps it. */
