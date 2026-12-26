@@ -135,6 +135,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.remoteExplorer.title": "Remote Explorer",
 	"ssh.removeHost.action": "Remove host",
 	"ssh.removeHost.cleanupFailed": "The SSH host could not be cleaned up safely, so it was kept.\n{error}",
+	"ssh.removeHost.linksUnread": "Dure could not read backend-hosts.json, the file that says which server each backend is on.",
 	"ssh.removeHost.cleanupSummary": "Cleans up {projects} remote projects, {agents} agents, and {sessions} open SSH sessions.",
 	"ssh.removeHost.confirm": "Remove host '{name}'?",
 	"ssh.removeHost.confirmNamed": "Remove '{name}'?",

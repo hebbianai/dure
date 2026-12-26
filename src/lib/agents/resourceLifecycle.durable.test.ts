@@ -12,6 +12,7 @@ import { subscribeDurableStoreLayoutProjection } from "@/lib/persistence/durable
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { repositoryGroupKeyForProject } from "@/lib/spaces/spaceRepositoryGroups";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import { t } from "@/lib/i18n";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -1844,7 +1845,7 @@ describe("durable Project and SSH-host removal", () => {
 						testDureBackendProfile("build", "ssh", { hostLinkUnread: true }),
 					];
 				},
-				"backend_host_links_unreadable",
+				t("ssh.removeHost.linksUnread"),
 			],
 		])("removes and stops nothing while %s is there and can't be read", async (_file, arrange, said) => {
 			await install();

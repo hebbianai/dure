@@ -15,6 +15,7 @@ import {
 	type ProfileHostEvidence,
 	profilesOfHost,
 } from "@/lib/ipc/dureBackendProfiles";
+import { t } from "@/lib/i18n";
 import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
 import { asRecord } from "@/lib/payloadGuards";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
@@ -76,7 +77,7 @@ export function captureSshHostRemovalLayouts(): readonly {
 /** The catalog a removal goes by. A failed read is an Error that says why, so
  * that the message about the Host that was kept can. So is one that did not
  * read a profile's link: its address alone may name another Host (#4302). */
-async function removalProfiles(): Promise<readonly ProfileHostEvidence[]> {
+async function removalProfiles(again = true): Promise<readonly ProfileHostEvidence[]> {
 	let profiles: readonly ProfileHostEvidence[];
 	try {
 		profiles = await listDureBackendProfilesIfAny();
@@ -85,9 +86,10 @@ async function removalProfiles(): Promise<readonly ProfileHostEvidence[]> {
 		const reason = asRecord(error)?.message;
 		throw new Error(typeof reason === "string" ? reason : String(error));
 	}
-	if (profiles.some(({ hostLinkUnread }) => hostLinkUnread))
-		throw new Error("backend_host_links_unreadable");
-	return profiles;
+	if (!profiles.some(({ hostLinkUnread }) => hostLinkUnread)) return profiles;
+	// The CLI may have been writing the links just then: read them once more.
+	if (again) return removalProfiles(false);
+	throw new Error(t("ssh.removeHost.linksUnread"));
 }
 
 /** Plans the removal a person is asked to confirm. This computer's catalog is

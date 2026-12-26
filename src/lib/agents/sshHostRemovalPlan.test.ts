@@ -9,6 +9,7 @@ import {
 	sshHostRemovalSessionCount,
 } from "@/lib/agents/sshHostRemovalPlan";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
+import { t } from "@/lib/i18n";
 import type { ClientLinkConsentsV1 } from "@/lib/ipc/dureClientLinkConsents";
 import { useStoppedMessagesStore } from "@/lib/settings/stoppedMessages";
 import { agentFixture } from "@/test/agentFixtures";
@@ -22,6 +23,8 @@ vi.mock("@/lib/platform/backendHostRows", () => ({
 }));
 const catalog = vi.hoisted(() => ({
 	profiles: [] as unknown[],
+	/** What the next read alone answers. */
+	once: undefined as unknown[] | undefined,
 	unreadable: false,
 	reads: 0,
 }));
@@ -30,7 +33,9 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
 	listDureBackendProfilesIfAny: async () => {
 		catalog.reads += 1;
 		if (catalog.unreadable) throw new Error("catalog unreadable");
-		return catalog.profiles;
+		const { once, profiles } = catalog;
+		catalog.once = undefined;
+		return once ?? profiles;
 	},
 }));
 vi.mock("@/lib/ipc/dureBackendActions", async (importOriginal) => ({
@@ -68,6 +73,7 @@ afterEach(() => {
 	useStore.setState({ sshHosts: [], agents: [] });
 	useStoppedMessagesStore.setState({ hosts: {} });
 	catalog.profiles = [];
+	catalog.once = undefined;
 	catalog.unreadable = false;
 	catalog.reads = 0;
 	platform.hasBackends = true;
@@ -136,11 +142,19 @@ describe("the Chat agents removing a Host takes", () => {
 			profile("build-2", "ssh-build-2"),
 		];
 		await expect(assertSshHostRemovalBackends(plan)).rejects.toThrow(
-			"backend_host_links_unreadable",
+			t("ssh.removeHost.linksUnread"),
 		);
 		catalog.profiles = linked;
 		catalog.unreadable = true;
 		await expect(assertSshHostRemovalBackends(plan)).rejects.toThrow("unreadable");
+	});
+
+	it("are read once more when their links were being written just then (#4302)", async () => {
+		arrange();
+		catalog.once = [{ ...profile("build"), hostLinkUnread: true }];
+		const plan = await readSshHostRemovalPlan("ssh-build");
+		expect(plan.agents.map(({ id }) => id)).toEqual(["there"]);
+		expect(catalog.reads).toBe(2);
 	});
 
 	it("don't keep a Host in the Windows app, which has no backend profiles to read (#4302)", async () => {
@@ -157,7 +171,7 @@ describe("the Chat agents removing a Host takes", () => {
 		arrange();
 		catalog.profiles = [{ ...profile("build"), hostLinkUnread: true }];
 		await expect(readSshHostRemovalPlan("ssh-build")).rejects.toThrow(
-			"backend_host_links_unreadable",
+			t("ssh.removeHost.linksUnread"),
 		);
 	});
 
