@@ -274,20 +274,21 @@ export function agentRuntimeTransitionRoute(
 	};
 }
 
-/** A Chat names its backend even without a project in this window. Its
- * backend supplies the workspace and host in the projection. Terminal
- * bindings still require a project route, with legacy local bindings on
- * the built-in `local` profile and no SSH profile guessed from a host ID. */
+/** An Agent names its backend even without a project in this window: a Chat
+ * in its profile, a Terminal in its managed binding (#4225). Its backend
+ * supplies the workspace and host in the projection. Legacy local bindings
+ * stay on the built-in `local` profile, and no SSH profile is guessed from a
+ * host ID. */
 export function agentRuntimeTransitionBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
-	if (
-		!project &&
-		agent.runtimeBinding === undefined &&
-		supportsBackendRuntime(agent.provider)
-	)
-		return agent.interactionProfile?.backendProfileId;
+	if (!project && supportsBackendRuntime(agent.provider)) {
+		if (agent.runtimeBinding === undefined)
+			return agent.interactionProfile?.backendProfileId;
+		if (agent.interactionProfile === undefined)
+			return managedBackendProfileId(agent);
+	}
 	return agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 }
 

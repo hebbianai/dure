@@ -236,6 +236,22 @@ describe("closed managed source lineage", () => {
 			);
 		});
 
+		it("starts on the backend its binding records when the Agent has no project here", async () => {
+			const { deps, client } = dependencies({
+				inspect: unrecorded,
+				hibernate: started,
+				snapshot: { ...snapshot, projects: [] },
+			});
+			const open = vi.fn(() => client as never);
+			await expect(
+				wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, {
+					...deps,
+					client: open,
+				}),
+			).resolves.toBe(started);
+			expect(open).toHaveBeenCalledExactlyOnceWith("profile-1");
+		});
+
 		const refusal = (code: string) =>
 			new DureBackendRequestError(code, "Refused", {
 				kind: "operation",

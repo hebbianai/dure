@@ -35,8 +35,9 @@ export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
 }
 
 /** The backend an Agent names itself while this window has no project of it
- * (#3926), and a check that a later record of it still names that one, as a
- * Chat or as a Terminal. */
+ * (#3926, #4225), and a check that a later record of it still names that one,
+ * as a Chat or as a Terminal. An SSH binding that records no backend is
+ * refused: the window's selection would only be a guess. */
 export function backendNamedWithoutProject(agent: Agent) {
 	const hasProject = useStore
 		.getState()
@@ -44,6 +45,12 @@ export function backendNamedWithoutProject(agent: Agent) {
 	const profileId = hasProject
 		? undefined
 		: agentRuntimeTransitionBackendProfileId(agent, undefined);
+	if (
+		!hasProject &&
+		agent.runtimeBinding?.source === "ssh" &&
+		agentManagerBackendProfileId(agent) === undefined
+	)
+		throw new Error("client_agent_runtime_transition_conflict");
 	const assertStillNamed = (current: Agent) => {
 		if (profileId === undefined) return;
 		if (agentManagerBackendProfileId(current) !== profileId)

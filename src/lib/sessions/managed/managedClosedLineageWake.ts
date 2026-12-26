@@ -1,4 +1,4 @@
-import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { t } from "@/lib/i18n";
 import {
@@ -72,7 +72,7 @@ export function isClosedManagedSourceLineage(error: unknown): boolean {
  * The backend refuses that where the Session's Host names another one, such as
  * after a `/clear` this app missed, and records it. An ended SSH Session then
  * starts again on that conversation, the one it ended in.
- * Returns undefined when this Agent has no backend runtime route. */
+ * Returns undefined when no backend is known to run this Agent. */
 export async function wakeClosedManagedLineage(
 	agentId: string,
 	conversationId: string | null,
@@ -84,9 +84,10 @@ export async function wakeClosedManagedLineage(
 	const project = snapshot.projects.find(
 		(candidate) => candidate.id === agent?.projectId,
 	);
-	const route = agent && agentRuntimeTransitionRoute(agent, project);
-	if (!route) return undefined;
-	const client = dependencies.client(route.backendProfileId);
+	const backendProfileId =
+		agent && agentRuntimeTransitionBackendProfileId(agent, project);
+	if (!backendProfileId) return undefined;
+	const client = dependencies.client(backendProfileId);
 	// An Agent on this computer may still run here: hibernating it takes the
 	// conversation from its Host, as before.
 	const endedRemote = (
