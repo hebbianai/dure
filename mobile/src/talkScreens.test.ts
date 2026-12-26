@@ -547,18 +547,18 @@ describe("an alert about what an agent asks", () => {
 		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
 		// The approval arrives with the conversation open: the list behind it is not drawn.
 		kept.session = agent("blocked", { approval });
-		kept.notify?.("changed");
-		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
-		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
-		expect(button(t("home.needsYou.approve"))?.disabled).toBe(false);
+		await vi.advanceTimersByTimeAsync(4 * NEW_CARD_HOLD_MS);
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
 
 		// The person has yet to look at the phone.
 		biometric.authenticate.mockImplementationOnce(() => new Promise(() => {}));
 		button(t("home.needsYou.approve"))?.click();
 		await vi.waitFor(() => expect(biometric.authenticate).toHaveBeenCalledTimes(1));
-		await vi.advanceTimersByTimeAsync(4 * NEW_CARD_HOLD_MS);
-		for (const choice of ["approve", "deny"] as const) {
-			expect(button(t(`home.needsYou.${choice}`))?.disabled, choice).toBe(true);
+		for (let passed = 0; passed < 4 * NEW_CARD_HOLD_MS; passed += 50) {
+			await vi.advanceTimersByTimeAsync(50);
+			for (const choice of ["approve", "deny"] as const) {
+				expect(button(t(`home.needsYou.${choice}`))?.disabled, `${choice} after ${passed} ms`).toBe(true);
+			}
 		}
 		expect(kept.approved).toEqual([]);
 	});
