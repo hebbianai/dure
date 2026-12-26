@@ -152,7 +152,11 @@ static void checkStorage(void) {
             [scroll scrollRectToVisible:[last convertRect:last.bounds toView:scroll] animated:NO];
             button = [last convertRect:last.bounds toView:controller.view];
         }
-        require(CGRectGetMaxY(button) <= CGRectGetHeight(controller.view.bounds));
+        if (CGRectGetMaxY(button) > CGRectGetHeight(controller.view.bounds)) {
+            // Report the case number and the overflow in points.
+            report(1000000 + rendered * 1000 + ceil(CGRectGetMaxY(button) - CGRectGetHeight(controller.view.bounds)));
+            abort();
+        }
         scroll.contentOffset = CGPointZero;
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:controller.view.bounds];
         NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {

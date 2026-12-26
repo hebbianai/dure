@@ -114,15 +114,15 @@ static NSString *characterProblem(NSString *text) {
         [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [scroll.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
-        [self.stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
+        [self.stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
         [self.stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
-        [self.stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
-        [self.stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
-        [self.stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40]
+        [self.stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
+        [self.stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16],
+        [self.stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]
     ]];
     NSDictionary *words = self.sheet[@"words"], *preview = self.sheet[@"preview"], *card = preview[@"card"];
     UILabel *title = [self line:card[@"label"] ?: words[@"title"]];
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
     NSString *computer = self.sheet[@"computer"];
     [self line:card ? [NSString stringWithFormat:@"%@ · %@", preview[@"agent"], computer] : computer];
@@ -246,7 +246,7 @@ static NSString *characterProblem(NSString *text) {
     if (self.label && self.life.selectedSegmentIndex == 1 && ![self.give.currentTitle isEqual:self.timedTitle]) {
         [self.give setTitle:self.timedTitle forState:UIControlStateNormal];
     }
-    self.stack.spacing = self.view.bounds.size.width <= 340 ? 6 : 12;
+    self.stack.spacing = self.view.bounds.size.width <= 340 ? 4 : 12;
 }
 
 - (void)viewDidAppear:(BOOL)animated {
