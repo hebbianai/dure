@@ -1025,8 +1025,7 @@ fn client_loss_crosses(resumable: bool, next: &str) {
         matches!(timeline.items.as_slice(), [
         AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
         AgentChatItem::Error { sequence: 10, message: shown, .. }
-    ] if shown.starts_with(dure_app::CODEX_CLOUD_CONTACT_LOST)
-        && shown.ends_with(next) && !shown.contains("restarted")),
+    ] if *shown == format!("{} {}", dure_app::CODEX_CLOUD_CONTACT_LOST, lost.next_step()) && shown.ends_with(next)),
         "{:?}",
         timeline.items
     );

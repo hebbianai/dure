@@ -465,7 +465,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.sessionExit.relayError": "O Dure perdeu a conexão com o Claude.",
 	"agents.chat.sessionExit.unknown": "O Dure não conseguiu determinar por que o chat terminou.",
 	"agents.chat.cloudContactLost.said": "O Dure perdeu o contato com este turno do Codex Cloud. O agente ainda pode estar trabalhando na nuvem.",
-	"agents.chat.cloudContactLost.check": "Verifique a conversa no Codex antes de perguntar de novo.",
+	"agents.chat.cloudContactLost.check": "Verifique a conversa no Codex antes de pedir de novo.",
 	"agents.chat.cloudContactLost.startNew": "O Dure não consegue continuar esta conversa. Inicie um novo agente para prosseguir.",
 	"agents.chat.runtimeRepair.account": "A troca de conta não iniciou esta sessão, então nada está em execução.",
 	"agents.chat.runtimeRepair.view": "A troca de Visualização não iniciou esta sessão, então nada está em execução.",
