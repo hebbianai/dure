@@ -270,6 +270,9 @@ async fn check_views(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
+    use crate::phone_hub::personal_delivery::annotate;
+    use dure_team::host::{Answer, Hits};
+
     let outcomes = vec![
         DeliveryOutcome::Fail("hmux_input_draft_pending", false),
         DeliveryOutcome::Succeed,
@@ -296,20 +299,31 @@ async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
             repeated["reply"].get("notDelivered").is_none(),
             "{repeated}"
         );
-        let search = dure_team::host::Query::Search {
-            text: "edited".into(),
-            conversation: Some(dm.clone()),
-            before: None,
-            limit: 10,
-        };
-        let found = query(&state, None, &search).await.unwrap();
-        let hit = &found["answer"]["with"]["hits"][0];
-        assert_eq!(hit["body"], "edited", "{found}");
-        assert!(hit.get("notDelivered").is_none(), "{found}");
-        // A query can read the attempt just before its receipt arrives.
         let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
             .await
             .unwrap();
+        // Personal workspaces do not offer search. Give the annotator a
+        // search hit with the edited message as it is stored.
+        let message = opened
+            .authored_message(dm.clone(), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            message.not_delivered[0].limit.as_str(),
+            "delivery.unconfirmed"
+        );
+        let mut found = Answer::Found(Hits {
+            hits: vec![message],
+            next: None,
+            complete: true,
+        });
+        annotate(&state, &opened, &mut found, Duration::from_secs(1)).await;
+        let found = json!(found);
+        let hit = &found["with"]["hits"][0];
+        assert_eq!(hit["body"], "edited", "{found}");
+        assert!(hit.get("notDelivered").is_none(), "{found}");
+        // A query can read the attempt just before its receipt arrives.
         let from = serde_json::from_value(cursor.clone()).unwrap();
         let crate::team::Decided::Done(mut snapshot) = opened
             .watch(&home, Some(from), 50, Duration::ZERO, 0)
@@ -320,13 +334,7 @@ async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
         };
         release.notify_one();
         passing.await;
-        crate::phone_hub::personal_delivery::annotate(
-            &state,
-            &opened,
-            &mut snapshot,
-            Duration::from_secs(1),
-        )
-        .await;
+        annotate(&state, &opened, &mut snapshot, Duration::from_secs(1)).await;
         for event in json!(snapshot)["with"]["events"].as_array().unwrap() {
             assert!(event.get("notDelivered").is_none(), "{event}");
         }
@@ -480,6 +488,8 @@ async fn a_sending_agent_can_read_the_uncertain_recipient_of_its_post() {
 #[tokio::test]
 async fn an_interrupted_message_holds_up_nobody_elses() {
     use super::team_personal_tests::{add, notes};
+    use dure_team::home::Turn;
+    use dure_team::id::AgentRef;
     use std::sync::Weak;
 
     let outcomes = vec![DeliveryOutcome::Succeed; 2];
@@ -521,6 +531,11 @@ async fn an_interrupted_message_holds_up_nobody_elses() {
     let mut route = Route::default();
     pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
     assert_eq!(prompts.requests().len(), 1, "the interrupted one stays");
+    // Both senders belong to the same person, so the second message could
+    // join a stale claim. Check that the next turn is free before it arrives.
+    let recipient = AgentRef::new(agent.as_str()).unwrap();
+    let turn = opened.recorded_turn(&recipient).await;
+    assert!(matches!(turn, Turn::Idle { .. }), "{turn:?}");
     command(&state, Some("other"), &mention("second"))
         .await
         .unwrap();
