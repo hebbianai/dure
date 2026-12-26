@@ -274,14 +274,15 @@ impl SqliteDomainStore {
         agent_spawn::list_receipts(&self.pool, after, listing).await
     }
 
-    /// Change watermark `(count, max_updated_at_ms)` for succeeded Runs so
-    /// periodic link refreshers can skip scanning `receipt_json` when idle.
-    pub async fn succeeded_agent_spawn_watermark(&self) -> Result<(i64, i64), DomainStoreErrorV1> {
-        agent_spawn::succeeded_watermark(&self.pool).await
+    /// Change watermark `(count, max_updated_at_ms)` for the Runs
+    /// [`Self::parent_linked_agent_spawn_operations`] lists, so periodic link
+    /// refreshers can skip listing them when idle.
+    pub async fn launched_agent_spawn_watermark(&self) -> Result<(i64, i64), DomainStoreErrorV1> {
+        agent_spawn::launched_watermark(&self.pool).await
     }
 
-    /// Succeeded Runs with a recorded parent Session or parent Agent, paged
-    /// by operation ID.
+    /// Runs with a recorded parent whose launch left a child running, also one
+    /// whose first prompt failed, paged by operation ID.
     pub async fn parent_linked_agent_spawn_operations(
         &self,
         after: Option<&OperationIdV1>,
