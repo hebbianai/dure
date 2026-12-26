@@ -3890,72 +3890,44 @@ async fn open_session_message(
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
     let worker_grant = worker_audience_grant(&context)
         .map_err(|error| error.with_disposition(BackendFailureDispositionV1::Terminal))?;
-    let revise = recorded
-        .as_ref()
-        .is_some_and(|sender| sender.replace_key.is_some());
     let sender = match recorded {
         Some(sender) => Some(sender),
         None => message_sender::resolve(state, body.sender).await?,
     };
-    let service = if revise {
-        state.store.revising_interaction_service()
-    } else {
-        state.store.interaction_service()
-    };
-    // A restart can fall between committing the Message and requesting its
-    // wake. Reuse the open receipt. The wake transition reads the current
-    // delivery and claims only a wake that wasn't written.
-    let prior = if revise {
-        state
-            .store
-            .orchestration_message_open(&body.idempotency_key)
-            .await
-            .map_err(orchestration_store_error)?
-    } else {
-        None
-    };
-    let mut receipt = match prior {
-        Some(receipt) => receipt,
-        None => service
-            .open(OpenInteractionRequest {
-                schema_version: body.schema_version,
-                idempotency_key: body.idempotency_key,
-                write_capability: context.interaction_capability.clone(),
-                expected_dispatch_revision: context.dispatch_revision,
-                opened_at_ms: body.opened_at_ms,
-                interaction: InteractionDraft::Message {
-                    common: InteractionDraftCommon {
-                        id: interaction_id,
-                        target: context.target.clone(),
-                        author: context.coordinator_grant.participant.clone(),
-                        audience: Audience {
-                            grants: vec![worker_grant],
-                        },
-                        title: body.title,
-                        description_markdown: body.description_markdown,
+    let mut receipt = state
+        .store
+        .interaction_service()
+        .open(OpenInteractionRequest {
+            schema_version: body.schema_version,
+            idempotency_key: body.idempotency_key,
+            write_capability: context.interaction_capability.clone(),
+            expected_dispatch_revision: context.dispatch_revision,
+            opened_at_ms: body.opened_at_ms,
+            interaction: InteractionDraft::Message {
+                common: InteractionDraftCommon {
+                    id: interaction_id,
+                    target: context.target.clone(),
+                    author: context.coordinator_grant.participant.clone(),
+                    audience: Audience {
+                        grants: vec![worker_grant],
                     },
-                    purpose: MessagePurpose::Update,
+                    title: body.title,
+                    description_markdown: body.description_markdown,
                 },
-                sender,
-            })
-            .await
-            .map_err(exact_message_error)?,
-    };
-    let wake = if revise
-        && (receipt.interaction.common().target != context.target
-            || !child_result_delivery::requests::refresh(state, &mut receipt.interaction).await?)
-    {
-        Ok(())
-    } else {
-        interaction_wake::wake_exact_session_delivery(
-            state,
-            &session,
-            &context,
-            &mut receipt.deliveries,
-            body.opened_at_ms,
-        )
+                purpose: MessagePurpose::Update,
+            },
+            sender,
+        })
         .await
-    };
+        .map_err(exact_message_error)?;
+    let wake = interaction_wake::wake_exact_session_delivery(
+        state,
+        &session,
+        &context,
+        &mut receipt.deliveries,
+        body.opened_at_ms,
+    )
+    .await;
     Ok(OpenedSessionMessage { receipt, wake })
 }
 

@@ -469,7 +469,6 @@ impl OrchestrationDispatchContextRequestV1 {
 #[derive(Clone)]
 pub(crate) struct WorkflowInteractionStore {
     pool: SqlitePool,
-    pub(crate) revise_unread: bool,
     /// The domain store's schedule for a write start that found the lock held.
     busy_retry_delays: &'static [Duration],
 }
@@ -478,7 +477,6 @@ impl WorkflowInteractionStore {
     pub(crate) fn new(pool: SqlitePool, busy_retry_delays: &'static [Duration]) -> Self {
         Self {
             pool,
-            revise_unread: false,
             busy_retry_delays,
         }
     }
@@ -627,7 +625,7 @@ impl Store for WorkflowInteractionStore {
         let authority = request.interaction.common().target.authority.clone();
         Box::pin(async move {
             self.mutate(&authority, Scope::Authority, |state| {
-                state.open_with_replacement(request, fingerprint, self.revise_unread)
+                state.open(request, fingerprint)
             })
             .await
         })

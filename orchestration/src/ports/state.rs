@@ -379,26 +379,11 @@ impl StoreState {
         request: OpenInteractionRequest,
         fingerprint: String,
     ) -> Result<OpenInteractionReceipt, StoreError> {
-        self.open_with_replacement(request, fingerprint, false)
-    }
-
-    /// A replaceable update that may revise the recipient's unread Message.
-    /// Ordinary tracked sends keep a readable history of every version.
-    pub fn open_with_replacement(
-        &mut self,
-        request: OpenInteractionRequest,
-        fingerprint: String,
-        revise_unread: bool,
-    ) -> Result<OpenInteractionReceipt, StoreError> {
-        let key = if revise_unread {
-            revision_key(&request.idempotency_key)
-        } else {
-            scoped_operation_key(
-                "open",
-                &request.interaction.common().target,
-                &request.idempotency_key,
-            )
-        };
+        let key = scoped_operation_key(
+            "open",
+            &request.interaction.common().target,
+            &request.idempotency_key,
+        );
         if let Some(entry) = self.idempotency.get(&key) {
             return match (&entry.receipt, entry.fingerprint == fingerprint) {
                 (StoredReceipt::Open(receipt), true) => {
@@ -472,10 +457,6 @@ impl StoreState {
             code: "validated_record_rejected",
         })?;
 
-        if revise_unread && let Some(receipt) = self.revise_unread(&record, dispatch_index)? {
-            return Ok(self.record_open(key, fingerprint, receipt));
-        }
-
         let opened_event = self.append_event(
             target.clone(),
             record.common().author.clone(),
@@ -510,15 +491,6 @@ impl StoreState {
             deliveries,
             idempotent: false,
         };
-        Ok(self.record_open(key, fingerprint, receipt))
-    }
-
-    fn record_open(
-        &mut self,
-        key: String,
-        fingerprint: String,
-        receipt: OpenInteractionReceipt,
-    ) -> OpenInteractionReceipt {
         self.idempotency.insert(
             key,
             IdempotencyEntry {
@@ -526,7 +498,7 @@ impl StoreState {
                 receipt: StoredReceipt::Open(receipt.clone()),
             },
         );
-        receipt
+        Ok(receipt)
     }
 
     pub fn answer(
@@ -1205,13 +1177,6 @@ fn authority_operation_key(
     let scope = scope_key(authority);
     let scoped_operation = stable_key([operation, scope.as_str()]);
     operation_key(&scoped_operation, idempotency_key)
-}
-
-/// Backend update keys already name both the recipient and the outcome.
-/// A recipient that changed runtimes can find its receipt without knowing
-/// which Dispatch held its terminal inbox.
-pub fn revision_key(idempotency_key: &str) -> String {
-    operation_key("revise_unread", idempotency_key)
 }
 
 fn scoped_operation_key(

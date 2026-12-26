@@ -17,7 +17,7 @@
 //! A Run that records both reaches the Agent; the Session is where it reaches
 //! an Agent whose runtime this backend doesn't manage.
 //! A restarted control plane never sends an outcome again: a terminal
-//! parent's Message has a stable open key per outcome and parent, and a Chat
+//! parent's Message has a stable ID per outcome and parent, and a Chat
 //! parent's notice records what its parent heard.
 //!
 //! The Run's policy ([`crate::child_result_policy`]) decides which outcomes
@@ -94,7 +94,7 @@ use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
-pub(crate) mod requests;
+mod requests;
 mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
@@ -516,6 +516,10 @@ async fn deliver_outcomes(
 ) -> Result<(), BackendDispatchError> {
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
+    if deliveries.children.is_empty() {
+        return Ok(());
+    }
+    let unread = requests::unread(state).await?;
     // The leads found unable to receive in this pass, and until when.
     let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
@@ -536,7 +540,7 @@ async fn deliver_outcomes(
                 }
             }
             child.paused = false;
-            match deliver_outcome(state, operation_id, child).await {
+            match deliver_outcome(state, operation_id, child, unread.get(operation_id)).await {
                 Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
@@ -797,6 +801,7 @@ async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
+    unread: Option<&requests::Request>,
 ) -> Result<Option<ChildNotice>, BackendDispatchError> {
     let nothing = |child: &LinkedChild| {
         child.waiting_in.as_ref().map(|conversation| ChildNotice {
@@ -817,8 +822,12 @@ async fn deliver_outcome(
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
     let observation = observe_child(state, operation_id, child, turns_reported).await?;
+    let mut pending = None;
     if !matches!(observation, Observation::Unknown) {
         child.settled = false;
+        if let Some(request) = unread {
+            pending = requests::settle(state, operation_id, child, request, &observation).await?;
+        }
     }
     let observed = match observation {
         Observation::Outcome(observed) => observed,
@@ -844,7 +853,7 @@ async fn deliver_outcome(
         child.settled = true;
         return Ok(nothing(child));
     }
-    if child.delivered.as_deref() == Some(observed.marker.as_str()) {
+    if pending.is_none() && child.delivered.as_deref() == Some(observed.marker.as_str()) {
         child.settled = true;
         child.finished = observed.outcome.ends_run();
         return Ok(None);
@@ -988,16 +997,28 @@ async fn deliver_outcome(
             return Ok(None);
         }
         inbox => {
-            send_message(
-                state,
-                inbox,
-                operation_id,
-                &parent,
-                &observed,
-                &child.agent_id,
-                (title, markdown),
-            )
-            .await?;
+            if let (AgentInbox::Session(session), Some(delivery)) = (&inbox, pending) {
+                let context = crate::exact_orchestration_context(state, session).await?;
+                crate::interaction_wake::wake_exact_session_delivery(
+                    state,
+                    session,
+                    &context,
+                    &mut [delivery],
+                    now,
+                )
+                .await?;
+            } else {
+                send_message(
+                    state,
+                    inbox,
+                    operation_id,
+                    &parent,
+                    &observed,
+                    &child.agent_id,
+                    (title, markdown),
+                )
+                .await?;
+            }
             child.sent(&observed);
             return Ok(None);
         }
@@ -1072,8 +1093,7 @@ async fn recipient(
     ))
 }
 
-/// Requests share one unread Message per child. Every other outcome opens
-/// its own Message, even when the parent hasn't read the request yet.
+/// Sends the outcome to a terminal parent's inbox as its own Message.
 async fn send_message(
     state: &ServiceState,
     inbox: AgentInbox,
@@ -1646,8 +1666,8 @@ fn short_hex(digest: &[u8]) -> String {
         .collect()
 }
 
-/// The idempotency key per outcome and parent. It names the Message too,
-/// unless this request revised one the parent hadn't read yet.
+/// One inbox Message per outcome and parent. The same outcome always maps to
+/// the same ID, which is also its idempotency key.
 pub(crate) fn interaction_id(
     operation_id: &OperationIdV1,
     parent: &ChildParent,

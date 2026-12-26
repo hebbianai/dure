@@ -41,15 +41,12 @@ pub(super) async fn inspect(
     {
         return Err(invalid());
     }
-    let mut woken = state
+    let woken = state
         .store
         .orchestration_wake_messages(&request.reference)
         .await
         .map_err(orchestration_store_error)?;
     let total = woken.len();
-    for row in woken.iter_mut().take(MAX_MESSAGES) {
-        crate::child_result_delivery::requests::refresh(state, &mut row.interaction).await?;
-    }
     let mut sent_bytes = 0;
     let messages: Vec<Value> = woken
         .iter()

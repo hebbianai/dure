@@ -1,18 +1,86 @@
-//! A terminal lead reads the child's request as it stands at the read,
-//! even if the child moved on between delivery passes. The open receipt
-//! ties one outcome to one revision of the unread inbox Message.
-use agent_orchestration::contract::{DispatchContextReceipt, GetInteractionRequest};
-use agent_orchestration::domain::{
-    INTERACTION_SCHEMA_VERSION, InteractionId, InteractionRecord, InteractionSender, SenderAgentRef,
-};
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, ChildOutcomeV1, OperationIdV1};
+//! A terminal parent's requests. Replace keys group approval and input
+//! together, but replacement leaves the old text readable. Only the
+//! delivery pass knows when that text is out of date.
+use std::collections::BTreeMap;
 
-use super::{ChildParent, interaction_id, read_settlement, settlement_timeout};
-use crate::{
-    BackendDispatchError, ServiceState, interaction_read_error, orchestration_store_error,
-};
+use agent_orchestration::contract::{DeliveryReceipt, DeliveryWakeState};
+use agent_orchestration::domain::{InteractionRecord, InteractionSender, Revision, SenderAgentRef};
+use dure_app::{AgentIdV1, ChildOutcomeV1, OperationIdV1};
+
+use super::{LinkedChild, LinkedParent, Observation, interaction_id};
+use crate::{BackendDispatchError, ServiceState, now_ms, orchestration_store_error};
 
 const REQUEST: &str = "dure.child-request.";
+
+pub(super) type Request = (InteractionRecord, DeliveryReceipt);
+
+pub(super) async fn unread(
+    state: &ServiceState,
+) -> Result<BTreeMap<OperationIdV1, Request>, BackendDispatchError> {
+    let requests = state
+        .store
+        .unread_child_requests()
+        .await
+        .map_err(orchestration_store_error)?;
+    Ok(requests
+        .into_iter()
+        .filter_map(|request| {
+            let common = request.0.common();
+            if common.revision != Revision::INITIAL {
+                return None;
+            }
+            let key = common.sender.as_ref()?.replace_key.as_deref()?;
+            let run = OperationIdV1::new(key.strip_prefix(REQUEST)?).ok()?;
+            Some((run, request))
+        })
+        .collect())
+}
+
+/// Return only a wake the backend can have missed between committing
+/// the Message and claiming its delivery. Held wakes have their own retry.
+pub(super) async fn settle(
+    state: &ServiceState,
+    run: &OperationIdV1,
+    child: &LinkedChild,
+    (record, delivery): &Request,
+    observation: &Observation,
+) -> Result<Option<DeliveryReceipt>, BackendDispatchError> {
+    let LinkedParent::Here(parent) = &child.parent else {
+        return Ok(None);
+    };
+    let common = record.common();
+    if common
+        .sender
+        .as_ref()
+        .and_then(|from| from.agent.as_ref())
+        .map(SenderAgentRef::as_str)
+        != Some(child.agent_id.as_str())
+    {
+        return Ok(None);
+    }
+    if let Observation::Outcome(current) = observation
+        && common.id.as_str() == interaction_id(run, parent, &current.marker)
+    {
+        return Ok(delivery
+            .wake
+            .as_ref()
+            .is_none_or(|wake| wake.state == DeliveryWakeState::Pending)
+            .then(|| delivery.clone()));
+    }
+    let name = &child.name;
+    let title = format!("{name} request answered");
+    let body = format!(
+        "The request from your child Run **{name}** is no longer pending.\n\nAgent `{}` · Run `{run}`.\n",
+        child.agent_id
+    );
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    state
+        .store
+        .settle_child_request(record, delivery, title, body, now)
+        .await
+        .map_err(orchestration_store_error)?;
+    Ok(None)
+}
 
 pub(super) fn sender(
     child: &AgentIdV1,
@@ -35,108 +103,4 @@ pub(super) fn sender(
         remote: None,
         origin: None,
     }))
-}
-
-/// Returns whether the Message still calls for a wake. Only the copy
-/// returned to the reader changes. A later request can use the same Event.
-pub(crate) async fn refresh(
-    state: &ServiceState,
-    record: &mut InteractionRecord,
-) -> Result<bool, BackendDispatchError> {
-    let InteractionRecord::Message { common, .. } = record else {
-        return Ok(true);
-    };
-    let Some(from) = &common.sender else {
-        return Ok(true);
-    };
-    let Some(run) = from
-        .replace_key
-        .as_deref()
-        .and_then(|key| key.strip_prefix(REQUEST))
-        .and_then(|id| OperationIdV1::new(id).ok())
-    else {
-        return Ok(true);
-    };
-    if !common.id.as_str().starts_with("message.child-result.")
-        || state
-            .store
-            .orchestration_message_open(common.id.as_str())
-            .await
-            .map_err(orchestration_store_error)?
-            .is_none_or(|open| {
-                open.interaction.common().sender != common.sender
-                    || open.interaction.common().target != common.target
-            })
-    {
-        return Ok(true);
-    }
-    let Some(receipt) = state
-        .store
-        .agent_spawn_receipt(&run)
-        .await
-        .map_err(|_| BackendDispatchError::from("child_result_run_unavailable"))?
-    else {
-        return Ok(true);
-    };
-    let child = &receipt.plan.agent_id;
-    let request = &receipt.plan.request;
-    let Some(parent) = ChildParent::of(request) else {
-        return Ok(true);
-    };
-    if from.agent.as_ref().map(SenderAgentRef::as_str) != Some(child.as_str()) {
-        return Ok(true);
-    }
-    let (reading, marker) =
-        tokio::time::timeout(settlement_timeout(), read_settlement(state, child))
-            .await
-            .map_err(|_| BackendDispatchError::from("child_settlement_timeout"))??;
-    if reading["state"] == "unobservable" {
-        return Err("child_result_unobservable".into());
-    }
-    if let Some(marker) = marker {
-        let key = interaction_id(&run, &parent, &marker);
-        if let Some(open) = state
-            .store
-            .orchestration_message_open(&key)
-            .await
-            .map_err(orchestration_store_error)?
-            && open.interaction.common().target == common.target
-            && open.interaction.common().id == common.id
-            && open.interaction.common().revision == common.revision
-        {
-            return Ok(true);
-        }
-    }
-    let name = &request.agent_name;
-    common.title = format!("{name} request answered");
-    common.description_markdown = format!(
-        "The request from your child Run **{name}** is no longer pending.\n\nAgent `{child}` · Run `{run}`.\n"
-    );
-    Ok(false)
-}
-
-/// A held wake can outlive the question, including across a restart.
-pub(crate) async fn still_needed(
-    state: &ServiceState,
-    context: &DispatchContextReceipt,
-    id: &str,
-) -> Result<bool, BackendDispatchError> {
-    if !id.starts_with("message.child-result.") {
-        return Ok(true);
-    }
-    let mut record = state
-        .store
-        .interaction_service()
-        .get(GetInteractionRequest {
-            schema_version: INTERACTION_SCHEMA_VERSION,
-            authority: context.target.authority.clone(),
-            interaction_id: InteractionId::new(id)
-                .map_err(|_| BackendDispatchError::from("child_result_message_invalid"))?,
-            participant: context.participant.clone(),
-            read_capability: context.delivery_capability.clone(),
-            endpoint_fence: Some(context.endpoint_fence.clone()),
-        })
-        .await
-        .map_err(interaction_read_error)?;
-    refresh(state, &mut record).await
 }

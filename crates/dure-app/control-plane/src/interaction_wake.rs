@@ -109,10 +109,10 @@ async fn claim_and_deliver(
     if !claim.applied {
         return Ok(claim.delivery);
     }
-    if claim
-        .backlog
-        .as_ref()
-        .is_some_and(|backlog| unread::waits_for_earlier_read(backlog, claimed_at_ms))
+    if let Some(backlog) = &claim.backlog
+        && (unread::waits_for_earlier_read(backlog, claimed_at_ms)
+            || (backlog.unread_wake_at_ms.is_some()
+                && unread::replaces_unread_request(state, &context.target, &claim.delivery).await))
     {
         return record_queued_wake(
             state,
@@ -806,11 +806,6 @@ async fn retry_queued_wake(
     // A rebound Dispatch addresses a successor endpoint; its own deliveries
     // carry their own wakes.
     if !addressed_to(&queued.delivery, &context) {
-        return Ok(());
-    }
-    if let Some(id) = queued.interaction_id.as_deref()
-        && !crate::child_result_delivery::requests::still_needed(state, &context, id).await?
-    {
         return Ok(());
     }
     let wake_capability = context

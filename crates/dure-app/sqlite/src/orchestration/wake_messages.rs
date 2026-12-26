@@ -2,7 +2,7 @@
 //! names, so a view can say who wrote to the agent and about what. The
 //! prompt itself says neither.
 
-use agent_orchestration::contract::DeliveryReceipt;
+use agent_orchestration::contract::{DeliveryReceipt, REPLACED_WAKE_REASON};
 
 use super::*;
 
@@ -68,6 +68,84 @@ macro_rules! woken_rows {
 }
 
 impl crate::SqliteDomainStore {
+    /// One indexed read for the delivery pass, including Messages left by a
+    /// previous backend. An answered request with a written wake still
+    /// stands for later requests until the parent reads it.
+    pub async fn unread_child_requests(
+        &self,
+    ) -> Result<Vec<(InteractionRecord, DeliveryReceipt)>, DomainStoreErrorV1> {
+        let found = rows(
+            sqlx::query(woken_rows!(
+                "workflow_interaction_deliveries AS delivery
+                 INDEXED BY workflow_interaction_deliveries_unacknowledged",
+                "delivery.delivery_state <> 'acknowledged' AND delivery.delivery_state = 'queued'
+                 AND interaction.interaction_id GLOB 'message.child-result.*'
+                 AND json_extract(interaction.record_json, '$.common.sender.replaceKey') GLOB 'dure.child-request.*'
+                 AND (json_extract(interaction.record_json, '$.common.revision') = 1
+                      OR json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'triggered')"
+            ))
+            .fetch_all(&self.pool)
+            .await,
+        )?;
+        Ok(found
+            .into_iter()
+            .filter_map(|row| Some((row.woken?.interaction, row.receipt)))
+            .collect())
+    }
+
+    /// Settle only a still-unread request. An inbox read or wake claim
+    /// can have won since the delivery pass found it.
+    pub async fn settle_child_request(
+        &self,
+        request: &InteractionRecord,
+        delivery: &DeliveryReceipt,
+        title: String,
+        markdown: String,
+        now: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        self.interaction_store()
+            .transact(
+                &request.common().target.authority,
+                Scope::Inbox(&delivery.receipt_id),
+                |state| {
+                    let Some(entry) = state.deliveries.iter_mut().find(|entry| {
+                        entry.receipt.receipt_id == delivery.receipt_id
+                            && entry.receipt.state == DeliveryState::Queued
+                    }) else {
+                        return Ok(((), false));
+                    };
+                    let Some(InteractionRecord::Message { common, .. }) = state
+                        .interactions
+                        .iter_mut()
+                        .find(|record| *record == request)
+                    else {
+                        return Ok(((), false));
+                    };
+                    common.title = title;
+                    common.description_markdown = markdown;
+                    common.revision = common.revision.checked_next().ok_or_else(corrupt)?;
+                    let wake = &mut entry.receipt.wake;
+                    if !wake
+                        .as_ref()
+                        .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
+                    {
+                        *wake = Some(DeliveryWakeReceipt {
+                            state: DeliveryWakeState::QueuedUntilNextTurn,
+                            effect_ref: None,
+                            reason_code: Some(
+                                WakeReasonCode::new(REPLACED_WAKE_REASON)
+                                    .expect("valid wake reason"),
+                            ),
+                            updated_at_ms: now,
+                        });
+                    }
+                    Ok(((), true))
+                },
+            )
+            .await
+            .map_err(|error| map_orchestration_store("settle_child_request", error))
+    }
+
     /// Pending channel messages a digest will cover, without observing or
     /// acknowledging them. The caller verifies authors in the personal store.
     /// The row cap bounds the preview; the ordinary inbox read keeps the rest.

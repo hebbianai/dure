@@ -10,7 +10,35 @@
 //! unread, or once the earlier wake has gone unread for
 //! [`UNREAD_WAKE_WINDOW_MS`], so a prompt that never led to a read does not
 //! keep the messages after it from waking the worker.
-use agent_orchestration::contract::InboxBacklog;
+use agent_orchestration::contract::{DeliveryReceipt, DeliveryWakeState, InboxBacklog};
+
+/// Even after the normal window an unread prompt covers later requests
+/// of that same child. Only a confirmed write counts beyond the window.
+pub(super) async fn replaces_unread_request(
+    state: &crate::ServiceState,
+    target: &agent_orchestration::domain::InteractionTarget,
+    delivery: &DeliveryReceipt,
+) -> bool {
+    let Ok(requests) = state.store.unread_child_requests().await else {
+        // A failed read must leave the claimed wake retryable.
+        return true;
+    };
+    let Some((current, _)) = requests.iter().find(|(message, receipt)| {
+        &message.common().target == target && receipt.receipt_id == delivery.receipt_id
+    }) else {
+        return false;
+    };
+    requests.iter().any(|(older, receipt)| {
+        receipt.endpoint == delivery.endpoint
+            && receipt.participant == delivery.participant
+            && receipt.event_cursor < delivery.event_cursor
+            && receipt
+                .wake
+                .as_ref()
+                .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
+            && current.supersedes(older).is_some()
+    })
+}
 
 /// How long an unread wake stands for the messages after it: about the
 /// length of a long tool call, after which a provider that takes input
