@@ -1,21 +1,37 @@
 import { describe, expect, it } from "vitest";
 import {
-	touchShown,
+	createShownRetention,
+	releaseShown,
+	retainedShownKeys,
+	retainShown,
 	withoutEvictedConversations,
 	withoutEvictedThreads,
 } from "@/lib/team/client/shownRetention";
 import { emptyWorkspace } from "@/lib/team/client/workspaceState";
 
 describe("shownRetention", () => {
-	it("evicts least-recently touched keys past the cap and refreshes touched keys", () => {
-		const shown = new Set<string>();
-		expect(touchShown(shown, "a", 3)).toEqual([]);
-		expect(touchShown(shown, "b", 3)).toEqual([]);
-		expect(touchShown(shown, "c", 3)).toEqual([]);
-		// Touching "a" makes "b" the oldest.
-		expect(touchShown(shown, "a", 3)).toEqual([]);
-		expect(touchShown(shown, "d", 3)).toEqual(["b"]);
-		expect([...shown]).toEqual(["c", "a", "d"]);
+	it("never evicts actively shown keys and caps only released keys in LRU order", () => {
+		const retention = createShownRetention<string>();
+		// Keep "pinned" active (held by two views, then one).
+		retainShown(retention, "pinned");
+		retainShown(retention, "pinned");
+		expect(releaseShown(retention, "pinned", 3)).toEqual([]);
+		expect(retention.active.get("pinned")).toBe(1);
+
+		// Open and close 4 other keys past the released cap of 3.
+		for (const key of ["a", "b", "c", "d"]) {
+			retainShown(retention, key);
+			const evicted = releaseShown(retention, key, 3);
+			expect(evicted).toEqual(key === "d" ? ["a"] : []);
+		}
+		// Re-opening "b" removes it from released; closing moves it to most recent.
+		retainShown(retention, "b");
+		expect(retention.released.has("b")).toBe(false);
+		expect(releaseShown(retention, "b", 3)).toEqual([]);
+		retainShown(retention, "e");
+		expect(releaseShown(retention, "e", 3)).toEqual(["c"]);
+
+		expect(retainedShownKeys(retention)).toEqual(["pinned", "d", "b", "e"]);
 	});
 
 	it("drops evicted timelines and member pages while preserving listed metadata and grants", () => {

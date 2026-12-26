@@ -223,11 +223,13 @@ export function startRegistrySync() {
   let previousPublicationLoaded = false;
   let writeInFlight = false;
   let writeAgain = false;
+  let flushOnStop = false;
   let stopped = false;
-  const publish = async () => {
-    if (stopped || !previousPublicationLoaded) return;
+  const publish = async (allowWhenStopped = false) => {
+    if ((!allowWhenStopped && stopped) || !previousPublicationLoaded) return;
     if (writeInFlight) {
       writeAgain = true;
+      if (allowWhenStopped) flushOnStop = true;
       return;
     }
     const next = buildRegistry();
@@ -238,24 +240,28 @@ export function startRegistrySync() {
       await invoke("write_agent_registry", {
         json: serializeAgentRegistry(next),
       });
-      if (stopped) return;
       last = sig;
     } catch (error) {
       console.error(`[agent registry] publication failed: ${String(error)}`);
     } finally {
       writeInFlight = false;
-      if (writeAgain && !stopped) {
+      if (writeAgain && (!stopped || flushOnStop)) {
+        const allowStopped = flushOnStop;
         writeAgain = false;
-        void publish();
+        flushOnStop = false;
+        void publish(allowStopped);
       }
     }
   };
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingFlush = false;
   const flush = () => {
     if (stopped) return;
-    if (flushTimer !== undefined) clearTimeout(flushTimer);
+    pendingFlush = true;
+    if (flushTimer !== undefined) return;
     flushTimer = setTimeout(() => {
       flushTimer = undefined;
+      pendingFlush = false;
       void publish();
     }, 100);
   };
@@ -311,5 +317,9 @@ export function startRegistrySync() {
 		stopDockviewRegistration();
     unsubscribe();
 		stopPaneTitles();
+    if (pendingFlush) {
+      pendingFlush = false;
+      void publish(true);
+    }
   };
 }

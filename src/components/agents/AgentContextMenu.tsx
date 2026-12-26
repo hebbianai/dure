@@ -150,7 +150,6 @@ export function AgentContextMenu({
   more,
   footer,
   renderBody,
-  onOpenChange,
   dropdown = false,
 }: {
   agent: Agent;
@@ -166,7 +165,6 @@ export function AgentContextMenu({
   footer?: ReactNode;
   /** Lazily rendered only while the menu is open, avoiding idle hooks on closed rows. */
   renderBody?: (slots: AgentContextMenuStandardSlots) => ReactNode;
-  onOpenChange?: (open: boolean) => void;
 }) {
   const Menu = dropdown ? DropdownMenu : ContextMenu;
   const Trigger = dropdown ? DropdownMenuTrigger : ContextMenuTrigger;
@@ -175,14 +173,9 @@ export function AgentContextMenu({
   const [open, setOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
 
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    onOpenChange?.(next);
-  };
-
   return (
     <>
-      <Menu onOpenChange={handleOpenChange}>
+      <Menu onOpenChange={setOpen}>
         <Trigger asChild>{children}</Trigger>
         {/* As wide as its longest entry: what a fork takes with it is never cut. */}
         <Content className={dropdown ? "w-max min-w-60 max-w-[calc(100vw-1rem)]" : "min-w-60"}>

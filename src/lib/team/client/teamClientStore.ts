@@ -24,13 +24,7 @@ import { createRelists, OPENED_MS, RELIST_MS } from "@/lib/team/client/groundRel
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import { anew, carried, type JoinedList, readJoined } from "@/lib/team/client/joinedList";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
-import {
-	MAX_SHOWN_CONVERSATIONS,
-	MAX_SHOWN_THREADS,
-	touchShown,
-	withoutEvictedConversations,
-	withoutEvictedThreads,
-} from "@/lib/team/client/shownRetention";
+import { createShownViews } from "@/lib/team/client/shownRetention";
 import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
 	noteChecked,
@@ -175,8 +169,6 @@ export function createTeamClientStore(
 	let generation = 0;
 	/** Started and not stopped since: only then does a refresh list again. */
 	let running = false;
-	/** What the view shows, read again after a watch gap. */
-	const shown = new Map<OrganizationId, { conversations: Set<ConversationId>; threads: Set<string> }>();
 
 	const stopWatching = () => {
 		for (const watch of watching.values()) watch.stop();
@@ -208,14 +200,8 @@ export function createTeamClientStore(
 		if (!held) return;
 		set({ ...state, workspaces: new Map(state.workspaces).set(organization, change(held)) });
 	};
-	const shownIn = (organization: OrganizationId) => {
-		let entry = shown.get(organization);
-		if (!entry) {
-			entry = { conversations: new Set(), threads: new Set() };
-			shown.set(organization, entry);
-		}
-		return entry;
-	};
+	/** What the view shows, read again after a watch gap. */
+	const shown = createShownViews(update);
 
 	/** A query's answer, with an unreachable host read as a refusal. One
 	 * the device client itself was too busy for (it names no wait) is asked
@@ -416,18 +402,19 @@ export function createTeamClientStore(
 			),
 		]);
 		const held = state.workspaces.get(organization);
-		const view = shownIn(organization);
+		const conversations = shown.conversations(organization);
+		const threads = shown.threads(organization);
 		// What is shown first, a few at a time: the device client refuses a
 		// workspace more calls than it lets be under way.
 		const second = await inTurn<unknown>(
 			[
-				...[...view.conversations].map((conversation) => () => readTimeline(organization, conversation)),
-				...[...view.threads].map((key) => () => {
+				...conversations.map((conversation) => () => readTimeline(organization, conversation)),
+				...threads.map((key) => () => {
 					const [conversation, root] = key.split("\u0000");
 					return readThread(organization, conversation, Number(root));
 				}),
 				// Also of one shown whose members could not be read so far.
-				...[...new Set([...view.conversations, ...(held?.members.keys() ?? [])])].map(
+				...[...new Set([...conversations, ...(held?.members.keys() ?? [])])].map(
 					(conversation) => () => members.read(organization, conversation),
 				),
 				...[...(held?.listed.keys() ?? [])].map((conversation) => () => readGrants(organization, conversation)),
@@ -771,25 +758,25 @@ export function createTeamClientStore(
 			await Promise.all([...added.map((workspace) => readFirst(workspace.id, mine)), ...again]);
 		},
 		/** The view shows this conversation, or one of its threads: read it if
-		 * it has not been, and keep it current from then on. */
-		async show(organization: OrganizationId, conversation: ConversationId, root?: number) {
-			const view = shownIn(organization);
+		 * it has not been, and keep it current until released. */
+		show(
+			organization: OrganizationId,
+			conversation: ConversationId,
+			root?: number,
+		): Promise<() => void> & { release: () => void } {
+			const held = state.workspaces.get(organization);
 			if (root === undefined) {
-				const evicted = touchShown(view.conversations, conversation, MAX_SHOWN_CONVERSATIONS);
-				if (evicted.length > 0) update(organization, (ws) => withoutEvictedConversations(ws, evicted));
-				const held = state.workspaces.get(organization);
+				const release = shown.retainConversation(organization, conversation);
 				const reads: Promise<unknown>[] = [];
 				if (!held?.timelines.has(conversation)) reads.push(readTimeline(organization, conversation));
 				if (!held?.members.has(conversation)) reads.push(members.read(organization, conversation));
 				if (!held?.conversationGrants.has(conversation)) reads.push(readGrants(organization, conversation));
-				await Promise.all(reads);
-			} else {
-				const key = threadKey(conversation, root);
-				const evicted = touchShown(view.threads, key, MAX_SHOWN_THREADS);
-				if (evicted.length > 0) update(organization, (ws) => withoutEvictedThreads(ws, evicted));
-				const held = state.workspaces.get(organization);
-				if (!held?.threads.has(key)) await readThread(organization, conversation, root);
+				return Object.assign(Promise.all(reads).then(() => release), { release });
 			}
+			const key = threadKey(conversation, root);
+			const release = shown.retainThread(organization, key);
+			const load = held?.threads.has(key) ? Promise.resolve() : readThread(organization, conversation, root);
+			return Object.assign(load.then(() => release), { release });
 		},
 		refreshMessages,
 		/** Lists a page more of a conversation's members (`memberReads`). */

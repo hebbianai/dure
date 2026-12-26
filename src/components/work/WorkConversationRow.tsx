@@ -1,7 +1,8 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
-import { memo, useCallback } from "react";
+import { memo, useCallback, useSyncExternalStore } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
@@ -15,7 +16,7 @@ import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
-import { t } from "@/lib/i18n";
+import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
@@ -134,6 +135,10 @@ interface WorkConversationRowProps {
 	readonly pinMark: boolean;
 	readonly markedUnread: boolean;
 	readonly selected: boolean;
+	/** Local calendar day token so memoized rows update after midnight. */
+	readonly day?: number;
+	/** UI language token so memoized rows update on language switch. */
+	readonly lang?: string;
 	onSelect?(): void;
 	onSelectRow?(row: WorkRow): void;
 }
@@ -151,9 +156,15 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	markedUnread,
 	selected,
 	need,
+	day,
+	lang,
 	onSelect,
 	onSelectRow,
 }: WorkConversationRowProps & { readonly need: NeedsPerson | undefined }) {
+	// Keep day and lang consumed in render; React.memo compares them as props so
+	// timestamps ("Yesterday") and localized copy update without unmemoizing.
+	void day;
+	void lang;
 	const name = useRowName(row);
 	const notice = useScheduleNotice(row.agent?.app, name);
 	const handleSelect = useCallback(() => {
@@ -205,7 +216,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 						data-under={under || undefined}
 						data-compact={compact || undefined}
 						className={cn(
-							"flex w-full min-w-0 gap-2 rounded-md pr-2 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring",
+							"flex w-full min-w-0 gap-2 rounded-md pr-2 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
 							compact ? "items-center py-1" : "items-start py-1.5",
 							paddingLeft,
 							selected
@@ -322,7 +333,16 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 
 export function WorkConversationRow(props: WorkConversationRowProps) {
 	const need = useNeedsPerson().get(props.row.agent?.id ?? "");
-	return <MemoWorkConversationRow {...props} need={need} />;
+	const day = useLocalDayTick();
+	const lang = useSyncExternalStore(subscribeLang, currentLang, currentLang);
+	return (
+		<MemoWorkConversationRow
+			{...props}
+			need={need}
+			day={props.day ?? day}
+			lang={props.lang ?? lang}
+		/>
+	);
 }
 
 /** The account a row names (#3901), in the accent of what waits for the
