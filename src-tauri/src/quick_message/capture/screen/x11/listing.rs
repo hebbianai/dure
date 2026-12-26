@@ -107,10 +107,10 @@ pub(super) fn listed(session: &Session, own: isize) -> Result<Vec<Listed>, Strin
         .collect::<Result<_, _>>()
         .map_err(failed)?;
     let desktop = numbers(desktop).first().copied();
-    Ok(asked
-        .into_iter()
-        .filter_map(Asked::said)
-        .filter_map(|said| seen(&said, atoms, desktop, session.whole()))
+    let said: Vec<Said> = asked.into_iter().filter_map(Asked::said).collect();
+    Ok(before_the_wallpaper(&said, atoms)
+        .iter()
+        .filter_map(|said| seen(said, atoms, desktop, session.whole()))
         .collect())
 }
 
@@ -118,6 +118,16 @@ pub(super) fn listed(session: &Session, own: isize) -> Result<Vec<Listed>, Strin
 fn from_the_front(stacked: Vec<Window>, own: isize) -> impl Iterator<Item = Window> {
     let others = move |window: &Window| *window as isize != own;
     stacked.into_iter().rev().filter(others)
+}
+
+/// The windows, from the front to the back, that no window of the desktop
+/// itself, its wallpaper and icons, lies over. While KDE shows the desktop,
+/// it puts that one over the apps' windows and says of none that it is hidden.
+fn before_the_wallpaper<'a>(said: &'a [Said], atoms: &Atoms) -> &'a [Said] {
+    let wallpaper = said
+        .iter()
+        .position(|said| said.kinds.contains(&atoms._NET_WM_WINDOW_TYPE_DESKTOP));
+    &said[..wallpaper.unwrap_or(said.len())]
 }
 
 /// A window as far as it shows on the `screen`, or none where it does not.
@@ -272,6 +282,29 @@ mod tests {
         assert_eq!(list(&[11, 12, 13, 14], 14), [13, 12, 11]);
         assert_eq!(list(&[11, 14, 12], 14), [12, 11]);
         assert!(list(&[], 14).is_empty());
+    }
+
+    #[test]
+    fn a_window_behind_the_desktops_own_is_not_seen() {
+        let atoms = atoms();
+        let wallpaper = |id| Said {
+            kinds: vec![atoms._NET_WM_WINDOW_TYPE_DESKTOP],
+            ..said(id)
+        };
+        let ids = |said: &[Said]| -> Vec<Window> {
+            before_the_wallpaper(said, &atoms)
+                .iter()
+                .map(|said| said.id)
+                .collect()
+        };
+        // Each display has one, behind every window.
+        let usual = [said(3), said(4), wallpaper(1), wallpaper(2)];
+        assert_eq!(ids(&usual), [3, 4]);
+        // KDE shows the desktop: only what comes after that is before it.
+        assert!(ids(&[wallpaper(1), wallpaper(2), said(3), said(4)]).is_empty());
+        assert_eq!(ids(&[said(5), wallpaper(1), wallpaper(2), said(3)]), [5]);
+        // A window manager without one.
+        assert_eq!(ids(&[said(3), said(4)]), [3, 4]);
     }
 
     #[test]
