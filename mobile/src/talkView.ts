@@ -5,9 +5,9 @@ import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredRec
  *
  * It stands on the chats' own frame (`chatFrame.ts`) and reads when it is
  * first shown and each time its computer tells of a change (`told`, from the
- * one watch `personalInbox.ts` holds); it polls nothing. What was read last is
- * shown at once, and stays, with when that was, while the computer can't be
- * reached.
+ * one watch `personalInbox.ts` holds). Pending delivery and receipts follow
+ * the shared delivery timer. While the computer can't be reached, the last
+ * messages stay on screen with the time they were read.
  *
  * An answer is taken or refused at once. Nothing is queued on the phone: one
  * the computer did not take goes back into the field, and what is in the field
@@ -89,6 +89,8 @@ export interface TalkViewOptions {
 	readonly asks?: () => HTMLElement | undefined;
 	/** Resolve the agent's terminal from the current listing, including at tap time. */
 	readonly terminal?: () => (() => void) | undefined;
+	/** Recheck the census timer when the conversation gains or loses a live action. */
+	readonly syncListing?: () => void;
 }
 
 export interface TalkController {
@@ -98,7 +100,8 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
-	/** The terminal may have appeared or gone away. */
+	needsListing(): boolean;
+	/** The terminal or the agent's request may have changed. */
 	listed(): void;
 	/** What its agent asks, or whether its computer takes answers, may have
 	 * changed (`asks`, `unanswered`). */
@@ -309,26 +312,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		paintComposer();
 	}
 
-	/** One way to this agent's terminal, under the newest message it hasn't taken. */
-	function terminalWait(): TeamMessage | undefined {
-		if (!agent || closed || stale || !options.terminal) return undefined;
-		const messages = pages?.messages ?? [];
-		for (let i = messages.length - 1; i >= 0; i--) {
-			const message = messages[i];
-			if (message.deletedAtMs !== undefined || others.has(message.author)) continue;
-			if (message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING))
-				return message;
-		}
-		return undefined;
-	}
-
 	/** What stands under a message, including the time after a run of messages. */
 	function caption(
 		message: TeamMessage,
-		waiting: TeamMessage | undefined,
 		last: boolean,
 		next?: TeamMessage,
-	): { lines: readonly (readonly TextPart[])[]; terminal: boolean } {
+	): { lines: readonly (readonly TextPart[])[]; waiting: boolean } {
 		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
 			partsAround(
 				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
@@ -351,10 +340,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
 			);
 		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
-		return { lines, terminal: message === waiting && !!options.terminal?.() };
+		const waiting = !!agent && !closed && !others.has(message.author) && message.deletedAtMs === undefined &&
+			!!message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING);
+		return { lines, waiting };
 	}
 
-	function logRow(item: TimelineRow, next: TimelineRow | undefined, waiting: TeamMessage | undefined): LogRow | undefined {
+	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
 		switch (item.kind) {
 			case "day": {
 				const label = dayLabelIn(currentLanguage(), item.dayStartMs, now(), {
@@ -367,7 +358,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				return { key: item.key, draw: () => element("p", "talk__line talk__line--new", t("talk.new")) };
 			case "message": {
 				const { message } = item;
-				const meta = caption(message, waiting, !(next?.kind === "message" && next.grouped),
+				const meta = caption(message, !(next?.kind === "message" && next.grouped),
 					next?.kind === "message" ? next.message : undefined);
 				const settled = questions.settled(message, pages?.messages);
 				const role = others.has(message.author) ? "agent" : "user";
@@ -377,7 +368,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const sent = role === "user" && isSentSecret(message);
 				const secret = offered && (asked || sent) ? secrets : undefined;
 				return {
-					key: JSON.stringify([message, meta, settled, !!secret]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
@@ -403,12 +394,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							line.append(...drawParts(parts));
 							caption.append(line);
 						}
-						if (!meta.terminal) return withMeta(drawn, caption);
-						return withMeta(drawn, caption, talkOpenButton(() => {
-							if (!visible || disposed || terminalWait()?.seq !== message.seq) return;
-							const open = options.terminal?.();
-							open?.();
-						}));
+						if (meta.waiting) caption.dataset.terminalWait = "";
+						return withMeta(drawn, caption);
 					},
 				};
 			}
@@ -417,7 +404,26 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 	}
 
-	function paintRows(waiting = terminalWait()): void {
+	/** Rows stand in timeline order. Change just the action under the newest
+	 * wait, keeping the rows, their selection and the scroll anchor intact. */
+	function paintTerminal(): void {
+		const waits = frame.list.querySelectorAll<HTMLElement>("[data-terminal-wait]");
+		const newest = waits[waits.length - 1];
+		const target = newest && !stale && options.terminal?.() ? newest : undefined;
+		const previous = frame.list.querySelector(".talk__terminal");
+		if (previous?.previousElementSibling === target) return;
+		previous?.remove();
+		if (!target) return;
+		const button = talkOpenButton(() => {
+			if (!visible || disposed || !frame.list.contains(button)) return;
+			const open = options.terminal?.();
+			open?.();
+		});
+		button.classList.add("talk__terminal");
+		target.after(button);
+	}
+
+	function paintRows(): void {
 		const messages = pages?.messages ?? [];
 		older.hidden = pages?.older !== true;
 		older.disabled = loadingOlder;
@@ -429,9 +435,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			viewer: person,
 		});
 		frame.keepPlace(() => {
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1], waiting) ?? []));
+			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			paintTerminal();
 			images.prune();
 		});
+		if (visible) options.syncListing?.();
 	}
 
 	function paint(): void {
@@ -756,6 +764,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			asks.replaceChildren(...(card ? [card] : []));
 			asks.hidden = !card;
 		});
+		if (visible) options.syncListing?.();
 	}
 
 	return {
@@ -776,10 +785,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		told() {
 			if (visible) void refresh();
 		},
+		needsListing() {
+			return visible && (asks.childElementCount > 0 || !!frame.list.querySelector("[data-terminal-wait]"));
+		},
 		listed() {
-			const waiting = visible && terminalWait();
-			if (!waiting) return;
-			paintRows(waiting);
+			if (!visible) return;
+			paintAsks();
+			frame.keepPlace(paintTerminal);
 			frame.followEnd();
 		},
 		asked() {

@@ -1,11 +1,5 @@
 /* A conversation with one agent (`talkView.ts`), on the chats' frame. */
 
-/* Keep the full agent name between the two controls, even on a narrow phone. */
-.agent-chat-screen:has(.talk) .session__title {
-  white-space: normal;
-  text-wrap: balance;
-}
-
 /* Where a day begins, and where what the person has not read begins. */
 .talk__line {
   margin: 8px 0 0;

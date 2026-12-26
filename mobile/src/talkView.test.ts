@@ -164,6 +164,30 @@ describe("talkView", () => {
 		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta button");
 		const waiting = () => t("talk.delivery.other", { agent: "login-fix" });
 
+		it.each(["listing", "read"])("keeps the waiting row and later rows when the %s fails and recovers", async (change) => {
+			let reachable = true;
+			query.mockResolvedValue(page([held(1), message(2, "Keep this selection"), mine(3, "And this row")]));
+			open({ terminal: () => reachable ? vi.fn() : undefined });
+			await settle();
+			const rows = () => [...host.querySelectorAll(".chat__row")];
+			const before = rows();
+			expect(before).toHaveLength(3);
+			expect(button()).not.toBeNull();
+			for (const available of [false, true]) {
+				if (change === "listing") {
+					reachable = available;
+					view?.listed();
+				} else {
+					if (!available) query.mockRejectedValueOnce(new Error("offline"));
+					view?.told();
+					await settle();
+				}
+				expect(!!button()).toBe(available);
+				const after = rows();
+				for (const [index, row] of before.entries()) expect(after[index]).toBe(row);
+			}
+		});
+
 		it("offers only the newest wait for this agent, even beside other holds with the same words", async () => {
 			query.mockResolvedValue(page([
 				held(1), held(2), held(3, "agent.step"), held(4, "agent.approval"), held(5, "agent.question"),

@@ -48,7 +48,8 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
-  /** A resting transcript follows the availability of its computer. */
+  /** A resting transcript always follows its computer. A talk needs only its live actions. */
+  needsListing?(): boolean;
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -77,6 +78,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   return createTalkView({
     row,
     computer: source.label,
+    syncListing: deps.syncListing,
     terminal: () => {
       if (!agentId || !asks || !deps.place?.(source.id)?.reachable) return undefined;
       const terminal = deps.agent(agentId, source.id).terminal;
@@ -176,6 +178,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
+  readonly syncListing?: () => void;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;
   readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
@@ -238,7 +241,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    needsListing: () => kept?.chat.listed !== undefined,
+    needsListing: () => kept?.chat.needsListing?.() ?? (kept?.chat.listed !== undefined),
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
@@ -266,7 +269,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       }
       const { source, row } = screen.talk;
       const party = talkAgent(row);
-      const agent = party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
+      // A background listing can replace the session while the header stays mounted.
+      const current = () => party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
+      const agent = current();
       chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(
         {
@@ -274,7 +279,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
           machine: [agent?.project, source.label].filter(Boolean).join(" · "),
           waiting,
         },
-        { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
+        { back, chat: mount, ...(agent?.open ? { work: () => current()?.open?.() } : {}) },
       );
     },
     giveFirst(key: string): void {

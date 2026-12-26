@@ -33,6 +33,7 @@
  * `&limit=<minutes>` with any: the agent's usage limit resets in that many
  * minutes (#2170).
  * `&remove` with any: the computer lets this phone remove the agent (#3587).
+ * `&long-title` with any: a long agent name in the header.
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014).
  * - `unread`: the agent's provider ended before it read the message, so the
@@ -348,7 +349,10 @@ const chat = createAgentChatView({
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
-    { title: shown === "notices" ? "release-lead" : "login-flake", machine: limitedPlace("MacBook Pro", limited, Date.now()) },
+    {
+      title: query.has("long-title") ? "login-session-renewal-integration-tests" : shown === "notices" ? "release-lead" : "login-flake",
+      machine: limitedPlace("MacBook Pro", limited, Date.now()),
+    },
     { back: () => {}, chat: (container) => chat.mount(container) },
   ),
 );
