@@ -133,7 +133,9 @@ export function useWorkSideWork({
 				sourceStopPolicy,
 				expectedSourceRevision,
 			});
-			onSelectNativeView(workViewAfterSwitchToTerminal());
+			const nextView = workViewAfterSwitchToTerminal();
+			setNativeAgentView(agent.id, nextView);
+			onSelectNativeView(nextView);
 		},
 		[agent.id, surface, onSelectNativeView],
 	);

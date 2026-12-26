@@ -496,7 +496,7 @@ describe("WorkSide right panel", () => {
 		});
 		useAgentAttention.setState({ displayStates: { [managedA.id]: "waiting" } });
 		useWorkSideStore.getState().openTab(directRow(managedA).key, "work");
-		renderConversation(directRow(managedA));
+		const { rerender } = renderConversation(directRow(managedA));
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(within(aside).getByTestId("work-session").getAttribute("data-force-terminal")).toBe("false");
@@ -513,9 +513,39 @@ describe("WorkSide right panel", () => {
 				within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
 			).toBe("true");
 		});
+		expect(
+			useStore.getState().agents.find((a) => a.id === managedA.id)?.nativeView,
+		).toBe("terminal");
+
+		// Visiting another conversation and returning keeps the Terminal choice
+		// instead of reverting to Conversation.
+		rerender(
+			<TooltipProvider>
+				<WorkDirectConversation row={directRow(agentB)} />
+			</TooltipProvider>,
+		);
+		const updatedManagedA = useStore
+			.getState()
+			.agents.find((a) => a.id === managedA.id)!;
+		rerender(
+			<TooltipProvider>
+				<WorkDirectConversation row={directRow(updatedManagedA)} />
+			</TooltipProvider>,
+		);
+		const returnedAside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(
+			within(returnedAside)
+				.getByTestId("work-session")
+				.getAttribute("data-force-terminal"),
+		).toBe("true");
 
 		// Switching back to Conversation restores the transcript in place.
-		fireEvent.keyDown(viewButton, { key: "Enter" });
+		const returnedViewButton = within(returnedAside).getByRole("button", {
+			name: t("agents.runtime.viewLabel"),
+		});
+		fireEvent.keyDown(returnedViewButton, { key: "Enter" });
 		fireEvent.click(
 			await screen.findByRole("menuitemradio", {
 				name: t("agents.nativeChat.conversation"),
@@ -523,14 +553,18 @@ describe("WorkSide right panel", () => {
 		);
 		await waitFor(() => {
 			expect(
-				within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+				within(returnedAside)
+					.getByTestId("work-session")
+					.getAttribute("data-force-terminal"),
 			).toBe("false");
 		});
 
 		// In-conversation "Continue in terminal" also switches in place.
-		fireEvent.click(within(aside).getByTestId("continue-in-terminal"));
+		fireEvent.click(within(returnedAside).getByTestId("continue-in-terminal"));
 		expect(
-			within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+			within(returnedAside)
+				.getByTestId("work-session")
+				.getAttribute("data-force-terminal"),
 		).toBe("true");
 	});
 
