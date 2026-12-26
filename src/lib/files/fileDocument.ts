@@ -65,6 +65,8 @@ const saves = new Map<string, Promise<unknown>>();
 /** Digests of what this window's last save of a file wrote, or tried to, and of
  * the newest text its document had then. */
 const lastSaved = new Map<string, { content: string; newest: string }>();
+/** The document of this window that opened a file last. */
+const lastOpened = new Map<string, object>();
 /** Longer than a save on a slow server may take before it is given up there:
  * a minute and the time its bytes need at 3 kB each second. */
 const saveLimitMs = (content: string) => 180_000 + new TextEncoder().encode(content).length / 3;
@@ -175,7 +177,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     pendingSave = saveInTurn(key, content, async () => {
       try {
         // Whoever opened it since has replaced, saved or discarded this edit.
-        if (late && (await inTurn(key, () => io.readDraft(key)))?.token !== copy?.token) return;
+        if (late && lastOpened.get(key) !== identity && (await inTurn(key, () => io.readDraft(key)))?.token !== copy?.token) return;
         // A file that can't be read, such as a deleted one, is written again.
         const disk = await io.read(at(path)).catch(() => null);
         if (state.get().file !== file || state.get().path !== path) return;
@@ -255,6 +257,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
         const diskChanged = kept !== null && draft !== null && kept.base !== base;
         if (kept) startedFrom = kept.base;
         restored = draft;
+        lastOpened.set(key, identity);
         update({ path, file, draft, diskChanged, loading: false, restoredDraft: draft !== null });
         if (draft !== null && !diskChanged) io.notify("restored");
         scheduleSave();
