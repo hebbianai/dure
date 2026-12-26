@@ -108,9 +108,9 @@ export function WorkConversationColumns() {
 								style={{ order: place * 2 }}
 								className={cn(
 									"flex min-h-0 flex-1 outline-none",
-									// One with its agent's right side open keeps its
-									// least width beside it.
-									wide ? "min-w-0" : row.agent && sides.get(row.key)?.open ? "min-w-[45rem]" : "min-w-[22.5rem]",
+									// One with its agent's right side or a sign-in open
+									// keeps its least width beside it.
+									wide ? "min-w-0" : row.agent && sides.get(row.key)?.open ? "min-w-[45rem]" : "min-w-[22.5rem] has-[[data-slot=work-sign-in]]:min-w-[45rem]",
 									place > 0 && "border-l border-glass-hairline",
 								)}
 								// On the click and the key themselves, not on the press or
