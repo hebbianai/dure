@@ -66,6 +66,8 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly expectedOperationId?: string;
   readonly expectedJournalRevision?: number;
   readonly sourceStopPolicy?: RuntimeSourceStopPolicy;
+  /** Refused while the source still runs, idle or not. */
+  readonly onlyIfEnded?: true;
   /** The person agreed that the accounts share their conversations. */
   readonly shareConversations?: true;
   readonly targetExecutionProfile?: ExecutionProfile;

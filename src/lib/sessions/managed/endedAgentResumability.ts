@@ -18,8 +18,7 @@ export function chatProfileOf(agent: Agent): Agent["interactionProfile"] {
  * its registered project still exists (when it belongs to one), and it holds
  * either a Chat interaction profile, a managed binding awaiting its first
  * start, or a managed runtime binding, here or over SSH, with both a recorded
- * provider conversation and a checkout path. One a backend placed on an SSH
- * Host is that backend's to resume. */
+ * provider conversation and a checkout path. */
 export function canResumeEndedAgent(
 	agent: Agent,
 	projects: readonly Pick<Project, "id">[],
@@ -38,7 +37,9 @@ export function canResumeEndedAgent(
 	}
 	if (
 		agent.runtimeBinding?.runtime !== "hmux_managed_v1" ||
-		(agent.runtimeBinding.source === "ssh" && !appKeepsRemoteSession(agent))
+		(agent.runtimeBinding.source === "ssh" &&
+			!agent.runtimeBinding.backendProfileId &&
+			!appKeepsRemoteSession(agent))
 	) {
 		return false;
 	}

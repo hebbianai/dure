@@ -10,6 +10,7 @@ import {
 	createDureAgentRuntimeClient,
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
+import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { wakeManagedRuntime } from "../../../cli/lib/managed-runtime-recovery.mjs";
 
 /** Starts an Agent that does not run, by what its backend reads its runtime
@@ -57,6 +58,46 @@ export async function startStoppedAgentRuntime(
 		return true;
 	} catch (error) {
 		await refreshAgentRuntimeRepair(agentId).catch(() => {});
+		throw error;
+	}
+}
+
+/** Starts an Agent's Terminal session again once it ended, through the backend
+ * that placed it: the same conversation, or a new one where nothing was ever
+ * said. The backend itself refuses a session that still runs. One it already
+ * runs in `endedSessionId`'s place, as after a Resume in another window, is
+ * shown instead. */
+export async function startEndedAgentRuntime(
+	agentId: string,
+	backendProfileId: string,
+	endedSessionId: string,
+	conversationId?: string,
+): Promise<void> {
+	if (await startStoppedAgentRuntime(agentId, backendProfileId)) return;
+	const observed = await createDureAgentRuntimeClient({
+		profileId: backendProfileId,
+	}).inspect(agentId);
+	if (
+		observed.state === "stable" &&
+		(observed.interactionProfile !== "native_cli" ||
+			observed.sessionId !== endedSessionId)
+	) {
+		followCommittedRuntime(agentId, observed, backendProfileId);
+		return;
+	}
+	try {
+		await transitionAgentRuntime({
+			agentId,
+			backendProfileId,
+			targetInteractionProfile: "preserve",
+			onlyIfEnded: true,
+			...(conversationId ? { expectedConversationId: conversationId } : {}),
+		});
+	} catch (error) {
+		await refreshAgentRuntimeRepair(agentId).catch(() => {});
+		if (dureBackendRefused(error, "agent_runtime_source_not_ended")) {
+			throw new Error("managed_exited_conversation_recovery_required");
+		}
 		throw error;
 	}
 }

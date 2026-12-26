@@ -1,12 +1,15 @@
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
 
-/** Resumes `conversationId` for an SSH Agent whose session only this app
- * keeps, in a session of its own on the same Host, folder and account (#4047).
+/** Starts the ended session of an SSH Agent again, on the same Host, folder and
+ * account (#4047): `conversationId`, or a new conversation for an Agent that
+ * has none. A backend that placed the Agent starts it, so that its records and
+ * the pane name one session; any other gets a session of its own from here.
  * Resolves false, and does nothing, for any other Agent. */
 export async function resumeEndedRemoteAgent(
 	agentId: string,
 	panelId: string,
-	conversationId: string,
+	conversationId?: string,
 ): Promise<boolean> {
 	const agent = useStore
 		.getState()
@@ -19,11 +22,26 @@ export async function resumeEndedRemoteAgent(
 	) {
 		return false;
 	}
-	const exact = conversationId.trim();
+	const exact = conversationId?.trim();
+	// Start fresh names none, and an Agent that has one resumes it instead.
+	const known = managedConversationId(agent) || agent.conversationId?.trim();
+	if (conversationId === undefined ? known : !exact) return false;
+	if (binding.backendProfileId) {
+		const { startEndedAgentRuntime } = await import(
+			"@/lib/agents/agentRuntimeStart"
+		);
+		await startEndedAgentRuntime(
+			agentId,
+			binding.backendProfileId,
+			binding.sessionId,
+			exact,
+		);
+		return true;
+	}
 	const { appKeepsRemoteSession, startEndedRemoteAgent } = await import(
 		"@/lib/sessions/launch/managedAgentFirstStart"
 	);
-	if (!exact || !appKeepsRemoteSession(agent)) return false;
+	if (!appKeepsRemoteSession(agent)) return false;
 	await startEndedRemoteAgent(agentId, panelId, exact);
 	return true;
 }

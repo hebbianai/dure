@@ -157,16 +157,6 @@ export function appKeepsRemoteSession(agent: Agent): boolean {
 	);
 }
 
-/** Whether Start fresh of an ended SSH Agent is this app's to do. One with a
- * conversation resumes it instead. */
-export function remoteAgentStartsFreshHere(agent: Agent): boolean {
-	return (
-		appKeepsRemoteSession(agent) &&
-		!managedConversationId(agent) &&
-		!agent.conversationId?.trim()
-	);
-}
-
 /** Runs a start while its pane shows it, and leaves a failure's cause there. */
 async function startShownInPane(
 	desktopId: string,
