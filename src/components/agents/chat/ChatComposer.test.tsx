@@ -1519,7 +1519,12 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 					? `${said} ${t("agents.chat.runtimeRepair.restores")}`
 					: said;
 			expect(screen.getByText(words)).toBeTruthy();
-			expect(screen.queryByText(/managed_provider_launch_failed/)).toBeNull();
+			if (change) {
+				expect(screen.queryByText(/managed_provider_launch_failed/)).toBeNull();
+			} else {
+				const code = screen.getByText(`managed_provider_launch_failed: codex: ${reason}`);
+				expect(code.matches("[data-selectable] code")).toBe(true);
+			}
 			const resume = screen.getByRole("button", {
 				name: t("agents.chat.resumeSession"),
 			}) as HTMLButtonElement;

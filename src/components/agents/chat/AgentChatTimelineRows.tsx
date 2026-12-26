@@ -105,7 +105,7 @@ function lifecycleLabel(
 /** Quiet centered notice row (history boundary, lifecycle transitions). */
 function CenteredNotice({ children }: { children: ReactNode }) {
 	return (
-		<div className="flex items-center justify-center gap-2 py-0.5 text-center text-[0.85em] text-muted-foreground">
+		<div className="flex flex-wrap items-center justify-center gap-x-2 py-0.5 text-center text-[0.85em] text-muted-foreground">
 			{children}
 		</div>
 	);
@@ -364,7 +364,10 @@ function TimelineRow({
 						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
-						<span data-selectable>
+						<span
+							data-selectable
+							title={body.state === "session_exited" ? lifecycle.detail : undefined}
+						>
 							{body.state === "session_exited"
 								? sessionExitDetail(
 										lifecycle.detail,

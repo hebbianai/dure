@@ -2,6 +2,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import {
 	parkedLaunchReason,
+	sessionExitCopy,
 	sessionExitReason,
 } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
@@ -53,18 +54,24 @@ export function restartDetail(reason: string | null | undefined) {
 		: t("agents.chat.runtimeRepair.startCause");
 }
 
-/** How a session ended, as the transcript and the composer's exit strip
- * both say it: a held session says until when, and a provider diagnosis stays
- * verbatim so an operator never loses the one fact they need. */
+/** The same explanation in the composer and the timeline. */
 export function sessionExitDetail(
 	reason: string,
 	heldUntilMs: number | undefined,
 ): string {
-	return heldUntilMs === undefined
-		? (restartDetail(reason) ?? reason)
-		: t("agents.chat.sessionStartsFailed", {
-				time: clockTimeLabel(heldUntilMs, currentLang()),
-			});
+	if (heldUntilMs !== undefined) {
+		return t("agents.chat.sessionStartsFailed", {
+			time: clockTimeLabel(heldUntilMs, currentLang()),
+		});
+	}
+	const copy = sessionExitCopy(reason);
+	return copy ? t(`agents.chat.sessionExit.${copy}`) : (restartDetail(reason) ?? reason);
+}
+
+/** Keep the original reason selectable. A process status already says it all. */
+export function sessionExitNotice(reason: string, heldUntilMs: number | undefined) {
+	const cause = sessionExitDetail(reason, heldUntilMs);
+	return cause === reason ? { detail: reason } : { detail: reason, cause };
 }
 
 export function presentLifecycleRow(
