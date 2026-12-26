@@ -28,7 +28,7 @@ import {
 	managedAgentFixture,
 } from "@/test/agentFixtures";
 import {
-	dismissUpdateNotice,
+	closeUpdateCard,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
 	upsertUpdateNotice,
@@ -351,7 +351,7 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: "결정함" })).toBeNull();
 	});
 
-	it("keeps unresolved updates badged after their card is dismissed", () => {
+	it("marks a waiting update and opens and closes its card", () => {
 		act(() => {
 			upsertUpdateNotice({
 				sourceRef: "source.fixture",
@@ -374,21 +374,21 @@ describe("ActivityRail", () => {
 		});
 		expect(updateButton).toBeTruthy();
 
-		act(() => dismissUpdateNotice("source.fixture"));
-
+		expect(updateNoticeSnapshot().open).toBe(false);
+		act(() => updateButton.click());
+		expect(updateNoticeSnapshot().open).toBe(true);
+		expect(updateButton.getAttribute("aria-expanded")).toBe("true");
+		// With the card on screen the mark puts it away; the count stays.
+		act(() => updateButton.click());
+		expect(updateNoticeSnapshot()).toMatchObject({ open: false, unresolvedCount: 1 });
+		// The card's own Close leaves the mark too.
+		act(() => updateButton.click());
+		act(closeUpdateCard);
 		expect(
 			screen.getByRole("button", {
 				name: "조치가 필요한 업데이트 1개",
 			}),
 		).toBeTruthy();
-		act(() => updateButton.click());
-		expect(updateNoticeSnapshot().notices[0]?.dismissed).toBe(false);
-		// With the card on screen the badge puts it away; the count stays.
-		act(() => updateButton.click());
-		expect(updateNoticeSnapshot().notices[0]?.dismissed).toBe(true);
-		expect(updateNoticeSnapshot().unresolvedCount).toBe(1);
-		act(() => updateButton.click());
-		expect(updateNoticeSnapshot().notices[0]?.dismissed).toBe(false);
 	});
 
 	it.each(["disabled", "unconfigured", "no_workspace"])(
