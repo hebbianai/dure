@@ -149,7 +149,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::task::JoinSet;
 pub(crate) use watch::{AlertWatch, LimitMoves, owns_limit};
 
 /// The phone hub's one control-plane capability, advertised when this backend
@@ -312,6 +313,9 @@ const LAST_WORDS: Duration = Duration::from_secs(45);
 /// this after that.
 const FOLLOW_PACE: Duration = Duration::from_secs(2);
 
+/// Allow one second for a pass in progress, then one for cancellation.
+const PERSONAL_TASK_GRACE: Duration = Duration::from_secs(1);
+
 /// How often a stop that could not be saved is tried again.
 const SAVED_AGAIN: Duration = Duration::from_secs(30);
 
@@ -345,6 +349,8 @@ pub(crate) struct PhoneHubService {
     /// The pace of [`Self::host_while`]: [`FOLLOW_PACE`], but in a test.
     follow_pace: Duration,
     hosting: Mutex<Option<Hosting>>,
+    #[cfg(test)]
+    stall_route: Option<Notify>,
     /// What the watch raises through, kept beside `hosting` for a reader
     /// that cannot wait for it.
     alerting: std::sync::Mutex<Option<Alerting>>,
@@ -414,6 +420,8 @@ struct Hosting {
     /// Its person's personal workspace, with its own switch. Declared before
     /// the lock for the same reason.
     personal: Arc<team::PersonalWorkspace>,
+    personal_tasks: JoinSet<()>,
+    stop_sweep: Arc<Notify>,
     /// Whether members may reach the team organizations here.
     switch: TeamSwitch,
     /// What turned it off and is not kept yet: tried again at each request, by
@@ -468,7 +476,7 @@ struct Hosting {
     backend: Weak<ServiceState>,
     /// Last, so that it goes last: whatever above still writes to the home does
     /// so before another process may host it.
-    lock: HostLock,
+    lock: Arc<HostLock>,
 }
 
 /// Each link's thread holds what the link serves, so nothing here would go
@@ -714,6 +722,22 @@ impl Hosting {
         .await;
     }
 
+    /// Closing wakes the route, but a pass may still be delivering to an
+    /// agent's inbox. Wake the hourly sweep too and let both finish before
+    /// handing over. A task still in a synchronous call at the cancellation
+    /// deadline keeps its own reference to the host lock until it returns.
+    async fn stop_personal(&mut self) {
+        self.stop_sweep.notify_one();
+        self.personal.close().await;
+        let drain = async { while self.personal_tasks.join_next().await.is_some() {} };
+        if tokio::time::timeout(PERSONAL_TASK_GRACE, drain)
+            .await
+            .is_err()
+        {
+            let _ = tokio::time::timeout(PERSONAL_TASK_GRACE, self.personal_tasks.shutdown()).await;
+        }
+    }
+
     /// The remote servers this hub reaches itself, for the phones it has.
     fn boxes_of_phones(&self) -> Arc<dyn KnownBoxes> {
         let phones = match &self.state {
@@ -779,6 +803,8 @@ impl PhoneHubService {
             generation: generation.to_string(),
             follow_pace: FOLLOW_PACE,
             hosting: Mutex::new(None),
+            #[cfg(test)]
+            stall_route: None,
             alerting: std::sync::Mutex::new(None),
             layout: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
@@ -1450,11 +1476,19 @@ impl PhoneHubService {
                 drop(secrets.take_back(conversation, seq));
             },
         ));
-        tokio::spawn(personal_route::follow(
+        let lock = Arc::new(lock);
+        let mut personal_tasks = JoinSet::new();
+        let stop_sweep = Arc::new(Notify::new());
+        personal_tasks.spawn(personal_route::follow(
             Weak::clone(&backend),
             Arc::clone(&personal),
+            Arc::clone(&lock),
         ));
-        tokio::spawn(personal_route::sweep_files(Arc::downgrade(&personal)));
+        personal_tasks.spawn(personal_route::sweep_files(
+            Arc::downgrade(&personal),
+            Arc::clone(&stop_sweep),
+            Arc::clone(&lock),
+        ));
         let screen = ScreenHost::new(
             self.runtime_root.clone(),
             &self.generation,
@@ -1473,6 +1507,8 @@ impl PhoneHubService {
         let mut hosting = Hosting {
             team,
             personal,
+            personal_tasks,
+            stop_sweep,
             switch: self.switch.read(&lock),
             unsaved: Unsaved::default(),
             team_link: Arc::new(RelayLink::default()),
@@ -1771,7 +1807,8 @@ impl PhoneHubService {
     /// first, which answers every phone that waits for it. The relay link then
     /// stops and is joined before the lock goes, so the next host's
     /// registration is the relay's route, the team organizations and the
-    /// personal workspace are closed, so the next host can open them, and
+    /// personal workspace are closed and its tasks stopped before the
+    /// next host can open them, and
     /// the alert record and the kept layout are written, so the next host
     /// reads them.
     pub(crate) async fn shutdown(&self) {
@@ -1784,7 +1821,7 @@ impl PhoneHubService {
         stop_link(&hosting.link).await;
         hosting.stop_team_link().await;
         hosting.team.close().await;
-        hosting.personal.close().await;
+        hosting.stop_personal().await;
         let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
         let alerts = Arc::clone(&hosting.alerts);
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;

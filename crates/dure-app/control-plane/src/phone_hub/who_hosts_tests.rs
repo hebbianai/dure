@@ -207,6 +207,31 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     closed(&next, next_follows).await;
 }
 
+#[tokio::test]
+async fn shutdown_releases_the_backend_even_when_the_personal_route_stalls() {
+    let (_root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    state.phone_hub.stall_route = Some(tokio::sync::Notify::new());
+    let state = Arc::new(state);
+    let hub = &state.phone_hub;
+    hub.host(Arc::downgrade(&state)).await.unwrap();
+    let started = hub.stall_route.as_ref().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("the personal route did not start");
+    assert_eq!(Arc::strong_count(&state), 2);
+    assert!(state.agent_runtime_changes.followed());
+    let workspace = Arc::clone(&hub.hosting.lock().await.as_ref().unwrap().personal);
+
+    // A stuck pass must neither prevent handover nor survive it.
+    tokio::time::pause();
+    tokio::time::timeout(Duration::from_secs(5), hub.shutdown())
+        .await
+        .expect("shutdown waited indefinitely for the personal route");
+    assert_eq!(Arc::strong_count(&state), 1);
+    assert!(!state.agent_runtime_changes.followed());
+    assert_eq!(Arc::weak_count(&workspace), 0, "file sweep still running");
+}
+
 /// The team organizations are held by whichever backend holds the host
 /// lock: the first closes them before it lets the lock go, and the
 /// replacement opens them as it takes it.

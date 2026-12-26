@@ -369,7 +369,11 @@ pub(super) fn digest(parts: &[&str]) -> String {
 /// passes again soon after it moved something, less often the longer what
 /// waits stays as it is, and not at all while nothing waits, until the
 /// workspace wakes it or an agent that stopped has its runtime changed.
-pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalWorkspace>) {
+pub(super) async fn follow(
+    backend: Weak<ServiceState>,
+    workspace: Arc<PersonalWorkspace>,
+    _lock: Arc<super::HostLock>,
+) {
     let wake = workspace.route_wake();
     // A stopped agent's Resume or Start commits a change to its runtime,
     // and a Chat agent's relaunched provider records its start in its
@@ -391,6 +395,11 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
         let Some(state) = backend.upgrade() else {
             return;
         };
+        #[cfg(test)]
+        if let Some(started) = &state.phone_hub.stall_route {
+            started.notify_one();
+            std::future::pending::<()>().await;
+        }
         // Nothing waits in a workspace never founded: founding it wakes this.
         let passed = match workspace.opened_if_kept().await {
             Ok(Some(opened)) => pass(&state, &opened, &mut route, &Runtimes).await,
@@ -507,9 +516,16 @@ const SWEEP_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Drops, now and then, the files that waited a day for a message to carry
 /// them (#2651), while the workspace is hosted here.
-pub(crate) async fn sweep_files(workspace: Weak<PersonalWorkspace>) {
+pub(super) async fn sweep_files(
+    workspace: Weak<PersonalWorkspace>,
+    stop: Arc<tokio::sync::Notify>,
+    _lock: Arc<super::HostLock>,
+) {
     loop {
-        tokio::time::sleep(SWEEP_FILES_EVERY).await;
+        tokio::select! {
+            () = stop.notified() => return,
+            () = tokio::time::sleep(SWEEP_FILES_EVERY) => {}
+        }
         let Some(workspace) = workspace.upgrade() else {
             return;
         };
