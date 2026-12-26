@@ -26,7 +26,6 @@ export type {
 	AgentRuntimeAtRestV1,
 	AgentRuntimeInteractionProfileV1,
 	AgentRuntimeTransitionProjectionV1,
-	DureAgentRuntimeAtRestAnswerV1,
 	DureAgentRuntimeInspectResultV1,
 	DureAgentRuntimeLaunchSelectionTargetV1,
 	DureAgentRuntimeProjectionContextV1,

@@ -1391,9 +1391,12 @@ describe("WorkSide right panel", () => {
 			within(keptLine()).getByRole("button", {
 				name: t("agents.runtime.keepCurrentSettings"),
 			});
-		expect(applyNow().getAttribute("title")).toBe(
+		fireEvent.pointerEnter(applyNow());
+		fireEvent.pointerMove(applyNow(), { pointerType: "mouse" });
+		expect((await screen.findByRole("tooltip")).textContent).toBe(
 			t("agents.runtime.discardSourceDescription"),
 		);
+		fireEvent.pointerLeave(applyNow());
 		let finish = () => {};
 		mocks.transitionAgentRuntimeAtRest.mockImplementationOnce(
 			() =>
@@ -1413,7 +1416,8 @@ describe("WorkSide right panel", () => {
 			});
 		});
 		// While it runs neither act takes another click: nothing is asked twice.
-		expect(applyNow().hasAttribute("disabled")).toBe(true);
+		// The one with a tooltip stays reachable for it and refuses the click.
+		expect(applyNow().getAttribute("aria-disabled")).toBe("true");
 		expect(keepCurrent().hasAttribute("disabled")).toBe(true);
 		fireEvent.click(applyNow());
 		fireEvent.click(keepCurrent());
