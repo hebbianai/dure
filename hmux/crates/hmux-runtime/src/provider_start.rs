@@ -1,21 +1,94 @@
-//! Whether a launch's first-run prompt still waits on the person, read where
-//! the provider runs: from the provider's own config, which the environment
-//! it starts with selects (see `dure_provider_hooks::first_run_prompt`). The
-//! Host then raises that wait while the provider is silent behind it.
+//! What the Host expects of a provider's start, read where the provider runs:
+//! whether it reports one, and, from its own config, which the environment it
+//! starts with selects, what stands in the way while it is silent: a missing
+//! sign-in, or a first-run question the launch asked for (see
+//! `dure_provider_hooks::{start, first_run_prompt}`). The Host then raises the
+//! person's wait (`hmux_host::terminal_replay::ExpectedStart`).
 //!
-//! A start that goes on with an agent does not ask: Dure moves, restores and
+//! A start that goes on with an agent asks no first-run question: Dure moves, restores and
 //! restarts agents with nobody there to answer, and what the agent was doing
 //! would wait for the person. It starts with the feature off instead
 //! ([`declined`]), read as the provider starts, so an answer given since the
 //! launch was composed counts. A Chat's Claude never sees that: its relay
 //! gives it an environment of its own, and it asks nothing.
 
+use hmux_host::terminal_replay::{ExpectedStart, StartEnd, StartObstacle};
 use hmux_runtime_contract::ProviderStateEnvironment;
 use std::ffi::OsString;
+use std::path::Path;
+use std::sync::Arc;
+
+/// One provider launch, as its start is read.
+pub(crate) struct Launch<'a> {
+    pub(crate) provider_id: &'a str,
+    pub(crate) program: &'a Path,
+    pub(crate) arguments: &'a [String],
+    pub(crate) provider_state: &'a ProviderStateEnvironment,
+    /// The first-run questions the launch asked for and did not decline.
+    pub(crate) first_run_prompts: &'a [String],
+}
+
+/// The start the Host is to expect of `launch`, or none for a provider that
+/// may stay silent with nothing in its way. `status_relayed` says whether the
+/// terminal relays the program's own status: where it does, only that ends a
+/// first-run question, which a report can come ahead of.
+pub(crate) fn expected(launch: &Launch<'_>, status_relayed: bool) -> Option<ExpectedStart> {
+    let asks = unanswered(
+        launch.provider_id,
+        launch.first_run_prompts,
+        launch.provider_state,
+    );
+    if !asks
+        && !dure_provider_hooks::start::reports_start(
+            launch.provider_id,
+            launch.program,
+            launch.arguments,
+        )
+    {
+        return None;
+    }
+    let provider_id = launch.provider_id.to_owned();
+    let known =
+        dure_provider_hooks::start::account_is_known(&provider_id, launch.program, |name| {
+            launch.provider_state.values().contains_key(name)
+        });
+    let prompts = launch.first_run_prompts.to_vec();
+    let provider_state = launch.provider_state.clone();
+    Some(ExpectedStart {
+        ends: if asks && status_relayed {
+            StartEnd::ProgramStatus
+        } else {
+            StartEnd::ProgramStatusOrReport
+        },
+        obstacle: Arc::new(move || obstacle(&provider_id, known, &prompts, &provider_state)),
+    })
+}
+
+/// What stands in the way of the start now. The sign-in comes first, as in
+/// Claude Code's onboarding. Unless the account is `known`, the shell that starts
+/// the provider may choose another than the one read here.
+fn obstacle(
+    provider_id: &str,
+    known: bool,
+    prompts: &[String],
+    provider_state: &ProviderStateEnvironment,
+) -> StartObstacle {
+    if dure_provider_hooks::start::sign_in_missing(
+        provider_id,
+        &|name| provider_environment(provider_state, name),
+        owner(),
+    ) {
+        StartObstacle::SignIn { certain: known }
+    } else if unanswered(provider_id, prompts, provider_state) {
+        StartObstacle::FirstRunPrompt
+    } else {
+        StartObstacle::Unnamed
+    }
+}
 
 /// Whether the provider `provider_id`, started with this runtime's
 /// environment changed by `provider_state`, still asks one of `prompts`.
-pub(crate) fn unanswered(
+fn unanswered(
     provider_id: &str,
     prompts: &[String],
     provider_state: &ProviderStateEnvironment,

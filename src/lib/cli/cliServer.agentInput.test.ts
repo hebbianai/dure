@@ -188,7 +188,7 @@ it("pins and unpins through the same owner as agent panes", async () => {
 	}
 });
 
-async function backgroundRun(backendProfileId = "local") {
+async function backgroundRun(backendProfileId = "local", parent: object = { parentAgent: { agentId: "lead" } }) {
 	const project = { id: "app-project", kind: "local", path: "/repo", name: "repo", isRepo: true } as const;
 	useStore.setState({ projects: [project], agents: [] });
 	const routeAuthority = { ...testDureBackendRouteAuthority("local", "1"), profileId: backendProfileId };
@@ -232,7 +232,7 @@ async function backgroundRun(backendProfileId = "local") {
 			schemaVersion: 1, operationId, state: "succeeded",
 			plan: { operationId, agentId, workspaceId, authority: { projectId, backendId: "local" },
 				launch: { interactionProfile: "native_cli", sessionId },
-				request: { agentName: "worker", providerId, worktree, parentAgent: { agentId: "lead" } } },
+				request: { agentName: "worker", providerId, worktree, ...parent } },
 			completed: [
 				{ stage: "worktree", attempt: 1, evidence: { stage: "worktree", workspace_id: workspaceId, disposition: "adopted_existing" } },
 				{ stage: "runtime_launch", attempt: 1, evidence: { stage: "runtime_launch", session: { sessionId, workspaceId, providerId, ...generation } } },
@@ -270,6 +270,14 @@ it.each(["local", "local-primary"])("lists a headless Run on %s when the window 
 	expect(request).toHaveBeenCalledWith("agent_spawn.status", { schemaVersion: 1, operationId }, { kind: "exact", authority: routeAuthority });
 	expect(flush).toHaveBeenCalledOnce();
 	expect(mocks.complete).not.toHaveBeenCalled();
+});
+
+it("recovers a Run started by another computer without assigning its lead here", async () => {
+	const { deliver, agentId } = await backgroundRun("local", {
+		parentClient: { clientId: "another-computer", agentId: "lead" },
+	});
+	await deliver();
+	expect(useStore.getState().agents.map(({ id, runParent }) => [id, runParent])).toEqual([[agentId, undefined]]);
 });
 
 it("ignores a late event for another generation of the same session", async () => {

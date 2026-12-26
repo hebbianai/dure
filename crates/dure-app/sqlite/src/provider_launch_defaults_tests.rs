@@ -96,7 +96,7 @@ async fn cas_put_if_absent_converges_across_windows_and_survives_restart() {
     let first_barrier = Arc::clone(&barrier);
     let first_task = tokio::spawn(async move {
         first_barrier.wait().await;
-        first_store
+        let result = first_store
             .put_provider_launch_defaults(
                 &put_request(
                     "legacy-window-a",
@@ -105,12 +105,14 @@ async fn cas_put_if_absent_converges_across_windows_and_survives_restart() {
                 ),
                 10,
             )
-            .await
+            .await;
+        first_store.close().await;
+        result
     });
     let second_barrier = Arc::clone(&barrier);
     let second_task = tokio::spawn(async move {
         second_barrier.wait().await;
-        second_store
+        let result = second_store
             .put_provider_launch_defaults(
                 &put_request(
                     "legacy-window-b",
@@ -119,7 +121,9 @@ async fn cas_put_if_absent_converges_across_windows_and_survives_restart() {
                 ),
                 11,
             )
-            .await
+            .await;
+        second_store.close().await;
+        result
     });
     barrier.wait().await;
     let receipts = [

@@ -6,7 +6,8 @@ use super::native_account_recovery_tests::{
     Adopted, NativeRecovery, current_generation, native_recovery_adopted, record_full_window,
 };
 use super::native_publication_tests::{
-    PublicationServer, publication_state, publish_fixture_descriptor, run_cli,
+    PublicationServer, publication_state, publish_fixture_descriptor, record_in_session_settings,
+    run_cli,
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
@@ -565,6 +566,41 @@ async fn a_lead_lost_in_a_reboot_before_its_conversation_was_recorded_is_named_n
     drop(server);
     assert!(ok, "{resumed}");
     unseen.went_on(&resumed).await;
+}
+
+/// Hmux replays the command it recorded at the launch, which named no model
+/// (#4180). The CLI asks the control plane for the one to replay instead, so
+/// this needs its program too.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux and DURE_QA_CONTROL_PLANE_BIN; use scripts/qa/hmux-control-plane-smoke.mjs --all"]
+async fn a_lead_lost_in_a_reboot_goes_on_with_the_model_it_last_used() {
+    std::env::var_os("DURE_QA_CONTROL_PLANE_BIN").expect("a built control plane");
+    let unseen = UnseenLead::start().await;
+    unseen.names_its_conversation();
+    let root = &unseen.hmux.root;
+    let (model, effort) = record_in_session_settings(root, "codex");
+    let launched = root.join("resumed-arguments");
+    write_fixture_executable(
+        root.join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec sleep 300\n",
+            launched.display()
+        ),
+    );
+    unseen.is_lost().await;
+    let server = PublicationServer::start(Arc::clone(&unseen.state));
+    let (ok, resumed) = unseen.resume(&["--agent", unseen.lead.as_str()]).await;
+    drop(server);
+    assert!(ok, "{resumed}");
+    unseen.went_on(&resumed).await;
+    let arguments = fs::read_to_string(launched).unwrap();
+    let arguments: Vec<&str> = arguments.lines().collect();
+    for expected in [["--model", model], effort, ["resume", CONVERSATION]] {
+        assert!(
+            arguments.windows(2).any(|pair| pair == expected),
+            "{expected:?} is not in {arguments:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -63,6 +63,7 @@
       "agent_runtime.native.answer_question.v1",
       "agent_runtime.repair_intent.inspect.v1",
       "agent_runtime.stake.inspect.v1",
+      "agent_runtime.turn_model.list.v1",
       "agent_runtime.stop",
       "agent_runtime.remove",
       "agent_runtime.project_move.availability.v1",
