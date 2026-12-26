@@ -1,12 +1,52 @@
+import { useLayoutEffect, useRef } from "react";
+import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
+import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
+import { chatDraftIsEmpty } from "@/lib/agents/chat/workMessageDraft";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import type { AgentNow } from "@/lib/work/agentNow";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { sendWriteFirstDraft, writeFirstPlace } from "@/lib/work/sendWriteFirst";
+import type { Agent } from "@/types";
+
+/** A wake can replace the first box while the person writes. Move an
+ * unsent draft only into an empty prompt. Keep a separate box for a
+ * second draft or a send whose answer still belongs to the first box. */
+export function WorkFirstDraftOnWake({ agent, profile, name }: {
+	agent: Agent;
+	profile: string;
+	name: string;
+}) {
+	const here = writeFirstPlace(profile, agent.id);
+	const hasDraft = useComposerDrafts((state) => state.drafts.has(here));
+	const live = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
+	const fileContext = useWorkAgentFileContext(agent);
+	const checked = useRef<string | undefined>(undefined);
+	useLayoutEffect(() => {
+		// Decide once when the prompt appears. Clearing an existing live
+		// draft later must not pull a second message into that box.
+		if (checked.current === here || !live.mayEdit() || !live.isCurrent()) return;
+		checked.current = here;
+		const { drafts, change } = useComposerDrafts.getState();
+		const first = drafts.get(here);
+		if (!first || first.sending || first.notice || !chatDraftIsEmpty(live.draft)) return;
+		const attachments = first.files.flatMap(({ fileName, dataB64 }) =>
+			dataB64 === undefined ? [] : [{ fileName, dataB64 }],
+		);
+		if (attachments.length !== first.files.length) return;
+		live.updateDraft(() => ({ text: first.body, attachments }));
+		change(here, () => ({ body: "", files: [] }));
+	}, [here, live]);
+	return hasDraft ? (
+		<WorkWriteFirst profile={profile} name={name} agentId={agent.id} fileContext={fileContext} placement="transcript" />
+	) : null;
+}
 
 /** The box for an agent that has not written to the person and shows no
  * box of its provider's (#3111): the first send opens their conversation,
@@ -18,20 +58,26 @@ export function WorkWriteFirst({
 	name,
 	now,
 	fileContext,
+	placement = "standalone",
 }: {
 	profile: string;
 	agentId: string;
 	name: string;
 	now?: AgentNow;
 	fileContext?: NativeSearchFileContext;
+	placement?: "standalone" | "status" | "transcript";
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	return (
-		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
-			<PaneEmptyState title={t("work.conversation.nothingYet")} />
+		<FileDropArea
+			className={placement === "standalone" ? "@container/chat flex min-h-0 min-w-0 flex-1 flex-col" : "@container/chat min-w-0"}
+			style={{ fontSize, lineHeight }}
+		>
+			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
 			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} />}
 			<MessageComposer
+				layout={placement === "transcript" ? "centered" : "start"}
 				here={here}
 				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 				fileContext={fileContext}

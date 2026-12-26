@@ -4290,9 +4290,20 @@ async fn pending_with_state_on(
     .transpose()
 }
 
+/// Only Codex says when it asked; the other providers' requests are stored
+/// with 0. One of those began when its row was written, which its last
+/// update still says while it is open (#4149).
 fn pending_from_row(
     row: &sqlx::sqlite::SqliteRow,
 ) -> Result<AgentPendingRequestV1, DomainStoreErrorV1> {
+    let at = |column| {
+        row.try_get::<i64, _>(column)
+            .map_err(|error| corrupt_row("agent_pending_requests", error))
+    };
+    let created_at_ms = match at("created_at_ms")? {
+        0 => at("updated_at_ms")?,
+        created_at_ms => created_at_ms,
+    };
     let payload_source: String = row
         .try_get("payload_json")
         .map_err(|error| corrupt_row("agent_pending_requests", error))?;
@@ -4335,9 +4346,7 @@ fn pending_from_row(
                 AgentClientMessageIdV1::new,
             )?,
             payload: decode("agent_pending_request_payload", &payload_source)?,
-            created_at_ms: row
-                .try_get("created_at_ms")
-                .map_err(|error| corrupt_row("agent_pending_requests", error))?,
+            created_at_ms,
         },
     };
     record
