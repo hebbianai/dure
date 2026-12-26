@@ -2,9 +2,9 @@ use super::*;
 use dure_app::{
     AGENT_RUNTIME_AT_REST_DEADLINE_PASSED, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1,
     AgentRuntimeAtRestEndKindV1, AgentRuntimeAtRestEndV1, AgentRuntimeAtRestPickV1,
-    AgentRuntimeAtRestPutV1, AgentRuntimeAtRestStore, AgentRuntimeCloseAdvanceRequestV1,
-    AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseStore,
-    AgentRuntimeRequestOutcomeV1, agent_runtime_at_rest_change_id,
+    AgentRuntimeAtRestPutV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
+    AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
+    AgentRuntimeCloseStore, AgentRuntimeRequestOutcomeV1, agent_runtime_at_rest_change_id,
 };
 
 /// The change a request named `request` asks for: another model.
@@ -50,9 +50,10 @@ fn ends(request: &str, kind: AgentRuntimeAtRestEndKindV1) -> AgentRuntimeAtRestE
 
 async fn held(store: &SqliteDomainStore) -> Option<AgentRuntimeAtRestChangeV1> {
     store
-        .agent_runtime_at_rest_change(&AgentIdV1::new("agent-1").unwrap())
+        .agent_runtime_at_rest_row(&AgentIdV1::new("agent-1").unwrap())
         .await
         .unwrap()
+        .and_then(AgentRuntimeAtRestRowV1::into_change)
 }
 
 /// A store whose one Agent runs in a terminal and keeps the change `first`.
@@ -664,6 +665,62 @@ fn the_sample_stored_answer_is_one_this_build_reads() {
         serde_json::from_str(sample).unwrap(),
         AgentRuntimeRequestOutcomeV1::AtRest { .. }
     ));
+}
+
+/// A row this build can't read, as a newer build writes one that changes
+/// only what that build knows. Its ID is still read, a request that names no
+/// change replaces it, and the column it used goes back to its default.
+#[tokio::test]
+async fn a_row_that_cannot_be_read_keeps_its_id_and_is_replaced_whole() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let later = agent_runtime_at_rest_change_id("a newer build's request");
+    sqlx::query("ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN later TEXT")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, \
+         changes_account, changes_model, changes_effort, shares_conversations, asked_at_ms, \
+         deadline_ms, later) VALUES ('agent-1', ?1, 1, 0, 0, 0, 0, 1000, 61000, 'kept')",
+    )
+    .bind(&later)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let agent_id = AgentIdV1::new("agent-1").unwrap();
+    let row = store.agent_runtime_at_rest_row(&agent_id).await.unwrap();
+    assert!(
+        matches!(&row, Some(AgentRuntimeAtRestRowV1::Unread { change_id, .. }) if *change_id == later),
+        "{row:?}"
+    );
+    assert_eq!(held(&store).await, None);
+    let listed = store.agent_runtime_at_rest_changes().await.unwrap();
+    assert!(matches!(listed.as_slice(), [Err(_)]), "{listed:?}");
+
+    // No client could read it, so none can name it.
+    let mut names_it = put("first", None);
+    names_it.replaces = Some(later.clone());
+    assert!(matches!(
+        store.put_agent_runtime_at_rest_change(&names_it).await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+    store
+        .put_agent_runtime_at_rest_change(&put("first", None))
+        .await
+        .unwrap();
+    assert_eq!(held(&store).await, Some(change("first")));
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT later FROM agent_runtime_at_rest_changes")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, None);
 }
 
 #[tokio::test]

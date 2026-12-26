@@ -8,7 +8,8 @@ use super::native_account_recovery_tests::{
 use super::*;
 use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
 use dure_app::{
-    AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestStore, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
+    AgentRuntimeLaunchSelectionV1,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -140,9 +141,10 @@ async fn look(state: &ServiceState, agent_id: &AgentIdV1) -> Tried {
 async fn held(state: &ServiceState, agent_id: &AgentIdV1) -> Option<AgentRuntimeAtRestChangeV1> {
     state
         .store
-        .agent_runtime_at_rest_change(agent_id)
+        .agent_runtime_at_rest_row(agent_id)
         .await
         .unwrap()
+        .and_then(AgentRuntimeAtRestRowV1::into_change)
 }
 
 async fn projection(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
