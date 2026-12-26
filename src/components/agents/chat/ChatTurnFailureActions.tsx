@@ -33,7 +33,7 @@ export interface ChatTurnFailureRecovery {
 		readonly targetName: string;
 		readonly run: () => void;
 	};
-	readonly manageAccounts: () => void;
+	readonly manageAccounts?: () => void;
 	readonly chooseAccount?: () => void;
 	/** Signs the Agent's login in again; the label names it, and its computer
 	 * when that is another one. */
@@ -181,36 +181,45 @@ function accountActions(
 	recovery: ChatTurnFailureRecovery | undefined,
 ): Partial<Record<TurnFailureRecovery, RecoveryAction>> {
 	if (!recovery) return {};
+	const pick = recovery.chooseAccount ?? recovery.manageAccounts;
 	return {
 		...(recovery.signIn
 			? { sign_in: recovery.signIn }
 			: {}),
-		switch_account: recovery.switchAccount
+		...(recovery.switchAccount
 			? {
-					label: t("agents.chat.recovery.switchTo", {
-						name: recovery.switchAccount.targetName,
-					}),
-					run: recovery.switchAccount.run,
+					switch_account: {
+						label: t("agents.chat.recovery.switchTo", {
+							name: recovery.switchAccount.targetName,
+						}),
+						run: recovery.switchAccount.run,
+					},
 				}
-			: {
-					label: t(
-						recovery.chooseAccount
-							? "agents.chat.recovery.chooseAccount"
-							: "agents.chat.recovery.manageAccounts",
-					),
-					run: recovery.chooseAccount ?? recovery.manageAccounts,
-				},
+			: pick && {
+					switch_account: {
+						label: t(
+							recovery.chooseAccount
+								? "agents.chat.recovery.chooseAccount"
+								: "agents.chat.recovery.manageAccounts",
+						),
+						run: pick,
+					},
+				}),
 	};
 }
 
 /** What the latest failed turn offers beneath its sentence: the recoveries
  * its failure justifies that this surface can run, as quiet buttons, unless
  * a move to another account already answered it; and when the failed turn
- * continues by itself. Nothing when there is none of these. */
+ * continues by itself. `children` are the surface's own ways on, last in the
+ * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	children,
 }: {
-	failure: TurnFailurePresentation;
+	/** Absent for a failure whose reason nobody knows. */
+	failure?: TurnFailurePresentation;
+	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
@@ -268,7 +277,7 @@ export function ChatTurnFailureActions({
 							},
 						]
 					: []),
-				...failure.recoveries.flatMap((kind) => {
+				...(failure?.recoveries ?? []).flatMap((kind) => {
 					const action = available[kind];
 					return action ? [{ kind, ...action }] : [];
 				}),
@@ -288,7 +297,7 @@ export function ChatTurnFailureActions({
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
 	);
-	if (actions.length === 0 && notes.length === 0) return null;
+	if (actions.length === 0 && notes.length === 0 && !children) return null;
 	return (
 		<div
 			data-turn-failure-actions
@@ -311,6 +320,7 @@ export function ChatTurnFailureActions({
 					{action.label}
 				</Button>
 			))}
+			{children}
 			{actionNotes.map((note) => (
 				<span key={note}>{note}</span>
 			))}

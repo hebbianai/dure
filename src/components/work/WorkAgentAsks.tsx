@@ -6,6 +6,7 @@
 // now stays (TeamAgentNow).
 import type { ReactNode } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
+import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import {
 	NativeAgentRequestCards,
@@ -16,10 +17,15 @@ import {
 	useNativeAgentResponseState,
 } from "@/components/agents/useAgentDisplayState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
+import { FailedTurnBar } from "@/components/team/TeamAgentNow";
+import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -109,7 +115,7 @@ function TerminalAgentAsks({
 const ASKS: ReadonlySet<AgentDisplayState> = new Set(["blocked", "input"]);
 
 /** A Chat Agent's request, as its session holds it. The session is read
- * only while the agent waits on an approval or an answer. */
+ * only while the agent waits on an approval or an answer, or its turn failed. */
 function ChatAgentAsks({
 	agent,
 	profile,
@@ -120,10 +126,39 @@ function ChatAgentAsks({
 	line: ReactNode;
 }) {
 	const { state } = useAgentDisplayState(agent);
+	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (
 		line
+	);
+}
+
+/** Why a Chat Agent's last turn failed and what helps, as its pane says it
+ * (#4284); the line where its session holds no reason. */
+function ChatAgentFailedTurn({
+	agent,
+	profile,
+	line,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	line: ReactNode;
+}) {
+	const session = useAgentChatSession(agent.id, profile);
+	const recovery = useWorkTurnRecovery(agent);
+	const failure = session.activeTurn
+		? undefined
+		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
+	if (!failure) return line;
+	const resends = canResendFailedTurn(session, session.liveText.read().length > 0);
+	return (
+		<ChatTurnFailureSurfaceProvider
+			recovery={recovery}
+			resend={resends ? () => void session.resendFailedTurn() : undefined}
+		>
+			<FailedTurnBar failure={presentTurnFailure(failure.reason, failure.cause)} />
+		</ChatTurnFailureSurfaceProvider>
 	);
 }
 

@@ -5,6 +5,7 @@
 // that this window can't reach it.
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
+import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { WaitBar } from "@/components/team/WaitBar";
@@ -23,9 +24,11 @@ import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { t } from "@/lib/i18n";
+import { resolveText, t } from "@/lib/i18n";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
@@ -63,21 +66,56 @@ const Dot = () => (
 	</span>
 );
 
+/** Over the box: the agent's last turn failed. It says why and offers what the
+ * agent's Chat pane does, where the reason is known (`failure`), and always
+ * the way to its work, where the screen has one (#4284). */
+export function FailedTurnBar({ failure, reported }: { failure?: TurnFailurePresentation; reported?: string }) {
+	const openWork = useContext(OpenAgentWork);
+	const terminal = useContext(OpenAgentTerminal);
+	return (
+		<WaitBar slot="team-agent-now" tone="danger">
+			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
+				<span className="min-w-0 font-semibold text-status-error">
+					{t(failure?.copy ?? "agents.chat.lifecycle.turn_failed")}
+				</span>
+				<Quote message={reported} emphasis />
+				{failure?.detail && (
+					<span data-selectable className="mt-0.5 basis-full break-words text-muted-foreground">
+						{resolveText(failure.detail)}
+					</span>
+				)}
+				<ChatTurnFailureActions failure={failure}>
+					{openWork && (
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							wrap
+							className={CHAT_QUIET_ACTION}
+							onClick={() => openWork("error")}
+						>
+							{t(terminal ? "agents.nativeChat.answer.openTerminal" : "work.conversation.showWork")}
+						</Button>
+					)}
+				</ChatTurnFailureActions>
+			</div>
+		</WaitBar>
+	);
+}
+
 /** Also shown when a program asks its first question before the first message. */
 export function AgentWaitBar({ display, reported }: { display: AgentDisplayState; reported?: string }) {
 	const openWork = useContext(OpenAgentWork);
-	const isDanger = AGENT_STATUS_MARK[display].tone === "danger";
-	const accent = isDanger ? "text-status-error" : "text-status-warn";
+	if (display === "error") return <FailedTurnBar reported={reported} />;
 	const canOpenWork = Boolean(openWork && isWorkAttentionState(display));
 	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
 		<WaitBar
 			slot="team-agent-now"
-			tone={isDanger ? "danger" : "attention"}
 			action={canOpenWork && openWork ? { label: act, run: () => openWork(display) } : undefined}
 		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-				<span className={cn("shrink-0 font-semibold", accent)}>
+				<span className="shrink-0 font-semibold text-status-warn">
 					{t(AGENT_STATUS_MARK[display].labelKey)}
 				</span>
 				<Quote message={reported} emphasis />

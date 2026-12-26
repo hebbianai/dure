@@ -247,8 +247,10 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		requestInSide({ kind: "work_card", quiet: true });
 		openSideTab(row.key, tab);
 	};
+	const workShown = !!side?.open && side.tab === "work";
 	const openAttention = useMemo(() => {
 		if (!agent || attentionRoute.kind === "none" || (attentionRoute.kind === "terminal" && terminalShown)) return undefined;
+		if (attentionRoute.kind === "show_work" && workShown) return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
@@ -259,14 +261,19 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				answerInTerminal();
 				return;
 			}
+			if (route.kind === "show_work") {
+				openSideTab(row.key, "work");
+				return;
+			}
 			if (route.kind === "reveal_pane") {
 				revealAgent(agent.id);
 			}
 		};
 	}, [
 		agent,
-		attentionRoute.kind, terminalShown,
+		attentionRoute.kind, terminalShown, workShown,
 		attentionRouteFor,
+		openSideTab, row.key,
 		requestInSide,
 		answerInTerminal,
 	]);
