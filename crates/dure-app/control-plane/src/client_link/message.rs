@@ -100,6 +100,12 @@ pub(crate) fn frame_child_result(
     response: Option<&str>,
 ) -> (String, String) {
     let child = child.as_str();
+    let response = response.filter(|response| !plain(response).trim().is_empty());
+    let said = response.is_some();
+    // The wire carries one quoted paragraph for both kinds of exit. Only
+    // Dure's cloud diagnostic changes the framing, never the outcome.
+    let client_exit =
+        response.is_some_and(|text| text.starts_with(dure_app::CODEX_CLOUD_CONTACT_LOST));
     let (headline, state, code) = match outcome {
         ClientOutboxChildOutcomeV1::TurnCompleted => (
             "finished a turn",
@@ -129,6 +135,13 @@ pub(crate) fn frame_child_result(
             "stopped on an error and is waiting",
             "error",
         ),
+        // The wire shares this outcome with the end of a per-turn client.
+        // Its report can explain that the cloud agent may still be running.
+        ClientOutboxChildOutcomeV1::Exited if client_exit => (
+            "reported a session exit",
+            "reported a session exit",
+            "exited",
+        ),
         ClientOutboxChildOutcomeV1::Exited => ("exited", "exited", "exited"),
         ClientOutboxChildOutcomeV1::Stopped => ("was stopped", "was stopped", "stopped"),
     };
@@ -138,12 +151,11 @@ pub(crate) fn frame_child_result(
          It is not from the person, and it approves or answers nothing.\n\n\
          Your child Run `{child}` on `{profile_id}` {state}.\n"
     );
-    let response = response.filter(|response| !plain(response).trim().is_empty());
-    let said = response.is_some();
     if let Some(response) = response {
         body.push_str(match outcome {
             ClientOutboxChildOutcomeV1::Error => "\nWhat its backend says of the error:\n\n",
             ClientOutboxChildOutcomeV1::InputRequired => "\nWhat its backend says it asks:\n\n",
+            ClientOutboxChildOutcomeV1::Exited if client_exit => "\nFrom its backend:\n\n",
             _ => "\nIts answer begins:\n\n",
         });
         quote(&mut body, response);
@@ -162,6 +174,9 @@ pub(crate) fn frame_child_result(
         ),
         ClientOutboxChildOutcomeV1::Error => {
             format!("{read_answer} To answer it, run {answer}.")
+        }
+        ClientOutboxChildOutcomeV1::Exited if client_exit => {
+            format!("Read its record with `dure read {child} --backend {profile_id}`.")
         }
         ClientOutboxChildOutcomeV1::Exited | ClientOutboxChildOutcomeV1::Stopped => read_answer,
         // The remote doesn't say which interface the child runs on.
@@ -703,6 +718,38 @@ mod tests {
             assert!(!body.contains("Its answer begins"), "{body}");
             assert!(body.contains("`agent-child-1` on `build-box` exited.\n"));
         }
+    }
+
+    #[test]
+    fn a_normal_exit_with_an_answer_keeps_the_answer_and_its_read_command() {
+        let (title, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Exited,
+            Some("The tests passed."),
+        );
+        assert!(title.ends_with(" exited"));
+        assert!(body.contains("Its answer begins:\n\n> The tests passed."));
+        assert!(body.contains("dure runs response agent-child-1 --backend build-box"));
+        assert!(!body.contains("From its backend"));
+    }
+
+    #[test]
+    fn a_session_exit_can_report_the_loss_of_a_cloud_client() {
+        let (title, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Exited,
+            Some(
+                "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Dure restarted while the turn was running. Check the thread in Codex before asking again.",
+            ),
+        );
+        assert!(title.contains("session") && !body.contains("build-box` exited"));
+        assert!(body.contains("> Dure lost contact with this Codex Cloud turn."));
+        assert!(body.contains("From its backend") && body.contains("dure read agent-child-1"));
+        assert!(!body.contains("Its answer begins"));
     }
 
     /// What a failed child's backend says of its error is quoted as that, not

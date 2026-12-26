@@ -3,6 +3,12 @@ import { backendReleaseNotice } from "./backend-release.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import {
+  applySelectedProbeReceipts,
+  attachCapabilitiesManifest,
+  readHmuxCapabilitiesManifest,
+  selectProbeTargets,
+} from "./hmux-capabilities-cache.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
 import {
   MAX_SESSIONS_LIST_ITEMS,
@@ -62,7 +68,6 @@ const PROBE_RECEIPT_KEY_VALID = Object.freeze({
   processLoad: (receipt) => record(receipt.processLoad),
   providerConversationIdentity: (receipt) => record(receipt.providerConversationIdentity),
 });
-const HMUX_CAPABILITY_OUTPUT_BYTES = 64 * 1024;
 const LOCAL_HMUX_PROBE_PROCESS_GRACE_MS = 100;
 const MAX_SESSION_QUERY_TRANSPORT_BYTES =
   MAX_SESSION_QUERY_OUTPUT_BYTES + 64 * 1024;
@@ -131,7 +136,7 @@ export function sessionIdentity(session) {
     : null;
 }
 
-export const isUnprobed = (session) => session.liveness.health === "unprobed";
+export const isUnprobed = (session) => session?.liveness?.health === "unprobed";
 
 function prioritizeCurrentClientBindings(
   sessions,
@@ -497,6 +502,8 @@ export async function collectSessionQuery({
   backend = null,
   execute = runBoundedCommand,
   requestBackend = performBackendProfileRequest,
+  hmuxCapabilitiesCache,
+  skipProbeIdentities,
   signal,
 } = {}) {
   const invalid = sessionQueryTimingError(action, deadlineMs, probeBudgetMs);
@@ -536,6 +543,7 @@ export async function collectSessionQuery({
   let bindingSource = "local";
   let bindingHostId = "local";
   let probeProjections = [];
+  let capabilitiesManifest;
   if (backend) {
     const profile = backend.profile;
     if (backend.error || !profile) {
@@ -610,32 +618,20 @@ export async function collectSessionQuery({
           )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
     if (action === "list") {
-      const capability = await execute(
-        [hmuxCommand, "capabilities", "--json"],
-        {
-          timeoutMs: deadline,
-          maxCaptureBytes: HMUX_CAPABILITY_OUTPUT_BYTES,
-          signal,
-        },
-      );
-      const capabilityObservedAtMs = Date.now();
-      const capabilityDurationMs = Math.max(
-        0,
-        capabilityObservedAtMs - startedAt,
-      );
-      if (capability.kind !== "success") {
+      const capabilityRead = await readHmuxCapabilitiesManifest({
+        hmuxCommand, deadline, startedAt, signal, execute, hmuxCapabilitiesCache,
+      });
+      if (!capabilityRead.ok) {
         return errorReport(
           action,
-          commandErrorCode(capability),
-          capabilityObservedAtMs,
-          capabilityDurationMs,
+          commandErrorCode(capabilityRead.capability),
+          capabilityRead.observedAtMs,
+          capabilityRead.durationMs,
           limits,
         );
       }
-      let manifest;
-      try {
-        manifest = JSON.parse(capability.stdout || "");
-      } catch {}
+      const { manifest, observedAtMs: capabilityObservedAtMs, durationMs: capabilityDurationMs } = capabilityRead;
+      capabilitiesManifest = manifest;
       if (
         !supportsHmuxCapability(
           manifest,
@@ -728,10 +724,9 @@ export async function collectSessionQuery({
         parsed = { error: "hmux_session_payload_invalid" };
       } else {
         const selected = prioritized.slice(0, MAX_SESSION_QUERY_ITEMS);
-        const targets = selected.map((session) => ({
-          sessionId: session.session_id,
-          workspaceId: session.workspace_id,
-        }));
+        const { indices: toProbeIndices, targets } = selectProbeTargets(
+          selected, skipProbeIdentities, sessionIdentity,
+        );
         const remainingMs = Math.max(0, deadline - durationMs);
         const probeWindowMs = Math.min(
           probeBudget,
@@ -766,9 +761,7 @@ export async function collectSessionQuery({
               parsed = {
                 ...parsed,
                 sessions: [
-                  ...selected.map((session, index) =>
-                    applyProbeReceipt(session, receipts[index]),
-                  ),
+                  ...applySelectedProbeReceipts(selected, toProbeIndices, receipts, applyProbeReceipt),
                   ...prioritized.slice(MAX_SESSION_QUERY_ITEMS),
                 ],
               };
@@ -895,7 +888,7 @@ export async function collectSessionQuery({
       source.kind,
     );
   }
-  return report;
+  return attachCapabilitiesManifest(report, capabilitiesManifest);
 }
 
 export function sessionQueryExitCode(report) {
