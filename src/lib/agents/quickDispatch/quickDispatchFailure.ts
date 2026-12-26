@@ -48,22 +48,23 @@ export function backendIsGoneHere(cause: unknown): boolean {
 	return isNoBackendHere(statusCode ?? code);
 }
 
-/** Whether the backend gave no answer: to this request, or to the start and
- *  then to the question what became of it. Trying again goes on with a start
- *  that the backend may have begun. */
-const gaveNoAnswer = (codes: readonly unknown[]): boolean =>
-	codes.some((code) => dureBackendReachFailure({ code }) === "unreachable");
-
 /** What a person reads about a start that failed on `hostName` (null for this
  *  computer). */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const message = cause instanceof Error ? cause.message : String(cause);
-	// It names the Host and the way out already (hostBackendFailure.ts).
-	if (cause instanceof HostBackendUnavailableError) return message;
 	const code = quickDispatchFailureCode(cause);
-	const codes = Object.values(startCodes(cause));
-	if (codes.some(isNoBackendHere)) return t("agents.quickDispatch.unreachableHere");
-	if (gaveNoAnswer(codes)) {
+	const { statusCode, applyCode } = startCodes(cause);
+	const last = statusCode ?? applyCode ?? code;
+	// A transport timeout can also come from resolving the Host or previewing
+	// the run, before there is a start to continue.
+	if (
+		last === "backend_request_deadline_exceeded" ||
+		(applyCode === "backend_transport_timeout" && statusCode === undefined)
+	)
+		return t("agents.quickDispatch.startUnconfirmed");
+	if (cause instanceof HostBackendUnavailableError) return message;
+	if (isNoBackendHere(last)) return t("agents.quickDispatch.unreachableHere");
+	if (dureBackendReachFailure({ code: last }) === "unreachable") {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName });

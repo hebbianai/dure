@@ -151,7 +151,8 @@ export function useWorkConversations() {
 		chosen,
 		opening,
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
-		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
+		reading: direct.sources.length === 0 || direct.sources.some(({ state }) =>
+			state === "reading" || state === "waiting" || state === "busy"),
 	});
 	return { ...list, choices, projectOf, selected, waiting, direct };
 }

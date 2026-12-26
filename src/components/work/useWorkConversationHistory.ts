@@ -51,6 +51,10 @@ export function useWorkConversationHistory(
 			if (error !== undefined) showErrorToast(errorText(error));
 		},
 	});
+	const show = (shown: Agent) => {
+		useWorkConversationStore.getState().replace(rowKey, workRowKeyOf(shown));
+		showConversation(shown);
+	};
 	const history = agentConversationHistory({
 		actionLease,
 		activeConversationId: agent.conversationId ?? null,
@@ -65,8 +69,7 @@ export function useWorkConversationHistory(
 				existingOwner: "return",
 				target,
 			});
-			useWorkConversationStore.getState().replace(rowKey, workRowKeyOf(launched));
-			showConversation(launched);
+			show(launched);
 		},
 		mutationAllowed: evaluateAgentProviderMutation(binding, "conversation").allowed,
 		mutationDisabledTitle: t("common.standaloneProviderSwapBlocked"),
@@ -82,6 +85,10 @@ export function useWorkConversationHistory(
 		},
 		projectKind: project?.kind,
 		resuming: false,
+		showHolder: (agentId) => {
+			const holder = useStore.getState().agents.find(({ id }) => id === agentId);
+			if (holder) show(holder);
+		},
 	});
 	return history && { list: history.list, load: () => void load() };
 }
