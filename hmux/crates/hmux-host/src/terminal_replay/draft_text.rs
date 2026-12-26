@@ -82,6 +82,11 @@ impl DraftText {
         std::str::from_utf8(&self.head).ok()
     }
 
+    /// Whether its kept start is digits alone, as option numbers are.
+    pub(super) fn is_digits(&self) -> bool {
+        self.head.iter().all(u8::is_ascii_digit)
+    }
+
     /// Appends text written after it.
     pub(super) fn append(&mut self, text: DraftText) {
         for byte in text.head {

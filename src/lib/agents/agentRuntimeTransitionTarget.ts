@@ -3,9 +3,11 @@
 // an agent ID never read or mutate each other's record.
 import {
 	AmbiguousAgentRuntimeTargetError,
+	agentManagerBackendProfileId,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
 import {
+	agentRuntimeTransitionBackendProfileId,
 	agentRuntimeTransitionRoute,
 	assertAgentRuntimeProjectionContext,
 	resolveAgentRuntimeProjectionProject,
@@ -13,6 +15,7 @@ import {
 import type { DureAgentRuntimeProjectionContextV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
 	const state = useStore.getState();
@@ -29,6 +32,43 @@ export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
 		throw new AmbiguousAgentRuntimeTargetError();
 	}
 	return resolved.agent;
+}
+
+/** The backend an Agent names itself while this window has no project of it
+ * (#3926), and a check that a later record of it still names that one, as a
+ * Chat or as a Terminal. */
+export function backendNamedWithoutProject(agent: Agent) {
+	const hasProject = useStore
+		.getState()
+		.projects.some((candidate) => candidate.id === agent.projectId);
+	const profileId = hasProject
+		? undefined
+		: agentRuntimeTransitionBackendProfileId(agent, undefined);
+	const assertStillNamed = (current: Agent) => {
+		if (profileId === undefined) return;
+		if (agentManagerBackendProfileId(current) !== profileId)
+			throw new Error("client_agent_runtime_transition_conflict");
+	};
+	return { profileId, assertStillNamed };
+}
+
+/** The one Agent a reader asks for, when there is one: two computers can each
+ * have an Agent with the same ID (#4171). */
+export function findTargetAgent({
+	agentId,
+	backendProfileId,
+}: {
+	readonly agentId: string;
+	readonly backendProfileId: string;
+}): Agent | undefined {
+	const { agents, projects } = useStore.getState();
+	const target = resolveBackendAgentTarget(
+		agents,
+		projects,
+		agentId,
+		backendProfileId,
+	);
+	return target.kind === "match" ? target.agent : undefined;
 }
 
 export function getAgentRuntimeRouteKey(

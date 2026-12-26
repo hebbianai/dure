@@ -6,6 +6,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
+import { useAgentRuntimeReplacing } from "@/components/work/useAgentRuntimeReplacing";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
@@ -230,7 +231,9 @@ export function useWorkSideAboutLaunch(
 	const [inspected, setInspected] = useState<
 		InspectedAgentLaunchSelection | undefined
 	>(undefined);
-	const [switching, setSwitching] = useState(false);
+	const [ownSwitching, setSwitching] = useState(false);
+	const replacing = useAgentRuntimeReplacing(resolvedAgent);
+	const switching = ownSwitching || replacing;
 	const [failure, setFailure] = useState<{
 		error?: string;
 		errorTitle?: string;

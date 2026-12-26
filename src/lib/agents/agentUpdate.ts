@@ -8,6 +8,7 @@ import {
 	accountOf,
 	agentRuntimeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
+import { cannotResumeCloudChat } from "@/lib/agents/chat/conversationPresentationState";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
@@ -258,7 +259,12 @@ export function agentRestart(
 ): AgentUpdateCandidate | undefined {
 	const profileId = agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 	const release = profileId === undefined ? undefined : releases[profileId];
-	if (profileId === undefined || release === undefined || queuedChange(agent))
+	if (
+		profileId === undefined ||
+		release === undefined ||
+		queuedChange(agent) ||
+		cannotResumeCloudChat(agent)
+	)
 		return undefined;
 	return {
 		agentId: agent.id,

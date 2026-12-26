@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { HmuxSessionSummary } from "@/lib/ipc";
 import type { Agent } from "@/types";
 import {
-	assessManagedRebootRecovery,
 	automaticManagedRebootRecoveryCandidates,
 	automaticManagedShellRebootRecoveryCandidates,
 	automaticStandaloneRebootRecoveryCandidates,
@@ -201,9 +200,8 @@ describe("managed reboot recovery classification", () => {
 						"terminal-before-reboot",
 					]),
 					agentId: "agent-1",
-					desktopId: "desktop-1",
-					panelId,
 					conversationId: "conversation-1",
+					panes: [{ desktopId: "desktop-1", panelId }],
 					...(socketOwnerAbsent ? { requireSocketOwnerAbsent: true } : {}),
 				},
 			]);
@@ -267,7 +265,7 @@ describe("managed reboot recovery classification", () => {
 	});
 });
 
-describe("restore-all assessment across every Space", () => {
+describe("every local agent whose Host is gone (#4090)", () => {
 	const stopFence = stopFenceFixture({
 		terminalEpoch: "terminal-before-reboot",
 	});
@@ -312,62 +310,54 @@ describe("restore-all assessment across every Space", () => {
 		};
 	}
 
-	function assess(
+	function candidates(
 		patch: {
 			agents?: Agent[];
 			layouts?: Record<string, unknown>;
 			sessions?: HmuxSessionSummary[];
 		} = {},
-		desktopIds?: ReadonlySet<string>,
 	) {
-		return assessManagedRebootRecovery(
-			{
-				agents: patch.agents ?? [agent()],
-				projects: [project],
-				layouts: patch.layouts ?? pane("background"),
-				sessions: patch.sessions ?? [summary({ stopFence })],
-			},
-			desktopIds,
-		);
+		return automaticManagedRebootRecoveryCandidates({
+			agents: patch.agents ?? [agent()],
+			projects: [project],
+			layouts: patch.layouts ?? pane("background"),
+			sessions: patch.sessions ?? [summary({ stopFence })],
+			visibleDesktopIds: new Set(["visible"]),
+		});
 	}
 
-	it("restores a pane in a Space no window shows only when every Space is in scope", () => {
-		expect(assess({}, new Set(["visible"]))).toEqual([
-			{
-				outcome: "skipped",
-				identity,
-				agentId: "agent-1",
-				reason: "pane_missing",
-			},
-		]);
-		expect(assess()).toEqual([
-			{
-				outcome: "restorable",
-				candidate: {
+	it.each([
+		{ layouts: {}, panes: [] },
+		{
+			layouts: pane("background"),
+			panes: [{ desktopId: "background", panelId: "agent:agent-1" }],
+		},
+		{
+			layouts: { ...pane("background"), ...pane("visible", "slot") },
+			panes: [
+				{ desktopId: "visible", panelId: "slot" },
+				{ desktopId: "background", panelId: "agent:agent-1" },
+			],
+		},
+	])(
+		"takes an agent shown in $panes.length panes once",
+		({ layouts, panes }) => {
+			expect(candidates({ layouts })).toEqual([
+				{
 					identity,
 					agentId: "agent-1",
-					desktopId: "background",
-					panelId: "agent:agent-1",
 					conversationId: "conversation-1",
+					panes,
 				},
-			},
-		]);
-		expect(
-			automaticManagedRebootRecoveryCandidates({
-				agents: [agent()],
-				projects: [project],
-				layouts: pane("background"),
-				sessions: [summary({ stopFence })],
-				visibleDesktopIds: new Set(["visible"]),
-			}),
-		).toEqual([]);
-	});
+			]);
+		},
+	);
 
 	// Nothing in this app applies it any more: its backend is asked to keep
 	// it once the agent is back (#3902).
 	it("restores an agent whose waiting switch was saved for its backend before the update", () => {
 		expect(
-			assess({
+			candidates({
 				agents: [
 					agent({
 						pendingCredentialSwitch: {
@@ -377,20 +367,17 @@ describe("restore-all assessment across every Space", () => {
 					}),
 				],
 			}),
-		).toEqual([
-			expect.objectContaining({
-				outcome: "restorable",
-				candidate: expect.objectContaining({ agentId: "agent-1" }),
-			}),
-		]);
+		).toEqual([expect.objectContaining({ agentId: "agent-1" })]);
 	});
 
 	it("leaves out agents whose Host still runs, Chat agents and remote agents", () => {
 		expect(
-			assess({ sessions: [summary({ stopFence, hostProcessAlive: true })] }),
+			candidates({
+				sessions: [summary({ stopFence, hostProcessAlive: true })],
+			}),
 		).toEqual([]);
 		expect(
-			assess({
+			candidates({
 				sessions: [
 					summary({
 						stopFence,
@@ -401,7 +388,7 @@ describe("restore-all assessment across every Space", () => {
 			}),
 		).toEqual([]);
 		expect(
-			assess({
+			candidates({
 				agents: [
 					agent({
 						interactionProfile: {
@@ -415,7 +402,7 @@ describe("restore-all assessment across every Space", () => {
 			}),
 		).toEqual([]);
 		expect(
-			assess({
+			candidates({
 				agents: [
 					agent({
 						runtimeBinding: {
@@ -464,14 +451,7 @@ describe("restore-all assessment across every Space", () => {
 			reason: "provider_without_exact_resume",
 			patch: { agents: [agent({ provider: "rovo-dev" })] },
 		},
-		{ reason: "pane_missing", patch: { layouts: {} } },
-		{
-			reason: "pane_ambiguous",
-			patch: { layouts: { ...pane("first"), ...pane("second", "slot") } },
-		},
-	])("lists an agent it can't restore with $reason", ({ reason, patch }) => {
-		expect(assess(patch as Parameters<typeof assess>[0])).toEqual([
-			{ outcome: "skipped", identity, agentId: "agent-1", reason },
-		]);
+	])("leaves out an agent with $reason", ({ patch }) => {
+		expect(candidates(patch as Parameters<typeof candidates>[0])).toEqual([]);
 	});
 });

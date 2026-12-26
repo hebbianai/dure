@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
-    AgentSpawnJournalStore, AgentSpawnParentClientV1, AgentSpawnPreviewRequestV1, OperationIdV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnParentClientV1,
+    AgentSpawnPreviewRequestV1, OperationIdV1,
 };
 
 use crate::agent_final_response::AgentInterface;
@@ -32,6 +33,8 @@ pub(crate) struct RunLink {
     pub(crate) project_id: String,
     pub(crate) parent: LinkedParent,
     pub(crate) created_at_ms: i64,
+    /// Whether the child's first prompt had failed when its Run was learned.
+    pub(crate) prompt_failed: bool,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
@@ -70,7 +73,7 @@ struct Known {
     /// The Runs whose parent has nothing more to hear for now, as the last
     /// pass of the child-result delivery found them.
     settled: BTreeSet<OperationIdV1>,
-    /// Last scanned `(count, max_updated_at_ms)` of succeeded spawn receipts.
+    /// Last scanned `(count, max_updated_at_ms)` of launched spawn receipts.
     watermark: Option<(i64, i64)>,
 }
 
@@ -86,7 +89,7 @@ impl RunLinks {
         let unavailable = |_| BackendDispatchError::from("run_links_unavailable");
         let watermark = state
             .store
-            .succeeded_agent_spawn_watermark()
+            .launched_agent_spawn_watermark()
             .await
             .map_err(unavailable)?;
         if self.known().watermark == Some(watermark) {
@@ -128,6 +131,7 @@ impl RunLinks {
                             project_id: request.project_id.as_str().to_owned(),
                             parent,
                             created_at_ms: receipt.created_at_ms,
+                            prompt_failed: receipt.state != AgentSpawnJournalStateV1::Succeeded,
                             ended_on: None,
                         });
                     }

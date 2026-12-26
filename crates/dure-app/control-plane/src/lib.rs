@@ -892,7 +892,7 @@ struct ServiceState {
     native_recovery_watches: Arc<agent_recovery::TargetWatches>,
     /// The native terminal Agents whose Host generation the Host pass read
     /// gone, which the pass leaves unprobed for a day.
-    host_absences: host_pass::HostAbsences,
+    host_absences: Arc<host_pass::HostAbsences>,
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
@@ -2741,6 +2741,13 @@ async fn apply_agent_spawn_once(
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
+    } else if has_note
+        && applied.state == dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && let Ok(wake) = state.phone_hub.personal_route_wake().await
+    {
+        // Discovery may have run before launch. If hosting already stopped,
+        // the next host discovers the note on startup.
+        wake.notify_one();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }

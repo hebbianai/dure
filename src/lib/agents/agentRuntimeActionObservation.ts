@@ -12,6 +12,7 @@ import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwi
 import { inspectSelectedAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import {
+	backendNamedWithoutProject,
 	getAgentRuntimeRouteKey,
 	resolveTargetAgent,
 	validateAgentRuntimeProjection,
@@ -111,8 +112,11 @@ export async function observeAgentRuntimeAction(
 	const project = state.projects.find(
 		(candidate) => candidate.id === agent.projectId,
 	);
+	const { profileId: namedProfileId, assertStillNamed } =
+		backendNamedWithoutProject(agent);
 	const assertCurrentConversation = () => {
 		const current = resolveTargetAgent(agentId, backendProfileId);
+		assertStillNamed(current);
 		assertConversation(
 			hmuxPaneConversationId(current.runtimeBinding) ?? current.conversationId,
 		);
@@ -129,14 +133,15 @@ export async function observeAgentRuntimeAction(
 		let observed: AgentRuntimeInspection;
 		if (selectedClient) {
 			observed = await selectedClient.inspect(agentId);
-		} else if (!projectionAuthority) {
+		} else if (!projectionAuthority && namedProfileId === undefined) {
 			observed = await inspectSelectedAgentRuntimeProjection(agentId);
-			projectionAuthority = observed.routeAuthority;
 		} else {
 			observed = await inspectSelectedAgentRuntimeProjection(agentId, {
+				backendProfileId: namedProfileId,
 				expectedRouteAuthority: projectionAuthority,
 			});
 		}
+		projectionAuthority ??= observed.routeAuthority;
 		admittedObservation =
 			observed.state === "transitioning" && observed.stage === "admitted"
 				? (observed as AdmittedAgentRuntimeInspection)
@@ -195,11 +200,10 @@ export async function observeAgentRuntimeAction(
 		backendProfileId,
 	);
 	const projectionContext = actionableObservation.projectionContext;
-	const routeLessAction =
-		initialRouteKey === undefined && projectionContext !== undefined;
+	const routeLessAction = !route && projectionContext !== undefined;
 	const assertCurrentSelectedAuthority = async () => {
 		const selectedAuthority =
-			await resolveSelectedDureBackendRouteAuthority(undefined);
+			await resolveSelectedDureBackendRouteAuthority(namedProfileId);
 		if (
 			!sameDureBackendRouteAuthority(
 				selectedAuthority,

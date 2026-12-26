@@ -47,7 +47,7 @@ import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapab
 import type { FileTarget } from "@/lib/files/fileTarget";
 import { t } from "@/lib/i18n";
 import { shareFileAtPointer } from "@/lib/platform/share";
-import { movePaneToSpace, openAgentPanel } from "@/lib/workspace/dock";
+import { movePaneToSpaceFromMenu, openAgentPanel } from "@/lib/workspace/dock";
 import { balanceActiveSpacePanes } from "@/lib/workspace/pane/paneShortcuts";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { popOutPanels, returnPopoutPanels } from "@/lib/workspace/window/popout";
@@ -450,8 +450,7 @@ export function buildPaneActionMenuSections({
         id: space.id,
         label: space.name,
         deferUntilClosed: true,
-        onSelect: () => void movePaneToSpace(panelId, desktopId, space.id).catch((error: unknown) =>
-          messageDialog(String(error), { title: t("workspace.paneMenu.moveToSpace"), kind: "error" })),
+        onSelect: () => void movePaneToSpaceFromMenu(panelId, desktopId, space.id),
       })) }],
     });
   }

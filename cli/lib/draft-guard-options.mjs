@@ -80,10 +80,11 @@ export function draftGuardGuidance(code, draftGuard, text) {
     if (draftGuard?.overDraft) {
       return ` The target terminal is still held for its user${waited}, so nothing was sent:` +
         " the agent there shows a question or approval prompt, a first-run question (such as Claude's" +
-        " Code Mode question), or another dialog, that only they should answer, or it has not taken" +
+        " Code Mode question), or another dialog, that only they should answer, or it isn't reading yet" +
+        " because it has not got past its start (such as an account that is not signed in), or it has not taken" +
         ` the brief it was started with yet, or ${ENTER_OPENED}.` +
         " --ignore-draft writes over text they typed, but never into" +
-        " those; the guard clears when the user answers the first-run question, and when the agent" +
+        " those; the guard clears when the user answers the first-run question or signs in, and when the agent" +
         ` moves past its prompt or dialog or takes its brief; ${ENTER_SETTLES}.${retry}` +
         " To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft," +
         " but never at a question whether to trust a folder.";
@@ -92,9 +93,10 @@ export function draftGuardGuidance(code, draftGuard, text) {
       ` either they typed text they have not submitted, or ${ENTER_OPENED},` +
       " or the agent there shows a question or approval" +
       " prompt, a first-run question (such as Claude's Code Mode question), or another dialog, that only" +
-      " they should answer, or it has not taken the brief it was started with yet. The guard clears when" +
+      " they should answer, or it isn't reading yet because it has not got past its start (such as an account" +
+      " that is not signed in), or it has not taken the brief it was started with yet. The guard clears when" +
       " the user submits (presses Enter) or erases every typed character with Backspace, when the user" +
-      " answers the first-run question, and when the agent moves past its prompt or dialog or takes its" +
+      " answers the first-run question or signs in, and when the agent moves past its prompt or dialog or takes its" +
       ` brief; ${ENTER_SETTLES}; input Dure cannot count stays a draft until Enter.${retry}` +
       " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt," +
       " a dialog or what their Enter opened, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +

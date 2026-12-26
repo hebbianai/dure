@@ -3,7 +3,7 @@ import { useConversationContinuation } from "@/components/sessions/useConversati
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { t } from "@/lib/i18n";
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
-import { inspectAgentWorktree } from "@/lib/sessions/managed/managedRestoreAll";
+import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
 import {
 	sessionStartFailureReason,
 	terminalRecoveryFailure,
@@ -25,8 +25,8 @@ export function resumeFailureText(cause: unknown, named: boolean): string {
  * line above its box (#3407). The same `resumeEndedAgent` its About runs,
  * offered as its end bar offers it: not while another session holds the
  * conversation or goes on with it, or before that is known. A saved worktree
- * that is gone leaves the choice to that end bar, as Restore all does. One at
- * a time; a failure says why in a toast. */
+ * that is gone leaves the choice to that end bar, as the reboot recovery
+ * does. One at a time; a failure says why in a toast. */
 export function useWorkResume(agent: Agent | undefined): { resume?: () => void; resuming: boolean } {
 	const continuation = useConversationContinuation(agent);
 	// Whether another session writes its conversation: asked once.
@@ -41,7 +41,7 @@ export function useWorkResume(agent: Agent | undefined): { resume?: () => void; 
 			try {
 				if ((await inspectAgentWorktree(agent.id)) === "missing") {
 					showErrorToast(
-						t("agents.restoreAll.reason.worktreeMissing", { action: t("terminal.recovery.recreateWorktree") }),
+						t("agents.resume.worktreeMissing", { action: t("terminal.recovery.recreateWorktree") }),
 					);
 					return;
 				}

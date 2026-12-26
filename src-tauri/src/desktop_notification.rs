@@ -65,6 +65,7 @@ struct NativeNotificationSettings {
 }
 
 impl NativeNotificationSettings {
+    #[cfg(target_os = "macos")]
     const UNKNOWN: Self = Self {
         authorization: NotificationAuthorization::Unknown,
         presentation: NotificationPresentation::Unknown,
@@ -118,6 +119,10 @@ pub(crate) struct NotificationPaneTarget {
     /// pane alone and opens it, as before (#3105).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) work: Option<NotificationWorkPlace>,
+    /// The agent whose request the alert tells, which a build that knows it
+    /// opens where Work answers it. An older build opens the pane (#4173).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<String>,
 }
 
 /// The person's conversation with an agent in Work, where its backend keeps
@@ -144,7 +149,8 @@ pub(crate) struct NotificationConversationTarget {
     pub(crate) thread: Option<u64>,
 }
 
-/// Work itself for a group, or the conversation of an agent without a pane.
+/// Work itself for a group, or, for an agent without a pane, its conversation
+/// or the agent whose request the alert tells.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NotificationWorkTarget {
@@ -153,6 +159,9 @@ pub(crate) struct NotificationWorkTarget {
     pub(crate) window_label: Option<String>,
     #[serde(flatten)]
     pub(crate) place: Option<NotificationWorkPlace>,
+    /// An older build opens Work itself (#4173).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<String>,
 }
 
 /// Where a click on a notification takes the person.
@@ -195,14 +204,19 @@ impl NotificationTarget {
                 if let Some(work) = &target.work {
                     words.extend([work.organization.as_str(), work.conversation.as_str()]);
                 }
+                words.extend(target.agent.as_deref());
                 words
             }
             Self::Conversation(target) => {
                 vec![target.organization.as_str(), target.conversation.as_str()]
             }
-            Self::Work(target) => target.place.as_ref().map_or_else(Vec::new, |place| {
-                vec![place.organization.as_str(), place.conversation.as_str()]
-            }),
+            Self::Work(target) => {
+                let mut words = target.place.as_ref().map_or_else(Vec::new, |place| {
+                    vec![place.organization.as_str(), place.conversation.as_str()]
+                });
+                words.extend(target.agent.as_deref());
+                words
+            }
         }
     }
 }
@@ -557,7 +571,7 @@ pub async fn notification_dispatch(
         (NativeNotificationSettings::UNKNOWN, None)
     };
     #[cfg(not(target_os = "macos"))]
-    let settings = NativeNotificationSettings::UNKNOWN;
+    let settings = NativeNotificationSettings::NOTHING_TO_ASK;
     #[cfg(not(target_os = "macos"))]
     let authorization_detail = None;
 
@@ -764,6 +778,17 @@ mod tests {
         .expect("pane with its Work conversation");
         assert_eq!(kept.route_words(), ["desk", "agent:a", "org-1", "cnv-1"]);
         assert!(!kept.any_window_opens());
+        for asking in [
+            serde_json::json!({
+                "kind": "pane", "desktopId": "desk", "panelId": "agent:a", "agent": "agent-a",
+            }),
+            serde_json::json!({ "kind": "work", "windowLabel": "main", "agent": "agent-a" }),
+        ] {
+            let read: NotificationTarget =
+                serde_json::from_value(asking.clone()).expect("an agent's request");
+            assert_eq!(read.route_words().last(), Some(&"agent-a"));
+            assert_eq!(serde_json::to_value(read).expect("json"), asking);
+        }
         let work: NotificationTarget = serde_json::from_value(serde_json::json!({
             "kind": "work", "windowLabel": "main", "organization": "org-1", "conversation": "cnv-1",
         }))
@@ -822,6 +847,7 @@ mod tests {
             desktop_id: "desk".to_string(),
             panel_id: "agent:a".to_string(),
             work: None,
+            agent: None,
         };
         let older_pane = Some(OlderTarget::Pane {
             window_label: Some("main".to_string()),
@@ -851,6 +877,7 @@ mod tests {
                 organization: "org-1".to_string(),
                 conversation: "cnv-1".to_string(),
             }),
+            agent: None,
         });
         assert_eq!(read_by_an_older_build(&work), None);
     }

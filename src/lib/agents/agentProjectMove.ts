@@ -3,6 +3,7 @@ import {
 	observeRuntimeChange,
 } from "@/lib/agents/agentRuntimeConvergence";
 import { agentChangeWaits } from "@/lib/agents/agentRuntimeAtRest";
+import { withLaunchPicksHeld } from "@/lib/agents/agentLaunchHolds";
 import { agentRuntimeWorkspaceRepairMatches } from "@/lib/agents/agentRuntimeReplacementTarget";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { observeAgentRuntimeAction } from "@/lib/agents/agentRuntimeActionObservation";
@@ -129,7 +130,7 @@ export async function prepareAgentProjectMove(
 		projectAgentRuntimeTransition(agentId, observed);
 		return { ...read, outcome: "completed" as const };
 	};
-	return {
+	const move: PreparedAgentProjectMove = {
 		projects,
 		complete,
 		recoveredPlan,
@@ -202,5 +203,13 @@ export async function prepareAgentProjectMove(
 			if ((await check(plan)).outcome !== "completed")
 				throw new Error("client_project_move_unconfirmed");
 		},
+	};
+	// Meanwhile no surface takes a pick of launch settings (#4171).
+	const held = (run: () => Promise<void>) =>
+		withLaunchPicksHeld(source.backendProfileId, agentId, run);
+	return {
+		...move,
+		repair: (plan) => held(() => move.repair(plan)),
+		apply: (plan) => held(() => move.apply(plan)),
 	};
 }

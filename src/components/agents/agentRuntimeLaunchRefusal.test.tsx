@@ -405,7 +405,7 @@ describe("runtime setting refusal through the mounted controls", () => {
 					"Settings unchanged. The current session could not be safely paused.",
 				),
 			);
-			expect(screen.queryByText(t("agents.runtime.switchFailed"))).toBeNull();
+			expect(screen.queryByText(t("agents.runtime.pickFailed"))).toBeNull();
 			expect(mocks.transition).toHaveBeenCalledWith(
 				expect.objectContaining({ sourceStopPolicy: "preserve" }),
 			);
@@ -460,7 +460,7 @@ describe("runtime setting refusal through the mounted controls", () => {
 					t(
 						kind === "active"
 							? "agents.runtime.sourceActive"
-							: "agents.runtime.switchFailed",
+							: "agents.runtime.pickFailed",
 					),
 				),
 			);

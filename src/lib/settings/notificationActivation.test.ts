@@ -34,6 +34,8 @@ const openTeamConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/team/openTeamConversation", () => ({ openTeamConversation }));
 const openWorkConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/work/openWorkConversation", () => ({ openWorkConversation }));
+const openWaitingAgent = vi.hoisted(() => vi.fn((_agentId: string) => false));
+vi.mock("@/lib/agents/nextUpNavigation", () => ({ openWaitingAgent }));
 
 import {
 	agentAlertTarget,
@@ -238,6 +240,45 @@ describe("focusNotificationActivation", () => {
 		});
 	});
 
+	describe("an agent's request (#4173)", () => {
+		const asking = {
+			kind: "pane" as const,
+			windowLabel: "main",
+			desktopId: "desktop-current",
+			panelId: "agent:codex",
+			agent: "agent-codex",
+		};
+
+		beforeEach(() => {
+			openWaitingAgent.mockReset().mockReturnValue(true);
+			registerDockview("desktop-current", registeredApi);
+			useStore.setState({ activeSpaceId: "desktop-current", layouts: {} });
+		});
+
+		it.each([
+			["beside its pane", asking],
+			["without a pane", { kind: "work" as const, windowLabel: "main", agent: "agent-codex" }],
+		])("opens the agent where its request is answered, %s", async (_, target) => {
+			await expect(focusNotificationActivation({ activationId: "ask:1", target })).resolves.toBe(true);
+			expect(openWaitingAgent).toHaveBeenCalledExactlyOnceWith("agent-codex");
+			expect(setFocus).toHaveBeenCalledOnce();
+			expect(navigateToPanel).not.toHaveBeenCalled();
+		});
+
+		it("opens the pane of an agent this window doesn't list", async () => {
+			openWaitingAgent.mockReturnValue(false);
+			await expect(focusNotificationActivation({ activationId: "ask:2", target: asking })).resolves.toBe(true);
+			expect(navigateToPanel).toHaveBeenCalledWith("desktop-current", "agent:codex");
+		});
+
+		it("is left to the pane's own window", async () => {
+			await expect(
+				focusNotificationActivation({ activationId: "ask:3", target: { ...asking, windowLabel: "win-1-0" } }),
+			).resolves.toBe(false);
+			expect(openWaitingAgent).not.toHaveBeenCalled();
+		});
+	});
+
 	it("installs the wake listener before draining a cold-start activation", async () => {
 		registerDockview("desktop-current", registeredApi);
 		useStore.setState({ activeSpaceId: "desktop-other", layouts: {} });
@@ -297,6 +338,20 @@ describe("agentAlertTarget", () => {
 			windowLabel: "main",
 		});
 		expect(agentAlertTarget({ windowLabel: "main" })).toBeUndefined();
+	});
+
+	it("names the agent that asks beside the pane, or alone with no pane", () => {
+		expect(agentAlertTarget({ pane, asking: "agent-a", windowLabel: "main" })).toEqual({
+			kind: "pane",
+			...pane,
+			windowLabel: "main",
+			agent: "agent-a",
+		});
+		expect(agentAlertTarget({ asking: "agent-a", windowLabel: "main" })).toEqual({
+			kind: "work",
+			windowLabel: "main",
+			agent: "agent-a",
+		});
 	});
 
 	it("puts the Work conversation beside the pane, or alone with no pane", () => {

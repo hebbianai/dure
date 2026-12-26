@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	route: vi.fn(),
 	follow: vi.fn(),
 	resume: vi.fn(),
+	transition: vi.fn(),
 	send: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
@@ -41,7 +42,10 @@ vi.mock("@/lib/sessions/managed/managedAgentInput", async (original) => ({
 	...(await original<object>()),
 	sendHmuxAgentCommandInput: mocks.send,
 }));
-vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", async (original) => ({
+	...(await original<object>()),
+	transitionAgentRuntime: mocks.transition,
+	refreshAgentRuntimeRepair: vi.fn(async () => {}),
 	resumeAgentRuntimeRepair: mocks.resume,
 }));
 
@@ -587,7 +591,57 @@ describe("a Chat's restart", () => {
 		});
 	});
 
-	it("says why a Chat without a message, or in the cloud, isn't restarted", async () => {
+	const stopped = observed({
+		state: "closed",
+		stage: "stopped",
+		closedBy: "runtime_stop",
+		providerConversationRef: "thread-1",
+		source: { selectionRevision: 4, interactionProfile: "structured_protocol" },
+	});
+
+	it("leaves a Chat stopped that the person stopped while its restart waited", async () => {
+		mocks.inspect.mockResolvedValue(stopped);
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "start_failed",
+			cause: "cannot_restart",
+		});
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+	});
+
+	it("starts a kept Chat again through the same transition as Resume", async () => {
+		mocks.inspect.mockResolvedValue(stopped);
+		mocks.transition.mockImplementationOnce(async () => {
+			mocks.inspect.mockResolvedValue(stable(5, "structured_protocol"));
+		});
+		await expect(startAgain(AGENT)).resolves.toEqual({ kind: "updated" });
+		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT,
+			backendProfileId: "local",
+			targetInteractionProfile: "preserve",
+			expectedSourceRevision: 4,
+			expectedRouteAuthority: routeAuthority,
+		});
+	});
+
+	it.each([
+		["cloud_not_resumable", "agents.restart.cloudNoThread"],
+		["cloud_runtime_unsupported", "agents.restart.cloud"],
+	] as const)("explains why a stopped cloud Chat stayed stopped (%s)", async (code, text) => {
+		mocks.inspect.mockResolvedValue(stopped);
+		mocks.transition.mockRejectedValueOnce(
+			new DureBackendRequestError(code, "cloud", {
+				kind: "operation",
+				disposition: "terminal",
+			}),
+		);
+		await expect(startAgain(AGENT)).resolves.toEqual({
+			kind: "refused",
+			message: t(text),
+		});
+	});
+
+	it("explains a missing conversation or a refused live cloud restart", async () => {
 		mocks.inspect.mockResolvedValueOnce(chat(null));
 		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
 			kind: "refused",

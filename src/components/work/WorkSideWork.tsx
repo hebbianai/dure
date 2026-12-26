@@ -233,7 +233,6 @@ export function WorkSideWork({
 		runtime,
 		displayState,
 		paneId,
-		launchPaneId,
 		openLargeWindow,
 		showTerminalInPlace,
 	} = useWorkSideWork({
@@ -283,7 +282,6 @@ export function WorkSideWork({
 			<WorkConversation
 				agent={agent}
 				paneId={paneId}
-				launchPaneId={launchPaneId}
 				onOpenLargeWindow={openLargeWindow}
 				composerPlaceholder={t("work.side.work.composerPlaceholder")}
 				composerLabel={t("work.side.work.composerLabel")}
