@@ -53,10 +53,7 @@ mod tests {
             control_dir: control.clone(),
         };
         let probe = control.join("provider probe");
-        write_fixture_executable(
-            &probe,
-            b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
-        );
+        write_fixture_executable(&probe, b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n");
         let command = format!(
             "{} --model 'fixture/model b' --session exact-id --extension '/user/extension.ts'",
             shell_words::quote(&probe.to_string_lossy())

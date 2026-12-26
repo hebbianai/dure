@@ -93,10 +93,7 @@ mod tests {
             control_dir: control.clone(),
         };
         let probe = control.join("provider probe");
-        write_fixture_executable(
-            &probe,
-            b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
-        );
+        write_fixture_executable(&probe, b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n");
         let original = [
             "--resume".to_string(),
             "exact-id".to_string(),
