@@ -22,6 +22,8 @@ use crate::orchestration::scope::Scope;
 /// Messages the worker read and acknowledged before the inbox under test.
 const SETTLED: usize = 12;
 
+mod operations;
+
 fn worker_grant(context: &DispatchContextReceipt) -> AudienceGrant {
     AudienceGrant {
         membership_ref: MembershipRef::new("membership-worker-inbox").unwrap(),
@@ -465,18 +467,13 @@ async fn a_wake_reads_nothing_outside_its_inbox() {
         "the wake never reads the settled history"
     );
     assert!(
-        matches!(
-            service
-                .open(message(
-                    &context,
-                    Revision::INITIAL,
-                    "message.after",
-                    None,
-                    5_100
-                ))
-                .await,
-            Err(ServiceError::StorageCorrupt { .. })
-        ),
+        load_state(
+            &mut store.pool.acquire().await.unwrap(),
+            &context.target.authority,
+            Scope::Authority
+        )
+        .await
+        .is_err(),
         "an operation that restores the whole history still reports it"
     );
 

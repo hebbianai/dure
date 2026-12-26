@@ -247,8 +247,8 @@ async fn non_person_inbox_messages_queue_instead_of_steering_into_a_person_turn(
         assert_eq!(chat.provider.heard(), ["first owner question"]);
         assert!(chat.queue().await.is_empty());
 
-        // Subsequent non-person agent traffic (local dure send or remote
-        // client-link) yields to the person's active turn and queues cleanly
+        // Another agent's inbox message, from here or relayed from another
+        // computer, yields to the person's active turn and queues cleanly
         // under its original ID without recording a refused steer.
         send(&chat, remote).await;
         assert_eq!(chat.provider.heard(), ["first owner question"]);
@@ -337,4 +337,71 @@ async fn non_person_inbox_messages_queue_instead_of_steering_into_a_person_turn(
             }));
         }
     }
+}
+
+/// The person's words, steered into the running turn, which then carries them.
+async fn person_joins(chat: &Chat) {
+    let person = Some(AgentInputOriginV1::Person);
+    let intent = chat.intent("person-1", "first owner question");
+    let conversations = &chat.state.agent_conversations;
+    let steered = conversations.steer_input(&intent, person).await.unwrap();
+    assert_eq!(steered, crate::agent_conversation_api::InputState::Taken);
+}
+
+/// An agent's `dure send` joins the person's turn whatever of the backend's
+/// own waits for the next one (#4189).
+#[tokio::test]
+async fn sends_join_a_person_turn_past_a_waiting_inbox_message() {
+    let mut chat = Chat::working().await;
+    let binding = chat.conversation.binding.clone();
+    person_joins(&chat).await;
+    send(&chat, false).await;
+    assert_eq!(chat.queue().await, ["inbox-agent-1"]);
+    for id in ["send-1", "send-2"] {
+        assert_eq!(chat.delivered_twice(id).await, went("steered", id));
+    }
+    assert_eq!(chat.provider.heard(), ["first owner question", TEXT, TEXT]);
+    assert_eq!(chat.queue().await, ["inbox-agent-1"]);
+
+    let finished = chat
+        .conversation
+        .lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
+    chat.conversation.commit(&chat.state, vec![finished]).await;
+    let next = chat
+        .state
+        .agent_conversations
+        .start_queued_turn(&binding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.intent.client_message_id.as_str(), "inbox-agent-1");
+    assert!(chat.queue().await.is_empty());
+}
+
+/// A send that waited is heard before the ones sent after it, also in the
+/// person's turn (#4189).
+#[tokio::test]
+async fn a_later_send_never_passes_one_that_still_waits_in_a_person_turn() {
+    let chat = Chat::working().await;
+    let binding = chat.conversation.binding.clone();
+    person_joins(&chat).await;
+    send(&chat, false).await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.expect_queued("send-1", "one", None).await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.expect_queued("send-2", "two", None).await;
+    assert_eq!(chat.provider.heard(), ["first owner question"]);
+    for _ in 0..2 {
+        chat.state
+            .agent_conversations
+            .start_queued_turn(&binding)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        chat.provider.heard(),
+        ["first owner question", "one", "two"]
+    );
+    assert_eq!(chat.queue().await, ["inbox-agent-1"]);
 }

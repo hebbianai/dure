@@ -59,7 +59,19 @@ export type WorkspaceStatus =
 	| { says: "old" }
 	| { says: "unreachable" };
 
-export async function backendWorkspace(profile: string): Promise<WorkspaceStatus> {
+// An open transcript and the list can lose the same connection together.
+// Share only the outstanding check, never a previous answer.
+const checking = new Map<string, Promise<WorkspaceStatus>>();
+export function backendWorkspace(profile: string, freshness?: "afterOpen"): Promise<WorkspaceStatus> {
+	const pending = checking.get(profile);
+	// An older poll may have seen an empty workspace before the first open.
+	if (pending) return freshness === "afterOpen" ? pending.then(() => backendWorkspace(profile)) : pending;
+	const status = readStatus(profile).finally(() => checking.delete(profile));
+	checking.set(profile, status);
+	return status;
+}
+
+async function readStatus(profile: string): Promise<WorkspaceStatus> {
 	let answered: unknown;
 	try {
 		answered = await askWorkspace({ profile }, "status", {});
