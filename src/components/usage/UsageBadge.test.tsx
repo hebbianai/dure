@@ -914,6 +914,7 @@ describe("UsageBadge", () => {
 		const login = await screen.findByRole("menuitem", {
 			name: "로그인 · logged-out",
 		});
+		login.focus();
 		fireEvent.click(login);
 		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
 			kind: "command",
@@ -923,10 +924,15 @@ describe("UsageBadge", () => {
 		});
 		// The menu closes; the dialog it opened stays.
 		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-		expect(screen.getByRole("dialog", { name: "로그인 · logged-out" })).toBeTruthy();
+		const signIn = screen.getByRole("dialog", { name: "로그인 · logged-out" });
+		// The item went with its menu, so the keyboard goes back to the menu's button.
+		fireEvent.click(within(signIn).getByRole("button", { name: t("common.close") }));
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute("aria-haspopup")).toBe("menu"),
+		);
 	});
 
-	it("opens usage-detail account login with success-only auto-close", async () => {
+	it("opens usage-detail account login over the detail", async () => {
 		accountLoginIdentityMock.mockResolvedValue({
 			status: "unauthenticated",
 			email: null,

@@ -333,7 +333,7 @@ function CliNotReadyDetail({ detail, message }: { detail: string; message?: stri
  *  전부 읽기 전용 프로브다(상태 조회가 오버레이를 바꾸지 않는다).
  *  Exceptions: the per-provider ProviderCliUpdateRow runs the channel-correct
  *  update command after re-verifying a fresh detection, and Install runs a
- *  missing CLI's official installer in a terminal pane (providerInstallPane).
+ *  missing CLI's official installer in a dialog (useSignInDialog).
  *
  *  시안 2535:65959 개편: provider마다 두르던 720px 카드를 걷어내고, 섹션들을
  *  hairline 한 줄로만 나눈다. 상태는 ✓/– 마크 대신 낱말("설치됨"·"배포됨")로
@@ -366,7 +366,7 @@ export function ProvidersPage() {
     void terminal.open({
       ...providerInstallBeside(entry),
       finishesAlone: true,
-      onSignedIn: () => {
+      onExit: () => {
         void refreshInstalledProviders();
         void refreshPreflight(entry.provider);
       },

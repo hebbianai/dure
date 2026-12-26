@@ -17,8 +17,10 @@ interface WorkSignInTarget {
 	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
+	/** Runs each time its command ends, however that went. */
+	readonly onExit?: () => void;
 	/** Its command ends without the person, as an installer's does: it goes on
-	 * when the column goes away. */
+	 * when the surface that holds it goes away. */
 	readonly finishesAlone?: boolean;
 }
 
@@ -53,7 +55,7 @@ interface Attempt {
 	shell?: Shell;
 	failed?: boolean;
 	signedIn?: boolean;
-	/** The column went away while it goes on by itself. */
+	/** Its surface went away while it goes on by itself. */
 	left?: boolean;
 	/** Answers `open` once the dialog closes. */
 	dialogClosed?: (signedIn: boolean) => void;
@@ -65,14 +67,23 @@ function end(attempt: Attempt | null) {
 	if (attempt?.shell) void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
 }
 
-/** The one sign-in of a column. One click owns one shell: an async open can
- * outlive the column or a later click. `onShow` brings its terminal in view. */
-export function useWorkSignIn(onShow: () => void): WorkSignIn {
+/** The one sign-in of a surface, such as a conversation's column or a page's
+ * dialog. One click owns one shell: an async open can outlive the surface or a
+ * later click, and one asked for after the surface went away opens nothing.
+ * `onShow` brings its terminal in view. With `replaces` off, another login
+ * opens nothing while one is up. */
+export function useWorkSignIn(
+	onShow: () => void,
+	{ replaces = true }: { replaces?: boolean } = {},
+): WorkSignIn {
 	const current = useRef<Attempt | null>(null);
+	const gone = useRef(false);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
 	const [dialog, setDialog] = useState<BackendSignInDialogTarget>();
 	useEffect(() => {
+		gone.current = false;
 		const leave = () => {
+			gone.current = true;
 			const attempt = current.current;
 			if (attempt?.target.finishesAlone) attempt.left = true;
 			else end(attempt);
@@ -93,12 +104,14 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 		end(attempt);
 	};
 	const open: WorkSignIn["open"] = async (target, confirm) => {
+		if (gone.current) return false;
 		const running = current.current;
 		const inTerminal = target.action.kind !== "backend";
 		if (inTerminal) onShow();
 		if (running && !running.failed && sameLogin(running.target.action, target.action)) {
 			return running.shell !== undefined;
 		}
+		if (running && !replaces) return false;
 		end(running);
 		const attempt: Attempt = { target };
 		current.current = attempt;
@@ -145,6 +158,7 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const exited: WorkSignIn["exited"] = (exitCode) => {
 		const attempt = current.current;
 		if (!attempt) return;
+		attempt.target.onExit?.();
 		if (exitCode !== 0) {
 			attempt.failed = true;
 			return;

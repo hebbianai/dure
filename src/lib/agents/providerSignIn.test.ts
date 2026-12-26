@@ -151,6 +151,8 @@ describe("providerAccountRemoval", () => {
 		expect(providerAccountRemoval(account)).toEqual({
 			label: t("common.removeWithName", { name: "agy-work" }),
 			action: { kind: "command", command },
+			// The app forgets the account as it starts, so it goes on alone.
+			finishesAlone: true,
 		});
 	});
 

@@ -25,10 +25,13 @@ import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { t } from "@/lib/i18n";
 
 const worked = vi.fn();
+const ended = vi.fn();
+let openLater: ReturnType<typeof useSignInDialog>["open"];
 function Page({ finishesAlone }: { finishesAlone?: boolean }) {
 	const { open, dialog } = useSignInDialog();
+	openLater = open;
 	const run = () =>
-		void open({ label: "Sign in", action: { kind: "command", command: "claude auth login" }, onSignedIn: worked, finishesAlone });
+		void open({ label: "Sign in", action: { kind: "command", command: "claude auth login" }, onSignedIn: worked, onExit: ended, finishesAlone });
 	return (
 		<>
 			<button type="button" onClick={run}>run</button>
@@ -48,6 +51,7 @@ it("closes by itself once the command worked, and only then says so", async () =
 	fireEvent.click(await screen.findByText("exit 1"));
 	expect(screen.getByRole("dialog", { name: "Sign in" })).toBeTruthy();
 	expect(worked).not.toHaveBeenCalled();
+	expect(ended).toHaveBeenCalledOnce();
 	fireEvent.click(screen.getByText("exit 0"));
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	expect(worked).toHaveBeenCalledOnce();
@@ -87,4 +91,33 @@ it("ends a sign-in as its window closes or reloads", async () => {
 	await screen.findByText("exit 0");
 	fireEvent(window, new Event("pagehide"));
 	expect(close).toHaveBeenCalledOnce();
+});
+
+const another = { label: "Remove", action: { kind: "command", command: "dure accounts remove" } } as const;
+
+it("runs nothing once the page that asked is gone", async () => {
+	render(<Page />).unmount();
+	expect(await openLater(another)).toBe(false);
+	expect(openStartSignIn).not.toHaveBeenCalled();
+});
+
+it("leaves a running sign-in alone when an earlier request is ready only now", async () => {
+	render(<Page />);
+	fireEvent.click(screen.getByText("run"));
+	await screen.findByText("exit 0");
+	expect(await openLater(another)).toBe(false);
+	expect(openStartSignIn).toHaveBeenCalledOnce();
+	expect(close).not.toHaveBeenCalled();
+	expect(screen.getByRole("dialog", { name: "Sign in" })).toBeTruthy();
+});
+
+it("gives the keyboard back to the button that opened it", async () => {
+	render(<Page />);
+	const run = screen.getByText("run");
+	run.focus();
+	fireEvent.click(run);
+	fireEvent.click(await screen.findByText("paint"));
+	expect(document.activeElement).not.toBe(run);
+	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	await waitFor(() => expect(document.activeElement).toBe(run));
 });

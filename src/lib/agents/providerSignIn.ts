@@ -98,5 +98,7 @@ export function providerAccountRemoval(account: AccountProfile) {
 		: {
 				label: t("common.removeWithName", { name: account.name }),
 				action: { kind: "command" as const, command },
+				// The app no longer lists the account by then.
+				finishesAlone: true,
 			};
 }
