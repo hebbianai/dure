@@ -18,7 +18,7 @@ import { registryAgent } from "./run-parent.mjs";
 export const AGENT_MANAGER_CAPABILITY = "agent_manager.v1";
 export const AGENT_MANAGER_SERVERS_CAPABILITY = "agent_manager.servers.v1";
 const CHOOSE_OPERATION = "agent_manager.choose";
-const LINKS_OPERATION = "agent_manager.links";
+export const LINKS_OPERATION = "agent_manager.links";
 
 /** What each of the backend's refusals means to the person who asked. */
 const REFUSALS = {

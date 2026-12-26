@@ -5,6 +5,7 @@
 import { formatDuration } from "./hub-run-records.mjs";
 import { continuesColumn } from "./recovery-waits.mjs";
 import { restingFor } from "./resting-agents.mjs";
+import { calledNow } from "./run-agent-selection.mjs";
 import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { hostBuildColumn } from "./session-host-build.mjs";
 import { namingProjection } from "./session-naming.mjs";
@@ -28,9 +29,11 @@ export const sessionTableIds = (sessions) => shortIds(sessions.flatMap((session)
   return [session.sessionId, session.workspaceId, ...(named.listed ? named.agents.map((agent) => agent.id) : [])];
 }));
 
-/** An Agent as a row names it: by its name, short when it is the ID of an
- * Agent the app lists. */
-const agentCell = (agent, show) => nameOrShortId(agent.displayName ?? agent.name ?? agent.id, agent.id, show) ?? "?";
+/** An Agent as a row names it: by the name its backend keeps for it before
+ * the one of the list that names the row, as a Run is called (calledNow);
+ * short when it is the ID of an Agent the app lists. */
+const agentCell = (agent, show) => nameOrShortId(
+  calledNow({ givenName: agent.givenName, name: agent.displayName ?? agent.name ?? agent.id }), agent.id, show) ?? "?";
 
 export function sessionTableRow(session, show = sessionTableIds([session])) {
   const named = rowAgents(session);

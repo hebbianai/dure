@@ -1,3 +1,4 @@
+import { readAgentNames } from "./agent-name.mjs";
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
@@ -5,7 +6,7 @@ import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
-import { namingProjection } from "./session-naming.mjs";
+import { namingProjection, withGivenNames } from "./session-naming.mjs";
 import {
   capabilitiesManifestOf,
   preserveCapabilitiesManifest,
@@ -28,11 +29,14 @@ export function sessionQueryCollector({ alive = false, localBackend = null, clie
   return withBackendRelease(
     withInstalledHostBuild(
       withRecoveryWaits(
-        withRestingAgents(
-          withFolderQuestions(
-            withBackendProjections(
-              withChatRuntimes(
-                alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+        withAgentNames(
+          withRestingAgents(
+            withFolderQuestions(
+              withBackendProjections(
+                withChatRuntimes(
+                  alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+                  { localBackend },
+                ),
                 { localBackend },
               ),
               { localBackend },
@@ -108,6 +112,31 @@ export function withRestingAgents(collect, {
     return mapReportSessions(report, (sessions) => sessions.map((session) => ({
       ...session, resting: resting ? restingAgentOf(session, resting) : null,
     })));
+  };
+}
+
+/** Each Agent a row names also says the name the backend that owns the
+ * listing keeps for it (`givenName`), which is what the row calls it (#2690):
+ * the name `dure runs rename` or the app gave it, also while the app's own
+ * list still has an earlier one. The backend is asked once for the Agents of
+ * every row, after they are named, and only within what is left of the
+ * listing's deadline since it began, so one that doesn't answer adds no wait.
+ * Rows stay as they are when it cannot say. */
+export function withAgentNames(collect, {
+  localBackend = null,
+  readNames = readAgentNames,
+} = {}) {
+  return async (query) => {
+    const until = Date.now() + (query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS);
+    const report = await collect(query);
+    const rows = report.sessions ?? (report.session ? [report.session] : []);
+    const agentIds = rows.flatMap((session) => namingProjection(session).agents.map((agent) => agent.id));
+    const deadlineMs = until - Date.now();
+    const names = agentIds.length > 0 && deadlineMs > 0
+      ? await readNames(query.backend ?? localBackend, agentIds, {
+        requestBackend: query.requestBackend, deadlineMs, signal: query.signal,
+      }) : null;
+    return names?.size ? mapReportSessions(report, (sessions) => sessions.map((session) => withGivenNames(session, names))) : report;
   };
 }
 

@@ -192,8 +192,11 @@ for, they name the Chat runtime's Agent, by the name its backend records, and
 the account it was started on (chatRuntime), or for a terminal Session, such
 as a Run started without a window, they come from this machine's backend when
 it already runs (backendProjection, null otherwise; a backend reached over SSH
-is not asked, and dure runs show <session-id> names the Agent there). ACCOUNT
-shows unknown when no Agent is bound to the Session's exact runtime.`,
+is not asked, and dure runs show <session-id> names the Agent there). An Agent
+goes by the name its backend keeps for it, such as one dure runs rename gave
+(givenName on the Agent in --json), where the backend that owns the listing
+says it; that is asked once, for all rows. ACCOUNT shows unknown when no Agent
+is bound to the Session's exact runtime.`,
     },
     {
       about: ["list"],

@@ -1,10 +1,52 @@
 // `dure runs rename` (#1978): an Agent's name in plain words, kept by the
-// backend that runs it (agent_name.v1). Its Runs list it as `givenName`.
+// backend that runs it (agent_name.v1). Its Runs list it as `givenName`, and
+// so does each row of `dure ls` (#2690).
 import { randomUUID } from "node:crypto";
+import { AGENT_MANAGER_CAPABILITY, LINKS_OPERATION } from "./agent-manager-choice.mjs";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { record } from "./contracts/wire-validation.mjs";
 import { localBackend } from "./run-parent.mjs";
+
+const AGENT_NAME_CAPABILITY = "agent_name.v1";
+/** The most Agents one request names; the backend refuses more. */
+const MAX_NAMED_AGENTS = 128;
+
+/** What `backend` calls each of `agentIds` that somebody named or started
+ * under a name, as a Map from Agent ID to name: the names come with the
+ * Agents' manager links, in one request for all of them, as the app reads
+ * them. Null when the backend cannot say: none, one that predates kept names,
+ * which is never asked, or a request or answer that failed. Agents past the
+ * most one request names are left out. */
+export async function readAgentNames(backend, agentIds, {
+  requestBackend = performBackendProfileRequest, deadlineMs, signal,
+} = {}) {
+  const profile = backend?.profile;
+  const asked = [...new Set(agentIds.filter(isDureDomainIdV1))].slice(0, MAX_NAMED_AGENTS);
+  if (!profile || backend.error || asked.length === 0 ||
+      ![AGENT_MANAGER_CAPABILITY, AGENT_NAME_CAPABILITY].every((capability) =>
+        profile.expected?.capabilities?.includes(capability))) return null;
+  try {
+    const response = await requestBackend(profile, {
+      requestId: randomUUID(), operation: LINKS_OPERATION, requiredCapabilities: [AGENT_MANAGER_CAPABILITY],
+      body: { schemaVersion: 1, agentIds: asked },
+    }, {
+      ...backend.transportOptions,
+      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      ...(signal ? { signal } : {}),
+    });
+    const names = response?.result?.names;
+    if (response?.result?.schemaVersion !== 1 || !record(names)) return null;
+    const called = asked.filter((agentId) => names[agentId] !== undefined && names[agentId] !== null);
+    return called.every((agentId) => typeof names[agentId] === "string")
+      ? new Map(called.map((agentId) => [agentId, names[agentId]])) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
 const RENAME_REFUSALS = Object.freeze({
@@ -29,7 +71,7 @@ async function agentAsks({ environment, loadRegistry, callerBackend, requestBack
  * server, which can't, is told `by: "agent"`. `called` words a refusal. */
 export async function requestAgentRename({ backend, requestBackend, agentId, name, called, initial = false,
   environment = process.env, loadRegistry, callerBackend }) {
-  const unsupported = backendCapabilityUnsupported(backend, "agent_name.v1", "keep agent names");
+  const unsupported = backendCapabilityUnsupported(backend, AGENT_NAME_CAPABILITY, "keep agent names");
   if (unsupported) return { error: unsupported };
   const local = localBackend(backend);
   const caller = local ? callerClaim(environment) : undefined;
@@ -37,7 +79,7 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
   let response;
   try {
     response = await requestBackend(backend.profile, {
-      requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: ["agent_name.v1"],
+      requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: [AGENT_NAME_CAPABILITY],
       body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}),
         ...(initial ? { initial } : {}) },
     }, backend.transportOptions);
