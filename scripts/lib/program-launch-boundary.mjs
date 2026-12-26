@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { moduleSpecifiers } from "./module-import-closure.mjs";
+import { forEachChild, isStringLiteralLike, parseSource } from "./typescript-source.mjs";
 
 // Each shipped JavaScript package starts every program through its one owner:
 // the CLI's runs every program by its full path, the Claude driver's only by
@@ -41,7 +42,7 @@ function modulesBelow(root, folder) {
   return modules.sort();
 }
 
-const literalText = (node) => (node && ts.isStringLiteralLike(node) ? node.text : undefined);
+const literalText = (node) => (node && isStringLiteralLike(node) ? node.text : undefined);
 
 /**
  * How a module reaches child_process, or Node's built-ins around an import,
@@ -58,7 +59,7 @@ function processReach(relativePath, source) {
   if (moduleSpecifiers(relativePath, source).some((specifier) => PROCESS_MODULES.has(specifier))) {
     return "child_process";
   }
-  const file = ts.createSourceFile(relativePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const file = parseSource(relativePath, source, ts.ScriptKind.JS);
   const processNames = new Set(["process"]);
   const resolvers = new Set();
   const isProcess = (node) =>
@@ -134,11 +135,11 @@ function processReach(relativePath, source) {
     ) {
       const loader = node.name.elements
         .map((element) => element.propertyName ?? element.name)
-        .map((name) => (ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : "[…]"))
+        .map((name) => (ts.isIdentifier(name) || isStringLiteralLike(name) ? name.text : "[…]"))
         .find((name) => PROCESS_LOADERS.has(name) || name === "[…]");
       if (loader) reach = `process.${loader}`;
     }
-    if (!reach) ts.forEachChild(node, visit);
+    if (!reach) forEachChild(node, visit);
   };
   visit(file);
   if (reach || resolvers.size === 0) return reach;
@@ -152,7 +153,7 @@ function processReach(relativePath, source) {
     ) {
       return true;
     }
-    return ts.forEachChild(node, loads) ?? false;
+    return forEachChild(node, loads) ?? false;
   };
   return loads(file) ? "createRequire" : null;
 }

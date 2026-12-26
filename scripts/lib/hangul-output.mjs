@@ -15,7 +15,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { forEachChild, isStringLiteralLike, parseSource } from "./typescript-source.mjs";
 
 /** Hangul syllables, jamo and compatibility jamo. */
 const HANGUL = /[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7FF]/u;
@@ -86,7 +87,7 @@ function dottedName(expression) {
 
 function isText(node) {
   return (
-    ts.isStringLiteralLike(node) ||
+    isStringLiteralLike(node) ||
     ts.isTemplateHead(node) ||
     ts.isTemplateMiddle(node) ||
     ts.isTemplateTail(node)
@@ -94,7 +95,7 @@ function isText(node) {
 }
 
 function isStringExpression(node) {
-  return ts.isStringLiteralLike(node) || ts.isTemplateExpression(node);
+  return isStringLiteralLike(node) || ts.isTemplateExpression(node);
 }
 
 function bindingNames(name) {
@@ -121,7 +122,7 @@ function testAliases(tree) {
     ) {
       for (const name of bindingNames(node.name)) aliases.add(name);
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
   visit(tree);
   return aliases;
@@ -147,7 +148,7 @@ function outputArguments(node, aliases) {
 }
 
 function javascriptFindings(source, file, kind) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const tree = parseSource(file, source, kind);
   // Position -> { sink, text }. A literal inside two sinks counts once.
   const texts = new Map();
   // In a test, what a callback inside the output compares is not itself
@@ -157,7 +158,7 @@ function javascriptFindings(source, file, kind) {
       const position = node.getStart(tree);
       if (!texts.has(position)) texts.set(position, { sink, text: node.text });
     }
-    ts.forEachChild(node, (child) => {
+    forEachChild(node, (child) => {
       if (enters(child)) collect(child, sink, enters);
     });
   };
@@ -166,7 +167,7 @@ function javascriptFindings(source, file, kind) {
     const visit = (node) => {
       const output = outputArguments(node, aliases);
       if (output) for (const argument of output.nodes) collect(argument, output.sink);
-      ts.forEachChild(node, visit);
+      forEachChild(node, visit);
     };
     visit(tree);
   } else {
