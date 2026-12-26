@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerLoginCmd } from "@/lib/agents/providers";
 import type { AccountLoginUsage } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";

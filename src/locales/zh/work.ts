@@ -275,6 +275,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmTitle": "清理已完成的代理",
 	"work.list.finished.confirmDescriptionOne": "从 Dure 移除 1 个已完成的代理？工作区、工作树和对话历史将保留。",
 	"work.list.finished.confirmDescription": "从 Dure 移除 {count} 个已完成的代理？工作区、工作树和对话历史将保留。",
+	"work.list.finished.confirmWithHistory": "清理“已完成”中的 {count} 项？剩余的代理将被移除，对话将被隐藏。工作区、工作树和对话历史将保留。",
 	"work.list.finished.confirmAction": "清理",
 	"work.list.finished.cleaning": "正在清理 {done}/{total}…",
 	"work.list.finished.cleanUpPartialFailed": "无法移除 {total} 个已完成代理中的 {failed} 个。请重试。",

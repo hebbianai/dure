@@ -275,6 +275,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmTitle": "Limpar agentes concluídos",
 	"work.list.finished.confirmDescriptionOne": "Remover 1 agente concluído do Dure? Seu workspace, worktree e histórico de conversas são mantidos.",
 	"work.list.finished.confirmDescription": "Remover {count} agentes concluídos do Dure? Seus workspaces, worktrees e histórico de conversas são mantidos.",
+	"work.list.finished.confirmWithHistory": "Limpar {count} em Concluídos? Os agentes restantes são removidos e as conversas são ocultadas. Os workspaces, worktrees e o histórico de conversas são mantidos.",
 	"work.list.finished.confirmAction": "Limpar",
 	"work.list.finished.cleaning": "Limpando {done} de {total}…",
 	"work.list.finished.cleanUpPartialFailed": "Não foi possível remover {failed} de {total} agentes concluídos. Tente novamente.",

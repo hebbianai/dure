@@ -13,6 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+	writeText: vi.fn(),
+	executeRemoval: vi.fn(),
+	openTerminal: vi.fn(),
 	confirm: vi.fn(),
 	message: vi.fn(),
 	open: vi.fn(),
@@ -22,6 +25,12 @@ const mocks = vi.hoisted(() => ({
 	invoke: vi.fn(),
 }));
 
+vi.mock("@/lib/agents/resourceLifecycle", async (original) => ({
+	...(await original<typeof import("@/lib/agents/resourceLifecycle")>()),
+	executeProjectRemoval: mocks.executeRemoval,
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: mocks.writeText }));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalOnDesktop: mocks.openTerminal }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
 	confirm: mocks.confirm,
@@ -102,6 +111,45 @@ describe("LocationManagerDialog", () => {
 
 	afterEach(cleanup);
 
+	it("opens a terminal on the selected host and exposes project info and copy path without panes", async () => {
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-remote"]')!);
+		fireEvent.click(location.getByRole("button", { name: t("common.openTerminal") }));
+		expect(mocks.openTerminal).toHaveBeenCalledWith("desktop-main", expect.objectContaining({
+			kind: "ssh", hostId: "host-pixel", cwd: "/srv/runtime",
+		}));
+		fireEvent.click(location.getByRole("button", { name: t("spaces.projectInfo.title") }));
+		mocks.writeText.mockResolvedValueOnce(undefined);
+		fireEvent.click(await screen.findByRole("button", { name: t("spaces.projectInfo.copyPath") }));
+		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("/srv/runtime");
+		expect(await screen.findByText(t("common.copiedToClipboard"))).toBeTruthy();
+		mocks.writeText.mockRejectedValueOnce(new Error("clipboard unavailable"));
+		fireEvent.click(screen.getByRole("button", { name: t("spaces.projectInfo.copyPath") }));
+		expect(await screen.findByText(t("common.copyToClipboardFailed"))).toBeTruthy();
+	});
+
+	it("unpins and confirms removal of the chosen location without a pane", async () => {
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-remote"]')!);
+		fireEvent.click(location.getByRole("button", { name: t("spaces.locations.unpin") }));
+		expect(useStore.getState().pinnedProjects).toEqual([]);
+		fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
+		expect(mocks.executeRemoval).not.toHaveBeenCalled();
+		const confirm = await location.findByRole("alertdialog");
+		fireEvent.click(within(confirm).getByRole("button", { name: t("spaces.locations.remove") }));
+		await waitFor(() => expect(mocks.executeRemoval).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({projectId: "project-remote", agents: []}),
+		));
+	});
+
+	it("never offers a local launch for a folder on a missing server", () => {
+		useStore.setState({sshHosts: []});
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-remote"]')!);
+		expect(location.queryByRole("button",{name:t("common.openTerminal")})).toBeNull();
+		expect(location.getByRole("button",{name:t("spaces.projectInfo.title")})).toBeTruthy();
+	});
+
 	it("manages registered locations without making Project a top-level tab", async () => {
 		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
 
@@ -144,7 +192,7 @@ describe("LocationManagerDialog", () => {
 		fireEvent.click(screen.getByRole("button", { name: "상단 고정" }));
 		expect(useStore.getState().pinnedProjects).toContain("project-local");
 
-		fireEvent.click(screen.getByRole("button", { name: "Git (pull·push·commit·PR)" }));
+		fireEvent.click(screen.getByRole("button", { name: t("common.sourceControl") }));
 		expect(mocks.openGitPanel).toHaveBeenCalledWith(
 			"desktop-main",
 			expect.objectContaining({ id: "project-local", name: "Hebbian" }),

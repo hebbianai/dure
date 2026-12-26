@@ -275,6 +275,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmTitle": "完了済みのエージェントを整理",
 	"work.list.finished.confirmDescriptionOne": "完了済みのエージェント 1 件を Dure から削除しますか？ワークスペース、ワークツリー、会話履歴は保持されます。",
 	"work.list.finished.confirmDescription": "完了済みのエージェント {count} 件を Dure から削除しますか？ワークスペース、ワークツリー、会話履歴は保持されます。",
+	"work.list.finished.confirmWithHistory": "「完了済み」の {count} 件を整理しますか？残っているエージェントは削除され、会話は非表示になります。ワークスペース、ワークツリー、会話履歴は保持されます。",
 	"work.list.finished.confirmAction": "整理する",
 	"work.list.finished.cleaning": "{total} 件中 {done} 件を整理中…",
 	"work.list.finished.cleanUpPartialFailed": "完了済みのエージェント {total} 件中 {failed} 件を削除できませんでした。もう一度お試しください。",

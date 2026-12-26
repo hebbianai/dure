@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   accountProviders,
@@ -6,6 +10,7 @@ import {
 	ProviderAccountThroughDureError,
 	providerAccountRemoveCmd,
 	providerLoginCmd,
+	providerDefaultRemoteLoginCmd,
 	providerCredentialCapability,
 	providerFreshManagedCmd,
   providerFromCommand,
@@ -419,14 +424,81 @@ describe("로컬 명령과 원격 디렉터리", () => {
 		expect(() => fork("gemini")).toThrow(/no reviewed conversation fork adapter/);
 	});
 
-	it("Codex 계정 로그인은 overlay dir를 CODEX_HOME으로 지정한다", () => {
-		expect(providerLoginCmd("codex", work)).toBe(
-			`env CODEX_HOME='${work.dir}' CODEX_SQLITE_HOME="$HOME/.codex" codex login`,
+	for (const platform of ["macos", "linux"] as const) {
+		it(`signs Codex in through Dure on ${platform}, including a quoted folder`, () => {
+			setDesktopPlatform(platform);
+			const command = `sh -c 'trap "exit 2" INT TERM HUP; for cli in dure "$HOME/.local/bin/dure"; do if "$cli" accounts help 2>/dev/null | grep -Fq "dure accounts login codex"; then exec "$cli" accounts login codex; fi; done; echo "Update Dure to protect the previous login on cancel." >&2; exec codex login'`;
+			expect(providerLoginCmd("codex")).toBe(command);
+			expect(providerLoginCmd("codex", { ...work, dir: "/Users/Dev's Work/$x" })).toBe(
+				`env CODEX_HOME='/Users/Dev'\\''s Work/$x' CODEX_SQLITE_HOME="$HOME/.codex" ${command}`,
+			);
+		});
+	}
+
+	it.skipIf(process.platform === "win32")("uses the installed CLI if PATH is stale and never retries a failed login directly", () => {
+		const home = mkdtempSync(join(tmpdir(), "dure pane "));
+		try {
+			const dir = join(home, "Dev's Work/$x");
+			const line = providerLoginCmd("codex", { ...work, dir });
+			const run = () => spawnSync("/bin/sh", ["-c", line], {
+				env: { HOME: home, DURE_HOME: join(home, ".dure"), HMUX_DISCOVERY_ROOT: join(home, "hmux"), PATH: `${home}:/usr/bin:/bin` },
+				encoding: "utf8",
+			});
+			writeFileSync(join(home, "codex"), '#!/bin/sh\necho "$CODEX_HOME"\n', { mode: 0o700 });
+			expect(run().stdout.trim()).toBe(dir);
+			writeFileSync(join(home, "dure"), "#!/bin/sh\necho old\n", { mode: 0o700 });
+			expect(run().stdout.trim()).toBe(dir);
+			writeFileSync(join(home, "dure"), '#!/bin/sh\nkill -HUP "$PPID"\n');
+			expect(run()).toMatchObject({ status: 2, stdout: "" });
+			writeFileSync(join(home, "dure"), "#!/bin/sh\necho old\n");
+			const bin = join(home, ".local/bin");
+			mkdirSync(bin, { recursive: true });
+			writeFileSync(join(bin, "dure"), `#!/bin/sh
+if [ "$*" = "accounts help" ]; then echo "dure accounts login codex"; exit 0; fi
+echo "$* $CODEX_HOME"
+exit 2
+`, { mode: 0o700 });
+			expect(run()).toMatchObject({ status: 2, stdout: `accounts login codex ${dir}\n` });
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps cmd expansion out of Windows Codex paths and returns the selected command's status", () => {
+		setDesktopPlatform("windows");
+		const dir = "C:\\Dev's Work\\%TEMP% & x";
+		const script = "$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($cli -and ((& $cli accounts help 2>$null) -match 'dure accounts login codex')) { & $cli accounts login codex } else { [Console]::Error.WriteLine('Update Dure to protect the previous login on cancel.'); $LASTEXITCODE = 2; & (Get-Command codex -CommandType Application | Select-Object -First 1) login }; exit $LASTEXITCODE";
+		const decoded = (line: string) => {
+			expect(line).toMatch(/^powershell\.exe -NoProfile -EncodedCommand [A-Za-z0-9+/=]+$/);
+			return Buffer.from(line.split(" ")[3], "base64").toString("utf16le");
+		};
+		expect(decoded(providerLoginCmd("codex"))).toBe(script);
+		expect(decoded(providerLoginCmd("codex", { ...work, dir }))).toBe(
+			`$env:CODEX_HOME = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${btoa(dir)}')); $env:CODEX_SQLITE_HOME = Join-Path $HOME '.codex'; ${script}`,
 		);
 	});
 
-	it("system credential login uses the provider command without an overlay", () => {
-		expect(providerLoginCmd("codex")).toBe("codex login");
+	it.runIf(process.platform === "win32")("executes the Windows pane after cmd argument escaping and reports the real exit", () => {
+		setDesktopPlatform("windows");
+		const home = mkdtempSync(join(tmpdir(), "dure cmd "));
+		try {
+			const dir = join(home, "Dev's Work %TEMP% & x");
+			writeFileSync(join(home, "dure.cmd"), '@echo off\r\nif "%2"=="help" (echo dure accounts login codex & exit /b 0)\r\necho %*\r\nset CODEX_HOME\r\nexit /b 7\r\n');
+			const system = process.env.SystemRoot || "C:\\Windows";
+			const cmd = join(system, "System32", "cmd.exe");
+			// Node's default Windows argv escaping quotes the complete last
+			// argument and backslash-escapes inner quotes, as ConPTY does.
+			const result = spawnSync(cmd, ["/D", "/Q", "/C", providerLoginCmd("codex", { ...work, dir })], {
+				cwd: home, encoding: "utf8",
+				env: { HOME: home, USERPROFILE: home, DURE_HOME: join(home, ".dure"), HMUX_DISCOVERY_ROOT: join(home, "hmux"),
+					SystemRoot: system, ComSpec: cmd, PATHEXT: ".EXE;.CMD", PATH: `${home};${system}\\System32;${system}\\System32\\WindowsPowerShell\\v1.0` },
+			});
+			expect(result.status).toBe(7);
+			expect(result.stdout).toContain("accounts login codex");
+			expect(result.stdout).toContain(`CODEX_HOME=${dir}`);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 
 	it("Claude/Kimi local login aliases keep the executable after the env prefix", () => {
@@ -456,9 +528,33 @@ describe("로컬 명령과 원격 디렉터리", () => {
 
 	it("uses device authentication in the selected remote Codex profile", () => {
 		expect(remoteLoginCmd(work)).toBe(
-			'env CODEX_HOME="$HOME/.dure/accounts/codex-work" CODEX_SQLITE_HOME="$HOME/.codex" codex login --device-auth',
+			`env CODEX_HOME="$HOME/.dure/accounts/codex-work" CODEX_SQLITE_HOME="$HOME/.codex" sh -c 'trap "exit 2" INT TERM HUP; if dure accounts help 2>/dev/null | grep -Fq "dure accounts login codex"; then exec dure accounts login codex --device-auth; else exec codex login --device-auth; fi'`,
+		);
+		expect(providerDefaultRemoteLoginCmd("codex")).toBe(
+			`env -u CODEX_HOME sh -c 'trap "exit 2" INT TERM HUP; if dure accounts help 2>/dev/null | grep -Fq "dure accounts login codex"; then exec dure accounts login codex --device-auth; else exec codex login --device-auth; fi'`,
 		);
   });
+
+	it.skipIf(process.platform === "win32")("probes the SSH host's CLI and never retries an interrupted login", () => {
+		const home = mkdtempSync(join(tmpdir(), "dure ssh "));
+		try {
+			const run = (command: string) => spawnSync("/bin/sh", ["-c", command], {
+				env: { HOME: home, CODEX_HOME: "inherited", PATH: `${home}:/usr/bin:/bin`,
+					DURE_HOME: join(home, ".dure"), HMUX_DISCOVERY_ROOT: join(home, "hmux") },
+				encoding: "utf8",
+			});
+			writeFileSync(join(home, "codex"), '#!/bin/sh\necho raw "$*" "$CODEX_HOME"\n', { mode: 0o700 });
+			expect(run(providerDefaultRemoteLoginCmd("codex")).stdout.trim()).toBe("raw login --device-auth");
+			writeFileSync(join(home, "dure"), "#!/bin/sh\necho old\n", { mode: 0o700 });
+			expect(run(remoteLoginCmd(work)).stdout.trim()).toBe(`raw login --device-auth ${home}/.dure/accounts/codex-work`);
+			writeFileSync(join(home, "dure"), '#!/bin/sh\nif [ "$2" = help ]; then echo "dure accounts login codex"; exit 0; fi\necho "$*" "$CODEX_HOME"\nexit 2\n');
+			expect(run(remoteLoginCmd(work))).toMatchObject({
+				status: 2, stdout: `accounts login codex --device-auth ${home}/.dure/accounts/codex-work\n`,
+			});
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
 
   it("원격 profile slug가 provider 경계를 벗어나면 명령 조립부터 거절한다", () => {
     expect(() =>

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
+import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
 import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
@@ -17,12 +18,20 @@ const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDER
 
 export const ACCOUNTS_HELP = `dure accounts — sign in, list, register, forget and remove provider logins on a backend host
 
+  dure accounts login codex [--device-auth]
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
   dure accounts forget PROVIDER --account ID [--backend ID] [--json]
   dure accounts remove PROVIDER --account ID [--backend ID] [--json]
+
+login runs Codex interactively on this computer, in CODEX_HOME or ~/.codex.
+It opens a browser, or uses a device code with --device-auth or on a headless
+host. When cli_auth_credentials_store is "file" or unset, Dure replaces the
+file only after success. With "auto", "keyring", any other store or a linked
+auth.json, Codex signs in directly and canceling may lose the previous login.
+No backend is contacted and no account is registered.
 
 add signs ${wordList(SIGN_IN_PROVIDERS, "or")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's
@@ -213,6 +222,12 @@ export function parseAccountsCommand(args) {
   if (!action || HELP_ARGUMENTS.has(action) || rest.some((value) => HELP_ARGUMENTS.has(value))) {
     return { action: "help" };
   }
+  if (action === "login") {
+    if (rest[0] !== "codex" || !(rest.length === 1 || (rest.length === 2 && rest[1] === "--device-auth"))) {
+      throw new Error(ACCOUNTS_HELP);
+    }
+    return { action, deviceAuth: rest.length === 2 };
+  }
   if (!Object.hasOwn(ACTIONS, action)) throw new Error(ACCOUNTS_HELP);
   const { options: allowed, providerRequired, fields } = ACTIONS[action];
   const providerId = rest[0]?.startsWith("--") ? undefined : rest.shift();
@@ -235,8 +250,7 @@ export function parseAccountsCommand(args) {
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }
 
-/** Signs in, lists or registers provider logins on one backend. The sign-in
- * itself is the provider's own, run by the backend on its host. */
+/** Only login runs here. All other actions belong to the selected backend. */
 export async function runAccountsCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
@@ -253,6 +267,9 @@ export async function runAccountsCommand(args, {
   if (command.action === "help") {
     output(ACCOUNTS_HELP);
     return true;
+  }
+  if (command.action === "login") {
+    return loginCodex(command, { environment, homeDirectory, errorOutput, onInterrupt, sleep });
   }
   const action = ACTIONS[command.action];
   let backend;
