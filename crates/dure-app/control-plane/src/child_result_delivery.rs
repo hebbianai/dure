@@ -696,12 +696,30 @@ struct ObservedOutcome {
     marker: String,
     /// Where a finished turn's answer is kept.
     result: Option<AnswerSource>,
+    /// The local client's exit reason or the provider's cleaned failure.
+    diagnostic: Option<String>,
     /// The person a chat child's queued input waits on (#2662): to sign its
     /// own login in again, as its runtime could not be reattached on it,
     /// with the runtime's code for it and the check of its account's folder
     /// that failed, if one did; or to resume it, as recovery stopped trying
     /// it. The error is that wait. No turn failed, so no limit stopped it.
     wait: Option<PersonWait>,
+}
+
+impl ObservedOutcome {
+    fn client_exit(&self) -> Option<&str> {
+        self.diagnostic
+            .as_deref()
+            .filter(|_| self.outcome == ChildOutcomeV1::SessionEnded)
+    }
+
+    fn settlement(&self) -> &'static str {
+        if self.client_exit().is_some() {
+            "unobservable"
+        } else {
+            self.outcome.code()
+        }
+    }
 }
 
 /// What a child reports now.
@@ -801,10 +819,13 @@ async fn deliver_outcome(
             // The computer names the outcome in its own words, and quotes
             // what this backend knows of the limit, the login or the question.
             let said = match (&limit, &observed.wait) {
-                (Some(stop), _) => Some(stop.summary()),
+                (Some(stop), _) => Some(match &observed.diagnostic {
+                    Some(reason) => format!("{reason} {}", stop.summary()),
+                    None => stop.summary(),
+                }),
                 (None, Some(wait)) => Some(person_wait_summary(&child.agent_id, wait)),
                 (None, None) if at_first_run_prompt => Some(format!("It {AT_FIRST_RUN_PROMPT}.")),
-                (None, None) => answer.await,
+                (None, None) => observed.diagnostic.clone().or(answer.await),
             };
             leave_for_client(state, operation_id, child, &observed, parent, said).await?;
             child.sent(&observed);
@@ -861,18 +882,26 @@ async fn deliver_outcome(
         }
     };
     let final_response = answer.await;
-    let (title, markdown) = match &observed.wait {
-        Some(wait) if wait.waits_for != WaitsFor::Login => {
+    let (title, mut markdown) = match (&observed.wait, observed.client_exit()) {
+        (Some(wait), _) if wait.waits_for != WaitsFor::Login => {
             resume_wait_message(&child.name, &child.agent_id, operation_id, wait)
         }
-        Some(wait) => login_wait_message(
+        (Some(wait), _) => login_wait_message(
             &child.name,
             &child.agent_id,
             operation_id,
             &wait.reason_code,
             wait.check,
         ),
-        None => result_message(
+        (None, Some(reason)) => (
+            format!("Dure lost contact with {} on Codex Cloud", child.name),
+            format!(
+                "Your child Run **{name}**\n\n{reason}\n\nRead the conversation with `dure read {name}`.\nAgent `{}` · Run `{operation_id}`.\n",
+                child.agent_id,
+                name = child.name,
+            ),
+        ),
+        (None, None) => result_message(
             &child.name,
             &child.agent_id,
             operation_id,
@@ -885,6 +914,11 @@ async fn deliver_outcome(
             },
         ),
     };
+    if observed.outcome == ChildOutcomeV1::Error
+        && let Some(reason) = &observed.diagnostic
+    {
+        markdown.push_str(&format!("\n{reason}\n"));
+    }
     let binding = match inbox {
         AgentInbox::Conversation(binding) => binding,
         _ if old_news => {
@@ -1065,6 +1099,7 @@ async fn observe_child(
                 interface,
                 marker: stopped_marker(&operation_id),
                 result: None,
+                diagnostic: None,
                 wait: None,
             }));
         }
@@ -1085,6 +1120,7 @@ async fn observe_child(
             interface: AgentInterface::Terminal,
             marker: format!("exited:{}", authority.terminal_epoch),
             result,
+            diagnostic: None,
             wait: None,
         }));
     }
@@ -1133,6 +1169,7 @@ async fn observe_child(
         interface: AgentInterface::Terminal,
         marker,
         result,
+        diagnostic: None,
         wait: None,
     }))
 }
@@ -1207,12 +1244,28 @@ async fn read_chat(
     let settles_on_turn = reading.provider_exit.is_some()
         || (reading.activity.quiescent
             && reading.activity.attention == ConversationAttention::None);
-    if reading.turn_completed.is_none() && settles_on_turn {
+    if reading.turn_completed.is_none() && settles_on_turn && reading.client_exit.is_none() {
         reading.turn_completed = completed_turn_behind(&state.store, binding)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
     }
     let mut outcome = chat_outcome(&binding.interaction_session_id, &reading);
+    if let Some(observed) = &mut outcome
+        && observed.outcome == ChildOutcomeV1::Error
+        && observed.wait.is_none()
+        && binding.provider_id.as_str() == "codex"
+        && let [.., error, failed] = page.rows.as_slice()
+        && Some(&failed.item.item_id) == reading.latest_failure.as_ref()
+        && error.item.turn_id == failed.item.turn_id
+        && let dure_app::AgentTimelineItemBodyV1::Error { code, message } = &error.item.body
+        && state
+            .store
+            .agent_runs_in_cloud(&binding.agent_id)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?
+    {
+        observed.diagnostic = Some(format!("{code}: {message}"));
+    }
     let finished_turn = outcome
         .as_ref()
         .is_some_and(|observed| observed.outcome == ChildOutcomeV1::TurnCompleted);
@@ -1260,7 +1313,8 @@ pub(crate) struct ChildSettlement {
     /// The child's `settlement`. Its `state` is the outcome the parent's
     /// Messages report, or `working` while there is none. A terminal child
     /// whose Host reports no response state is `unobservable`, and a reading
-    /// that failed is `unavailable`, never a state of the child. The newest
+    /// that failed is `unavailable`, never a state of the child. A cloud
+    /// turn whose client ended without a result is also `unobservable`. The newest
     /// finished turn is a terminal child's `turnCompletedCount` and a chat
     /// child's `turnCompletedSequence`, its position in the conversation.
     pub(crate) reading: Value,
@@ -1338,7 +1392,7 @@ async fn read_settlement(
                 .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
             (
                 json!({
-                    "state": outcome.as_ref().map_or("working", |observed| observed.outcome.code()),
+                    "state": outcome.as_ref().map_or("working", ObservedOutcome::settlement),
                     "turnCompletedSequence": latest.map(|sequence| sequence.to_string()),
                 }),
                 outcome.map(|observed| observed.marker),
@@ -1390,12 +1444,16 @@ fn chat_outcome(
             ),
         },
         (None, (ConversationAttention::None, _)) if reading.activity.quiescent => {
-            let turn = reading.turn_completed.as_ref()?;
-            (
-                ChildOutcomeV1::TurnCompleted,
-                turn.item_id.as_str().to_owned(),
-                chat_answer(reading),
-            )
+            if let Some((id, _)) = &reading.client_exit {
+                (ChildOutcomeV1::SessionEnded, id.as_str().to_owned(), None)
+            } else {
+                let turn = reading.turn_completed.as_ref()?;
+                (
+                    ChildOutcomeV1::TurnCompleted,
+                    turn.item_id.as_str().to_owned(),
+                    chat_answer(reading),
+                )
+            }
         }
         _ => return None,
     };
@@ -1408,6 +1466,10 @@ fn chat_outcome(
             interaction_session_id.as_str()
         ),
         result,
+        diagnostic: reading
+            .client_exit
+            .as_ref()
+            .map(|(_, reason)| reason.clone()),
         wait: wait.filter(|_| exit.is_none()).cloned(),
     })
 }
@@ -2673,6 +2735,7 @@ mod tests {
                 }),
                 latest_failure: Some(AgentTimelineItemIdV1::new("failed-2").unwrap()),
                 provider_exit: None,
+                client_exit: None,
                 left_ended: false,
             };
         let observed = |reading: &ConversationOutcome| {

@@ -189,6 +189,8 @@ pub(crate) struct ConversationOutcome {
     pub(crate) provider_exit: Option<AgentTimelineItemIdV1>,
     /// That exit only says a backend start left the Chat ended ([`LEFT_ENDED`]).
     pub(crate) left_ended: bool,
+    /// A per-turn client exited, but the binding still accepts input.
+    pub(crate) client_exit: Option<(AgentTimelineItemIdV1, String)>,
 }
 
 /// Why a Chat's session ended that a backend start found ended with nothing
@@ -235,6 +237,7 @@ impl ConversationOutcome {
                 .map(|failure| failure.item_id.clone()),
             left_ended: exit.is_some_and(says_left_ended),
             provider_exit: exit.map(|row| row.item.item_id.clone()),
+            client_exit: client_exit(page),
         }
     }
 
@@ -372,13 +375,52 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
         Ok(None) => return None,
         Err(_) => return unavailable(),
     };
+    let outcome = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
+    if outcome.client_exit.is_some() {
+        return unavailable();
+    }
     let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
     };
-    Some(
-        ConversationOutcome::read(&page, &state.agent_conversation_runtimes)
-            .observation(&page.binding, latest),
-    )
+    Some(outcome.observation(&page.binding, latest))
+}
+
+/// Codex Cloud's exec session belongs to one turn. Its exit and the
+/// binding's readiness are committed together. Never infer a disconnect
+/// from the words of a message, or carry it past the next input.
+fn client_exit(page: &AgentTimelinePageV1) -> Option<(AgentTimelineItemIdV1, String)> {
+    use AgentTimelineItemBodyV1::Lifecycle;
+    use AgentTimelineLifecycleStateV1::{SessionExited, SessionReady};
+    if page.binding.provider_id.as_str() != "codex" || page.active_turn.is_some() {
+        return None;
+    }
+    let mut rows = page
+        .rows
+        .iter()
+        .rev()
+        .filter(|row| matches!(row.item.body, Lifecycle { .. }));
+    let ready = &rows.next()?.item;
+    let exit = &rows.next()?.item;
+    let Lifecycle {
+        state: SessionExited,
+        detail: Some(detail),
+    } = &exit.body
+    else {
+        return None;
+    };
+    if !matches!(
+        ready.body,
+        Lifecycle {
+            state: SessionReady,
+            ..
+        }
+    ) || ready.turn_id.as_ref()? != exit.turn_id.as_ref()?
+        || ready.client_message_id.as_ref()? != exit.client_message_id.as_ref()?
+    {
+        return None;
+    }
+    let status: Value = serde_json::from_str(detail).ok()?;
+    Some((exit.item_id.clone(), status["reason"].as_str()?.to_owned()))
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {

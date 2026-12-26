@@ -901,6 +901,135 @@ echo '{"type":"turn.completed"}'
     );
 }
 
+#[tokio::test]
+async fn codex_cloud_reports_a_lost_client_once_and_resumes_only_on_send_after_restart() {
+    use super::child_result_delivery_tests::*;
+    use crate::agent_conversation_outcome::observe_agent;
+    use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
+    use crate::timeline_bridge_test_support::newest_page;
+    use dure_app::{AgentSpawnParentV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1};
+
+    let (root, mut state, _, prompts) = backend().await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repo = register_child_project(&state).await;
+    let script = r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
+echo "$*" >> "$0.args"
+cat >> "$0.input"
+echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
+echo '{"type":"turn.started"}'
+if [ "$4" = resume ]; then
+  echo '{"type":"turn.completed"}'
+else
+  echo '{"type":"error","message":"Unauthorized private@example.org sk-secret"}'
+fi
+"#;
+    let service = install_codex_chat(&root, &mut state, script);
+    let parent = AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let child = apply_registered_child(
+        &state,
+        json!({"parent":parent,"worktree":{"kind":"cloud"},"interactionPreference":null}),
+        Some("First"),
+    )
+    .await;
+    let agent = &child.plan.agent_id;
+    let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+        .await
+        .unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        observe_agent(&state, agent).await.unwrap()["state"],
+        "unavailable"
+    );
+    assert_eq!(
+        child_result_delivery::settlement(&state, agent)
+            .await
+            .reading["state"],
+        "unobservable"
+    );
+    let exit = page
+        .rows
+        .iter()
+        .find(|row| {
+            matches!(
+                row.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::SessionExited,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let marker = format!(
+        "exited:{}:{}",
+        binding.interaction_session_id, exit.item.item_id
+    );
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(parent),
+        &marker,
+    );
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+    }
+    assert_eq!(prompts.requests().len(), 1);
+    let message = parent_message(&state, &context, &id).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.contains("cloud_sign_in") && body.contains("may still be working"),
+        "{body}"
+    );
+    assert!(body.contains("once the cloud thread is idle"));
+    assert!(!body.contains("stopped") && !body.contains("private") && !body.contains("sk-secret"));
+
+    let mut reopened =
+        reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
+    let service = install_codex_chat(&root, &mut reopened, script);
+    let selection = reopened
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    reopened
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .unwrap()
+        .attach_existing(&selection, &binding)
+        .await
+        .unwrap();
+    assert_eq!(newest_page(&service, &binding).await.rows, page.rows);
+    let mut send = orchestration_backend_request(&reopened, "follow-up", "", Value::Null);
+    send.operation = "agent_conversation.deliver_input".into();
+    send.expected.required_capabilities = vec!["agent_conversation.deliver_input.v1".into()];
+    send.body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
+        "turnId":"follow-up","clientMessageId":"again","input":"Again","requestedAtMs":now_ms().unwrap()});
+    assert_eq!(
+        dispatch(&reopened, &send).await.unwrap()["delivery"],
+        "started"
+    );
+    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+        .await
+        .unwrap();
+    let observed = observe_agent(&reopened, agent).await.unwrap();
+    assert!(observed["turnCompletedSequence"].is_string(), "{observed}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("codex.args")).unwrap(),
+        "exec --cloud --json -\nexec --cloud --json resume 889433a9-049b-4b5a-af2f-8a8be49e0a34 -\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("codex.input")).unwrap(),
+        "FirstAgain"
+    );
+}
+
 async fn discard(state: &ServiceState, operation: &Value) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "discard", "", Value::Null);
     wire.operation = agent_spawn_discard::OPERATION.into();

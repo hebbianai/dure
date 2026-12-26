@@ -4,11 +4,12 @@ use dure_app::AgentTurnFailureReasonV1 as Reason;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Event<'a> {
-    Thread(&'a str),
+    Thread(Option<&'a str>),
     Started,
     Commentary(&'a str),
     Answer(&'a str),
     Completed,
+    Error(Failure),
     Failed(Failure),
 }
 
@@ -19,6 +20,11 @@ pub(super) struct Failure {
 }
 
 impl Failure {
+    // The fallback says the turn failed. Only a terminal event can say that.
+    pub fn classified(self) -> Option<Self> {
+        (self.error.code != "cloud_turn_failed").then_some(self)
+    }
+
     pub fn from_message(message: &str) -> Self {
         let lower = message.to_ascii_lowercase();
         let contains = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
@@ -92,14 +98,20 @@ impl Failure {
 }
 
 pub(super) fn event(value: &Value) -> Option<Event<'_>> {
+    let failure = || {
+        Failure::from_message(
+            value["error"]["message"]
+                .as_str()
+                .or_else(|| value["message"].as_str())
+                .unwrap_or_default(),
+        )
+    };
     Some(match value["type"].as_str()? {
-        "thread.started" => match value["thread_id"]
-            .as_str()
-            .filter(|id| dure_provider_adapter::exact_uuid_identity(id))
-        {
-            Some(id) => Event::Thread(id),
-            None => Event::Failed(Failure::lost_thread()),
-        },
+        "thread.started" => Event::Thread(
+            value["thread_id"]
+                .as_str()
+                .filter(|id| dure_provider_adapter::exact_uuid_identity(id)),
+        ),
         "turn.started" => Event::Started,
         "item.completed" if value["item"]["type"] == "agent_message" => {
             let item = &value["item"];
@@ -111,12 +123,8 @@ pub(super) fn event(value: &Value) -> Option<Event<'_>> {
             }
         }
         "turn.completed" => Event::Completed,
-        "turn.failed" | "error" => Event::Failed(Failure::from_message(
-            value["error"]["message"]
-                .as_str()
-                .or_else(|| value["message"].as_str())
-                .unwrap_or_default(),
-        )),
+        "turn.failed" => Event::Failed(failure()),
+        "error" => Event::Error(failure()),
         _ => return None,
     })
 }

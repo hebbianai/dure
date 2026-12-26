@@ -232,37 +232,37 @@ impl CodexCloud {
             let Some(mut running) = active.lock().await.take() else {
                 return;
             };
-            if timeout(Duration::from_secs(3), running.child.wait())
-                .await
-                .is_err()
-            {
-                let _ = running.child.kill().await;
-            }
-            write.abort();
-            let errors = diagnostics.await.unwrap_or_default();
-            let result = match result {
-                Ok(Some(result)) => result,
-                Ok(None) => Err(Failure::from_message(&String::from_utf8_lossy(&errors))),
-                Err(error) => Err(Failure {
-                    reason: AgentTurnFailureReasonV1::ProviderError,
-                    error,
-                }),
-            };
-            let boundary = match result {
-                Ok(()) => TurnBoundary::Completed,
-                Err(_) if running.interrupted => TurnBoundary::Canceled,
-                Err(failure) => {
-                    if let Some(ack) = stream.ack.take() {
-                        let _ = stream
-                            .append(TurnBoundary::Failed(failure.reason).body())
-                            .await;
-                        let _ = ack.send(Err(failure.error));
-                        return;
-                    }
-                    TurnBoundary::Failed(failure.reason)
+            let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
+                Ok(Ok(status)) => status.to_string(),
+                Ok(Err(_)) => "Codex CLI exit status unavailable".into(),
+                Err(_) => {
+                    let _ = running.child.kill().await;
+                    "Codex CLI did not exit after its output ended".into()
                 }
             };
-            let _ = stream.append(boundary.body()).await;
+            write.abort();
+            let errors = diagnostics.await.unwrap_or_default();
+            let end = match result {
+                Ok(end) => end,
+                // Internal store errors can contain paths. Only the adapter's
+                // own diagnostics are safe to put in a conversation.
+                Err(error)
+                    if stream.ack.is_none()
+                        && !matches!(
+                            error.code.as_str(),
+                            "provider_protocol_invalid" | "cloud_not_resumable"
+                        ) =>
+                {
+                    End::Disconnected(None)
+                }
+                Err(error) => End::Disconnected(Some(Failure {
+                    reason: AgentTurnFailureReasonV1::ProviderError,
+                    error,
+                })),
+            };
+            let _ = stream
+                .finish(end, running.interrupted, &errors, &status)
+                .await;
         });
         receipt
             .await
@@ -304,6 +304,12 @@ impl CodexCloud {
     }
 }
 
+enum End {
+    Completed,
+    Failed(Failure),
+    Disconnected(Option<Failure>),
+}
+
 struct Turn {
     journal: Journal,
     turn: AgentTimelineActiveTurnV1,
@@ -312,14 +318,15 @@ struct Turn {
 }
 
 impl Turn {
-    async fn append(&self, body: AgentTimelineItemBodyV1) -> Result<(), CommandError> {
-        let key = format!(
-            "cloud-{}-{}",
-            self.turn.turn_id,
-            self.journal.sequence().await
-        );
-        self.journal
-            .append_once(vec![AgentTimelineItemDraftV1 {
+    async fn append<const N: usize>(
+        &self,
+        bodies: [AgentTimelineItemBodyV1; N],
+    ) -> Result<(), CommandError> {
+        let sequence = self.journal.sequence().await;
+        let mut items = Vec::with_capacity(N);
+        for (index, body) in bodies.into_iter().enumerate() {
+            let key = format!("cloud-{}-{sequence}-{index}", self.turn.turn_id);
+            items.push(AgentTimelineItemDraftV1 {
                 item_id: AgentTimelineItemIdV1::new(digest(&key))
                     .map_err(|_| protocol_error("Invalid cloud item ID."))?,
                 turn_id: Some(self.turn.turn_id.clone()),
@@ -327,22 +334,75 @@ impl Turn {
                 provider_message_id: None,
                 body,
                 created_at_ms: now_ms()?,
-            }])
-            .await
+            });
+        }
+        self.journal.append_once(items).await
     }
 
-    async fn message(&self, markdown: String) -> Result<(), CommandError> {
-        self.append(AgentTimelineItemBodyV1::Message {
-            role: AgentTimelineMessageRoleV1::Assistant,
-            markdown,
-        })
+    async fn finish(
+        &mut self,
+        end: End,
+        interrupted: bool,
+        stderr: &[u8],
+        status: &str,
+    ) -> Result<(), CommandError> {
+        let diagnostic = || Failure::from_message(&String::from_utf8_lossy(stderr));
+        let failure = match end {
+            End::Completed => return self.append([TurnBoundary::Completed.body()]).await,
+            _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
+            End::Failed(failure) => failure,
+            End::Disconnected(error) if self.ack.is_some() => error.unwrap_or_else(diagnostic),
+            End::Disconnected(error) => {
+                let reason = error
+                    .or_else(|| diagnostic().classified())
+                    .map(|f| format!("{}: {}", f.error.code, f.error.detail))
+                    .unwrap_or_else(|| format!("{status}."));
+                // Only this turn's exec session ended. Release its local turn and
+                // keep the binding ready for an explicit resume in the same commit.
+                let message = format!(
+                    "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. \
+                     Codex CLI reported {reason} Ask again once the cloud thread is idle."
+                );
+                return self
+                    .append([
+                        AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::SessionExited,
+                            detail: Some(json!({"reason":message}).to_string()),
+                        },
+                        AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::SessionReady,
+                            detail: None,
+                        },
+                    ])
+                    .await;
+            }
+        };
+        let boundary = TurnBoundary::Failed(failure.reason).body();
+        if let Some(ack) = self.ack.take() {
+            let result = self.append([boundary]).await;
+            let _ = ack.send(Err(failure.error));
+            return result;
+        }
+        self.append([
+            AgentTimelineItemBodyV1::Error {
+                code: failure.error.code,
+                message: failure.error.detail,
+            },
+            boundary,
+        ])
         .await
     }
 
-    async fn read(
-        &mut self,
-        stdout: tokio::process::ChildStdout,
-    ) -> Result<Option<Result<(), Failure>>, CommandError> {
+    async fn message(&self, markdown: String) -> Result<(), CommandError> {
+        self.append([AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown,
+        }])
+        .await
+    }
+
+    async fn read(&mut self, stdout: tokio::process::ChildStdout) -> Result<End, CommandError> {
+        let mut reported = None;
         let mut lines = BufReader::new(stdout).lines();
         while let Some(line) = lines
             .next_line()
@@ -351,11 +411,15 @@ impl Turn {
         {
             let value: Value = serde_json::from_str(&line)
                 .map_err(|_| protocol_error("Invalid Codex JSON event."))?;
-            for link in events::links(&value) {
-                self.message(link).await?;
+            let event = events::event(&value);
+            if !matches!(event, Some(Event::Failed(_) | Event::Error(_))) {
+                for link in events::links(&value) {
+                    self.message(link).await?;
+                }
             }
-            match events::event(&value) {
-                Some(Event::Thread(id)) => match self.thread.as_deref() {
+            match event {
+                Some(Event::Thread(None)) => return Err(Failure::lost_thread().error),
+                Some(Event::Thread(Some(id))) => match self.thread.as_deref() {
                     None => {
                         self.journal
                             .commit(vec![
@@ -368,13 +432,13 @@ impl Turn {
                         self.thread = Some(id.into());
                     }
                     Some(expected) if expected != id => {
-                        return Ok(Some(Err(Failure::lost_thread())));
+                        return Err(Failure::lost_thread().error);
                     }
                     _ => {}
                 },
                 Some(Event::Started) => {
                     if self.thread.is_none() {
-                        return Ok(Some(Err(Failure::lost_thread())));
+                        return Err(Failure::lost_thread().error);
                     }
                     // The store already appended TurnStarted with the user input.
                     // Only the provider acknowledgment remains outstanding.
@@ -383,16 +447,26 @@ impl Turn {
                     }
                 }
                 Some(Event::Commentary(text)) => {
-                    self.append(AgentTimelineItemBodyV1::Reasoning { text: text.into() })
+                    self.append([AgentTimelineItemBodyV1::Reasoning { text: text.into() }])
                         .await?
                 }
                 Some(Event::Answer(text)) => self.message(text.into()).await?,
-                Some(Event::Completed) if self.ack.is_none() => return Ok(Some(Ok(()))),
-                Some(Event::Failed(failure)) => return Ok(Some(Err(failure))),
+                Some(Event::Completed) if self.ack.is_none() => return Ok(End::Completed),
+                Some(Event::Error(failure)) if self.ack.is_none() => {
+                    // A reconnect can still bring an answer or a definitive failure.
+                    reported = failure.classified().or(reported);
+                }
+                Some(Event::Failed(failure) | Event::Error(failure)) => {
+                    return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
+                        reported.unwrap_or(failure)
+                    } else {
+                        failure
+                    }));
+                }
                 _ => {}
             }
         }
-        Ok(None)
+        Ok(End::Disconnected(reported))
     }
 }
 

@@ -153,6 +153,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
 #[tokio::test]
 async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() {
     for (script, code) in [
+        ("exit 17", "cloud_turn_failed"),
         ("echo 'Not signed in' >&2; exit 1", "cloud_sign_in"),
         (
             r#"echo '{"type":"error","message":"Environment not published"}'"#,
@@ -187,6 +188,86 @@ async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() 
 }
 
 #[tokio::test]
+async fn losing_a_started_turn_reports_only_the_client_exit() {
+    for (end, reason) in [
+        ("exit 17", "exit status: 17"),
+        ("exit 0", "exit status: 0"),
+        (
+            "echo 'Unauthorized private@example.org' >&2",
+            "cloud_sign_in",
+        ),
+        (
+            r#"echo '{"type":"error","message":"Rate limit for private@example.org sk-secret","thread_url":"https://chatgpt.com/c/private"}'"#,
+            "rate_limit",
+        ),
+    ] {
+        let (temp, provider, binding) = cloud(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+{end}
+"#
+        ))
+        .await;
+        let first = intent(&binding, "first");
+        let receipt = provider
+            .service
+            .start_turn(&provider, &first, None)
+            .await
+            .unwrap();
+        assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted);
+        let page = finished(&provider, &binding).await;
+        assert!(page.latest_failure.is_none(), "{end}");
+        assert!(page.queued_inputs.inputs.is_empty());
+        let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
+        assert!(outcome.turn_completed.is_none() && outcome.exit_to_report().is_none());
+        let text = serde_json::to_string(&page.rows).unwrap();
+        assert!(
+            text.contains(reason) && text.contains("may still be working"),
+            "{text}"
+        );
+        assert!(text.contains("once the cloud thread is idle"));
+        assert!(!text.contains("private") && !text.contains("sk-secret"));
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+            first.input
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_error_does_not_hide_the_terminal_event() {
+    for (end, expected) in [
+        (r#"{"type":"turn.completed"}"#, "TurnCompleted"),
+        (
+            r#"{"type":"turn.failed","error":{"message":"Usage limit reached"}}"#,
+            "TurnFailed usage_limit",
+        ),
+    ] {
+        let (_temp, provider, binding) = cloud(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"error","message":"Reconnecting"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"After reconnect"}}}}'
+echo '{end}'
+"#
+        ))
+        .await;
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, "first"), None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        assert_eq!(turn_boundaries(&page), ["TurnStarted", expected]);
+        assert_eq!(page.rows.iter().filter(|row| matches!(&row.item.body,
+            AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == "After reconnect"
+        )).count(), 1);
+    }
+}
+
+#[tokio::test]
 async fn failed_cloud_turns_propagate_limit_reasons() {
     for (message, reason) in [
         ("Usage limit reached", "usage_limit"),
@@ -210,6 +291,9 @@ echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
             turn_boundaries(&page),
             ["TurnStarted", &format!("TurnFailed {reason}")]
         );
+        assert!(page.rows.iter().any(|row| matches!(&row.item.body,
+            AgentTimelineItemBodyV1::Error { code, message } if code == reason && !message.is_empty()
+        )));
     }
 }
 
@@ -251,6 +335,11 @@ while true; do sleep 0.05; done
         ["TurnStarted", "TurnCanceled"]
     );
     assert!(temp.path().join("stopped").exists());
+    assert!(
+        !serde_json::to_string(&newest_page(&provider.service, &binding).await.rows)
+            .unwrap()
+            .contains("may still be working")
+    );
 }
 
 #[test]
