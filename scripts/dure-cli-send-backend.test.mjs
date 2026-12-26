@@ -68,7 +68,7 @@ const TYPED = { sessionId: "session-term", workspaceId: "workspace-term", receip
  * can't say). */
 async function command(args, { f = headless(), named = remote(f), environment = {}, client = CLIENT,
   sendTracked = vi.fn(async () => ACCEPTED), send = vi.fn(async () => TYPED), introduced = client,
-  requestBackend = f.requestBackend, listed = [], placed = null, here = null, messagesOn = true, ownBackend } = {}) {
+  requestBackend = f.requestBackend, listed = [], placed = null, here = null, messagesOn = true, ownBackend, readSession } = {}) {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const failures = [];
@@ -79,7 +79,7 @@ async function command(args, { f = headless(), named = remote(f), environment = 
     targetBackend: vi.fn(async () => placed), callerBackend: async () => here,
     namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => introduced),
     messagesFrom: vi.fn(async () => messagesOn), requestBackend, fail: (message) => failures.push(message), environment,
-    ...(ownBackend ? { ownBackend } : {}),
+    ...(ownBackend ? { ownBackend } : {}), ...(readSession ? { readSession } : {}),
   };
   await runSendCommand(args, c);
   return { ...c, named, failures, f, printed: stdout.mock.calls.join(""), warned: stderr.mock.calls.join("") };
@@ -391,6 +391,16 @@ describe("dure send to an Agent the app's list places on a remote backend", () =
     expect(draft.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} ${answerable("hello")}`);
     expect(draft.send.mock.calls[0][3]).toBe(false);
     expect(draft.introduce).not.toHaveBeenCalled();
+  });
+
+  it("asks that backend whether a turn runs before a provider command, and names it in the wait", async () => {
+    const readSession = vi.fn(async () => ({ sessionId: "session-term", provider: { id: "codex" },
+      runtime: { agentRuntimeState: { lifecycle: "running", activity: "working" } } }));
+    const c = await listedRemote(["worker", "/compact"], { readSession });
+    expect(readSession.mock.calls[0][1].profile.id).toBe("build-box");
+    expect(c.failures).toEqual(["Session session-term is in a turn, during which codex may drop /compact. " +
+      "Send it again when the turn ends: dure wait session-term --backend build-box. Nothing was sent."]);
+    expect(c.send).not.toHaveBeenCalled();
   });
 
   it("names nobody and introduces nobody for a provider command, which carries no header", async () => {

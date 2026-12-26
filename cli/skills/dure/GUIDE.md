@@ -1679,7 +1679,12 @@ someone's behalf. A `--track` message carries the header as its title and keeps
 its body exact, but for the line that says how to answer a sender on another
 computer (Runs on another backend). A provider command such as `/compact`, input
 whose first word is `/name`, is sent without the header and cannot take
-`--from`.
+`--from`. One that would not run is refused with nothing sent
+(`dure_send_target_unavailable`): a durable inbox (`--track`, `--to-client`, or `--backend` to a
+terminal agent) and a Chat of a provider other than Claude Code would hand it to
+the agent as a message, and such a provider's terminal may drop it during a turn;
+`dure wait` for the turn, then send it again. Claude Code runs one sent during a
+turn by itself.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
