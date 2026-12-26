@@ -138,6 +138,7 @@ it("signs an ended agent's own login in beside its conversation, and opens no Sp
 	act(() => calls.exit(0));
 	expect(screen.queryByText("login-1")).toBeNull();
 	expect(calls.end).toHaveBeenCalledExactlyOnceWith("login-1", "ws-login");
+	expect(calls.toast).not.toHaveBeenCalled();
 });
 
 it("leaves the sign-in to the agent's pane where Work has no place for it or can't tell the login", async () => {
@@ -219,4 +220,22 @@ it("still offers a Chat agent's sign-in when its terminal did not open", async (
 	fireEvent.click(await signInButton(name));
 	await waitFor(() => expect(calls.toast).toHaveBeenCalledOnce());
 	expect(screen.getByRole("button", { name })).toBeTruthy();
+});
+
+it("says nothing of a terminal that only took longer to end, and says it of one that did not", async () => {
+	const [team] = useStore.getState().accounts;
+	render(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	const openAndClose = async () => {
+		act(() => calls.port?.signIn?.(team!));
+		await screen.findByText("login-1");
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	};
+	calls.end.mockRejectedValueOnce(new Error("session_checkout_close_pending"));
+	await openAndClose();
+	await waitFor(() => expect(calls.end).toHaveBeenCalledTimes(2));
+	expect(calls.toast).not.toHaveBeenCalled();
+	calls.end.mockRejectedValue(new Error("no backend"));
+	await openAndClose();
+	await waitFor(() => expect(calls.toast).toHaveBeenCalledExactlyOnceWith(t("terminal.failure.unavailable")));
+	expect(calls.end).toHaveBeenCalledTimes(4);
 });

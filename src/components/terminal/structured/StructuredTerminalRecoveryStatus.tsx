@@ -205,6 +205,26 @@ export function StructuredTerminalRecoveryStatus({
 	const openHeldSession = attachRecovery?.openHeldSession;
 	const unresumable = attachRecovery?.unresumable === true;
 	const close = attachRecovery?.close;
+	const signInActions: readonly SessionRecoveryAction[] = [
+		...(signInAction
+			? [
+					{
+						name: "sign_in",
+						label: t("agents.chat.recovery.signIn"),
+						run: async () => signInAction(),
+					},
+				]
+			: []),
+		...(switchAccountAction
+			? [
+					{
+						name: "switch_account",
+						label: t("agents.chat.recovery.chooseAccount"),
+						run: async () => switchAccountAction(),
+					},
+				]
+			: []),
+	];
 	// Each button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
 	// Only what can work now is offered: no session is resumed while another
@@ -228,9 +248,13 @@ export function StructuredTerminalRecoveryStatus({
 						: []),
 				]
 			: unresumable
-				? close
-					? [{ name: "close", label: t("common.close"), run: async () => close() }]
-					: []
+				? [
+						// Its account's sign-in can be mended all the same.
+						...signInActions,
+						...(close
+							? [{ name: "close", label: t("common.close"), run: async () => close() }]
+							: []),
+					]
 			: [
 				...(worktreeMissing
 					? [
@@ -241,24 +265,7 @@ export function StructuredTerminalRecoveryStatus({
 							},
 						]
 					: []),
-				...(signInAction
-					? [
-							{
-								name: "sign_in",
-								label: t("agents.chat.recovery.signIn"),
-								run: async () => signInAction(),
-							},
-						]
-					: []),
-				...(switchAccountAction
-					? [
-							{
-								name: "switch_account",
-								label: t("agents.chat.recovery.chooseAccount"),
-								run: async () => switchAccountAction(),
-							},
-						]
-					: []),
+				...signInActions,
 				{
 					name: attachRecovery?.intent ?? "resume",
 					label: t(
