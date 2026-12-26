@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "terminal-state-stream"))]
+#![cfg(unix)]
 
 //! One composed managed-rehost recovery across a real SSH exec channel.
 //!

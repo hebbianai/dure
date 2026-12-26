@@ -24,7 +24,7 @@ use crate::agent_timeline::{
 use crate::checkpoint_bindings::{AUTHORITY_COLUMNS, AUTHORITY_TABLES, authority_from_row};
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 use crate::provider_credential_profiles::{RegisteredAccounts, RegisteredLogin};
-use crate::provider_recovery_usage::{OpenAccounts, UsableAccounts};
+use crate::provider_recovery_usage::{OpenAccounts, Run, UsableAccounts};
 
 pub(crate) const CREATE_RECOVERIES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_recoveries (
@@ -578,7 +578,9 @@ async fn prepare_native_on(
     let mut pools = RecoveryPools::at(observed_at_ms);
     let (targets, kept) =
         first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
-    let target = targets.best_on(connection).await?;
+    let target = targets
+        .best_on(connection, Some(Run::Agent(agent_id)))
+        .await?;
     let mut record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,
         attempt_id,
@@ -711,7 +713,9 @@ async fn prepare_conversation_on(
     let mut pools = RecoveryPools::at(observed_at_ms);
     let (targets, kept) =
         first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
-    let target = targets.best_on(connection).await?;
+    let target = targets
+        .best_on(connection, Some(Run::Agent(agent_id)))
+        .await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
         && goal
@@ -859,6 +863,33 @@ async fn prepare_turn_on(
         _ => false,
     };
     if stands && let Some(binding) = binding {
+        // A Chat retries the exact input. Keep Dure's explanation separate
+        // in the same transaction, before the continuation takes its cursor.
+        if let Some(target) = &record.target
+            && Run::Agent(&binding.agent_id)
+                .shares_on(connection, &target.profile)
+                .await
+        {
+            let message = SqliteDomainStore::PARENT_ACCOUNT_NOTICE;
+            let mut notice = dure_app::AgentNoticeV1::account_move(record.failure.reason);
+            notice.summary = Some(message.into());
+            crate::agent_timeline::append_item_on(
+                connection,
+                &binding,
+                &dure_app::AgentTimelineItemDraftV1 {
+                    item_id: crate::agent_timeline::stable_item_id("parent-account", &attempt_id)?,
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Notice {
+                        notice,
+                        markdown: message.into(),
+                    },
+                    created_at_ms: observed_at_ms,
+                },
+            )
+            .await?;
+        }
         let request = AgentContinueTurnRequestV1 {
             expected_cursor: timeline_cursor_on(connection, &binding).await?,
             intent: AgentStartTurnIntentV1 {
@@ -911,6 +942,7 @@ async fn reselect_on(
         .await?
         .ok_or_else(|| not_found(attempt_id))?;
     let provider_id = attempt.provider_id().clone();
+    let agent_id = attempt.agent_id().clone();
     let login =
         RegisteredLogin::read_on(connection, &provider_id, attempt.source_execution_profile())
             .await?;
@@ -968,13 +1000,14 @@ async fn reselect_on(
                 other_organization_targets.as_slice(),
             ]
             .concat();
-            crate::provider_recovery_usage::select_on(
+            crate::provider_recovery_usage::open_accounts_on(
                 connection,
                 &policy.accounts,
-                &login,
-                &skipped,
                 observed_at_ms,
             )
+            .await?
+            .usable_from(&login, &skipped)
+            .best_on(connection, Some(Run::Agent(&agent_id)))
             .await?
         }
         _ => None,

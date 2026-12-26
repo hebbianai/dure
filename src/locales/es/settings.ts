@@ -720,7 +720,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.versionTimeout": "{command} --version no terminó en {seconds} segundos. Ejecútalo en una terminal para ver por qué.",
 	"settings.providers.cli.versionFailed": "{command} --version falló. Ejecútalo en una terminal para ver el error.",
 	"settings.providers.install.title": "Otros agentes",
-	"settings.providers.install.desc": "No se encontraron en este equipo. Instalar ejecuta su instalador oficial en un pane de terminal.",
+	"settings.providers.install.desc": "No se encontraron en este equipo. Instalar ejecuta su instalador oficial en un terminal.",
 	"settings.providers.cliUpdate.unknownChannel": "Actualización disponible ({version}), pero no se reconoció el método de instalación — actualiza manualmente con la documentación oficial:",
 	"settings.providers.cliUpdate.unchanged": "El comando terminó bien, pero la versión detectada sigue siendo {version}. Puede que el canal aún no tenga la nueva versión, o que otra instalación la oculte en PATH:",
 	"settings.providers.cliUpdate.planChanged": "La instalación cambió desde la última comprobación — revisa el comando actualizado e inténtalo de nuevo.",

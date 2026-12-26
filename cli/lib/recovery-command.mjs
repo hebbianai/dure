@@ -128,8 +128,10 @@ usage reading, a login whose own window for the agent's selected
 model is used up and not yet reset, a login that signs in as the same provider
 account as the agent's current login, and a target that fails to start, then
 tries the next allowed account; each account is tried at most once per attempt.
-It picks the login with the most headroom observed; between equal ones, a login
-an agent already ran on, then the policy order.
+Recovery tries logins with fresh readings before those with unknown usage.
+Within each group it prefers an account the lead isn’t using, if another agent
+started this Run. It then picks the login with the most headroom, breaking ties
+by prior use by an agent and then policy order.
 A failed or uncertain attempt is retained. Reading status never resends work.
 For a manual same-conversation account change (Claude or Codex), use
 dure runs switch-account <name-or-id> --account ACCOUNT; see dure runs --help.

@@ -719,7 +719,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.versionTimeout": "{command} --version が {seconds} 秒以内に終了しませんでした。ターミナルで実行して原因を確認してください。",
 	"settings.providers.cli.versionFailed": "{command} --version が失敗しました。ターミナルで実行してエラーを確認してください。",
 	"settings.providers.install.title": "その他のエージェント",
-	"settings.providers.install.desc": "このコンピューターでは見つかりませんでした。「インストール」で公式インストーラーがターミナル pane で実行されます。",
+	"settings.providers.install.desc": "このコンピューターでは見つかりませんでした。「インストール」で公式インストーラーがターミナルで実行されます。",
 	"settings.providers.cliUpdate.unknownChannel": "アップデートがあります（{version}）が、インストール方法を認識できないため実行しません。公式ドキュメントに従って手動で更新してください：",
 	"settings.providers.cliUpdate.unchanged": "コマンドは成功しましたが、検出されたバージョンは {version} のままです。チャネルに新しいリリースがまだ無いか、別のインストールが PATH 上でこれを隠している可能性があります：",
 	"settings.providers.cliUpdate.planChanged": "確認後にインストール状態が変わりました — 更新されたコマンドを確認して再試行してください。",

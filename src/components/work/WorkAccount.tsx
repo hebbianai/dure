@@ -5,6 +5,7 @@ import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { providerLoginCmd } from "@/lib/agents/providers";
 import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
@@ -46,7 +47,7 @@ function AccountSwitch({ agent, suggestion }: WorkAccountProps) {
 		...(openSignIn && {
 			signIn: (account: AccountProfile) => void openSignIn({
 				action: { kind: "command", command: providerLoginCmd(agent.provider, account) },
-				label: t("common.loginWithName", { name: account.name }),
+				label: signInTitle(agent.provider, account.name),
 				onSignedIn: () => noteProviderSignedIn(agent.provider, account),
 			}),
 		}),

@@ -402,6 +402,37 @@ it("records offline_since_unix_ms only on hub_computer_offline, keeps it across 
   expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
 });
 
+it("never publishes a clock-only answer, and waits for a post-return read even if an old one lands", async () => {
+  state.hubs = [hubs[0]];
+  const start = Date.now();
+  const timed = (now_unix_ms?: number) => ({
+    ...probe, now_unix_ms, sessions: [{ ...session, presentation: { workingSinceMs: start } }],
+  });
+  native.hubOpen.mockResolvedValue(timed(start));
+  await census.hubs();
+  const clock = state.hubSessions.fast.turnClock!;
+  expect(clock.now()).toBe(start);
+  const late = deferred<HubProbe>();
+  native.hubOpen.mockReturnValueOnce(late.promise);
+  await vi.advanceTimersByTimeAsync(2_000);
+  window.dispatchEvent(new Event("pagehide"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  const fresh = deferred<HubProbe>();
+  native.hubOpen.mockReturnValueOnce(fresh.promise);
+  window.dispatchEvent(new Event("pageshow"));
+  publish.mockClear();
+  late.resolve(timed(start + 10_000));
+  await settle();
+  expect(clock.now()).toBe(start + 2_000);
+  fresh.resolve(timed(start + 62_000));
+  await settle();
+  expect(clock.now()).toBe(start + 62_000);
+  native.hubOpen.mockResolvedValueOnce(timed());
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(clock.now()).toBeUndefined();
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it("redraws once at the Work deadline without polling or asking a Hub", () => {
   state.hubs = [];
   const at = Date.now() + 60_000;

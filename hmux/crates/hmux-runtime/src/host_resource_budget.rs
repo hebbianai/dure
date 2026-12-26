@@ -273,7 +273,6 @@ impl Drop for ActiveConnectionLease {
 
 /// Keeps one promoted connection inside the Host-wide active ceiling after
 /// its socket has detached while attachment-owned work is still running.
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone)]
 pub(crate) struct RetainedActiveConnection {
     _lease: Arc<ActiveConnectionLease>,
@@ -297,7 +296,6 @@ impl ConnectionPermit {
         Ok(())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn retain_active(&self) -> Option<RetainedActiveConnection> {
         let PermitPhase::Active(lease) = &self.phase else {
             return None;
@@ -328,7 +326,6 @@ pub(crate) struct QueueReservation {
 }
 
 impl QueueReservation {
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn try_resize(&mut self, accounted_bytes: usize) -> bool {
         if accounted_bytes == self.accounted_bytes {
             return true;
@@ -478,7 +475,6 @@ mod tests {
         assert!(budget.wait_for_connection_workers(Duration::ZERO));
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn detached_parked_projection_workers_stay_inside_the_active_ceiling() {
         let budget = budget(4, 2, 0, 1024);

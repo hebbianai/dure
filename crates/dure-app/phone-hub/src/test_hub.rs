@@ -22,6 +22,23 @@ pub const BOX_ID: &str = "this-laptop";
 /// The phone's end of one request's stream.
 pub type PhoneStream = test_phone::PhoneStream;
 
+#[test]
+fn catalog_answer_clock_dates_the_reply_only() {
+    let hub = TestHub::start(|services| services);
+    let before = super::devices::now_ms();
+    let reply = dure_hub_protocol::catalog::read(&mut hub.ask(HubRequest::Catalog)).unwrap();
+    let stamp = serde_json::to_value(reply).unwrap()["now_unix_ms"]
+        .as_u64()
+        .unwrap();
+    assert!((before..=super::devices::now_ms()).contains(&stamp));
+    assert!(
+        serde_json::to_value(NoSessions.catalog())
+            .unwrap()
+            .get("now_unix_ms")
+            .is_none()
+    );
+}
+
 struct NoSessions;
 
 impl CatalogSource for NoSessions {
@@ -31,6 +48,7 @@ impl CatalogSource for NoSessions {
             held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: Vec::new(),

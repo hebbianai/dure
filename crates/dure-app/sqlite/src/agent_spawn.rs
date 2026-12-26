@@ -398,25 +398,28 @@ pub(crate) async fn receipt_by_agent_id(
         .await
         .map_err(|error| map_sqlx("read_agent_spawn_receipt", error))?;
     begin_read(&mut connection, "read_agent_spawn_receipt").await?;
-    let result = async {
-        let Some(operation_id) = planned_operation_by_agent_id(&mut connection, agent_id).await?
-        else {
-            return Ok(None);
-        };
-        let receipt = validated_receipt_by_operation(&mut connection, &operation_id).await?;
-        if receipt
-            .as_ref()
-            .is_some_and(|receipt| &receipt.plan.agent_id != agent_id)
-        {
-            return Err(storage(
-                "corrupt_agent_spawn_event",
-                "agent index resolved a plan for another agent",
-            ));
-        }
-        Ok(receipt)
-    }
-    .await;
+    let result = receipt_by_agent_id_on(&mut connection, agent_id).await;
     finish_transaction(&mut connection, "read_agent_spawn_receipt", result).await
+}
+
+pub(crate) async fn receipt_by_agent_id_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+    let Some(operation_id) = planned_operation_by_agent_id(connection, agent_id).await? else {
+        return Ok(None);
+    };
+    let receipt = validated_receipt_by_operation(connection, &operation_id).await?;
+    if receipt
+        .as_ref()
+        .is_some_and(|receipt| &receipt.plan.agent_id != agent_id)
+    {
+        return Err(storage(
+            "corrupt_agent_spawn_event",
+            "agent index resolved a plan for another agent",
+        ));
+    }
+    Ok(receipt)
 }
 
 pub(crate) async fn rebuild_receipts(pool: &SqlitePool) -> Result<usize, DomainStoreErrorV1> {

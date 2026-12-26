@@ -1207,6 +1207,7 @@ async fn target_launch(
     let launch = super::session_settings::successor_launch_selection(
         &transition.intent,
         provider_home.clone(),
+        super::session_settings::relaunched_at_ms(state, source).await,
     )
     .await;
     let permission_mode = transition.intent.effective_permission_mode();

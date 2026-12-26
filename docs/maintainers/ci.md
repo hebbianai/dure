@@ -123,9 +123,9 @@ checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. The
 phone's native crate is formatted, tested and linted on Linux with the commands
 of `pnpm verify:push:mobile-rust`, compiled for Android (`aarch64-linux-android`)
-with `pnpm mobile-rust:android` there, and compiled for iOS (`aarch64-apple-ios`)
+with `pnpm mobile-rust:android` there, and built and linked for iOS (`aarch64-apple-ios`)
 with `pnpm mobile-rust:ios` on macOS, the only host with the iOS SDK its build
-scripts need. Each merge queue
+scripts and the link need. Each merge queue
 entry runs both on the tree it puts on `main`, so two pull requests that pass on
 their own can't combine into a phone that doesn't build. The desktop app's
 Windows program is compiled on a Windows runner with `pnpm app:windows:check`

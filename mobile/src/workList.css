@@ -369,6 +369,12 @@
   font-size: calc(12 * var(--type));
 }
 
+/* Keep the duration readable even when a long status needs a second line. */
+.work-row__words--working {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
 .work-row--waits .work-row__words {
   color: var(--foreground);
   -webkit-line-clamp: 2;

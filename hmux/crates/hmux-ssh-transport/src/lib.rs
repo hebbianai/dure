@@ -95,7 +95,9 @@ pub use exec::{
     execute_bounded_with_input_over_ssh,
 };
 pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};
-pub use host_key::{ObservedHostKey, observe_server_host_key, read_server_host_key};
+pub use host_key::{
+    ObservedHostKey, ServerConnection, UnreadHostKey, observe_server_host_key, read_server_host_key,
+};
 pub use inbound::ChannelCompletion;
 pub use listening::{ListeningPort, ListeningProcess, list_listening_ports_over_ssh};
 pub use managed_broker::{

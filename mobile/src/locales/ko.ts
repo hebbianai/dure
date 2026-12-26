@@ -144,6 +144,8 @@ export const ko: Record<string, string> = {
   "common.exited": "종료됨",
   "common.space": "스페이스",
   "common.unknown": "알 수 없음",
+  "agents.progress.unconfirmed": "진행 상태 미확인",
+  "agents.row.programQuote": "“{message}”",
   "common.working": "작업 중",
   "sessionInfo.action": "세션 정보",
   "sessionInfo.sheetLabel": "세션 정보: {title}",

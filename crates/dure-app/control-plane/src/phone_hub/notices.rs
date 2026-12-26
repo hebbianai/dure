@@ -11,6 +11,7 @@
 //!   day. A share of the hub's pace and day is kept for an agent's questions
 //!   ([`Reserve`], #3229): every other notice leaves it. A notice relayed
 //!   from a server leaves more of the day, for this computer's own (#1297).
+//!   Each server has its own share in memory, reset on restart (#3936).
 //! - **The sender** is what the backend resolves from the caller's claim. Any
 //!   process of this user may claim any sender, so a sender grants nothing:
 //!   the hub's bound holds for all of them together, but for an agent's
@@ -169,6 +170,9 @@ struct Day {
     date: String,
     /// An unreadable day admits neither individual alerts nor summaries.
     count: Option<u32>,
+    /// By the relay's sender key (`server:<name>`). Only admitted relays
+    /// add a name, so at most 70 names are kept, with no eviction.
+    by_server: HashMap<String, u32>,
     summary: Option<SummaryWindow>,
 }
 
@@ -474,17 +478,38 @@ pub(crate) struct Reserve {
     pub(crate) pace: u32,
     /// Of the day's ([`DAY_LIMIT`]).
     pub(crate) day: u32,
+    /// For a relay, how many of this server's notices may have gone
+    /// through today, counting commands and agents together.
+    server_limit: Option<u32>,
 }
 
 impl Reserve {
     /// What every notice that asks nothing leaves.
-    pub(crate) const FOR_QUESTIONS: Self = Self { pace: 1, day: 10 };
+    pub(crate) const FOR_QUESTIONS: Self = Self {
+        pace: 1,
+        day: 10,
+        server_limit: None,
+    };
     /// What a notice relayed from a server leaves: the questions' share, and
     /// more of the day for this computer's own notices, which no server may
     /// use up (#1297).
-    pub(crate) const FOR_THIS_COMPUTER: Self = Self { pace: 1, day: 30 };
+    pub(crate) const FOR_THIS_COMPUTER: Self = Self {
+        pace: 1,
+        day: 30,
+        server_limit: Some(Self::PER_SERVER),
+    };
+    const PER_SERVER: u32 = 35;
+    /// A command leaves the last ten of its server's share for agents.
+    const FOR_SERVER_AGENTS: Self = Self {
+        server_limit: Some(Self::PER_SERVER - 10),
+        ..Self::FOR_THIS_COMPUTER
+    };
     /// A question leaves nothing.
-    const NONE: Self = Self { pace: 0, day: 0 };
+    const NONE: Self = Self {
+        pace: 0,
+        day: 0,
+        server_limit: None,
+    };
 
     /// What a notice leaves, by what it asks the person.
     fn left_by(ask: Option<&Question>) -> Self {
@@ -962,12 +987,24 @@ impl Admission {
         left: Reserve,
     ) -> Result<(), Refused> {
         let (pace, day) = self.computer_wait(now, wall, left);
-        let wait = self.senders.wait(key, now).max(pace).max(day);
+        let mut wait = self.senders.wait(key, now).max(pace).max(day);
+        if let Some(limit) = left.server_limit
+            && self
+                .day
+                .by_server
+                .get(key)
+                .is_some_and(|&used| used >= limit)
+        {
+            wait = wait.max(until_tomorrow(wall));
+        }
         if !wait.is_zero() {
             return Err(Refused::RateLimited(wait));
         }
         self.day.charge().map_err(|()| Refused::Unavailable)?;
-        // Both waits were zero under this same lock.
+        if left.server_limit.is_some() {
+            *self.day.by_server.entry(key.to_owned()).or_default() += 1;
+        }
+        // All waits were zero under this same lock.
         let _ = self.senders.spend(key, now);
         let _ = self.hub.spend("hub", now);
         Ok(())
@@ -988,6 +1025,7 @@ impl Day {
             path,
             date: today,
             count,
+            by_server: HashMap::new(),
             summary: None,
         }
     }
@@ -999,6 +1037,7 @@ impl Day {
         if self.date != today {
             self.date = today;
             self.count = Some(0);
+            self.by_server.clear();
             // An earlier day's pending timer can still tell the person.
             // The new day has its own full budget of individual alerts.
             if self
@@ -1787,6 +1826,7 @@ async fn send(
     let notices = &state.phone_hub.notices;
     let agent = sender.as_ref().map_or(Value::Null, Sender::json);
     let left = match relayed {
+        Some(origin) if origin.key.is_none() => Reserve::FOR_SERVER_AGENTS,
         Some(_) => Reserve::FOR_THIS_COMPUTER,
         None => Reserve::FOR_QUESTIONS,
     };

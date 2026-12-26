@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { remoteAccountDir } from "@/lib/agents/providers";
 import {
 	preflightRemoteAccountLaunch,
@@ -41,7 +42,7 @@ export function useRemoteAgentCredentialActions({
 					hostId: host.id,
 					hostName: host.name,
 					commandLine,
-					title: t("common.loginWithName", { name: account.name }),
+					title: signInTitle(account.provider, account.name, host.name),
 				});
 			} catch (error) {
 				await messageDialog(String(error), {
