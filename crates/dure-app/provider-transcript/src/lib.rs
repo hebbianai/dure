@@ -1513,6 +1513,8 @@ pub struct ProviderSessionSettings {
 /// The latest turn sits at the end of a transcript, so a bounded suffix
 /// suffices without reading a long conversation's whole history.
 const MAX_SESSION_SETTINGS_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+/// What is read first, so a listing of many conversations stays quick.
+const NEAR_SESSION_SETTINGS_BYTES: u64 = 256 * 1024;
 
 /// Read the settings the conversation's latest turn ran with. A provider keeps
 /// an in-session model or effort change only in the running account's own
@@ -1523,10 +1525,144 @@ pub fn read_session_settings_roots(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderSessionSettings, String> {
-    Ok(
-        latest_record(roots, provider, conversation_id, |value, turn| turn(value))?
-            .unwrap_or_default(),
-    )
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    let path = conversation_path(roots, provider, conversation_id)?;
+    Ok(read_newest_records(&path, |mut newest_first| {
+        newest_first.find_map(|value| turn(&value).map(Found::Settled))
+    })?
+    .unwrap_or_default())
+}
+
+/// What a conversation's latest main-thread turn ran on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderTurnRun {
+    /// The model that answered, as the provider reports it. Claude's can differ
+    /// from the one [`ProviderSessionSettings`] says was asked for: it leaves
+    /// out a context-window suffix, and names the model a fallback ran on.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// When it was recorded, as the provider wrote it (RFC 3339).
+    pub recorded_at: Option<String>,
+    /// When the model was asked, likewise. A change of model made later than
+    /// this did not reach it. `None` where the newest records don't say, or
+    /// nobody asked.
+    pub asked_at: Option<String>,
+}
+
+/// Whether `provider` records the model and effort of each turn.
+pub fn records_turn_settings(provider: &str) -> bool {
+    turn_settings_reader(provider).is_some()
+}
+
+/// What the latest main-thread turn of the conversation in `path` ran on, in
+/// any mode, or `None` when its newest records hold no turn. When the model
+/// was asked can lie much further back, so it is looked for only where
+/// `when_asked` says of what the turn ran on that it matters.
+pub fn read_latest_turn_run(
+    path: &Path,
+    provider: &str,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> Result<Option<ProviderTurnRun>, String> {
+    match provider {
+        "claude" => read_newest_records(path, |newest_first| {
+            claude_latest_run(newest_first, &when_asked)
+        }),
+        "codex" => codex_latest_run(path, when_asked)
+            .map_err(|error| format!("read provider transcript: {error}")),
+        _ => Err(SETTINGS_UNSUPPORTED.to_string()),
+    }
+}
+
+fn claude_latest_run(
+    mut newest_first: NewestRecords<'_>,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> Option<Found<ProviderTurnRun>> {
+    let (mut run, reply) = newest_first.find_map(|value| {
+        let settings = claude_turn_settings(&value)?;
+        let run = ProviderTurnRun {
+            model: recorded_setting(value.pointer("/message/model")).or(settings.model),
+            effort: settings.effort,
+            recorded_at: recorded_at(&value),
+            asked_at: None,
+        };
+        Some((run, recorded_setting(value.pointer("/message/id"))))
+    })?;
+    if !when_asked(&run) {
+        return Some(Found::Settled(run));
+    }
+    // Claude asks its model with each prompt and each tool's result. It
+    // records a reply in parts, and the result of a tool that one part called
+    // can stand before the next part: only what is older than the whole reply
+    // asked for it.
+    let mut reply_is_whole = reply.is_none();
+    for value in newest_first {
+        if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match value.get("type").and_then(Value::as_str) {
+            Some("assistant") if !reply_is_whole => {
+                if recorded_setting(value.pointer("/message/id")) == reply {
+                    run.asked_at = None;
+                } else {
+                    reply_is_whole = true;
+                }
+            }
+            Some("user") if run.asked_at.is_none() => run.asked_at = recorded_at(&value),
+            _ => {}
+        }
+        if reply_is_whole && run.asked_at.is_some() {
+            return Some(Found::Settled(run));
+        }
+    }
+    Some(Found::SoFar(run))
+}
+
+/// Codex records what a turn runs on as it starts, and again when it compacts
+/// the conversation during the turn, which keeps the model it started with. A
+/// long turn leaves megabytes after that, so only the records looked for are
+/// decoded.
+fn codex_latest_run(
+    path: &Path,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> std::io::Result<Option<ProviderTurnRun>> {
+    let mut file = TranscriptFile::open(path)?;
+    let mut latest = None;
+    let context = file.last_record(None, b"turn_context", |_, value| {
+        latest = codex_turn_context(value).map(|payload| {
+            let settings = codex_recorded_settings(payload);
+            let run = ProviderTurnRun {
+                model: settings.model,
+                effort: settings.effort,
+                recorded_at: recorded_at(value),
+                asked_at: None,
+            };
+            (run, recorded_setting(payload.get("turn_id")))
+        });
+        latest.is_some()
+    })?;
+    let (Some((offset, _)), Some((mut run, turn))) = (context, latest) else {
+        return Ok(None);
+    };
+    if when_asked(&run) {
+        match turn {
+            // Codex before it named its turns.
+            None => run.asked_at.clone_from(&run.recorded_at),
+            Some(turn) => {
+                file.last_record(Some(offset), b"task_started", |_, value| {
+                    let opened = codex_opened_turn(value);
+                    if opened == Some(turn.as_str()) {
+                        run.asked_at = recorded_at(value);
+                    }
+                    opened.is_some()
+                })?;
+            }
+        }
+    }
+    Ok(Some(run))
+}
+
+fn recorded_at(value: &Value) -> Option<String> {
+    recorded_setting(value.get("timestamp"))
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1555,45 +1691,76 @@ pub fn read_session_model_roots(
     provider: &str,
     conversation_id: &str,
 ) -> Result<SessionModel, String> {
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let claude = provider == "claude";
-    let latest = latest_record(roots, provider, conversation_id, |value, turn| {
-        if claude && claude_model_command(value) {
+    let says = |value: Value| {
+        if claude && claude_model_command(&value) {
             return Some(SessionModel::ChangedSince);
         }
-        if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
+        if let Some(model) = claude.then(|| claude_limit_model(&value)).flatten() {
             return Some(SessionModel::LimitHit(model));
         }
-        turn(value).map(|settings| {
+        turn(&value).map(|settings| {
             settings
                 .model
                 .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
         })
+    };
+    let path = conversation_path(roots, provider, conversation_id)?;
+    let latest = read_newest_records(&path, |mut newest_first| {
+        newest_first.find_map(|value| says(value).map(Found::Settled))
     })?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
-/// What `pick` answers for the latest record it answers for, reading the
-/// conversation's records from their end. `pick` is given the provider's
-/// reader of a turn's settings.
-fn latest_record<T>(
-    roots: &TranscriptRoots,
-    provider: &str,
-    conversation_id: &str,
-    pick: impl Fn(&Value, fn(&Value) -> Option<ProviderSessionSettings>) -> Option<T>,
+const SETTINGS_UNSUPPORTED: &str = "provider session settings are unsupported";
+
+/// Reads the settings of a turn from the record that holds them.
+type TurnSettingsReader = fn(&Value) -> Option<ProviderSessionSettings>;
+
+fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
+    match provider {
+        "claude" => Some(claude_turn_settings),
+        "codex" => Some(codex_turn_settings),
+        _ => None,
+    }
+}
+
+/// A conversation's records, from the latest back.
+type NewestRecords<'a> = Box<dyn Iterator<Item = Value> + 'a>;
+
+/// What a reader found in a conversation's newest records.
+enum Found<T> {
+    /// No older record changes it.
+    Settled(T),
+    /// Older records than were given could say more.
+    SoFar(T),
+}
+
+/// What `read` finds in the newest records of the conversation in `path`.
+fn read_newest_records<T>(
+    path: &Path,
+    read: impl Fn(NewestRecords<'_>) -> Option<Found<T>>,
 ) -> Result<Option<T>, String> {
-    let turn = match provider {
-        "claude" => claude_turn_settings as fn(&Value) -> Option<ProviderSessionSettings>,
-        "codex" => codex_turn_settings,
-        _ => return Err("provider session settings are unsupported".to_string()),
-    };
-    let path = conversation_path(roots, provider, conversation_id)?;
-    let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
-        .ok_or_else(|| "read provider transcript".to_string())?;
-    Ok(content
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|value| pick(&value, turn)))
+    let mut so_far = None;
+    // What is looked for is nearly always among the newest few.
+    for max_bytes in [
+        NEAR_SESSION_SETTINGS_BYTES,
+        MAX_SESSION_SETTINGS_SOURCE_BYTES,
+    ] {
+        let content = bounded_suffix(path, max_bytes)
+            .ok_or_else(|| "read provider transcript".to_string())?;
+        let newest_first = content
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str(line).ok());
+        so_far = match read(Box::new(newest_first)) {
+            Some(Found::Settled(found)) => return Ok(Some(found)),
+            Some(Found::SoFar(found)) => Some(found),
+            None => None,
+        };
+    }
+    Ok(so_far)
 }
 
 /// Whether `value` records a `/model` the person ran in Claude Code.
@@ -1683,11 +1850,15 @@ fn claude_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
     })
 }
 
+/// What Codex records as a turn starts.
+fn codex_turn_context(value: &Value) -> Option<&Value> {
+    (value.get("type").and_then(Value::as_str) == Some("turn_context"))
+        .then(|| value.get("payload"))
+        .flatten()
+}
+
 fn codex_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
-    if value.get("type").and_then(Value::as_str) != Some("turn_context") {
-        return None;
-    }
-    let payload = value.get("payload")?;
+    let payload = codex_turn_context(value)?;
     // Plan mode runs at its own configured effort, not the session's.
     if payload
         .pointer("/collaboration_mode/mode")
@@ -1696,14 +1867,18 @@ fn codex_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
     {
         return None;
     }
-    Some(ProviderSessionSettings {
+    Some(codex_recorded_settings(payload))
+}
+
+fn codex_recorded_settings(payload: &Value) -> ProviderSessionSettings {
+    ProviderSessionSettings {
         model: recorded_setting(payload.get("model")),
         effort: recorded_setting(
             payload
                 .get("effort")
                 .or_else(|| payload.get("reasoning_effort")),
         ),
-    })
+    }
 }
 
 /// Resolve exact history in the selected account's namespace without copying

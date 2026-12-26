@@ -249,7 +249,7 @@ export function agentRuntimeLaunchSource(value) {
   const interactionProfile = closed?.interactionProfile ?? receipt?.authority?.interactionProfile;
   return record(launch) && typeof launch.permissionMode === "string" &&
     ["native_cli", "structured_protocol"].includes(interactionProfile)
-    ? { stopped: Boolean(closed), interactionProfile,
+    ? { interactionProfile,
       selectionRevision: (closed ?? receipt).selectionRevision,
       launchSelection: { model: launch.model ?? null, effort: launch.effort ?? null, permissionMode: launch.permissionMode } }
     : undefined;

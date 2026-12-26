@@ -729,6 +729,13 @@ start can't be told for sure: a terminal restarted through its host
 (`dure hmux rehost`), a Chat started again with Resume, or a start that was tried
 again or waited for an answer about its folder. A deadline starts nothing.
 
+`Model` in `dure runs show` and the `MODEL` column of `dure ls` say which model
+and effort an agent's latest turn ran on, as Claude or Codex recorded them. An
+agent started without `--model` runs its account's default, so read it here
+rather than guess. Where that is not the model the agent is set to, `show` warns
+and the column adds `(set to MODEL)`; `--json` says it as `differs`, in
+`turnModel` and `turnModels`.
+
 ```sh
 dure runs show worker --json
 dure runs open worker --space desk-id --json

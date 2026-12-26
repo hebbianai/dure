@@ -197,7 +197,7 @@ export function agentRuntimeRestartableClosedSource(
 
 export function agentRuntimeLaunchSource(
   value: unknown,
-): { readonly stopped: boolean; readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
+): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
   readonly launchSelection: { readonly model: string | null; readonly effort: string | null; readonly permissionMode: string } } | undefined;
 
 export interface AgentRuntimeFence {

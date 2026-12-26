@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
     AgentExecutionProfileV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentSpawnModelSelectionV1,
+    ProviderIdV1,
 };
+use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
     ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
     read_session_model_roots, read_session_settings_roots,
@@ -157,15 +158,8 @@ fn carry_session_settings(
     inherited: AgentRuntimeLaunchSelectionV1,
     observed: ProviderSessionSettings,
 ) -> AgentRuntimeLaunchSelectionV1 {
-    let model = observed
-        .model
-        .as_deref()
-        .and_then(|model| AgentSpawnModelSelectionV1::parse(model).ok())
-        .or(inherited.model);
-    let observed_effort = observed
-        .effort
-        .as_deref()
-        .and_then(|effort| AgentSpawnEffortSelectionV1::parse(effort).ok());
+    let (observed_model, observed_effort) = recorded_selection(&observed);
+    let model = observed_model.or(inherited.model);
     // A selection that already runs at the recorded level, such as Claude's
     // `ultracode` at `xhigh`, is kept with what it adds beyond that level.
     let effort = match (inherited.effort, observed_effort) {
@@ -250,8 +244,8 @@ mod tests {
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
         AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-        AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, OperationIdV1,
-        ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
+        AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentSpawnEffortSelectionV1,
+        OperationIdV1, ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
     };
 
     const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000287";
