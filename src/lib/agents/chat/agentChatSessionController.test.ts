@@ -381,6 +381,17 @@ describe("AgentChatSessionController", () => {
 				await expect(controller.send("recoverable input")).rejects.toThrow();
 				storedSubmissions.clear(); // Another window finished editing the persisted input.
 				changed();
+				if (!persisted) {
+					// A failed write left the store unchanged. A conversation event
+					// still reconciles the in-memory input alongside another notice.
+					await settle();
+					expect(fixture.transport.read).not.toHaveBeenCalled();
+					fixture.invalidation()?.({
+						kind: "reset_required",
+						interactionSessionId: "interaction-1",
+					});
+					changed();
+				}
 				await vi.waitFor(() =>
 					expect(fixture.transport.read).toHaveBeenCalled(),
 				);

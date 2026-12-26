@@ -102,6 +102,10 @@ function deliveryUnconfirmed(details?: Record<string, unknown>) {
  * until that one is settled. */
 export class AgentChatSubmissionController {
 	private listedInputs: AgentChatSubmission[] = [];
+	/** A read ended while an input was being sent, so it confirmed none. The
+	 * backend may have taken that input with only its answer lost, and no
+	 * later event has to say so: the send asks once more when it fails. */
+	confirmationOwed = false;
 	private readonly pendingInputs = new Map<
 		string,
 		{ input: AgentChatSubmission; persisted: boolean }
@@ -242,10 +246,9 @@ export class AgentChatSubmissionController {
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
-			// Also when it failed: the backend may have taken the input and only
-			// its answer was lost, and no read confirms an input while it is sent.
-			void this.refresh();
+			if (this.confirmationOwed) void this.refresh();
 		}
+		void this.refresh();
 	}
 
 	/**
@@ -567,8 +570,9 @@ export class AgentChatSubmissionController {
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
-			void this.refresh();
+			if (this.confirmationOwed) void this.refresh();
 		}
+		void this.refresh();
 	}
 
 	/** Gives the retained send back through `restore`, which answers false to

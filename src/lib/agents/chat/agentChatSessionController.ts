@@ -803,6 +803,7 @@ export class AgentChatSessionController {
 							throw new Error("agent_chat_delta_cursor_stalled");
 						}
 					} while (this.active && moreNewerRows);
+					this.submissions.confirmationOwed = this.snapshot.sending;
 					if (!this.snapshot.sending) {
 						for (const input of this.submissions.pendingSubmissions) {
 							await this.submissions.confirmSubmission(
