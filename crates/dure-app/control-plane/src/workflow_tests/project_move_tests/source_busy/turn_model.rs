@@ -84,6 +84,34 @@ async fn a_reply_to_a_prompt_from_before_the_selection_does_not_differ_from_it()
     assert_eq!(agent["differs"], false);
 }
 
+/// The answer is kept while the conversation's file stays as it was read, and
+/// read again once it changes.
+#[tokio::test]
+async fn an_unchanged_conversation_is_not_read_again() {
+    let (root, _destination, state) = claude_agent(None).await;
+    append_records(root.path(), &turn(NOW, NOW, "claude-opus-5-6"));
+    let ran = async || {
+        let answer = listed(&state, json!([{"agentId": "coordinator-1"}]))
+            .await
+            .unwrap();
+        answer["agents"][0]["latestTurn"]["model"].clone()
+    };
+    assert_eq!(ran().await, "claude-opus-5-6");
+    let path = root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    let read_at = fs::metadata(&path).unwrap().modified().unwrap();
+    let other = fs::read_to_string(&path)
+        .unwrap()
+        .replace("claude-opus-5-6", "claude-opus-5-5");
+    fs::write(&path, other).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(read_at).unwrap();
+    assert_eq!(ran().await, "claude-opus-5-6");
+    append_records(root.path(), &turn(NOW, NOW, "claude-sonnet-5-6"));
+    assert_eq!(ran().await, "claude-sonnet-5-6");
+}
+
 /// A caller that has just asked the Host says which conversation it runs. It
 /// is then read, though the Host would name another, and only from the
 /// Agent's own account.

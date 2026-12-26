@@ -1519,12 +1519,11 @@ pub fn read_session_settings_roots(
     conversation_id: &str,
 ) -> Result<ProviderSessionSettings, String> {
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
-    Ok(
-        read_newest_records(roots, provider, conversation_id, |mut newest_first| {
-            newest_first.find_map(|value| turn(&value).map(Found::Settled))
-        })?
-        .unwrap_or_default(),
-    )
+    let path = conversation_path(roots, provider, conversation_id)?;
+    Ok(read_newest_records(&path, |mut newest_first| {
+        newest_first.find_map(|value| turn(&value).map(Found::Settled))
+    })?
+    .unwrap_or_default())
 }
 
 /// What a conversation's latest main-thread turn ran on.
@@ -1548,25 +1547,21 @@ pub fn records_turn_settings(provider: &str) -> bool {
     turn_settings_reader(provider).is_some()
 }
 
-/// What the conversation's latest main-thread turn ran on, in any mode, or
-/// `None` when its newest records hold no turn. When the model was asked can
-/// lie much further back, so it is looked for only where `when_asked` says of
-/// what the turn ran on that it matters.
-pub fn read_latest_turn_run_roots(
-    roots: &TranscriptRoots,
+/// What the latest main-thread turn of the conversation in `path` ran on, in
+/// any mode, or `None` when its newest records hold no turn. When the model
+/// was asked can lie much further back, so it is looked for only where
+/// `when_asked` says of what the turn ran on that it matters.
+pub fn read_latest_turn_run(
+    path: &Path,
     provider: &str,
-    conversation_id: &str,
     when_asked: impl Fn(&ProviderTurnRun) -> bool,
 ) -> Result<Option<ProviderTurnRun>, String> {
     match provider {
-        "claude" => read_newest_records(roots, provider, conversation_id, |newest_first| {
+        "claude" => read_newest_records(path, |newest_first| {
             claude_latest_run(newest_first, &when_asked)
         }),
-        "codex" => {
-            let path = conversation_path(roots, provider, conversation_id)?;
-            codex_latest_run(&path, when_asked)
-                .map_err(|error| format!("read provider transcript: {error}"))
-        }
+        "codex" => codex_latest_run(path, when_asked)
+            .map_err(|error| format!("read provider transcript: {error}")),
         _ => Err(SETTINGS_UNSUPPORTED.to_string()),
     }
 }
@@ -1704,7 +1699,8 @@ pub fn read_session_model_roots(
                 .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
         })
     };
-    let latest = read_newest_records(roots, provider, conversation_id, |mut newest_first| {
+    let path = conversation_path(roots, provider, conversation_id)?;
+    let latest = read_newest_records(&path, |mut newest_first| {
         newest_first.find_map(|value| says(value).map(Found::Settled))
     })?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
@@ -1734,21 +1730,18 @@ enum Found<T> {
     SoFar(T),
 }
 
-/// What `read` finds in the conversation's newest records.
+/// What `read` finds in the newest records of the conversation in `path`.
 fn read_newest_records<T>(
-    roots: &TranscriptRoots,
-    provider: &str,
-    conversation_id: &str,
+    path: &Path,
     read: impl Fn(NewestRecords<'_>) -> Option<Found<T>>,
 ) -> Result<Option<T>, String> {
-    let path = conversation_path(roots, provider, conversation_id)?;
     let mut so_far = None;
     // What is looked for is nearly always among the newest few.
     for max_bytes in [
         NEAR_SESSION_SETTINGS_BYTES,
         MAX_SESSION_SETTINGS_SOURCE_BYTES,
     ] {
-        let content = bounded_suffix(&path, max_bytes)
+        let content = bounded_suffix(path, max_bytes)
             .ok_or_else(|| "read provider transcript".to_string())?;
         let newest_first = content
             .lines()

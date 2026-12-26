@@ -217,6 +217,16 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     );
 }
 
+fn latest_turn_run(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation: &str,
+    when_asked: bool,
+) -> Result<Option<ProviderTurnRun>, String> {
+    let path = newest_conversation_file(roots, &[], provider, conversation)?;
+    read_latest_turn_run(&path, provider, |_| when_asked)
+}
+
 /// What a turn ran on is the model that answered, not the one asked for.
 #[test]
 fn the_latest_turn_run_names_the_model_that_answered() {
@@ -226,7 +236,7 @@ fn the_latest_turn_run_names_the_model_that_answered() {
     fs::create_dir_all(&project).unwrap();
     let file = project.join(format!("{id}.jsonl"));
     let roots = roots(&root.path().join("projects"), &root.path().join("sessions"));
-    let read = || read_latest_turn_run_roots(&roots, "claude", id, |_| true);
+    let read = || latest_turn_run(&roots, "claude", id, true);
     let turn = serde_json::json!({"type":"assistant","timestamp":"2026-12-26T10:00:00.000Z",
         "requestedModel":"claude-fable-5-2[1m]","effort":"xhigh",
         "message":{"model":"claude-opus-5-6","content":"ok"}});
@@ -506,7 +516,7 @@ fn the_latest_turn_run_was_asked_when_its_call_began() {
         };
         let content: String = lines.iter().map(|line| format!("{line}\n")).collect();
         fs::write(file, content).unwrap();
-        read_latest_turn_run_roots(&roots, provider, id, |_| when_asked)
+        latest_turn_run(&roots, provider, id, when_asked)
             .unwrap()
             .unwrap()
     };
@@ -607,11 +617,11 @@ fn the_latest_codex_turn_run_counts_a_plan_turn() {
     .unwrap();
     let at = Some("2026-12-26T10:00:00.000Z".to_owned());
     assert_eq!(
-        read_latest_turn_run_roots(
+        latest_turn_run(
             &roots(&root.path().join("projects"), &root.path().join("sessions")),
             "codex",
             id,
-            |_| true
+            true
         ),
         Ok(Some(ProviderTurnRun {
             model: Some("gpt-6-astra".into()),

@@ -8,12 +8,15 @@ use dure_app::{
     AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
 };
 use dure_provider_profile::transcript::{
-    ProviderTurnRun, read_latest_turn_run_roots, records_turn_settings,
+    ProviderTurnRun, newest_conversation_file, read_latest_turn_run, records_turn_settings,
 };
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
@@ -23,6 +26,59 @@ pub(crate) const OPERATION: &str = "agent_runtime.turn_model.list";
 const MAX_AGENTS: usize = 1024;
 /// One Host that doesn't answer must not hold up the others' models.
 const HOST_PATIENCE: Duration = Duration::from_millis(800);
+/// How long a conversation is read in the file it was found in. Its provider
+/// can go on in another one, such as one of another project's folder.
+const FOUND_FOR: Duration = Duration::from_secs(600);
+
+/// What each Agent's latest turn ran on, as last read. `dure ls` asks for all
+/// of them each time, and finding the files takes longer than all the rest.
+#[derive(Default)]
+pub(crate) struct TurnModels(Mutex<HashMap<AgentIdV1, KeptRun>>);
+
+#[derive(Clone)]
+struct KeptRun {
+    selection: AgentRuntimeSelectionV1,
+    conversation: String,
+    path: PathBuf,
+    found_at: Instant,
+    /// The file's size and time before it was read.
+    stamp: (u64, SystemTime),
+    run: Option<ProviderTurnRun>,
+}
+
+impl KeptRun {
+    fn read(
+        selection: AgentRuntimeSelectionV1,
+        conversation: String,
+        path: PathBuf,
+        found_at: Instant,
+    ) -> Option<Self> {
+        let stamp = stamp(&path)?;
+        let provider = selection.provider_id.as_str();
+        let run = read_latest_turn_run(&path, provider, |run| ran_another_model(&selection, run));
+        Some(Self {
+            run: run.ok()?,
+            selection,
+            conversation,
+            path,
+            found_at,
+            stamp,
+        })
+    }
+
+    /// This one while its file is as it was read, or else read again.
+    fn current(self) -> Option<Self> {
+        if stamp(&self.path) == Some(self.stamp) {
+            return Some(self);
+        }
+        Self::read(self.selection, self.conversation, self.path, self.found_at)
+    }
+}
+
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -176,19 +232,42 @@ async fn latest_run(
     selection: &AgentRuntimeSelectionV1,
     conversation: String,
 ) -> Option<ProviderTurnRun> {
-    let roots = crate::agent_runtime_native_io::native_transcript_roots(state, selection)
+    let kept = || {
+        state
+            .turn_models
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    let last = kept()
+        .get(&selection.agent_id)
+        .filter(|last| {
+            last.selection == *selection
+                && last.conversation == conversation
+                && last.found_at.elapsed() < FOUND_FOR
+        })
+        .cloned();
+    let mut now = match last {
+        Some(last) => tokio::task::spawn_blocking(|| last.current()).await.ok()?,
+        None => None,
+    };
+    if now.is_none() {
+        let roots = crate::agent_runtime_native_io::native_transcript_roots(state, selection)
+            .await
+            .ok()?;
+        let selection = selection.clone();
+        now = tokio::task::spawn_blocking(move || {
+            let provider = selection.provider_id.as_str();
+            let path = newest_conversation_file(&roots, &[], provider, &conversation).ok()?;
+            KeptRun::read(selection, conversation, path, Instant::now())
+        })
         .await
         .ok()?;
-    let selection = selection.clone();
-    tokio::task::spawn_blocking(move || {
-        let provider = selection.provider_id.as_str();
-        read_latest_turn_run_roots(&roots, provider, &conversation, |run| {
-            ran_another_model(&selection, run)
-        })
-    })
-    .await
-    .ok()?
-    .ok()?
+    }
+    let now = now?;
+    let run = now.run.clone();
+    kept().insert(now.selection.agent_id.clone(), now);
+    run
 }
 
 /// Whether `run` was on another model than `selection` names although the
