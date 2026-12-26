@@ -277,7 +277,8 @@ async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
     let agent = AgentRef::new("agent-lead").unwrap();
     opened
         .keep_at_home(vec![HomeChange::SetTurn { agent, turn }])
-        .await;
+        .await
+        .unwrap();
     let second = post(&conversation, "and the build", "c-lead-2");
     let refused = command(&state, Some("agent-lead"), &second).await.unwrap();
     let unknown = serde_json::to_value(Refusal::UnknownDelivery).unwrap();

@@ -6,6 +6,7 @@ import {
   installAgentAttentionWatch,
 } from "@/lib/agents/agentAttentionWatch";
 import { useStore } from "@/store";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { agentFixture } from "@/test/agentFixtures";
 import {
   type AgentDisplayState,
@@ -854,5 +855,244 @@ describe("installAgentAttentionWatch", () => {
     } finally {
       stop();
     }
+  });
+});
+
+describe("a request of an agent that another agent started goes to its lead first (#4149)", () => {
+  const T0 = 1_000_000;
+  const hmux = (patch: Partial<NonNullable<AgentAttentionSource["tiers"]["hmux"]>>) => ({
+    terminalEpoch: "terminal-a",
+    lifecycle: "running",
+    activity: "waiting",
+    attention: "none",
+    ...patch,
+  }) as NonNullable<AgentAttentionSource["tiers"]["hmux"]>;
+  const asks = (attentionId: string, attentionSinceUnixMs?: number) =>
+    hmux({ attention: "approval_required", attentionId, attentionSinceUnixMs });
+  const working = hmux({ activity: "working" });
+
+  /** The watcher round by round, carrying what one round hands the next. */
+  function watcher(leadState: AgentDisplayState = "working", resting = false) {
+    let state = leadState;
+    let previous = new Map<string, AgentDisplayState>();
+    let last: ReturnType<typeof deriveAttentionResolution> | undefined;
+    const read = (
+      worker: NonNullable<AgentAttentionSource["tiers"]["hmux"]>,
+      nowMs: number,
+      baseline = false,
+      unseen = false,
+    ) => {
+      const lead = src("lead", {
+        heuristic: undefined,
+        ...(state === "unknown"
+          ? { hmuxObserved: false }
+          : {
+              hmux: hmux(
+                state === "exited"
+                  ? { lifecycle: "exited" }
+                  : state === "error"
+                    ? { attention: "error", attentionId: "failure" }
+                    : state === "signedOut"
+                      ? { attention: "input_required", attentionId: "login", startupGate: "login" }
+                      : { activity: "working" },
+              ),
+            }),
+      });
+      const r = deriveAttentionResolution(
+        previous,
+        [lead, { ...src("a", { heuristic: undefined, hmux: worker, ...(unseen ? { hmuxObserved: false } : {}) }), lead: { agentId: "lead", resting } }],
+        {},
+        { ...last, turns: undefined, baseline, nowMs },
+      );
+      last = r;
+      previous = new Map(Object.entries(r.displayStates));
+      for (const id of Object.keys(r.waitsForLead)) previous.set(id, "working");
+      return { ...r, bumps: r.bumps.filter((bump) => bump.agentId === "a") };
+    };
+    return { read, leadIs: (next: AgentDisplayState) => (state = next) };
+  }
+
+  it("calls nobody for ten requests that are each answered after two seconds", () => {
+    const { read } = watcher();
+    read(working, T0, true);
+    for (let turn = 0; turn < 10; turn += 1) {
+      const at = T0 + turn * 3_000;
+      const open = read(asks(`approval-${turn}`, at), at);
+      expect(open.displayStates.a).toBe("blocked");
+      expect(open.waitsForLead).toEqual({ a: true });
+      expect(open.bumps).toEqual([]);
+      const answered = read(working, at + 2_000);
+      expect(answered.waitsForLead).toEqual({});
+      expect(answered.bumps).toEqual([]);
+      expect(answered.recheckAtMs).toBeUndefined();
+    }
+  });
+
+  it("calls the person once, when the request has been open for 60 seconds", () => {
+    const { read } = watcher();
+    read(working, T0, true);
+    expect(read(asks("approval-1", T0), T0).recheckAtMs).toBe(T0 + 60_000);
+    const before = read(asks("approval-1", T0), T0 + 59_999);
+    expect(before.waitsForLead).toEqual({ a: true });
+    expect(before.bumps).toEqual([]);
+    const due = read(asks("approval-1", T0), T0 + 60_000);
+    expect(due.waitsForLead).toEqual({});
+    expect(due.waitingSince.get("a")).toBe(T0);
+    expect(due.bumps).toEqual([expect.objectContaining({ agentId: "a", kind: "approval" })]);
+    expect(read(asks("approval-1", T0), T0 + 61_000).bumps).toEqual([]);
+  });
+
+  it("gives a request that follows directly its own 60 seconds", () => {
+    const { read } = watcher();
+    read(working, T0, true);
+    read(asks("approval-1", T0), T0);
+    const next = read(asks("approval-2", T0 + 50_000), T0 + 50_000);
+    expect(next.recheckAtMs).toBe(T0 + 110_000);
+    expect(read(asks("approval-2", T0 + 50_000), T0 + 60_000).bumps).toEqual([]);
+    expect(read(asks("approval-2", T0 + 50_000), T0 + 110_000).bumps).toHaveLength(1);
+  });
+
+  it("counts from the Host's start when the window opens 40 seconds into a request", () => {
+    const { read } = watcher();
+    const opened = read(asks("approval-1", T0), T0 + 40_000, true);
+    expect(opened.waitsForLead).toEqual({ a: true });
+    expect(opened.recheckAtMs).toBe(T0 + 60_000);
+    expect(read(asks("approval-1", T0), T0 + 60_000).bumps).toHaveLength(1);
+  });
+
+  it("counts from when this window saw a request begin, whatever a remote Host's clock says", () => {
+    for (const since of [undefined, T0 + 3_600_000, T0 - 3_600_000]) {
+      const { read } = watcher();
+      read(working, T0 - 1_000, true);
+      read(asks("approval-1", since), T0);
+      expect(read(asks("approval-1", since), T0 + 59_000).bumps).toEqual([]);
+      expect(read(asks("approval-1", since), T0 + 60_000).bumps).toHaveLength(1);
+    }
+  });
+
+  it("counts a request already open from now when its Host's clock runs ahead", () => {
+    const { read } = watcher();
+    expect(read(asks("approval-1", T0 + 5_000), T0, true).recheckAtMs).toBe(T0 + 60_000);
+  });
+
+  it("leaves a request the person was called for with them when the lead recovers", () => {
+    const { read, leadIs } = watcher("error");
+    read(working, T0, true);
+    expect(read(asks("approval-1", T0), T0).bumps).toHaveLength(1);
+    leadIs("working");
+    const after = read(asks("approval-1", T0), T0 + 5_000);
+    expect(after.waitsForLead).toEqual({});
+    expect(after.bumps).toEqual([]);
+    // The next one goes to the lead again.
+    expect(read(asks("approval-2", T0 + 6_000), T0 + 6_000).waitsForLead).toEqual({ a: true });
+  });
+
+  it("doesn't start an undated request over when its session drops out of sight", () => {
+    const { read } = watcher();
+    read(working, T0 - 1_000, true);
+    read(asks("approval-1"), T0);
+    const out = read(asks("approval-1"), T0 + 30_000, false, true);
+    expect(out.displayStates.a).toBe("unknown");
+    expect(read(asks("approval-1"), T0 + 31_000).recheckAtMs).toBe(T0 + 60_000);
+    expect(read(asks("approval-1"), T0 + 60_000).bumps).toHaveLength(1);
+    // The person was called: the next gap doesn't send it back to the lead.
+    read(asks("approval-1"), T0 + 70_000, false, true);
+    expect(read(asks("approval-1"), T0 + 71_000).waitsForLead).toEqual({});
+  });
+
+  it.each(["exited", "signedOut", "error"] as const)(
+    "calls the person at once when the lead is %s, also while the request is open",
+    (ended) => {
+      const { read, leadIs } = watcher();
+      read(working, T0, true);
+      expect(read(asks("approval-1", T0), T0).bumps).toEqual([]);
+      leadIs(ended);
+      const alone = read(asks("approval-1", T0), T0 + 5_000);
+      expect(alone.waitsForLead).toEqual({});
+      expect(alone.bumps).toHaveLength(1);
+    },
+  );
+
+  it("keeps the request with a lead that rests or that this window can't read", () => {
+    for (const { read } of [watcher("exited", true), watcher("unknown")]) {
+      read(working, T0, true);
+      expect(read(asks("approval-1", T0), T0).waitsForLead).toEqual({ a: true });
+    }
+  });
+
+  it.each([
+    ["a sign-in", hmux({ attention: "input_required", attentionId: "i", startupGate: "login" })],
+    ["a dialog in its terminal", hmux({ attention: "input_required", attentionId: "i", inputReason: "terminal_dialog" })],
+    ["an error", hmux({ attention: "error", attentionId: "i" })],
+  ])("calls the person at once for %s", (_name, wait) => {
+    const { read } = watcher();
+    read(working, T0, true);
+    const r = read({ ...wait, attentionSinceUnixMs: T0 }, T0);
+    expect(r.waitsForLead).toEqual({});
+    expect(r.bumps).toHaveLength(1);
+  });
+
+  it("gives a held start its lead's time: only what the person alone resolves goes past it", () => {
+    const { read } = watcher();
+    read(working, T0, true);
+    const held = { ...hmux({ attention: "input_required", attentionId: "i" }), inputReason: "start_held" as never };
+    expect(read(held, T0).waitsForLead).toEqual({ a: true });
+    expect(read(held, T0 + 60_000).bumps).toHaveLength(1);
+  });
+
+  it("holds only while the agent that started it is told of its requests", () => {
+    type Worker = Partial<ReturnType<typeof agentFixture>>;
+    const held = (patch: Worker) => {
+      const worker = agentFixture({
+        id: "a",
+        sessionId: "session-a",
+        ...patch,
+      });
+      const lead = agentFixture({ id: "lead", sessionId: "session-lead" });
+      useStore.setState({
+        agents: [lead, worker],
+        agentActivity: { a: "working", lead: "working" },
+        sessionAgentRuntimeState: {},
+      });
+      const stop = installAgentAttentionWatch();
+      try {
+        useStore.setState({
+          sessionAgentRuntimeState: {
+            "session-a": {
+              ...asks("approval-1", Date.now()),
+              revision: "2",
+              observedThroughOutputSeq: "2",
+              source: "provider_event",
+              turnCompletedCount: "0",
+            } as HmuxAgentRuntimeState,
+          },
+        });
+        return useAgentAttention.getState().waitsForLead;
+      } finally {
+        stop();
+      }
+    };
+    const runParent = { agentId: "lead" };
+    const elsewhere = { managerChoice: { topLevel: true } as const };
+    expect(held({ runParent })).toEqual({ a: true });
+    expect(held({ runParent: { sessionId: "s", workspaceId: "w", leadAgentId: "lead" } })).toEqual({ a: true });
+    // Wherever a person put it, the agent that started it still hears of it.
+    expect(held({ runParent, ...elsewhere })).toEqual({ a: true });
+    expect(held({ runParent, managerChoice: runParent })).toEqual({ a: true });
+    // Its Run tells its lead nothing (`--notify none`).
+    expect(held({ runParent, leadNotTold: true })).toEqual({});
+    // Nobody tells a coordinator of its dispatched worker's requests.
+    expect(
+      held({
+        runParent,
+        workflowDispatch: { schemaVersion: 1, taskId: "t", dispatchId: "d", generation: 1 },
+      }),
+    ).toEqual({});
+    // The one a person put it under is told nothing, nor is one that is gone.
+    const under = { managerChoice: { agentId: "lead" } };
+    expect(held(under)).toEqual({});
+    expect(held({ runParent: { agentId: "gone" }, ...under })).toEqual({});
+    // From the person's own shell.
+    expect(held({ runParent: { sessionId: "s", workspaceId: "w" } })).toEqual({});
   });
 });

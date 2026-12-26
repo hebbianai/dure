@@ -8,9 +8,9 @@
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentQueuedTurnRecordV1,
-    AgentQueuedTurnStateV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
+    AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1, AgentProviderRuntimeFenceV1,
+    AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
 };
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -110,7 +110,7 @@ pub(crate) async fn prepare(
         None => {
             crate::remote_message_notices::notice_on(&mut tx, session, &intent.client_message_id)
                 .await?
-                .filter(|notice| notice.kind != dure_app::AgentNoticeKindV1::Unknown)
+                .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown)
         }
     };
     record_state_on(
@@ -227,33 +227,43 @@ pub(crate) async fn requeue_refused_on(
     .map_err(|error| map_sqlx("read_refused_steer_notice", error))?;
     let body: AgentTimelineItemBodyV1 = serde_json::from_str(&body)
         .map_err(|error| serialization("refused steer notice", error))?;
-    if matches!(&body, AgentTimelineItemBodyV1::Notice { notice, .. }
-        if notice.kind == dure_app::AgentNoticeKindV1::ChildResults)
-    {
-        crate::child_result_refused::requeue_on(
+    if let AgentTimelineItemBodyV1::Notice { notice, .. } = body {
+        keep_notice_on(
             connection,
-            &queued.interaction_session_id,
             &intent.client_message_id,
-            &queued.client_message_id,
+            &queued,
+            &notice,
             at_ms,
         )
         .await?;
     }
-    if let AgentTimelineItemBodyV1::Notice { notice, .. } = body
-        && matches!(
-            notice.kind,
-            dure_app::AgentNoticeKindV1::RemoteMessage | dure_app::AgentNoticeKindV1::AccountMove
-        )
-    {
-        crate::remote_message_notices::put_on(
-            connection,
-            &queued.interaction_session_id,
-            &queued.client_message_id,
-            &notice,
-        )
-        .await?;
-    }
     Ok(())
+}
+
+/// Keeps `queued`, the input that waits again for `first`, the notice of
+/// Dure's own that `first` was, so the turn that takes it records that
+/// notice and the queue shows it as one. A notice of children's outcomes
+/// keeps the words it had: the outcomes it gave stay heard, now under
+/// `queued`. Any other notice waits beside its input. A kind this build
+/// does not know waits as the input it is.
+async fn keep_notice_on(
+    connection: &mut SqliteConnection,
+    first: &AgentClientMessageIdV1,
+    queued: &AgentStartTurnIntentV1,
+    notice: &AgentNoticeV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &queued.interaction_session_id;
+    let input = &queued.client_message_id;
+    match notice.kind {
+        AgentNoticeKindV1::ChildResults => {
+            crate::child_result_refused::requeue_on(connection, session, first, input, at_ms).await
+        }
+        AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::AccountMove => {
+            crate::remote_message_notices::put_on(connection, session, input, notice).await
+        }
+        AgentNoticeKindV1::Unknown => Ok(()),
+    }
 }
 
 /// How many rows of a cut turn are read for what it held. A turn that holds
@@ -269,7 +279,8 @@ const CUT_TURN_ROWS: usize = 256;
 /// admitted it, so in the order they were sent and ahead of input queued
 /// behind them, and as Dure's delivery: without the mark of the person's own
 /// message, so what they did since they wrote it, such as pausing a goal,
-/// stands, and other input may join the turn it begins.
+/// stands, and other input may join the turn it begins. A notice of Dure's
+/// own among them waits as that notice ([`keep_notice_on`]).
 ///
 /// What cannot be read of the turn is no proof that its messages went
 /// unread, and no reason for the replacement to fail: they are left as they
@@ -285,18 +296,40 @@ pub(crate) async fn requeue_unread_on(
     let Ok(unread) = unread_on(connection, binding, cut).await else {
         return Ok(());
     };
-    for (queued, place) in unread {
+    for Unread {
+        first,
+        queued,
+        place,
+        notice,
+    } in unread
+    {
         let queued = AgentStartTurnIntentV1 {
             requested_at_ms: at_ms,
             ..queued
         };
         queue_at_on(connection, binding, &queued, place, at_ms).await?;
+        if let Some(notice) = notice {
+            keep_notice_on(connection, &first, &queued, &notice, at_ms).await?;
+        }
     }
     Ok(())
 }
 
+/// A message a cut turn left unread, as it waits again.
+struct Unread {
+    /// The ID it had in that turn.
+    first: AgentClientMessageIdV1,
+    /// The input that waits again for it.
+    queued: AgentStartTurnIntentV1,
+    /// Its place in the queue ([`again_on`]).
+    place: i64,
+    /// The notice of Dure's own it is, as its row in that turn says.
+    notice: Option<AgentNoticeV1>,
+}
+
 /// The messages `cut` left unread, oldest first, each as the input that
-/// waits again for it and its place in the queue ([`again_on`]). None of a
+/// waits again for it, with its place in the queue ([`again_on`]) and the
+/// notice of Dure's own it is, when it is one. None of a
 /// turn that held anything else, or no exit status of its provider's process
 /// ([`dure_app::cut_turn_unread_messages`]), and none while a runtime
 /// transition replaces the runtime, as a Resume after the person's Stop or a
@@ -307,7 +340,7 @@ async fn unread_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     cut: &CutTurn,
-) -> Result<Vec<(AgentStartTurnIntentV1, i64)>, DomainStoreErrorV1> {
+) -> Result<Vec<Unread>, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
     if active_transition_on(connection, &binding.agent_id)
         .await?
@@ -337,7 +370,19 @@ async fn unread_on(
     let mut unread = Vec::new();
     for message in dure_app::cut_turn_unread_messages(&rows, &cut.failure) {
         match again_on(connection, session, message).await? {
-            Some(queued) => unread.push(queued),
+            Some((queued, place)) => unread.push(Unread {
+                first: message.clone(),
+                queued,
+                place,
+                notice: rows.iter().find_map(|row| match &row.item.body {
+                    AgentTimelineItemBodyV1::Notice { notice, .. }
+                        if row.item.client_message_id.as_ref() == Some(message) =>
+                    {
+                        Some(notice.clone())
+                    }
+                    _ => None,
+                }),
+            }),
             // What followed a message is not given without it.
             None if unread.is_empty() => break,
             None => {}

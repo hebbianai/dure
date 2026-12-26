@@ -5,17 +5,30 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { useStore } from "@/store";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
-import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
+import { NEW_AGENT_DRAFT, type NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { setLang, t } from "@/lib/i18n";
+import { withCheckout } from "@/lib/work/newAgentCheckout";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentFixture } from "@/test/agentFixtures";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
-const narrow = scene === "narrow" || scene.endsWith("-narrow");
+const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
+const worktreeCount = scene.includes("many") ? 60 : scene === "places-none" ? 0 : 3;
 const waits = scene.startsWith("waits");
-if (scene === "cloud") setLang("en");
+if (!scene.endsWith("-ko")) setLang("en");
+if (scene.endsWith("-ko")) {
+  await ensureLangLoaded("ko");
+  setLang("ko");
+  document.documentElement.lang = "ko";
+}
+const task = (index: number) => ["cache-refresh", "login-loop", "release-notes"][index] ?? `review-task-${index + 1}`;
+const worktrees = Array.from({ length: worktreeCount }, (_, index) => ({
+  path: `/work/cedar/.worktrees/${task(index)}`, branch: `agent/${task(index)}`, isMain: false,
+}));
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
 const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
@@ -23,6 +36,8 @@ const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backen
 bridge.invoke = async (command, args = {}) => {
   if (command === "dure_backend_route_assert") return route;
   if (command === "local_repository_status") return { status: "repository" };
+  if (command === "scan_worktrees") return [{ path: "/work/cedar", branch: "main", isMain: true }, ...worktrees];
+  if (command === "list_branches") return ["main", "release/2", ...worktrees.map(({ branch }) => branch)].map((name) => ({ name }));
   if (command === "dure_backend_request") {
     if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
     if (args.operation === "agent_spawn.start" && scene === "failed") return answer({ schemaVersion: 1, receipt: {
@@ -48,7 +63,13 @@ bridge.invoke = async (command, args = {}) => {
   return original(command, args);
 };
 const project = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local" as const, isRepo: true };
-useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], agents: [], sshHosts: scene === "cloud"
+// Who already works in the places the menu lists.
+const places = scene.startsWith("places-") && scene !== "places-none" || scene === "places"
+  ? [["login-fix", worktrees[1]!.path], ["Cedar lead", project.path], ["docs", project.path]].map(([name, worktreePath], index) =>
+      agentFixture({ id: `agent-${index}`, name, sessionId: `session-${index}`, projectId: project.id, worktreePath }))
+  : [];
+useAgentAttention.setState({ displayStates: Object.fromEntries(places.map(({ id }) => [id, "working"])) });
+useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ sessionId, name }) => [sessionId, name])), projects: scene === "empty" ? [] : [project], agents: places, sshHosts: scene === "cloud"
     ? [{ id: "lab", name: "Lab server", host: "lab.example.org", port: 22, user: "qa", auth: "auto" }] : [],
   accounts: [{ id: accountId, name: "Personal", provider, dir: `/qa/accounts/${accountId}` }],
   installedAgents: [provider], activeAccounts: { [provider]: accountId },
@@ -87,7 +108,28 @@ if (scene === "name" || scene === "name-narrow") {
   };
   setTimeout(step, 500);
 }
-if (scene === "menu") {
+if (scene.startsWith("chosen")) {
+  const checkout: NewAgentCheckout = scene.startsWith("chosen-worktree")
+    ? { kind: "existing", path: worktrees[1]!.path, branch: "agent/login-loop-sends-signed-in-people-back-to-the-form" }
+    : { kind: "new", baseBranch: "release/2026-12-with-a-long-name-that-has-to-wrap" };
+  const { choices, change } = useWorkNewStore.getState();
+  change(withCheckout(choices!, checkout));
+}
+if (scene.startsWith("places") || scene.startsWith("branches")) {
+  // Opens the run menu, then the list of places or of branches in it.
+  const label = t(scene.startsWith("places") ? "work.new.worksIn" : "work.new.startsFrom");
+  const enter = (element: Element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const step = () => {
+    if (document.querySelectorAll('[role="menu"]').length > 1) return;
+    const row = [...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent?.startsWith(label));
+    const button = document.querySelector(`button[aria-label="${t("work.new.runSettings")}"]`);
+    if (row) enter(row);
+    else if (button && !document.querySelector('[role="menu"]')) enter(button);
+    setTimeout(step, 150);
+  };
+  setTimeout(step, 500);
+}
+if (scene === "menu" || scene === "chosen-branch-menu") {
   const show = () => {
     const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("work.new.runSettings")}"]`);
     if (button) button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

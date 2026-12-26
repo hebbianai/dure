@@ -516,7 +516,11 @@ that started it, when this computer's backend has one. It cannot be turned off;
 carries the header as its title and keeps its body exact; to an agent on a remote
 backend, its body ends with the send that answers the sender. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
-written, without the header, and refuses `--from`. Terminal and chat input stay within 64 KiB including the
+written, without the header, and refuses `--from`. One that would not run is
+refused with nothing sent (`dure_send_target_unavailable`): to a durable inbox
+(`--track`, `--to-client`, or `--backend` to a terminal agent), to a Chat of a provider other than Claude Code, or to such a
+provider's terminal during a turn; then `dure wait` for the turn and send it again.
+Terminal and chat input stay within 64 KiB including the
 header.
 
 When input reaches you, a header means an agent or a script sent it through

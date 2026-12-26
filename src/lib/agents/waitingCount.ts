@@ -154,7 +154,8 @@ export function followWaitingCount(changed: () => void): () => void {
 		if (
 			state.displayStates !== previous.displayStates ||
 			state.waitingSince !== previous.waitingSince ||
-			state.recoveryWaits !== previous.recoveryWaits
+			state.recoveryWaits !== previous.recoveryWaits ||
+			state.waitsForLead !== previous.waitsForLead
 		) {
 			changed();
 		}

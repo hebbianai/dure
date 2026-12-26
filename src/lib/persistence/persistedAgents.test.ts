@@ -215,12 +215,14 @@ describe("normalizePersistedAgents", () => {
 
 	it("keeps a person's manager choice across restart and drops a malformed one", () => {
 		const [under, topLevel, malformed, plain] = normalizePersistedAgents([
-			{ ...agent, managerChoice: { agentId: "agent-lead" } },
+			{ ...agent, managerChoice: { agentId: "agent-lead" }, leadNotTold: true },
 			{ ...agent, id: "agent-2", managerChoice: { topLevel: true } },
-			{ ...agent, id: "agent-3", managerChoice: { topLevel: false } },
+			{ ...agent, id: "agent-3", managerChoice: { topLevel: false }, leadNotTold: "yes" },
 			{ ...agent, id: "agent-4" },
 		]);
 		expect(under.managerChoice).toEqual({ agentId: "agent-lead" });
+		expect(under.leadNotTold).toBe(true);
+		expect("leadNotTold" in malformed).toBe(false);
 		expect(topLevel.managerChoice).toEqual({ topLevel: true });
 		expect(malformed.id).toBe("agent-3");
 		expect("managerChoice" in malformed).toBe(false);

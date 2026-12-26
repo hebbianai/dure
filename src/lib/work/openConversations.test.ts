@@ -8,6 +8,7 @@ import {
 	opensElsewhere,
 	withClosed,
 	withOpenedBeside,
+	withReplaced,
 	withShown,
 } from "./openConversations";
 
@@ -35,6 +36,14 @@ describe("the conversations open side by side (#2651)", () => {
 		expect(withOpenedBeside(of("a", "a", "b"), "c", 1)).toEqual(of("c", "a", "c", "b"));
 		expect(withOpenedBeside(of("a", "a", "b"), "c", 0)).toEqual(of("c", "c", "a", "b"));
 		expect(withOpenedBeside(of("a", "a", "b"), "c", 9)).toEqual(of("c", "a", "b", "c"));
+	});
+
+	it("shows one in another's column, unless that closed meanwhile (#4172)", () => {
+		expect(withReplaced(of("a", "a", "b"), "a", "c")).toEqual(of("c", "c", "b"));
+		expect(withReplaced(of("b", "a", "b"), "a", "c")).toEqual(of("b", "c", "b"));
+		expect(withReplaced(of("a", "a", "b"), "a", "b")).toEqual(of("b", "a", "b"));
+		const closed = of("b", "b");
+		expect(withReplaced(closed, "a", "c")).toBe(closed);
 	});
 
 	it("moves one that is open already, and never opens it twice", () => {
