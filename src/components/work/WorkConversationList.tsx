@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { SidebarHairline } from "@/components/sidebar/SidebarItems";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { useWorkConversations, type WorkRow } from "@/components/work/useWorkCon
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useWorkListProjection } from "@/components/work/useWorkListProjection";
 import { useWorkStarts } from "@/components/work/useWorkStarts";
-import { WorkConversationRow } from "@/components/work/WorkConversationRow";
+import { MemoWorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
@@ -47,12 +48,30 @@ export function WorkConversationList({ className }: { className?: string }) {
 	);
 	const setFilterBy = useWorkListViewStore((state) => state.setFilterBy);
 	const { view, projected, projectOf, nameOf } = useWorkListProjection(list);
+	// Read once for the whole list rather than subscribing per row.
+	const needsPerson = useNeedsPerson();
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
 	const starts = useWorkStarts();
 	const found = useWorkFound(list);
 	const [showHidden, setShowHidden] = useState(false);
 	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
+	const menu = useMemo(
+		() => ({
+			names: projected.sectionNames,
+			choices: list.choices,
+			shortId,
+		}),
+		[projected.sectionNames, list.choices, shortId],
+	);
+	const handleSelectRow = useCallback(
+		(row: WorkRow) => {
+			useWorkNewStore.getState().close();
+			clearWorkReminder(row);
+			select(row.key);
+		},
+		[select],
+	);
 
 	const isFilteredEmpty =
 		!found &&
@@ -84,31 +103,28 @@ export function WorkConversationList({ className }: { className?: string }) {
 			: undefined;
 	};
 
+	const rowClassName = view.showPreviews
+		? "[content-visibility:auto] [contain-intrinsic-size:auto_46px]"
+		: "[content-visibility:auto] [contain-intrinsic-size:auto_28px]";
+
 	const renderRow = (
 		row: WorkRow,
 		under = false,
 		headedPinned = false,
 		indented = false,
 	) => (
-		<li key={row.key}>
-			<WorkConversationRow
+		<li key={row.key} className={rowClassName}>
+			<MemoWorkConversationRow
 				row={row}
-				menu={{
-					names: projected.sectionNames,
-					choices: list.choices,
-					shortId,
-				}}
+				menu={menu}
+				need={row.agent ? needsPerson.get(row.agent.id) : undefined}
 				under={under}
 				indented={indented}
 				compact={!view.showPreviews}
 				pinMark={!headedPinned}
 				markedUnread={rowChoices(row, list.choices).markedUnread}
 				selected={!newOpen && row.key === list.selected?.key}
-				onSelect={() => {
-					useWorkNewStore.getState().close();
-					clearWorkReminder(row);
-					select(row.key);
-				}}
+				onSelectRow={handleSelectRow}
 			/>
 		</li>
 	);

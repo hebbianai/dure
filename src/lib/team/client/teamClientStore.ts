@@ -24,6 +24,13 @@ import { createRelists, OPENED_MS, RELIST_MS } from "@/lib/team/client/groundRel
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import { anew, carried, type JoinedList, readJoined } from "@/lib/team/client/joinedList";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
+import {
+	MAX_SHOWN_CONVERSATIONS,
+	MAX_SHOWN_THREADS,
+	touchShown,
+	withoutEvictedConversations,
+	withoutEvictedThreads,
+} from "@/lib/team/client/shownRetention";
 import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
 	noteChecked,
@@ -767,17 +774,21 @@ export function createTeamClientStore(
 		 * it has not been, and keep it current from then on. */
 		async show(organization: OrganizationId, conversation: ConversationId, root?: number) {
 			const view = shownIn(organization);
-			const held = state.workspaces.get(organization);
 			if (root === undefined) {
-				view.conversations.add(conversation);
+				const evicted = touchShown(view.conversations, conversation, MAX_SHOWN_CONVERSATIONS);
+				if (evicted.length > 0) update(organization, (ws) => withoutEvictedConversations(ws, evicted));
+				const held = state.workspaces.get(organization);
 				const reads: Promise<unknown>[] = [];
 				if (!held?.timelines.has(conversation)) reads.push(readTimeline(organization, conversation));
 				if (!held?.members.has(conversation)) reads.push(members.read(organization, conversation));
 				if (!held?.conversationGrants.has(conversation)) reads.push(readGrants(organization, conversation));
 				await Promise.all(reads);
 			} else {
-				view.threads.add(threadKey(conversation, root));
-				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
+				const key = threadKey(conversation, root);
+				const evicted = touchShown(view.threads, key, MAX_SHOWN_THREADS);
+				if (evicted.length > 0) update(organization, (ws) => withoutEvictedThreads(ws, evicted));
+				const held = state.workspaces.get(organization);
+				if (!held?.threads.has(key)) await readThread(organization, conversation, root);
 			}
 		},
 		refreshMessages,

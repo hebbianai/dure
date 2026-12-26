@@ -1,4 +1,5 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
+import { memo, useCallback } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
@@ -116,20 +117,7 @@ function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
 }
 
-/** Single conversation row in the Work sidebar list. Supports both full preview
- * rows and compact single-line density while preserving hover cards, menus,
- * drag-to-open-beside, and Resume actions. */
-export function WorkConversationRow({
-	row,
-	menu,
-	under,
-	indented = false,
-	compact = false,
-	pinMark,
-	markedUnread,
-	selected,
-	onSelect,
-}: {
+interface WorkConversationRowProps {
 	readonly row: WorkRow;
 	readonly menu: {
 		names: readonly string[];
@@ -146,16 +134,36 @@ export function WorkConversationRow({
 	readonly pinMark: boolean;
 	readonly markedUnread: boolean;
 	readonly selected: boolean;
-	onSelect(): void;
-}) {
+	onSelect?(): void;
+	onSelectRow?(row: WorkRow): void;
+}
+
+/** Single conversation row in the Work sidebar list. Supports both full preview
+ * rows and compact single-line density while preserving hover cards, menus,
+ * drag-to-open-beside, and Resume actions. */
+export const MemoWorkConversationRow = memo(function WorkConversationRowContent({
+	row,
+	menu,
+	under,
+	indented = false,
+	compact = false,
+	pinMark,
+	markedUnread,
+	selected,
+	need,
+	onSelect,
+	onSelectRow,
+}: WorkConversationRowProps & { readonly need: NeedsPerson | undefined }) {
 	const name = useRowName(row);
 	const notice = useScheduleNotice(row.agent?.app, name);
-	const opens = useOpenBesideRow(row, onSelect);
+	const handleSelect = useCallback(() => {
+		if (onSelectRow) onSelectRow(row);
+		else onSelect?.();
+	}, [onSelectRow, onSelect, row]);
+	const opens = useOpenBesideRow(row, handleSelect);
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
-	// Why its agent needs the person, if it does: read once for the row.
-	const need = useNeedsPerson().get(row.agent?.id ?? "");
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
 	const said = useAgentWords(row, markedUnread, need);
 	const failedStart = useFailedStart(row);
@@ -310,6 +318,11 @@ export function WorkConversationRow({
 			</WorkRowHoverCard>
 		</WorkRowMenu>
 	);
+});
+
+export function WorkConversationRow(props: WorkConversationRowProps) {
+	const need = useNeedsPerson().get(props.row.agent?.id ?? "");
+	return <MemoWorkConversationRow {...props} need={need} />;
 }
 
 /** The account a row names (#3901), in the accent of what waits for the

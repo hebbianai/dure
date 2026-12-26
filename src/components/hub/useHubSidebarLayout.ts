@@ -48,6 +48,7 @@ import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentResultRead } from "@/lib/agents/agentReadMarks";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
@@ -110,6 +111,13 @@ function agentRelation(
 export type LayoutSink = (layout: ReturnType<typeof buildSidebarLayout>) => void;
 
 export function useHubSidebarLayout(send: LayoutSink): void {
+	useHubSidebarLayoutForSpaces(send, useSpaces());
+}
+
+export function useHubSidebarLayoutForSpaces(
+	send: LayoutSink,
+	spaces: ReturnType<typeof useSpaces>,
+): void {
 	const desktops = useStore((state) => state.desktops);
 	const agents = useStore((state) => state.agents);
 	const continued = useContinuedConversations((state) => state.continued);
@@ -119,7 +127,6 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	const sessionTitle = useStore((state) => state.sessionTitle);
 	const pinnedPanes = useStore((state) => state.pinnedPanes);
-	const spaces = useSpaces();
 	const relations = useAgentRelations();
 	const shells = useStore(shellRelationNodeIndexOf);
 	const sessionActivity = useStore((state) => state.sessionActivity);
@@ -181,13 +188,19 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	}, [agents]);
 	const lastSent = useRef<string>("");
 
+	const projectIndex = useMemo(() => projectIndexFor(projects), [projects]);
+	const sshHostNameById = useMemo(
+		() => new Map(sshHosts.map((host) => [host.id, host.name])),
+		[sshHosts],
+	);
+
 	const serverLoginsOf = useMemo(
 		() => (agent: Agent) =>
 			agentUsesBackendLogins(
 				agent,
-				projectIndexFor(projects).byId.get(agent.projectId),
+				projectIndex.byId.get(agent.projectId),
 			),
-		[projects],
+		[projectIndex],
 	);
 
 	/** What the agent's backend recovery does and keeps for it, as the
@@ -227,9 +240,8 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	 * computer's own lists head it: the phone groups by the ID and shows the
 	 * name, so copies on several computers have one heading there too. */
 	const listedUnder = useMemo(() => {
-		const index = projectIndexFor(projects);
 		return (id: string | undefined) => {
-			const repository = index.byId.get(index.repositoryId(id ?? ""));
+			const repository = projectIndex.byId.get(projectIndex.repositoryId(id ?? ""));
 			if (!repository) return undefined;
 			const hint = repositoryNameHint(repository.id, projects, sshHosts);
 			return {
@@ -237,7 +249,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				projectName: hint ? `${repository.name} · ${hint}` : repository.name,
 			};
 		};
-	}, [projects, sshHosts]);
+	}, [projectIndex, projects, sshHosts]);
 
 	const pinOf = useMemo(() => {
 		const order = agentPinOrder(pinnedPanes);
@@ -255,7 +267,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			spaces.flatMap((space) => (space.kind === "agent" && space.agentId ? [space.agentId] : [])),
 		);
 		return selectUnopenedAgents(agents, open).map((agent) => {
-			const project = projectIndexFor(projects).byId.get(agent.projectId);
+			const project = projectIndex.byId.get(agent.projectId);
 			const repository = listedUnder(agent.projectId);
 			return {
 				hmuxSessionId: paneHmuxSessionId({ kind: "agent" }, agent),
@@ -273,7 +285,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					kind: "agent", provider: agent.provider,
 					...repository,
 					cwd: agent.worktreePath, hostId: project?.sshHostId,
-					hostLabel: sshHosts.find(host => host.id === project?.sshHostId)?.name,
+					hostLabel: project?.sshHostId ? sshHostNameById.get(project.sshHostId) : undefined,
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 					activityAt: agentRowActivityAt(sessionActivity[agent.sessionId], conversationActivityAt(agent.id, managedConversationId(agent))),
 					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
@@ -291,15 +303,16 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accountOf, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
-	const placed = useMemo(
-		() => spaces.map((space) => {
+	const placed = useMemo(() => {
+		const byAgentId = agentIndexOf(agents);
+		return spaces.map((space) => {
 			const agent = space.agentId === undefined
 				? undefined
-				: agents.find((candidate) => candidate.id === space.agentId);
+				: byAgentId.get(space.agentId);
 			const listed = { ...space, ...listedUnder(space.projectId) };
 			return {
 				...listed,
@@ -322,9 +335,8 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				}, agent && accountOf(agent),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
-		}),
-		[spaces, agents, displayStates, activity, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
-	);
+		});
+	}, [spaces, agents, displayStates, activity, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	useEffect(() => {
 		// Only the main window sends. A popout desktop window renders App too,

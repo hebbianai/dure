@@ -250,7 +250,15 @@ export function startRegistrySync() {
       }
     }
   };
-  const flush = () => void publish();
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    if (stopped) return;
+    if (flushTimer !== undefined) clearTimeout(flushTimer);
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined;
+      void publish();
+    }, 100);
+  };
   void readPublishedAgentRegistry()
     .then((raw) => {
       const previousPublication = parseAgentRegistry(raw);
@@ -261,7 +269,7 @@ export function startRegistrySync() {
     })
     .finally(() => {
       previousPublicationLoaded = true;
-      flush();
+      void publish();
     });
 	const reconcileCleanup = (sessions: readonly HmuxSessionSummary[]) =>
 		void reconcileExitedManagedAgentCleanupCompensations(sessions).catch(
@@ -295,6 +303,10 @@ export function startRegistrySync() {
 	});
   return () => {
     stopped = true;
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
     stopCensus();
 		stopDockviewRegistration();
     unsubscribe();
