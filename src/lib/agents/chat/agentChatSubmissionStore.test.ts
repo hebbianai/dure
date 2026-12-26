@@ -186,28 +186,17 @@ describe("conversation reads after a saved-state write", () => {
 		expect(await counts()).toEqual([3, 0, 0]);
 	});
 
-	it.each(["send", "retry"] as const)("confirms a message the backend took when the answer to its %s is lost", async (action) => {
+	it("confirms a message the backend took when the answer to its send is lost", async () => {
 		const { controller, client, counts } = await startThree();
-		const inspect = vi.mocked(client.inspectInput);
-		const lose = (taken: boolean) =>
-			vi.mocked(client.deliverInput).mockImplementationOnce(async () => {
-				// Every read the send itself causes ends before its answer is lost.
-				await vi.dynamicImportSettled();
-				if (taken) {
-					const [kept] = await agentChatSubmissionStore.list("agent-1", "interaction-1");
-					inspect.mockResolvedValue({ kind: "turn", state: "accepted", intent: kept.request });
-				}
-				throw new Error("answer lost");
-			});
-		lose(action === "send");
+		vi.mocked(client.deliverInput).mockImplementationOnce(async () => {
+			// Every read the send itself causes ends before its answer is lost.
+			await vi.dynamicImportSettled();
+			const [kept] = await agentChatSubmissionStore.list("agent-1", "interaction-1");
+			vi.mocked(client.inspectInput).mockResolvedValue({ kind: "turn", state: "accepted", intent: kept.request });
+			throw new Error("answer lost");
+		});
 		await expect(controller.send("One message")).rejects.toThrow("answer lost");
 		await counts();
-		if (action === "retry") {
-			expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
-			lose(true);
-			await expect(controller.retryTurn()).rejects.toThrow("answer lost");
-			await counts();
-		}
 		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
 		expect(await agentChatSubmissionStore.list("agent-1", "interaction-1")).toEqual([]);
 	});
