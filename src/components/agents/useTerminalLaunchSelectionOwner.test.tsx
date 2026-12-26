@@ -2,7 +2,7 @@
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentLaunchSelectionSurfaceControls } from "@/components/agents/AgentLaunchSelectionControls";
+import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { t } from "@/lib/i18n";
 import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
@@ -14,6 +14,7 @@ vi.mock("@/lib/agents/providerModelCatalogSource", () => ({
 	agentProviderCatalogSource: () => undefined,
 }));
 
+/** The pills as the pane's toolbar and Work's box draw them. */
 function Pills({ agent }: { agent: Agent }) {
 	const surface = useTerminalLaunchSelectionOwner(agent, {
 		launch: launchView({ loaded: true, model: "opus", effort: "high" }),
@@ -22,7 +23,7 @@ function Pills({ agent }: { agent: Agent }) {
 		busy: false,
 	});
 	return surface ? (
-		<AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />
+		<NativeAgentLaunchControls agent={agent} surface={surface} />
 	) : null;
 }
 
