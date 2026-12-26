@@ -26,7 +26,6 @@ import {
 } from "@/lib/files/externalFileDrop";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import type {
-	ChatMoveOutcome,
 	NativeAgentViewPort,
 	NativeAgentViewV1,
 } from "@/lib/agents/chatHandover";
@@ -53,6 +52,14 @@ import {
 	agentSessionProjectMoveStep,
 	agentSessionProjectMoveStepValid,
 } from "./agentSessionWindowProjectMoveCommand";
+import {
+	type AgentSessionChatHandoverStep,
+	type AgentSessionViewCommand,
+	type AgentSessionViewCommandResult,
+	agentSessionViewPort,
+	CHAT_HANDOVER_STEPS,
+	NATIVE_VIEWS,
+} from "./agentSessionWindowViewCommand";
 import { parseLargeViewSourcePaneOwnerId } from "./largeViewReturnSourceCoordinator";
 import {
 	type MountedPaneWindow,
@@ -89,15 +96,6 @@ type AgentSessionForkPresentationCommand = {
 	action: "present_fork";
 	forkedAgentId: string;
 };
-
-const NATIVE_VIEWS: readonly NativeAgentViewV1[] = ["terminal", "conversation"];
-const CHAT_HANDOVER_STEPS = ["request", "apply_now", "cancel"] as const;
-type AgentSessionChatHandoverStep = (typeof CHAT_HANDOVER_STEPS)[number];
-
-/** The View control's moves, executed where the source pane owns the runtime. */
-type AgentSessionViewCommand =
-	| { action: "set_native_view"; view: NativeAgentViewV1 }
-	| { action: "chat_handover"; step: AgentSessionChatHandoverStep };
 
 export interface AgentSessionDraftAppendRequest {
 	readonly target: PreparedAgentChatDraftTarget;
@@ -146,13 +144,6 @@ export type AgentSessionCredentialCommandResult =
 	| { kind: "cancelled"; cancelled: boolean };
 
 export type AgentSessionForkPresentationResult = { kind: "presented" };
-
-type AgentSessionViewCommandResult =
-	| { kind: "view_set" }
-	| {
-			kind: "chat_handover";
-			outcome: ChatMoveOutcome | "applied" | "cancelled";
-	  };
 
 export type AgentSessionWindowCommandResult =
 	| AgentSessionCredentialCommandResult
@@ -591,29 +582,12 @@ export function agentSessionWindowViewPort(
 	route: AgentSessionWindowRoute,
 	transport: AgentSessionWindowCommandBackend = backend,
 ): NativeAgentViewPort {
-	const send = async (command: AgentSessionViewCommand) =>
+	return agentSessionViewPort((command) =>
 		requestAgentSessionViewCommand(
 			{ ...command, ...sourcePaneRoute(route) },
 			transport,
-		);
-	return {
-		setView: async (view) => {
-			await send({ action: "set_native_view", view });
-		},
-		requestChat: async () => {
-			const result = await send({ action: "chat_handover", step: "request" });
-			return result.kind === "chat_handover" &&
-				(result.outcome === "scheduled" || result.outcome === "busy")
-				? result.outcome
-				: "completed";
-		},
-		applyChatNow: async () => {
-			await send({ action: "chat_handover", step: "apply_now" });
-		},
-		cancelChat: async () => {
-			await send({ action: "chat_handover", step: "cancel" });
-		},
-	};
+		),
+	);
 }
 
 /** A large window's project move. Every step runs in the window that owns the
