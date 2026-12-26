@@ -547,7 +547,7 @@ describe("an alert about what an agent asks", () => {
 		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
 		// The approval arrives with the conversation open: the list behind it is not drawn.
 		kept.session = agent("blocked", { approval });
-		tap(kept, "terminal-9");
+		kept.notify?.("changed");
 		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
 		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
 		expect(button(t("home.needsYou.approve"))?.disabled).toBe(false);
