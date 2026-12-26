@@ -733,7 +733,9 @@ impl StructuredProviderRuntimeRegistry {
     }
 
     /// The Session the launch record of `binding`'s exact runtime gives its
-    /// relay, also once that runtime has stopped.
+    /// relay. Codex removes that record when the runtime stops, and this is
+    /// then the Session ID the runtime started with: the wrong one if its relay
+    /// was created again under another ID.
     pub(crate) fn recorded_relay(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
         self.runtimes
             .get(&binding.provider_id)?
