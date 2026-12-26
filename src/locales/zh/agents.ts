@@ -677,6 +677,8 @@ export const agents: Record<string, string> = {
 	"agents.conversation.sessionEnded": "会话已结束。对话记录会被保留。",
 	"agents.conversation.sshFailed": "SSH 连接失败",
 	"agents.conversation.startFresh": "重新开始",
+	"agents.conversation.serverEndedOther": "此代理已在其服务器上结束，无法切换到其他对话。",
+	"agents.conversation.serverEndedFresh": "此代理已在其服务器上结束，无法开始新对话。请改为在该服务器上启动新代理。",
 	"agents.delegate.assignExisting": "分配给现有代理",
 	"agents.delegate.assignExistingDescription": "通过持久收件箱将任务分配给现有代理窗格。",
 	"agents.delegate.createWorker": "创建新工作器",
