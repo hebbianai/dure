@@ -128,16 +128,6 @@ struct Listed {
     app: String,
 }
 
-/// Where a display is, as [`Listed`] says it of a window.
-#[cfg(any(target_os = "macos", test))]
-#[derive(Debug, Clone, Copy)]
-struct Display {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
 /// In points: a window smaller than this on either side is a sliver some app
 /// keeps on screen, not what a person was looking at.
 #[cfg(any(target_os = "macos", test))]
@@ -147,21 +137,6 @@ const SLIVER: f64 = 64.0;
 #[cfg(any(target_os = "macos", test))]
 fn ordinary(window: &Listed) -> bool {
     window.layer == 0 && window.alpha > 0.0 && window.width >= SLIVER && window.height >= SLIVER
-}
-
-/// Whether more than a sliver of the window lies on one of the `displays`.
-/// While the person has the desktop shown, macOS keeps every window past an
-/// edge and lists it as it always does: on a single display, macOS 26 left 12
-/// points of it in sight below the menu bar or at the side, and 27 at the
-/// bottom or at the side. With no display known, nothing is ruled out.
-#[cfg(any(target_os = "macos", test))]
-fn in_sight(window: &Listed, displays: &[Display]) -> bool {
-    let shows = |display: &Display| {
-        let right = (window.x + window.width).min(display.x + display.width);
-        let bottom = (window.y + window.height).min(display.y + display.height);
-        right - window.x.max(display.x) >= SLIVER && bottom - window.y.max(display.y) >= SLIVER
-    };
-    displays.is_empty() || displays.iter().any(shows)
 }
 
 /// In points: a window taller than this is no bar. An app in full screen
@@ -187,9 +162,13 @@ fn bar_of(bar: &Listed, window: &Listed) -> bool {
 /// The window a person would call the one in front: the first ordinary one,
 /// or the window behind it whose bar that is. Another of the app's windows,
 /// such as a sheet, may lie between the two.
+///
+/// Wherever it lies: while the person has the desktop shown, macOS keeps the
+/// windows past an edge of the display, and a press in the box brings them
+/// back (seen on macOS 26), so the window is in front again as its picture is
+/// taken. A picture of the display can catch the change, with the box in it.
 #[cfg(any(target_os = "macos", test))]
-fn in_front<'a>(listed: &'a [Listed], displays: &[Display]) -> Option<&'a Listed> {
-    let ordinary = |window: &Listed| ordinary(window) && in_sight(window, displays);
+fn in_front(listed: &[Listed]) -> Option<&Listed> {
     let at = listed.iter().position(ordinary)?;
     let first = &listed[at];
     listed[at + 1..]
@@ -388,13 +367,6 @@ mod tests {
         }
     }
 
-    const MAIN: Display = Display {
-        x: 0.0,
-        y: 0.0,
-        width: 1920.0,
-        height: 1080.0,
-    };
-
     #[test]
     fn the_window_in_front_is_the_first_ordinary_one_that_can_be_seen() {
         let panel = listed(1, 3, 600.0, 400.0);
@@ -407,53 +379,28 @@ mod tests {
         let behind = listed(5, 0, 1200.0, 900.0);
 
         assert_eq!(
-            in_front(
-                &[
-                    panel.clone(),
-                    sliver.clone(),
-                    unseen.clone(),
-                    front.clone(),
-                    behind
-                ],
-                &[MAIN]
-            ),
+            in_front(&[
+                panel.clone(),
+                sliver.clone(),
+                unseen.clone(),
+                front.clone(),
+                behind
+            ]),
             Some(&front)
         );
         // Nothing but the desktop: the picture is of the display.
-        assert_eq!(in_front(&[panel, sliver, unseen], &[MAIN]), None);
-        assert_eq!(in_front(&[], &[MAIN]), None);
+        assert_eq!(in_front(&[panel, sliver, unseen]), None);
+        assert_eq!(in_front(&[]), None);
     }
 
     #[test]
-    fn a_window_that_the_shown_desktop_keeps_past_an_edge_is_not_in_front() {
-        let at = |id, x, y| Listed {
-            x,
-            y,
-            ..listed(id, 0, 1800.0, 957.0)
+    fn a_window_that_the_shown_desktop_keeps_past_an_edge_is_still_the_one_in_front() {
+        let away = Listed {
+            x: 60.0,
+            y: -915.0,
+            ..listed(1, 0, 1800.0, 957.0)
         };
-        // As macOS 26 and 27 list a window at 60, 44 while the desktop shows:
-        // past the top, and past the bottom.
-        let (up, down) = (at(1, 60.0, -915.0), at(2, 60.0, 1068.0));
-        assert_eq!(in_front(&[up.clone(), down.clone()], &[MAIN]), None);
-        // And a smaller one: past the left edge.
-        let left = Listed {
-            x: -615.0,
-            y: 42.0,
-            ..listed(5, 0, 627.0, 677.0)
-        };
-        assert_eq!(in_front(std::slice::from_ref(&left), &[MAIN]), None);
-        // One the person opened since is, and so is one that they have moved
-        // half off the display themselves.
-        let new = at(3, 60.0, 44.0);
-        assert_eq!(in_front(&[new.clone(), up.clone()], &[MAIN]), Some(&new));
-        let half = at(4, 60.0, 600.0);
-        assert_eq!(in_front(&[half.clone(), up.clone()], &[MAIN]), Some(&half));
-        // A display above the main one holds it. With none known, nothing is
-        // ruled out.
-        let above = Display { y: -1080.0, ..MAIN };
-        let both = [MAIN, above];
-        assert_eq!(in_front(&[down, up.clone()], &both), Some(&up));
-        assert_eq!(in_front(std::slice::from_ref(&up), &[]), Some(&up));
+        assert_eq!(in_front(std::slice::from_ref(&away)), Some(&away));
     }
 
     #[test]
@@ -466,46 +413,37 @@ mod tests {
         // As macOS lists an app in full screen: its bar first.
         let bar = at_the_corner(1, 1280.0, 72.0);
         let document = at_the_corner(2, 1280.0, 960.0);
-        assert_eq!(
-            in_front(&[bar.clone(), document.clone()], &[MAIN]),
-            Some(&document)
-        );
+        assert_eq!(in_front(&[bar.clone(), document.clone()]), Some(&document));
 
         // Another app's window of that shape behind is no reason.
         let anothers = Listed {
             pid: 8,
             ..document.clone()
         };
-        assert_eq!(in_front(&[bar.clone(), anothers], &[MAIN]), Some(&bar));
+        assert_eq!(in_front(&[bar.clone(), anothers]), Some(&bar));
         // Nor is the same app's window somewhere else, or one as short.
         let elsewhere = Listed {
             x: 200.0,
             ..document.clone()
         };
-        assert_eq!(in_front(&[bar.clone(), elsewhere], &[MAIN]), Some(&bar));
+        assert_eq!(in_front(&[bar.clone(), elsewhere]), Some(&bar));
         let narrower = at_the_corner(3, 900.0, 960.0);
-        assert_eq!(in_front(&[bar.clone(), narrower], &[MAIN]), Some(&bar));
+        assert_eq!(in_front(&[bar.clone(), narrower]), Some(&bar));
         // A window in front of a bigger one of its app is itself in front,
         let small = listed(4, 0, 400.0, 300.0);
         let big = listed(5, 0, 1200.0, 900.0);
-        assert_eq!(in_front(&[small.clone(), big], &[MAIN]), Some(&small));
+        assert_eq!(in_front(&[small.clone(), big]), Some(&small));
         // also one as wide along the same top that is taller than any bar.
         let half = at_the_corner(6, 1440.0, 450.0);
         let whole = at_the_corner(7, 1440.0, 875.0);
-        assert_eq!(
-            in_front(&[half.clone(), whole.clone()], &[MAIN]),
-            Some(&half)
-        );
+        assert_eq!(in_front(&[half.clone(), whole.clone()]), Some(&half));
         // A bar with a toolbar and tabs in it is still its window's bar,
         let tall_bar = at_the_corner(8, 1280.0, 130.0);
-        assert_eq!(
-            in_front(&[tall_bar, document.clone()], &[MAIN]),
-            Some(&document)
-        );
+        assert_eq!(in_front(&[tall_bar, document.clone()]), Some(&document));
         // and so is one with a sheet of the app between it and its window.
         let sheet = listed(9, 0, 500.0, 400.0);
         assert_eq!(
-            in_front(&[bar.clone(), sheet, document.clone()], &[MAIN]),
+            in_front(&[bar.clone(), sheet, document.clone()]),
             Some(&document)
         );
     }
