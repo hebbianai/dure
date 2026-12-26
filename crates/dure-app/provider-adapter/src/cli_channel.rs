@@ -153,12 +153,12 @@ fn require_executable_file(path: &Path, label: &str) -> Result<(), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn executable(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     }
 
     /// A channel install as `dure install` lays it out, with one version.

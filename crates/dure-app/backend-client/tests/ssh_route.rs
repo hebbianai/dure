@@ -12,12 +12,15 @@
 //! nobody), so a profile connects only where its route leads.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 #[path = "support/sshd.rs"]
 mod sshd;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -27,28 +30,21 @@ use std::thread;
 use std::time::Duration;
 
 use dure_backend_client::{PersistentConnection, RuntimeConfig, pinned_keys_of, selected_profile};
+use fixture_executable::write_fixture_executable;
 use serde_json::{Value, json};
 use sshd::{Machine, current_username, keygen};
 
 const BACKEND_ANSWER: &[u8] = b"{\"answered\":true}\n";
 
-/// Writes a new file through a short-lived writer process. Some of these are
-/// programs the tests run: a child that another test thread forks meanwhile
-/// would otherwise inherit this process's writable descriptor, and Linux
-/// refuses to run a file that is open for writing (`ETXTBSY`).
-fn write_private(path: &Path, source: &str, mode: u32) {
-    let status = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"umask 077 && set -C && printf '%s' "$1" > "$2" && chmod "$3" "$2""#,
-            "writer",
-            source,
-        ])
-        .arg(path)
-        .arg(format!("{mode:o}"))
-        .status()
+/// Writes a new owner-only file.
+fn write_private(path: &Path, source: &str) {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
         .unwrap();
-    assert!(status.success(), "write {}: {status}", path.display());
+    file.write_all(source.as_bytes()).unwrap();
 }
 
 /// The backend behind `ssh -W`: it answers every line with one frame and
@@ -216,9 +212,9 @@ impl Lab {
     /// the config doesn't define is reported lost, as Hmux reports it.
     fn write_route_command(&self, path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        write_private(
+        write_fixture_executable(
             path,
-            &format!(
+            format!(
                 "#!/bin/bash\n\
                  if [ \"$1\" = capabilities ]; then\n\
                  \x20 printf '%s' '{{\"schemaVersion\":2,\"capabilities\":[\"ssh_route_stdio_v1\"]}}'\n\
@@ -245,7 +241,6 @@ impl Lab {
                 lookups = self.path("lookups").display(),
                 config = self.path("ssh_config").display(),
             ),
-            0o700,
         );
     }
 
@@ -273,11 +268,7 @@ impl Lab {
                 format!("[{}]:{}", saved.host, saved.port)
             };
             let known_hosts = root.join(format!("{}.known_hosts", saved.id));
-            write_private(
-                &known_hosts,
-                &format!("{name} {}\n", saved.pinned_key),
-                0o600,
-            );
+            write_private(&known_hosts, &format!("{name} {}\n", saved.pinned_key));
             let identity = root.join(format!("{}.key", saved.id));
             std::fs::copy(self.path("client_key"), &identity).unwrap();
             std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -297,7 +288,7 @@ impl Lab {
             catalog.push(self.profile(saved));
         }
         let write_catalog = |name: &str, value: Value| {
-            write_private(&root.join(name), &format!("{value}\n"), 0o600);
+            write_private(&root.join(name), &format!("{value}\n"));
         };
         write_catalog(
             "backend-profiles.json",
@@ -417,11 +408,7 @@ impl Lab {
     fn ssh_after(&self, script: &str) -> RuntimeConfig {
         let command = self.path("ssh-after");
         let _ = std::fs::remove_file(&command);
-        write_private(
-            &command,
-            &format!("#!/bin/sh\n{script}\nexec ssh \"$@\"\n"),
-            0o700,
-        );
+        write_fixture_executable(&command, format!("#!/bin/sh\n{script}\nexec ssh \"$@\"\n"));
         RuntimeConfig {
             ssh_command: command,
             ..RuntimeConfig::default()
@@ -556,10 +543,9 @@ fn a_profile_that_follows_an_alias_needs_an_hmux_that_follows_routes() {
         alias: Some("moved"),
     }]);
     let older = lab.path("older-hmux");
-    write_private(
+    write_fixture_executable(
         &older,
         "#!/bin/sh\nprintf '%s' '{\"schemaVersion\":2,\"capabilities\":[\"pairing_v1\"]}'\n",
-        0o700,
     );
     for route_command in [None, Some(older.as_path())] {
         assert_eq!(
@@ -956,7 +942,6 @@ fn a_profile_behind_a_jump_host_reaches_its_backend_through_hmux() {
     write_private(
         &jump_known_hosts,
         &format!("jump-trust {}\n", lab.other_machine.host_key),
-        0o600,
     );
     write_private(
         &home.join(".ssh/config"),
@@ -971,18 +956,16 @@ fn a_profile_behind_a_jump_host_reaches_its_backend_through_hmux() {
             jump_known_hosts = jump_known_hosts.display(),
             port = lab.machine.port,
         ),
-        0o600,
     );
     // The route command reads the lab's config as the person's own.
     let hmux = lab.path("hmux-with-lab-home");
-    write_private(
+    write_fixture_executable(
         &hmux,
-        &format!(
+        format!(
             "#!/bin/sh\nHOME='{home}' exec '{hmux}' \"$@\"\n",
             home = home.display(),
             hmux = built_hmux().display(),
         ),
-        0o700,
     );
     let key = lab.machine.host_key.clone();
     let root = lab.dure_home(&[Saved {

@@ -272,6 +272,7 @@ mod imp {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::copy_fixture_executable;
     use std::io::{BufRead as _, BufReader};
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
@@ -309,33 +310,22 @@ mod tests {
     }
 
     fn copy_to(program: &Path) {
-        std::fs::copy(std::env::current_exe().unwrap(), program).unwrap();
+        copy_fixture_executable(std::env::current_exe().unwrap(), program);
     }
 
     fn name(label: &str) -> String {
         format!("0.2.1+{label}-{}", std::process::id())
     }
 
-    /// Starts `command`. A program just copied is busy while a process another
-    /// test is starting still holds the descriptor that wrote it.
     fn started(command: &mut Command) -> Running {
-        loop {
-            match command.spawn() {
-                Ok(mut child) => {
-                    // Its first line: only a program that has loaded whole
-                    // outlives its folder.
-                    let stdout = child.stdout.as_mut().unwrap();
-                    BufReader::new(stdout)
-                        .read_line(&mut String::new())
-                        .unwrap();
-                    return Running(child);
-                }
-                Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::yield_now();
-                }
-                Err(error) => panic!("{error}"),
-            }
-        }
+        let mut child = command.spawn().unwrap();
+        // Its first line: only a program that has loaded whole outlives its
+        // folder.
+        let stdout = child.stdout.as_mut().unwrap();
+        BufReader::new(stdout)
+            .read_line(&mut String::new())
+            .unwrap();
+        Running(child)
     }
 
     fn naming(names: &[&String]) -> BTreeMap<String, Vec<u32>> {

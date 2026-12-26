@@ -31,6 +31,10 @@ mod build_output_reclaim;
 mod checkout_fixture;
 mod disk_usage;
 mod disposable;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod git_process;
 mod local_exclude;
 mod reclaim;

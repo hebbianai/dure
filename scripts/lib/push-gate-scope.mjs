@@ -483,8 +483,9 @@ function scopesForKnownPath(path) {
     if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("hmux-core");
     }
-    // The phone links hmux-client, which names the file.
-    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "mobile-rust");
+    // The process crates' tests compile it in, and the phone links hmux-client,
+    // which names the file.
+    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "mobile-rust", "process", "sampler");
     return scopes;
   }
   // The sampler lists processes itself since #2235 and links it no more.
