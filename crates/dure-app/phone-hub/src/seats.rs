@@ -11,7 +11,7 @@
 //! already in use lists it.
 //!
 //! No removed row comes back this way: removing an agent stops it, and only
-//! a running agent is named.
+//! an agent that runs, or rests until a message wakes it (#3928), is named.
 
 use super::layout::{SessionPlacement, SidebarLayout};
 use dure_hub_protocol::catalog::SessionPresentation;
@@ -23,13 +23,13 @@ use dure_hub_protocol::catalog::SessionPresentation;
 pub const UNOPENED_DESKTOP: &str = "열리지 않은 에이전트";
 
 /// One of this box's sessions, by the pair Hmux names it with.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SessionKey {
     pub session_id: String,
     pub workspace_id: String,
 }
 
-/// A running agent of this box that its host names for a seat.
+/// A running or resting agent of this box that its host names for a seat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnplacedAgent {
     /// The key its row is listed under: its current Hmux session's id, or a

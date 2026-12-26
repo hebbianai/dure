@@ -24,6 +24,8 @@ interface Agent {
 	/** Its usage limit stopped it, and resets in this many minutes. */
 	readonly resetsIn?: number;
 	readonly ended?: boolean;
+	/** Its computer stopped it while it was idle, this many minutes ago. */
+	readonly restedFor?: number;
 	/** Its provider exited on its own, as its Host recorded. */
 	readonly crashed?: boolean;
 	readonly detail?: string;
@@ -36,6 +38,8 @@ interface Agent {
 		readonly ko: string;
 		readonly unread?: number;
 		readonly asking?: number;
+		/** The person wrote it, and the agent has not read it yet. */
+		readonly mine?: true;
 	};
 }
 
@@ -269,6 +273,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			displayState: agent.state,
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
+			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
 			...(question
 				? {
@@ -312,7 +317,7 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 		conversation: `cnv-${agent.id}`,
 		kind: "dm",
 		with: [{ principal: `prn-${agent.id}`, kind: "agent", agentId: agent.id, name: agent.name }],
-		newest: { seq: 9, atMs: now - agent.minutes * MINUTE, author: `prn-${agent.id}`, text: ko ? said.ko : said.en, files: 0 },
+		newest: { seq: 9, atMs: now - agent.minutes * MINUTE, author: said.mine ? "prn-me" : `prn-${agent.id}`, text: ko ? said.ko : said.en, files: 0 },
 		unread: said.unread ?? 0,
 		asking: said.asking ?? 0,
 		lastReadSeq: 9 - (said.unread ?? 0),
@@ -325,6 +330,22 @@ export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error", resetsIn: 95 },
 	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
+};
+
+/** Agents that rest (#3928): one that said something, one that said nothing
+ * and has nothing to open, one that has just begun to, and one that the
+ * person's message waits for. */
+export const RESTING: Readonly<Record<string, Partial<Agent>>> = {
+	"docs-lead": { state: "exited", ended: true, minutes: 3 * 24 * 60, restedFor: 2 * 24 * 60 },
+	"login-fix": {
+		state: "exited",
+		ended: true,
+		minutes: 1,
+		restedFor: 2 * 24 * 60,
+		said: { en: "Please add a test for the expired token too.", ko: "만료된 토큰 테스트도 추가해 주세요.", mine: true },
+	},
+	"search-index": { state: "exited", ended: true, minutes: 27 * 60, restedFor: 3 * 60 },
+	"certificate-check": { state: "exited", ended: true, minutes: 24 * 60, restedFor: 0.5 },
 };
 
 /** An agent that asks a question its phone answers (#2011). */
