@@ -54,6 +54,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notStarted": "시작하지 못함",
 	"work.conversations.notStartedMessageWaits": "시작하지 못함 · 메시지가 기다리는 중",
 	"work.conversations.folderWaits": "폴더에 대한 답을 기다리는 중",
+	"work.conversations.waitsForLead": "리드의 답을 기다리는 중",
 	"work.scheduleNotice.failed": "{name} 이동 후 Dure가 예약 프롬프트를 다시 설정하라고 알리지 못했습니다. 예약 프롬프트가 실행되지 않을 수 있습니다.",
 	"work.scheduleNotice.uncertain": "{name} 이동 후 예약 프롬프트를 다시 설정하라는 안내가 전달되지 않았을 수 있습니다. 예약 프롬프트가 실행되지 않을 수 있습니다.",
 	"work.scheduleNotice.retry": "에이전트에게 다시 알리기",

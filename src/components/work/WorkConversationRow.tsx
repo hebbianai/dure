@@ -175,6 +175,10 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
+	// Its request is still its lead's to answer: the row stays where it is.
+	const waitsForLead = useAgentAttention((state) =>
+		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
+	);
 	const account = useWorkRowAccount(row, session, need?.signIn === true);
 	const said = useAgentWords(row, markedUnread, need);
 	const failedStart = useFailedStart(row);
@@ -190,7 +194,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: (said.words ?? rowWords(row));
+			: waitsForLead && !row.waits
+				? t("work.conversations.waitsForLead")
+				: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -237,7 +243,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -258,6 +264,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
+								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}

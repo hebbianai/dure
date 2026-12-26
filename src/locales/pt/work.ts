@@ -54,6 +54,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notStarted": "Não foi possível iniciar",
 	"work.conversations.notStartedMessageWaits": "Não foi possível iniciar · sua mensagem aguarda",
 	"work.conversations.folderWaits": "Aguarda sua resposta sobre a pasta dele",
+	"work.conversations.waitsForLead": "Aguardando o responsável",
 	"work.scheduleNotice.failed": "Após a mudança de {name}, o Dure não conseguiu avisar o agente para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.uncertain": "Após a mudança, {name} pode não ter recebido o aviso para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.retry": "Avisar o agente novamente",

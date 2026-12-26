@@ -10,7 +10,7 @@ import {
 	useAgentRevealSpaceNames,
 	useNextUp,
 } from "@/components/agents/useNextUp";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import {
 	type NextUpEntry,
@@ -64,7 +64,7 @@ function AgentTeamRows({ agentId }: { agentId: string }) {
 		() => new Map(nextUpEntries(nextUp).map((entry) => [entry.agentId, entry])),
 		[nextUp],
 	);
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const displayStates = useAgentAttention(listedDisplayStates);
 	const spaceNames = useAgentRevealSpaceNames(members);
 	return (
 		<ul className="flex flex-col">

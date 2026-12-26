@@ -54,6 +54,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notStarted": "无法启动",
 	"work.conversations.notStartedMessageWaits": "无法启动 · 你的消息在等待",
 	"work.conversations.folderWaits": "正在等待你回答是否信任其文件夹",
+	"work.conversations.waitsForLead": "正在等待负责人答复",
 	"work.scheduleNotice.failed": "{name} 已迁移，但 Dure 未能通知它重新设置定时提示词。这些提示词可能不会执行。",
 	"work.scheduleNotice.uncertain": "{name} 已迁移，但可能没有收到重新设置定时提示词的通知。这些提示词可能不会执行。",
 	"work.scheduleNotice.retry": "再次通知智能体",

@@ -1489,6 +1489,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),

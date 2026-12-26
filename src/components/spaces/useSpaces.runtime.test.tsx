@@ -279,6 +279,11 @@ describe("Spaces row runtime subscriptions", () => {
 			displayState: "blocked",
 			unread: false,
 		});
+		// While its lead may still answer, the row waits quietly.
+		act(() => useAgentAttention.setState({ waitsForLead: { "agent-1": true } }));
+		expect(hook.result.current[0]).toMatchObject({ displayState: "waiting" });
+		expect(hook.result.current[0].needsPerson).toBeUndefined();
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
 		act(() =>
 			useAgentAttention.getState().applyAttentionResolution({
 				displayStates: { "agent-1": "waiting" },

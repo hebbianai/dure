@@ -208,6 +208,7 @@ const AGENT_CLIENT_FACTS = [
 	"nameHeld",
 	"runParent",
 	"managerChoice",
+	"leadNotTold",
 	"nameSupplied",
 	"scheduleName",
 	"notificationsMuted",
