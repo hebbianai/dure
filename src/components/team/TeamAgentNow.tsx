@@ -97,14 +97,14 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 
 /** An ended agent's line while its login needs a sign-in: that comes first,
  * and the Resume stays beside it unless it would stop at the sign-in again. */
-function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; resume: ReactNode }) {
+function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; resume: (second?: boolean) => ReactNode }) {
 	const needed = useWorkNeedsSignIn(agent);
 	const signIn = useWorkAgentSignIn(agent);
 	if (!needed.signIn)
 		return (
 			<>
 				{state}
-				{resume}
+				{resume()}
 			</>
 		);
 	return (
@@ -119,7 +119,7 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 			>
 				{t("agents.row.signInExit")}
 			</Button>
-			{needed.resume && resume}
+			{needed.resume && resume(true)}
 		</>
 	);
 }
@@ -171,11 +171,11 @@ export function TeamAgentNow({
 				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
 		</span>
 	);
-	const resumeButton = resume && (
+	const resumeButton = (second?: boolean) => resume && (
 		<Button
 			type="button"
 			size="xs"
-			variant={resting && !crashed ? "outline" : "attention"}
+			variant={second || (resting && !crashed) ? "outline" : "attention"}
 			className="shrink-0"
 			disabled={resuming}
 			aria-busy={resuming || undefined}
