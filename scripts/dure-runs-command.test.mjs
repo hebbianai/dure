@@ -5218,6 +5218,32 @@ describe("Resume from a provider conversation ID", () => {
       worktree: { kind: "existing_checkout_path", path: WORKTREE } });
   });
 
+  it("says that a Claude conversation from a subfolder resumes there, and only for Claude", async () => {
+    const report = await collectRunsCommand(conversationFixture());
+    const note = "A conversation that started in a subfolder there resumes in that subfolder.";
+    expect(formatRunsCommand(report)).toContain(note);
+    report.conversationResume.providerId = "codex";
+    expect(formatRunsCommand(report)).not.toContain(note);
+  });
+
+  it("shows why the backend starts nothing for a conversation from outside the project", async () => {
+    const code = "agent_spawn_conversation_folder_unavailable";
+    const message = "This conversation started in /work/other, which is outside /work/dure, so nothing was started; " +
+      "choose the project or worktree that has that folder with --project or --worktree.";
+    const f = conversationFixture();
+    const refuse = (refused) => f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error",
+      { details: remoteRefusalDetails(f.backend.profile, { code, message: refused, details: { disposition: "terminal" } }) }));
+    refuse(message);
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain(`${code}: ${message}`);
+    expect(runsCommandExitCode(report)).not.toBe(0);
+    expect(new Set(f.requestBackend.mock.calls.map(([, request]) => request.operation))).toEqual(new Set(["agent_spawn.preview"]));
+    // Words that could steer the terminal are not shown.
+    refuse(`${message}\u001b[2J`);
+    expect(formatRunsCommand(await collectRunsCommand(f))).not.toContain("/work/other");
+  });
+
   it("passes an SSH backend's absolute --worktree through for that host to resolve", async () => {
     const f = conversationFixture({ transport: "ssh", plannedWorktree: CHECKOUT });
     const { project: _project, ...withoutProject } = f.opts;

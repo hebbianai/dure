@@ -293,6 +293,22 @@ pub(crate) async fn preview_agent_spawn_at(
     if !cloud && existing.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
+    // Before anything is recorded, and again on a retry before the first step.
+    if existing
+        .as_ref()
+        .is_none_or(|receipt| receipt.completed.is_empty())
+        && !agent_spawn_api::starts_as_chat(&state.agent_providers, &request)
+    {
+        conversation_folder::for_start(
+            state,
+            &request.provider_id,
+            &request.execution_profile,
+            &request.provider_conversation_ref,
+            project.root(),
+            &request.worktree,
+        )
+        .await?;
+    }
     let account_notice = match incoming.account_choice {
         Some(choice) => {
             account::choose(

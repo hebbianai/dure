@@ -457,6 +457,9 @@ pub(crate) enum AgentSpawnLaunchExecution<'a> {
         provider_executable: String,
         provider_arguments: Vec<String>,
         provider_resume_arguments: Option<Vec<String>>,
+        /// The folder inside the workspace that the session starts in, for a
+        /// conversation that started there. None starts at its root.
+        start_folder: Option<PathBuf>,
         prompt_target: AgentProviderPromptTargetV1,
         /// The launch's first-run prompts, from its provider launch plan.
         first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
@@ -917,6 +920,7 @@ async fn execute_prepared_stage(
                 provider_executable,
                 provider_arguments,
                 provider_resume_arguments,
+                start_folder,
                 prompt_target,
                 first_run_prompts,
                 launcher,
@@ -928,6 +932,12 @@ async fn execute_prepared_stage(
             };
             let workspace_root = workspace_root
                 .ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+            let working_directory = match start_folder {
+                Some(folder) => folder
+                    .to_str()
+                    .ok_or_else(|| "agent_spawn_workspace_path_invalid".to_string())?,
+                None => workspace_root,
+            };
             let (session_id, runtime) = native_launch(&receipt.plan)?;
             let initial_prompt = body
                 .prompt
@@ -955,7 +965,7 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 ),
                 initial_prompt,
-                working_directory: workspace_root.into(),
+                working_directory: working_directory.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
             };
@@ -978,7 +988,7 @@ async fn execute_prepared_stage(
                 attempt,
                 body,
                 execution,
-                workspace_root,
+                working_directory,
             )
             .await?
             {
@@ -1115,6 +1125,7 @@ async fn execute_prepared_stage(
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
             let AgentSpawnLaunchExecution::NativeCli {
+                start_folder,
                 prompt_target,
                 first_run_prompts,
                 launcher,
@@ -1139,14 +1150,17 @@ async fn execute_prepared_stage(
                 let host_holds_it = *prompt_target == AgentProviderPromptTargetV1::ProviderEvent;
                 // Only a positive reading counts: an unreadable answer keeps
                 // the prompt out of the dialog.
-                let gate_answered =
-                    match (gate.launch_prompt_carried || host_holds_it, workspace_root) {
-                        (false, Some(root)) => {
-                            startup_gate_answered(*provider_state_preparer, &receipt, gate, root)
-                                .await
-                        }
-                        _ => false,
-                    };
+                let started_in = start_folder
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .or(workspace_root);
+                let gate_answered = match (gate.launch_prompt_carried || host_holds_it, started_in)
+                {
+                    (false, Some(root)) => {
+                        startup_gate_answered(*provider_state_preparer, &receipt, gate, root).await
+                    }
+                    _ => false,
+                };
                 if let Some(prompt) = prompt_stopped_at_gate(gate, host_holds_it, gate_answered) {
                     return prompt_behind_startup_gate(store, &receipt, attempt, gate, prompt)
                         .await;
@@ -2008,6 +2022,16 @@ async fn amp_login_confirmed(
 fn launch_carries_prompt(target: AgentProviderPromptTargetV1, prompt: &str) -> bool {
     target == AgentProviderPromptTargetV1::LaunchArgument
         && agent_provider_launch_prompt_is_valid(prompt)
+}
+
+/// Whether this start's session runs already.
+pub(crate) fn launched(receipt: &AgentSpawnJournalReceiptV1) -> bool {
+    receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.evidence,
+            AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
+        )
+    })
 }
 
 fn runtime_launch_accepted_initial_prompt(receipt: &AgentSpawnJournalReceiptV1) -> bool {

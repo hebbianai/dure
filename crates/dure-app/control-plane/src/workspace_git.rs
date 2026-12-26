@@ -22,7 +22,7 @@ use destination::{
 };
 pub(crate) use existing_checkout::{
     capture_existing_checkout, capture_existing_checkout_at, frozen_checkout_reference,
-    frozen_checkout_root_is,
+    frozen_checkout_root_is, linked_worktree_of,
 };
 #[cfg(test)]
 use process::checkout_limit;

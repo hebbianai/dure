@@ -735,6 +735,16 @@ async fn requested_native_wake(
     PathBuf,
 ) {
     let (root, state, launcher, asleep, worktree) = hibernated_native(agent, "codex").await;
+    let woken = wake(&state, &asleep).await;
+    (root, state, launcher, woken, worktree)
+}
+
+/// Requests the wake of a dormant transition.
+async fn wake(
+    state: &ServiceState,
+    asleep: &AgentRuntimeTransitionRecordV1,
+) -> AgentRuntimeTransitionRecordV1 {
+    let agent = &asleep.intent.source.agent_id;
     let dure_app::AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) = state
         .store
         .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
@@ -751,7 +761,83 @@ async fn requested_native_wake(
     };
     assert_eq!(woken.state, AgentRuntimeTransitionStateV1::SourceStopped);
     assert_eq!(woken.journal_revision, 3, "as recorded in #653");
-    (root, state, launcher, woken, worktree)
+    woken
+}
+
+/// Claude resumes a conversation only in the folder it started in, so a wake
+/// starts there and not at the root of the Agent's workspace (#2062).
+#[tokio::test]
+async fn a_woken_claude_agent_goes_on_in_the_subfolder_its_conversation_started_in() {
+    use super::conversation_resume_tests::{claude_providers, record_claude_conversation};
+    let (root, _destination, mut state, launcher) = super::project_move_tests::setup_provider_mode(
+        vec![LaunchOutcome::Succeed],
+        "claude",
+        AgentInteractionProfileV1::NativeCli,
+    )
+    .await;
+    state.agent_providers = claude_providers(root.path());
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let source = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, workspace) = agent_runtime_transition_apply::runtime_workspace(&state, &source)
+        .await
+        .unwrap();
+    let started = workspace.canonicalize().unwrap().join("packages/app");
+    fs::create_dir_all(&started).unwrap();
+    let conversation = authority.binding.provider_conversation_id.clone().unwrap();
+    let projects = root.path().join(".claude/projects");
+    fs::remove_dir_all(projects.join("original-project")).unwrap();
+    record_claude_conversation(&projects, &conversation, &started);
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: OperationIdV1::new("subfolder-hibernate").unwrap(),
+        idempotency_key: "subfolder-hibernate-key".into(),
+        target_execution_profile: source.execution_profile.clone(),
+        source,
+        source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(conversation)
+            .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms: 20,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    state
+        .store
+        .admit_deferred_agent_runtime_transition(&intent)
+        .await
+        .unwrap();
+    let asleep = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: intent.operation_id,
+            expected_journal_revision: 1,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 21,
+        })
+        .await
+        .unwrap();
+    let woken = wake(&state, &asleep).await;
+    // This launcher starts no Host, so only the launch it was asked for counts.
+    let driven = agent_runtime_transition_apply::drive_locked(&state, woken, None).await;
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1, "{driven:?}");
+    assert_eq!(Path::new(&launches[0].working_directory), started);
 }
 
 async fn is_recovery_candidate(state: &ServiceState, agent_id: &AgentIdV1) -> bool {

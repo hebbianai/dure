@@ -139,6 +139,13 @@ function providerFailure({ code, message, details }) {
   return { providerCode, remoteMessage: providerFailureText(providerCode, sentence) };
 }
 
+/** The backend's sentence for a conversation it can't resume in the project
+ * (#2062). It names the folder the conversation started in and what to do,
+ * which the code can't, so its paths are shown to the person who asked. */
+function conversationFolderSentence({ code, message }) {
+  return code === "agent_spawn_conversation_folder_unavailable" && !/\p{Cc}/u.test(message) ? message : undefined;
+}
+
 // Refused environment recipe identifiers and field paths: names and paths only,
 // never recipe values or secrets (#2267).
 const ENVIRONMENT_RECIPE_ID = /^[A-Za-z0-9._-]{1,160}$/;
@@ -162,7 +169,7 @@ export function remoteRefusalDetails(profile, error) {
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
-    provider?.remoteMessage;
+    conversationFolderSentence(error) ?? provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   return {

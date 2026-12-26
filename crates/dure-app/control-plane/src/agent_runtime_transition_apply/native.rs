@@ -1252,6 +1252,7 @@ async fn target_launch(
         )
     })?
     .ok_or_else(|| TargetStartFailure::retryable("agent_runtime_native_profile_unavailable"))?;
+    let restart_home = provider_home.clone();
     super::session_settings::start_unwritten_conversation(
         &transition.intent,
         provider_home,
@@ -1273,7 +1274,15 @@ async fn target_launch(
             std::path::PathBuf::from(&movement.target_workspace.root_path),
         )
     } else {
-        wake_workspace(state, transition, source).await?
+        let (workspace_id, root) = wake_workspace(state, transition, source).await?;
+        let folder = crate::conversation_folder::for_restart(
+            restart_home,
+            &source.provider_id,
+            transition.intent.provider_conversation_ref.as_option(),
+            root,
+        )
+        .await;
+        (workspace_id, folder)
     };
     let working_directory = workspace
         .to_str()
