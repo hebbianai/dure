@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -603,6 +606,131 @@ struct StderrTail {
     truncated: bool,
 }
 
+struct OutputPipe {
+    file: File,
+    /// How many of Claude's bytes the pipe still holds, known once it ended.
+    claude_left: Option<usize>,
+}
+
+type SharedOutputPipe = Arc<Mutex<OutputPipe>>;
+
+fn lock_output(pipe: &SharedOutputPipe) -> MutexGuard<'_, OutputPipe> {
+    pipe.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Claude's stdout or stderr. It reads as ended after the last byte Claude
+/// wrote, also while a process Claude started still holds the pipe open.
+struct ClaudeOutput {
+    pipe: SharedOutputPipe,
+    /// Hangs up once Claude's end is noted, which wakes a waiting read.
+    claude_ended: UnixStream,
+}
+
+impl ClaudeOutput {
+    fn wait_until_readable(&self) -> io::Result<()> {
+        let watch = |fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut watched = [
+            watch(lock_output(&self.pipe).file.as_raw_fd()),
+            watch(self.claude_ended.as_raw_fd()),
+        ];
+        loop {
+            // SAFETY: `watched` holds two descriptors that `self` keeps open.
+            if unsafe { libc::poll(watched.as_mut_ptr(), 2, -1) } >= 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Reads and drops what other processes write after Claude's own output,
+    /// until the last of them closes it. Closing it on them would end them at
+    /// their next write, and leaving it unread would block them.
+    fn discard_the_rest(self) {
+        let mut pipe = lock_output(&self.pipe);
+        // Before Claude's end is noted, only a pipe everyone closed gets here.
+        if pipe.claude_left.is_some() {
+            let _ = io::copy(&mut pipe.file, &mut io::sink());
+        }
+    }
+}
+
+impl Read for ClaudeOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.wait_until_readable()?;
+        let mut pipe = lock_output(&self.pipe);
+        let length = pipe
+            .claude_left
+            .map_or(buffer.len(), |left| left.min(buffer.len()));
+        if length == 0 {
+            return Ok(0);
+        }
+        let read = pipe.file.read(&mut buffer[..length])?;
+        if let Some(left) = &mut pipe.claude_left {
+            *left -= read;
+        }
+        Ok(read)
+    }
+}
+
+/// The one owner of where Claude's output ends. All Claude wrote is in its
+/// pipes by the time it is reaped, so what they hold then is the bound: at
+/// most one pipe's capacity each, however long another process keeps them
+/// open or writes to them. What such a process wrote before that moment
+/// cannot be told from Claude's bytes and goes with them.
+struct ClaudeEnd {
+    pipes: [SharedOutputPipe; 2],
+    _hangs_up: UnixStream,
+}
+
+impl ClaudeEnd {
+    fn watch(stdout: OwnedFd, stderr: OwnedFd) -> io::Result<(ClaudeOutput, ClaudeOutput, Self)> {
+        let (hangs_up, claude_ended) = UnixStream::pair()?;
+        let pipes = [stdout, stderr].map(|pipe| {
+            Arc::new(Mutex::new(OutputPipe {
+                file: File::from(pipe),
+                claude_left: None,
+            }))
+        });
+        let stdout = ClaudeOutput {
+            pipe: Arc::clone(&pipes[0]),
+            claude_ended: claude_ended.try_clone()?,
+        };
+        let stderr = ClaudeOutput {
+            pipe: Arc::clone(&pipes[1]),
+            claude_ended,
+        };
+        Ok((
+            stdout,
+            stderr,
+            Self {
+                pipes,
+                _hangs_up: hangs_up,
+            },
+        ))
+    }
+
+    /// Called as soon as Claude is reaped.
+    fn note(self) -> io::Result<()> {
+        for pipe in &self.pipes {
+            let mut pipe = lock_output(pipe);
+            let mut held: libc::c_int = 0;
+            // SAFETY: FIONREAD writes one c_int for a descriptor `pipe` owns.
+            if unsafe { libc::ioctl(pipe.file.as_raw_fd(), libc::FIONREAD, &mut held) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            pipe.claude_left = Some(usize::try_from(held).unwrap_or(0));
+        }
+        Ok(())
+    }
+}
+
 struct ChildGuard {
     child: Child,
     process_id: u32,
@@ -687,7 +815,8 @@ fn spawn_host_reader(mut stream: UnixStream) -> Receiver<HostEvent> {
     receiver
 }
 
-fn spawn_stdout_reader(mut stdout: impl Read + Send + 'static) -> Receiver<StdoutEvent> {
+/// The channel closes once no process holds Claude's stdout open.
+fn spawn_stdout_reader(mut stdout: ClaudeOutput) -> Receiver<StdoutEvent> {
     let (sender, receiver) = sync_channel(1);
     thread::spawn(move || {
         let mut buffer = vec![0_u8; MAX_STREAM_BYTES];
@@ -695,6 +824,7 @@ fn spawn_stdout_reader(mut stdout: impl Read + Send + 'static) -> Receiver<Stdou
             match stdout.read(&mut buffer) {
                 Ok(0) => {
                     let _ = sender.send(StdoutEvent::Eof);
+                    stdout.discard_the_rest();
                     break;
                 }
                 Ok(length) => {
@@ -720,7 +850,8 @@ fn spawn_stdout_reader(mut stdout: impl Read + Send + 'static) -> Receiver<Stdou
     receiver
 }
 
-fn spawn_stderr_reader(mut stderr: impl Read + Send + 'static) -> Receiver<StderrTail> {
+/// The channel closes once no process holds Claude's stderr open.
+fn spawn_stderr_reader(mut stderr: ClaudeOutput) -> Receiver<StderrTail> {
     let (sender, receiver) = sync_channel(1);
     thread::spawn(move || {
         let mut tail = Vec::with_capacity(STDERR_TAIL_BYTES);
@@ -737,6 +868,7 @@ fn spawn_stderr_reader(mut stderr: impl Read + Send + 'static) -> Receiver<Stder
             bytes: tail,
             truncated,
         });
+        stderr.discard_the_rest();
     });
     receiver
 }
@@ -1065,6 +1197,8 @@ fn run_session(
         .stderr
         .take()
         .ok_or_else(|| RelayError::contract("child_stderr_missing"))?;
+    let (stdout, stderr, claude_end) = ClaudeEnd::watch(stdout.into(), stderr.into())?;
+    let mut claude_end = Some(claude_end);
     let stdout_events = spawn_stdout_reader(stdout);
     let stderr_events = spawn_stderr_reader(stderr);
     let reader = stream.try_clone()?;
@@ -1095,6 +1229,11 @@ fn run_session(
                 .child
                 .try_wait()
                 .map_err(|_| RelayError::contract("child_wait_failed"))?;
+            if exit_status.is_some()
+                && let Some(claude_end) = claude_end.take()
+            {
+                claude_end.note()?;
+            }
         }
         state.child_exited = exit_status.is_some();
         if state.pending_stdout.is_none() && !stdout_eof {
@@ -1158,6 +1297,12 @@ fn run_session(
                 metadata_map(json!({ "code": status.code(), "signal": signal })),
                 &[],
             )?;
+            // The host has all it needs. The relay itself stays until no
+            // process holds Claude's output open: Hmux ends every process
+            // left in the relay's session once the relay ends.
+            let _ = stream.shutdown(Shutdown::Both);
+            let _ = stdout_events.recv();
+            let _ = stderr_events.recv();
             return Ok(RelayCompletion {
                 status,
                 stop: state.stop,
@@ -1513,43 +1658,64 @@ mod tests {
         );
     }
 
-    /// Runs one relay session against a real `/bin/sh` child. `host` acts for
-    /// the SDK host after Ready; the session's completion is returned once
-    /// the relay reports Exit.
-    fn relay_session(child_script: &str, host: impl FnOnce(&mut UnixStream)) -> RelayCompletion {
-        let root = tempfile::tempdir().unwrap();
-        let command = root.path().join("claude");
-        write_fixture_executable(&command, format!("#!/bin/sh\n{child_script}\n"));
-        let metadata = fs::symlink_metadata(&command).unwrap();
-        let launch = serde_json::to_vec(&json!({
-            "command": command,
-            "commandIdentity": {
-                "changedNanoseconds": metadata.ctime_nsec().to_string(),
-                "changedSeconds": metadata.ctime().to_string(),
-                "device": metadata.dev().to_string(),
-                "inode": metadata.ino().to_string(),
-                "modifiedNanoseconds": metadata.mtime_nsec().to_string(),
-                "modifiedSeconds": metadata.mtime().to_string(),
-                "sha256": format!("sha256:{}", "0".repeat(64)),
-                "size": metadata.len().to_string(),
-            },
-            "args": [],
-            "cwd": root.path(),
-            "env": {},
-        }))
-        .unwrap();
-        let capability = "relay-session-capability-0123456789";
-        let capability_file = root.path().join("relay-capability");
-        fs::write(&capability_file, capability).unwrap();
-        let (relay_stream, mut host_stream) = UnixStream::pair().unwrap();
-        let relay = {
-            let capability_file = capability_file.clone();
-            thread::spawn(move || {
+    /// How long a test waits for something it expects before it fails.
+    const EXPECTED_WITHIN: Duration = Duration::from_secs(10);
+
+    fn wait_until(what: &str, mut reached: impl FnMut() -> bool) {
+        let deadline = Instant::now() + EXPECTED_WITHIN;
+        while !reached() {
+            assert!(Instant::now() < deadline, "{what} never happened");
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    fn process_exists(process_id: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        unsafe { libc::kill(process_id, 0) == 0 }
+    }
+
+    /// One relay session against a real `/bin/sh` child, whose test acts for
+    /// the SDK host after Ready. The child runs in `root`.
+    struct LiveSession {
+        host: UnixStream,
+        from_relay: Receiver<HostEvent>,
+        host_sequence: u64,
+        claude: libc::pid_t,
+        relay: thread::JoinHandle<Result<RelayCompletion, RelayError>>,
+        root: tempfile::TempDir,
+    }
+
+    impl LiveSession {
+        fn start(child_script: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let command = root.path().join("claude");
+            write_fixture_executable(&command, format!("#!/bin/sh\n{child_script}\n"));
+            let metadata = fs::symlink_metadata(&command).unwrap();
+            let launch = serde_json::to_vec(&json!({
+                "command": command,
+                "commandIdentity": {
+                    "changedNanoseconds": metadata.ctime_nsec().to_string(),
+                    "changedSeconds": metadata.ctime().to_string(),
+                    "device": metadata.dev().to_string(),
+                    "inode": metadata.ino().to_string(),
+                    "modifiedNanoseconds": metadata.mtime_nsec().to_string(),
+                    "modifiedSeconds": metadata.mtime().to_string(),
+                    "sha256": format!("sha256:{}", "0".repeat(64)),
+                    "size": metadata.len().to_string(),
+                },
+                "args": [],
+                "cwd": root.path(),
+                "env": {},
+            }))
+            .unwrap();
+            let capability = "relay-session-capability-0123456789";
+            let capability_file = root.path().join("relay-capability");
+            fs::write(&capability_file, capability).unwrap();
+            let (relay_stream, mut host) = UnixStream::pair().unwrap();
+            let relay = thread::spawn(move || {
                 run_session(relay_stream, &identity(), capability, &capability_file)
-            })
-        };
-        host_stream
-            .write_all(
+            });
+            host.write_all(
                 &Frame::encode(
                     FrameKind::Hello,
                     1,
@@ -1560,21 +1726,113 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let ReadFrame::Frame(ready) = read_frame(&mut host_stream).unwrap() else {
-            panic!("relay closed before Ready");
-        };
-        assert_eq!(ready.kind, FrameKind::Ready);
-        host(&mut host_stream);
-        loop {
-            let ReadFrame::Frame(frame) = read_frame(&mut host_stream).unwrap() else {
-                panic!("relay closed before Exit");
+            let from_relay = spawn_host_reader(host.try_clone().unwrap());
+            let mut session = Self {
+                host,
+                from_relay,
+                host_sequence: 1,
+                claude: 0,
+                relay,
+                root,
             };
-            if frame.kind == FrameKind::Exit {
-                assert!(frame.payload.is_empty(), "Claude's stderr reached its host");
-                break;
+            let ready = session.frame();
+            assert_eq!(ready.kind, FrameKind::Ready);
+            let claude = ready.metadata["pid"].as_i64().unwrap();
+            session.claude = claude.try_into().unwrap();
+            session
+        }
+
+        fn send(&mut self, kind: FrameKind, metadata: Value) {
+            self.host_sequence += 1;
+            let frame = Frame::encode(
+                kind,
+                self.host_sequence,
+                &identity(),
+                metadata_map(metadata),
+                &[],
+            );
+            self.host.write_all(&frame.unwrap()).unwrap();
+        }
+
+        fn frame(&mut self) -> Frame {
+            match self.from_relay.recv_timeout(EXPECTED_WITHIN) {
+                Ok(HostEvent::Frame(frame)) => frame,
+                Ok(HostEvent::Closed) => panic!("relay closed before Exit"),
+                Ok(HostEvent::Failed(error)) => panic!("{error}"),
+                Err(_) => panic!("the relay sent nothing more"),
             }
         }
-        relay.join().unwrap().unwrap()
+
+        /// Takes Claude's output into `output` until Exit, which it returns.
+        /// `before_ack` runs with what has arrived before each chunk is
+        /// acknowledged.
+        fn output_until_exit(
+            &mut self,
+            output: &mut Vec<u8>,
+            mut before_ack: impl FnMut(&mut Self, &[u8]),
+        ) -> Frame {
+            let deadline = Instant::now() + EXPECTED_WITHIN;
+            loop {
+                let frame = self.frame();
+                assert!(Instant::now() < deadline, "the exit never came");
+                match frame.kind {
+                    FrameKind::Stdout => {
+                        output.extend_from_slice(&frame.payload);
+                        before_ack(self, output);
+                        self.send(
+                            FrameKind::StdoutAck,
+                            json!({ "ackSequence": frame.sequence }),
+                        );
+                    }
+                    FrameKind::Exit => {
+                        assert!(frame.payload.is_empty(), "Claude's stderr reached its host");
+                        return frame;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        /// Waits until the relay has reaped Claude.
+        fn wait_for_claudes_end(&self) {
+            wait_until("Claude's end", || !process_exists(self.claude));
+        }
+
+        fn completion(self) -> RelayCompletion {
+            self.relay.join().unwrap().unwrap()
+        }
+    }
+
+    /// A process Claude started that outlives it. It ends with its test.
+    struct Leftover(libc::pid_t);
+
+    impl Leftover {
+        /// The process a child script started last, once `LEFTOVER_STARTED`
+        /// has named it.
+        fn of(session: &LiveSession) -> Self {
+            let named = session.root.path().join("leftover");
+            wait_until("the leftover process", || named.exists());
+            Self(fs::read_to_string(named).unwrap().trim().parse().unwrap())
+        }
+    }
+
+    impl Drop for Leftover {
+        fn drop(&mut self) {
+            // SAFETY: the test started this process, and it runs until here.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+
+    const LEFTOVER_STARTED: &str = "echo $! >leftover.new; mv leftover.new leftover";
+
+    /// Runs one relay session against a real `/bin/sh` child. `host` acts for
+    /// the SDK host after Ready; the session's completion is returned once
+    /// the relay reports Exit.
+    fn relay_session(child_script: &str, host: impl FnOnce(&mut UnixStream)) -> RelayCompletion {
+        let mut session = LiveSession::start(child_script);
+        host(&mut session.host);
+        session.output_until_exit(&mut Vec::new(), |_, _| {});
+        session.completion()
     }
 
     #[test]
@@ -1660,5 +1918,130 @@ mod tests {
         );
         assert_eq!(completion.status.code(), Some(0));
         assert_eq!(completion.exit_code(), HOST_FAILURE_EXIT_STATUS);
+    }
+
+    #[test]
+    fn the_host_hears_of_claudes_exit_while_a_process_it_started_keeps_its_output_open() {
+        for (shared, elsewhere, write_to) in [
+            ("stdout", "2>/dev/null", ""),
+            ("stderr", ">/dev/null", ">&2"),
+        ] {
+            // The leftover writes more than a pipe holds, and says so only if
+            // every byte was taken.
+            let mut session = LiveSession::start(&format!(
+                "mkfifo gate\n\
+                 sh -c 'read go <gate; head -c 200000 /dev/zero {write_to} && : >written; \
+                 exec sleep 600' </dev/null {elsewhere} &\n\
+                 {LEFTOVER_STARTED}\n\
+                 printf 'last words'\nprintf 'last error' >&2\nexit 3"
+            ));
+            let leftover = Leftover::of(&session);
+            let mut output = Vec::new();
+            let exit = session.output_until_exit(&mut output, |_, _| {});
+            assert_eq!(output, b"last words", "shared {shared}");
+            assert_eq!(exit.metadata["code"], 3, "shared {shared}");
+            assert!(
+                matches!(
+                    session.from_relay.recv_timeout(EXPECTED_WITHIN),
+                    Ok(HostEvent::Closed)
+                ),
+                "the relay is done with its host after Exit"
+            );
+
+            assert!(process_exists(leftover.0), "shared {shared}");
+            fs::write(session.root.path().join("gate"), "go\n").unwrap();
+            let written = session.root.path().join("written");
+            wait_until("the leftover's whole write", || written.exists());
+            assert!(process_exists(leftover.0), "shared {shared}");
+            assert!(
+                !session.relay.is_finished(),
+                "the relay's end would end what runs in its Hmux session"
+            );
+
+            drop(leftover);
+            let completion = session.completion();
+            assert_eq!(completion.status.code(), Some(3));
+            assert_eq!(
+                completion.stderr.bytes, b"last error",
+                "what the leftover wrote is not Claude's last error"
+            );
+        }
+    }
+
+    #[test]
+    fn a_process_that_never_stops_writing_does_not_hold_claudes_exit_back() {
+        for to in ["2>/dev/null", ">&2"] {
+            let mut session = LiveSession::start(&format!(
+                "yes leftover </dev/null {to} &\n{LEFTOVER_STARTED}\nprintf 'last words'\nexit 0"
+            ));
+            let leftover = Leftover::of(&session);
+            let mut output = Vec::new();
+            session.output_until_exit(&mut output, |_, _| {});
+            assert!(
+                output.windows(10).any(|bytes| bytes == b"last words"),
+                "yes {to}"
+            );
+            assert!(process_exists(leftover.0), "yes {to}");
+            drop(leftover);
+            session.completion();
+        }
+    }
+
+    #[test]
+    fn a_slow_host_gets_every_byte_claude_wrote_and_none_written_after_its_exit() {
+        let mut session = LiveSession::start(&format!(
+            "mkfifo gate\n\
+             sh -c 'read go <gate; echo leftover && : >written; exec sleep 600' \
+             </dev/null 2>/dev/null &\n\
+             {LEFTOVER_STARTED}\n\
+             printf 'first'\nhead -c 12000 /dev/zero\nprintf 'last'"
+        ));
+        let leftover = Leftover::of(&session);
+        let mut output = Vec::new();
+        let mut held = false;
+        session.output_until_exit(&mut output, |session, _| {
+            if std::mem::replace(&mut held, true) {
+                return;
+            }
+            session.wait_for_claudes_end();
+            // The relay answers this only after it took note of the exit it
+            // reaped, and signals nobody.
+            session.send(FrameKind::Signal, json!({ "signal": "SIGTERM" }));
+            assert_eq!(session.frame().kind, FrameKind::SignalAck);
+            fs::write(session.root.path().join("gate"), "go\n").unwrap();
+            let written = session.root.path().join("written");
+            wait_until("the leftover's write", || written.exists());
+        });
+        let expected = [&b"first"[..], &[0; 12000], b"last"].concat();
+        assert!(output == expected, "{} bytes arrived", output.len());
+        drop(leftover);
+        assert_eq!(session.completion().stop, None);
+    }
+
+    #[test]
+    fn a_claude_that_writes_a_lot_and_exits_at_once_reaches_a_slow_host_whole() {
+        const LINES: usize = 125_000;
+        let mut session = LiveSession::start(&format!(
+            "awk 'BEGIN {{ for (i = 1; i <= {LINES}; i++) printf \"%07d\\n\", i }}'"
+        ));
+        let mut output = Vec::new();
+        session.output_until_exit(&mut output, |session, arrived| {
+            // What is left fits in the pipe, so Claude ends before its host
+            // takes any of it.
+            if LINES * 8 - arrived.len() <= 8 * 1024 {
+                session.wait_for_claudes_end();
+            }
+        });
+        let expected = (1..=LINES).fold(String::new(), |mut lines, line| {
+            use std::fmt::Write;
+            writeln!(lines, "{line:07}").unwrap();
+            lines
+        });
+        assert!(
+            output == expected.as_bytes(),
+            "{} bytes arrived",
+            output.len()
+        );
+        session.completion();
     }
 }

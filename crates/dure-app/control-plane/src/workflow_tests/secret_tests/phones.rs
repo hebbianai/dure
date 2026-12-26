@@ -6,7 +6,6 @@ use dure_hub_protocol::secret::{
     Action, Header, Lifetime, Outgoing, Preview, ReadError, Refusal, Reply, Source, Submission,
     read_reply,
 };
-use std::time::Duration;
 use tokio::sync::Barrier;
 
 async fn paired() -> (TempDir, Arc<ServiceState>, Phone, String) {
@@ -1004,8 +1003,9 @@ async fn an_oversized_name_leaves_the_following_notice_readable() {
         .unwrap();
     db.close().await;
     let state = until::restart(state).await;
-    // The start made the holder anew.
+    // The start made the holder anew. The cards ended at the real time.
     computer(&state);
+    state.phone_hub.secrets.test().now_ms = Some(until::system_now());
     turn_on(&state.phone_hub, &relay()).await;
     let phone = allow(&state).await;
     for seq in cards {
