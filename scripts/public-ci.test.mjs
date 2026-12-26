@@ -1548,7 +1548,8 @@ describe("public CI workflow wiring", () => {
       .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
     // The core that ships is linted for Linux and for Windows, the Windows one
     // without the Mac's proof that the macOS job exports.
-    expect(gate.filter((command) => command.includes("--features terminal-state-stream"))).toHaveLength(2);
+    expect(gate).toContain("cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings");
+    expect(gate).toContain("cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings");
     expect(packageScripts["hmux:windows"]).toMatch(/^env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy .*--target x86_64-pc-windows-msvc /);
     expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));

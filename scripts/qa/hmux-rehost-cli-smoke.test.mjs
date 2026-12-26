@@ -182,7 +182,7 @@ test("build preparation selects Cargo artifacts without executing any scenario",
   expect(await invoke("--build", output)).toEqual({ status: 0 });
   expect(adapters.build).toHaveBeenCalledWith(expect.arrayContaining(["build", "hmux-cli"]), "hmux", { kind: "qa" });
   expect(adapters.artifacts).toHaveBeenCalledWith(
-    expect.arrayContaining(["test", "--no-run", "terminal-state-stream", "managed_smoke"]), { kind: "qa" },
+    expect.arrayContaining(["test", "--no-run", "managed_smoke"]), { kind: "qa" },
   );
   expect(adapters.launch).not.toHaveBeenCalled();
   expect(JSON.parse(fs.readFileSync(output, "utf8"))).toMatchObject(prepared);

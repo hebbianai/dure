@@ -9,7 +9,6 @@ mod fixture_executable;
 
 use fixture_executable::write_fixture_executable;
 use hebbian_process_sampler::SharedProcessSampler;
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::ConnectionRecord;
 use hmux_client::{
     AgentStateReport, AgentStateReportObservationFence, AgentStateReportOutcome,
@@ -26,7 +25,6 @@ use hmux_client::{
     WorkingDirectorySource, list_local_sessions_isolated, probe_local_process_generation,
     probe_local_session, probe_local_session_exact, standalone_create_idempotency_key,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::{
     ClientError, RetryDirective, TerminalIntentReceipt, TerminalSurfaceAccess,
     TerminalSurfaceAttachment, TerminalSurfaceEvent, TerminalSurfaceFrame,
@@ -35,10 +33,8 @@ use hmux_host::local_discovery::{
     DiscoveryKey, DiscoveryManifest, DiscoveryRoot, PresentationCheckpoint,
     PresentationCheckpointSource,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::ResizeReceiptState;
 use hmux_host::local_protocol::{FrameBody, InputReceiptState, ScreenSnapshot};
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::TerminalCheckpointEncoding;
 use hmux_runtime_contract::{STANDALONE_CREATE_BROKER_SUBCOMMAND, write_json_frame};
 use hmux_runtime_contract::{StandaloneCreateBrokerResponse, read_json_frame};
@@ -49,23 +45,19 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-#[cfg(feature = "terminal-state-stream")]
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
-#[cfg(feature = "terminal-state-stream")]
 use terminal_state_protocol::{
     FocusInputIntent, InputIntent, PROTOCOL_MINOR, ResizeFailureReason, ResizeInputIntent,
     ResizeReceipt, ResizeRefusalReason, TerminalStateRecord, TextInputIntent, encode_record,
     encode_record_for_minor, input_intent, input_receipt, resize_receipt, terminal_state_record,
 };
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "../../hmux-host/src/terminal_replay/view_projection/random_output.rs"]
 mod random_output;
 #[path = "support/smoke_waits.rs"]
 mod smoke_waits;
 use smoke_waits::STATE_WAIT;
-#[cfg(feature = "terminal-state-stream")]
 use smoke_waits::is_session_projection;
 
 /// How long a fixture process that the test does not end itself lives, such
@@ -77,9 +69,7 @@ const SEMANTIC_AGENT_SESSION_NAME: &str = "semantic-state-canary";
 const TERMINAL_TEXT_AUTHORITY_SESSION_NAME: &str = "terminal-text-authority-canary";
 const OSC7_CWD_AUTHORITY_SESSION_NAME: &str = "osc7-cwd-authority-canary";
 const PROGRAM_STATUS_SESSION_NAME: &str = "program-status-canary";
-#[cfg(feature = "terminal-state-stream")]
 const COALESCED_INPUT_FIRST: &str = "첫 번째 입력";
-#[cfg(feature = "terminal-state-stream")]
 const COALESCED_INPUT_SECOND: &str = "두 번째 입력";
 const IDLE_RETIREMENT_GRACE_MS: u64 = 1_000;
 static RESIZE_SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -945,7 +935,6 @@ mod provider_exit {
     );
     #[cfg(target_os = "linux")]
     exit_faults!(held_terminal);
-    #[cfg(feature = "terminal-state-stream")]
     exit_faults!(history, viewport, viewport_worker, publication_seal);
 }
 
@@ -1166,7 +1155,6 @@ fn standalone_shared_resize_delivers_sigwinch_to_the_provider() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_shared_writer_accepts_semantic_input_without_a_controller_lease() {
     let state = tempfile::tempdir().unwrap();
@@ -1214,7 +1202,6 @@ fn structured_shared_writer_accepts_semantic_input_without_a_controller_lease() 
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_key_and_paste_encoding_follow_the_host_terminal_modes() {
     let state = tempfile::tempdir().unwrap();
@@ -1291,7 +1278,6 @@ fn structured_key_and_paste_encoding_follow_the_host_terminal_modes() {
 /// report must neither merge into nor submit the unsubmitted draft: the Host
 /// refuses it with nothing written, waits while the person finishes, then
 /// writes the report alone as one body-plus-submit transaction.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_never_merges_into_an_unsubmitted_draft() {
     let state = tempfile::tempdir().unwrap();
@@ -1398,7 +1384,6 @@ fn draft_guarded_command_input_never_merges_into_an_unsubmitted_draft() {
 /// Keys that cannot insert text, such as Claude Code's Shift+Tab mode toggle
 /// or cursor movement on an empty prompt, leave no draft. An automated report
 /// is written at once instead of waiting for an Enter that never comes.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_passes_keys_that_cannot_insert_text() {
     let state = tempfile::tempdir().unwrap();
@@ -1472,7 +1457,6 @@ fn draft_guarded_command_input_passes_keys_that_cannot_insert_text() {
 /// status still unread in the PTY, it is refused and nothing reaches the
 /// program. A send waiting while the dialog is open is written once the
 /// program reports it moved on.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_guarded_send_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
     let state = tempfile::tempdir().unwrap();
@@ -1583,7 +1567,6 @@ fn a_guarded_send_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
 /// the typed characters and the Backspaces, so the emptied prompt admits an
 /// automated report at once instead of refusing it until the next submit,
 /// while one character left standing still refuses it.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_passes_a_draft_typed_and_erased_again() {
     let state = tempfile::tempdir().unwrap();
@@ -1681,7 +1664,6 @@ fn draft_guarded_command_input_passes_a_draft_typed_and_erased_again() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_surface_delivers_host_parsed_osc52_clipboard_writes() {
     let state = tempfile::tempdir().unwrap();
@@ -1754,7 +1736,6 @@ fn structured_surface_delivers_host_parsed_osc52_clipboard_writes() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_pointer_encoding_follows_host_mouse_mode_without_a_controller_lease() {
     let state = tempfile::tempdir().unwrap();
@@ -1825,7 +1806,6 @@ fn structured_pointer_encoding_follows_host_mouse_mode_without_a_controller_leas
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_surfaces_wrap_at_the_narrowest_width_without_a_controller_lease() {
     let state = tempfile::tempdir().unwrap();
@@ -1914,7 +1894,6 @@ fn structured_surfaces_wrap_at_the_narrowest_width_without_a_controller_lease() 
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn preferred_width_attachment_overrides_a_narrow_ordinary_writer() {
     use hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY;
@@ -2020,7 +1999,6 @@ fn preferred_width_attachment_overrides_a_narrow_ordinary_writer() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn assert_preferred_terminal_dimensions(fixture: &IdleRetirementFixture, columns: u16, rows: u16) {
     let deadline = Instant::now() + STATE_WAIT;
     loop {
@@ -2036,7 +2014,6 @@ fn assert_preferred_terminal_dimensions(fixture: &IdleRetirementFixture, columns
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn preferred_width_failed_resize_retains_the_successful_proposal() {
     let state = tempfile::tempdir().unwrap();
@@ -2101,7 +2078,6 @@ fn preferred_width_failed_resize_retains_the_successful_proposal() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
     let state = tempfile::tempdir().unwrap();
@@ -2200,7 +2176,6 @@ fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_routes_touch_wheel_to_a_full_screen_pty() {
     use hmux_runtime_contract::TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION;
@@ -2294,7 +2269,6 @@ fn terminal_surface_routes_touch_wheel_to_a_full_screen_pty() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn an_active_terminal_find_follows_output_written_after_it() {
     use hmux_runtime_contract::TERMINAL_HISTORY_FIND_PROTOCOL_VERSION;
@@ -2412,7 +2386,6 @@ fn an_active_terminal_find_follows_output_written_after_it() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
     use terminal_state_protocol::{MAX_PAYLOAD_BYTES, ProtocolError};
@@ -2556,7 +2529,6 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
 /// A wide terminal with more history than the Host copies at once, and a last
 /// screen of colors and long links. Nothing a person does there may cost them
 /// the view.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
     const COLUMNS: usize = 800;
@@ -2674,7 +2646,6 @@ fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
 
 /// Whatever a program prints, a person who attaches sees the terminal. Every
 /// round prints random output and then a line that a new attach must show.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn every_attach_shows_the_terminal_whatever_was_printed() {
     const ROUNDS: usize = 60;
@@ -2741,7 +2712,6 @@ fn every_attach_shows_the_terminal_whatever_was_printed() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider() {
     use hmux_host::local_discovery::DiscoveryManifest;
@@ -2949,7 +2919,6 @@ fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider(
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_attach() {
     let state = tempfile::tempdir().unwrap();
@@ -3095,7 +3064,6 @@ fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_atta
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn shorter_read_only_viewport_preserves_short_output_without_resizing_the_pty() {
     let state = tempfile::tempdir().unwrap();
@@ -3152,7 +3120,6 @@ fn shorter_read_only_viewport_preserves_short_output_without_resizing_the_pty() 
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay() {
     let state = tempfile::tempdir().unwrap();
@@ -3384,18 +3351,15 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
 /// Inputs timed by the written-input viewport test, and as many fresh
 /// attachments for its baseline. Each side takes its fastest sample, so one
 /// preemption does not decide the outcome.
-#[cfg(feature = "terminal-state-stream")]
 const VIEWPORT_LATENCY_SAMPLES: usize = 5;
 /// How many times a fresh attachment's first viewport a written input may wait
 /// for its next viewport. Held back for the 33 ms continuous-output cadence, it
 /// would wait several times the few milliseconds an attachment takes.
-#[cfg(feature = "terminal-state-stream")]
 const VIEWPORT_LATENCY_FACTOR: u32 = 2;
 
 /// Reads until the current frame is the first one whose Host input/output
 /// timing names `input_record_id`: the viewport that first shows the output
 /// that input caused.
-#[cfg(feature = "terminal-state-stream")]
 fn read_until_input_viewport(surface: &mut TerminalSurfaceAttachment, input_record_id: u64) {
     while !surface
         .current_frame()
@@ -3408,14 +3372,12 @@ fn read_until_input_viewport(surface: &mut TerminalSurfaceAttachment, input_reco
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn read_until_text(surface: &mut TerminalSurfaceAttachment, text: &str) {
     while !surface.current_frame().text().contains(text) {
         read_viewport_event(surface, text);
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn read_viewport_event(surface: &mut TerminalSurfaceAttachment, awaited: &str) {
     let event = surface
         .read_event_before(Instant::now() + STATE_WAIT)
@@ -3434,7 +3396,6 @@ fn read_viewport_event(surface: &mut TerminalSurfaceAttachment, awaited: &str) {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn coalesced_provider_output_preserves_each_written_input_baseline() {
     let state = tempfile::tempdir().unwrap();
@@ -3550,7 +3511,6 @@ fn coalesced_provider_output_preserves_each_written_input_baseline() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the coalesced input baseline smoke"]
 fn coalesced_input_baseline_fixture_provider() {
@@ -3578,7 +3538,6 @@ fn coalesced_input_baseline_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_mutation_failure_keeps_draining_provider_output() {
     let state = tempfile::tempdir().unwrap();
@@ -3681,7 +3640,6 @@ fn terminal_mutation_failure_keeps_draining_provider_output() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the terminal mutation drain smoke"]
 fn terminal_mutation_failure_drain_fixture_provider() {
@@ -3706,17 +3664,14 @@ fn terminal_mutation_failure_drain_fixture_provider() {
     fs::write(marker, b"provider-completed").unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 struct ViewportProjectionPauseRelease(std::path::PathBuf);
 
-#[cfg(feature = "terminal-state-stream")]
 impl Drop for ViewportProjectionPauseRelease {
     fn drop(&mut self) {
         let _ = fs::write(&self.0, b"release");
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn viewport_attach_commits_seed_before_async_projection_work() {
     let state = tempfile::tempdir().unwrap();
@@ -3807,7 +3762,6 @@ fn viewport_attach_commits_seed_before_async_projection_work() {
 }
 
 /// A client whose viewport worker is held in the middle of its job.
-#[cfg(feature = "terminal-state-stream")]
 struct PausedViewportWorker {
     release: ViewportProjectionPauseRelease,
     paused_marker: std::path::PathBuf,
@@ -3815,7 +3769,6 @@ struct PausedViewportWorker {
     fixture: IdleRetirementFixture,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> PausedViewportWorker {
     let (runtime, paused_marker) = runtime_fault_wrapper(
         state,
@@ -3880,7 +3833,6 @@ fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> Pause
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn viewport_projection_completion_waits_for_attachment_worker() {
     let state = tempfile::tempdir().unwrap();
@@ -3911,7 +3863,6 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
     let state = tempfile::tempdir().unwrap();
@@ -3951,7 +3902,6 @@ fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the viewport projection fault smoke"]
 fn viewport_projection_fault_fixture_provider() {
@@ -3976,7 +3926,6 @@ fn viewport_projection_fault_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the projection completion smoke"]
 fn viewport_projection_completion_fixture_provider() {
@@ -3999,7 +3948,6 @@ fn viewport_projection_completion_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_resize_encoded_before_output_is_admitted_after_output_advances() {
     let state = tempfile::tempdir().unwrap();
@@ -4062,7 +4010,6 @@ fn terminal_surface_resize_encoded_before_output_is_admitted_after_output_advanc
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn pty_read_is_ingested_before_resize_changes_canonical_geometry() {
     let state = tempfile::tempdir().unwrap();
@@ -4170,7 +4117,6 @@ fn pty_read_is_ingested_before_resize_changes_canonical_geometry() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_platform_resize_failure_is_request_local() {
     let state = tempfile::tempdir().unwrap();
@@ -4329,7 +4275,6 @@ fn terminal_surface_platform_resize_failure_is_request_local() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_keeps_one_attachment_through_an_undrained_resize_burst() {
     let state = tempfile::tempdir().unwrap();
@@ -4475,7 +4420,6 @@ fn terminal_surface_keeps_one_attachment_through_an_undrained_resize_burst() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn sixteen_terminal_surfaces_progress_while_one_attachment_is_undrained() {
     const SURFACE_COUNT: usize = 16;
@@ -4719,7 +4663,6 @@ fn sixteen_terminal_surfaces_progress_while_one_attachment_is_undrained() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the resize burst smoke"]
 fn terminal_surface_resize_burst_fixture_provider() {
@@ -4747,7 +4690,6 @@ fn terminal_surface_resize_burst_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the PTY read/resize ordering smoke"]
 fn pty_read_resize_order_fixture_provider() {
@@ -4764,7 +4706,6 @@ fn pty_read_resize_order_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the resize failure liveness smoke"]
 fn platform_resize_failure_liveness_fixture_provider() {
@@ -4780,7 +4721,6 @@ fn platform_resize_failure_liveness_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the sixteen-surface smoke"]
 fn sixteen_terminal_surfaces_fixture_provider() {
@@ -4808,7 +4748,6 @@ fn sixteen_terminal_surfaces_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_rejects_regressive_and_duplicate_resize_generations() {
     let state = tempfile::tempdir().unwrap();
@@ -4877,7 +4816,6 @@ fn terminal_surface_rejects_regressive_and_duplicate_resize_generations() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn encode_surface_resize(
     frame: &TerminalSurfaceFrame,
     record_id: u64,
@@ -4904,7 +4842,6 @@ fn encode_surface_resize(
     .unwrap()
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_surface_resize_receipt(
     surface: &mut TerminalSurfaceAttachment,
     record_id: u64,
@@ -4930,7 +4867,6 @@ fn wait_for_surface_resize_receipt(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_causally_ordered_surface_resize(
     surface: &mut TerminalSurfaceAttachment,
     record_id: u64,
@@ -4988,7 +4924,6 @@ fn wait_for_causally_ordered_surface_resize(
     receipt
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn incomplete_structured_terminal_hellos_are_rejected_before_attach() {
     use hmux_host::local_discovery::DiscoveryManifest;
@@ -5113,7 +5048,6 @@ fn incomplete_structured_terminal_hellos_are_rejected_before_attach() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn assert_structured_resize_receipt(
     connection: &mut hmux_client::LocalConnection,
     request_id: &str,
@@ -5133,7 +5067,6 @@ fn assert_structured_resize_receipt(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn host_answers_terminal_queries_without_any_attached_client() {
     let state = tempfile::tempdir().unwrap();
@@ -5279,7 +5212,6 @@ fn standalone_structured_input_encoding_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the draft-guard smoke"]
 fn standalone_draft_guard_fixture_provider() {
@@ -5322,7 +5254,6 @@ fn standalone_draft_guard_fixture_provider() {
 /// opens a dialog, drawn first and reported (OSC 7501 `blocked`) after, as
 /// Claude Code does; the next one answers it, and the program reports itself
 /// idle again.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the pending dialog smoke"]
 fn standalone_pending_dialog_fixture_provider() {
@@ -5378,7 +5309,6 @@ fn standalone_pending_dialog_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the structured OSC 52 smoke"]
 fn standalone_structured_osc52_fixture_provider() {
@@ -8815,7 +8745,6 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
     session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_surface_carries_initial_and_live_agent_runtime_state() {
     let state = tempfile::tempdir().unwrap();
@@ -9320,7 +9249,6 @@ fn verified_recipe_recovers_a_ready_manifest_after_abrupt_host_loss() {
 /// pair that spanned the old last two columns. The Host must still durably
 /// checkpoint the new geometry, or every later rehost restores a presentation
 /// from before the resize.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn ghostty_column_shrink_through_a_wide_pair_keeps_checkpointing() {
     let state = tempfile::tempdir().unwrap();
@@ -9364,7 +9292,6 @@ fn ghostty_column_shrink_through_a_wide_pair_keeps_checkpointing() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn ghostty_native_rehost_preserves_history_then_resizes_and_scrolls() {
     let state = tempfile::tempdir().unwrap();
@@ -9468,7 +9395,6 @@ fn ghostty_native_rehost_preserves_history_then_resizes_and_scrolls() {
         .unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the Ghostty rehost/resize/scroll smoke"]
 fn ghostty_rehost_resize_scroll_fixture_provider() {
@@ -9611,7 +9537,7 @@ fn verified_recipe_recovery_waits_for_new_transport_handshake() {
     );
 }
 
-#[cfg(all(target_os = "linux", feature = "terminal-state-stream"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn termination_retires_an_attached_session_while_the_slave_pty_is_still_open() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -9805,7 +9731,6 @@ fn runtime_fault_wrapper(
     (wrapper, marker)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn pty_read_before_ingest_pause_runtime(
     state: &tempfile::TempDir,
 ) -> (
@@ -9826,7 +9751,6 @@ fn pty_read_before_ingest_pause_runtime(
     (runtime, arm_marker, paused_marker, release_marker)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn pty_resize_liveness_fault_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {

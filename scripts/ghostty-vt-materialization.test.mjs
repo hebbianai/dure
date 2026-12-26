@@ -323,9 +323,9 @@ test("the public download retries transient server errors such as a 504", () => 
 });
 
 test.each([
-  ["build-hmux-product-runtime.sh", ["--features", "hmux-runtime/terminal-state-stream"]],
-  ["with-hmux-build-environment.sh", []],
-])("%s materializes the build environment without changing its consumer's features", (wrapper, features) => {
+  "build-hmux-product-runtime.sh",
+  "with-hmux-build-environment.sh",
+])("%s materializes the build environment without changing its consumer's features", (wrapper) => {
   const root = temporaryDirectory();
   const scripts = path.join(root, "scripts");
   const tools = path.join(root, "tools");
@@ -370,9 +370,7 @@ printf '%s\n' "$@" >>"$FIXTURE_CARGO_CAPTURE"
     },
   );
 
-  expect(fs.readFileSync(capture, "utf8").trim().split("\n")).toEqual([
-    proof, "check", ...features,
-  ]);
+  expect(fs.readFileSync(capture, "utf8").trim().split("\n")).toEqual([proof, "check"]);
 });
 
 test("a cached Windows proof is reusable without a supply build host", () => {

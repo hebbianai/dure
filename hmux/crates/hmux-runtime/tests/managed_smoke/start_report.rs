@@ -208,7 +208,6 @@ fn a_drivers_readiness_that_beats_the_hosts_ready_publication_reaches_the_host()
 /// A Host that is Ready can still be too busy to answer: on a slow disk it
 /// waits for its own writes. Nothing repeats a resumed Claude's session start,
 /// and its Host takes no prompt before it (#3458).
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_session_start_outlasts_a_host_too_busy_to_answer() {
     let fixture = UnixAgentPromptFixture::with_launch(

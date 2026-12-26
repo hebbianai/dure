@@ -1,6 +1,5 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-#[cfg(feature = "terminal-state-stream")]
 mod agent_prompt_admission;
 #[cfg(unix)]
 mod capacity_maintenance;
@@ -11,9 +10,7 @@ mod first_run_prompt;
 mod input_receipt;
 mod input_transaction;
 mod provider_exit;
-#[cfg(feature = "terminal-state-stream")]
 mod structured_upstream;
-#[cfg(feature = "terminal-state-stream")]
 mod terminal_geometry;
 
 fn runtime_arguments(arguments: impl IntoIterator<Item = String>) -> Vec<String> {

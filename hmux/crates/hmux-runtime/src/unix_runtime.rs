@@ -2,14 +2,12 @@
 // target selection.
 
 mod agent_state_report;
-#[cfg(feature = "terminal-state-stream")]
 mod brief_resubmit;
 mod broker;
 mod connection_accept;
 mod connection_end;
 mod connection_shutdown;
 mod discovery_root_lifetime;
-#[cfg(feature = "terminal-state-stream")]
 mod held_fresh_prompt;
 mod host;
 mod host_resource_budget;
@@ -44,9 +42,7 @@ mod runtime_identity;
 mod server;
 mod subscriber_delivery;
 mod subscriber_queue;
-#[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
-#[cfg(feature = "terminal-state-stream")]
 mod viewport_projection_cutover;
 
 use connection_accept::{accept_loop, configure_accept_listener};
@@ -106,7 +102,6 @@ use hmux_host::local_protocol::{
     UNPRESENTED_CREATION_ABANDON_CAPABILITY, VersionRange, WORKING_DIRECTORY_FRAME_CAPABILITY,
     WORKING_DIRECTORY_PROJECTION_CAPABILITY,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
     AgentPromptCapabilitySelection,
@@ -119,14 +114,12 @@ use hmux_host::provider_epoch::{
     ProviderExitKind, ProviderExitStatus, SessionFailureCapsule, SessionFailurePhase,
     SessionFailureRetryPosture, process_session_cleanup_is_incomplete,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::session_host::DurableTerminalHistory;
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{
     AgentRuntimeObservation, ExecutionLocationObservation, ProviderConversationIdentityObservation,
     TerminalCheckpoint, TerminalReplayError, TerminalReplayLimits, WorkingDirectoryObservation,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::{TerminalPresentationDegradation, WheelPtySink};
 use hmux_runtime_contract::{
     HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV, HMUX_HOST_INSTANCE_ID_ENV, HMUX_RUNNER_INSTANCE_ENV,
@@ -154,7 +147,6 @@ use hmux_runtime_contract::{
     terminal_capability_permitted_for_agent_prompt, write_managed_attach_response,
     write_managed_create_response, write_managed_rehost_response, write_managed_stop_response,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::{
     TERMINAL_STATE_BASE_PROTOCOL_MINOR, TERMINAL_STATE_BINARY_CAPABILITY,
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, selected_terminal_base_protocol_minor,
@@ -201,7 +193,6 @@ use server::{
     provider_exit_status, provider_stop_channel, refuse, resolve_command, run_subscriber_outbound,
     send_body, wait_for_provider, write_error_within,
 };
-#[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -222,7 +213,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(feature = "terminal-state-stream")]
 use subscriber_delivery::StructuredStateBatch;
 #[cfg(test)]
 use subscriber_delivery::accounted_bytes as subscriber_queue_accounted_bytes;
@@ -232,7 +222,6 @@ use subscriber_delivery::{
     SubscriberRegistry,
 };
 use subscriber_queue::BoundedQueue;
-#[cfg(feature = "terminal-state-stream")]
 use terminal_surface::{
     IngressPermissions, StructuredUpstream, TerminalSurfaceActor, TerminalSurfaceMutation,
     ViewportCaptureBudget, ViewportProjectionPublication, ViewportRetirement,
@@ -269,21 +258,15 @@ const PTY_RESIZE_LIVENESS_FAULT_MARKER_ENV: &str =
     "HMUX_RUNTIME_TEST_PTY_RESIZE_LIVENESS_FAULT_MARKER";
 #[cfg(debug_assertions)]
 const TERMINAL_MUTATION_FAULT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_TERMINAL_MUTATION_FAULT_MARKER";
-#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+#[cfg(debug_assertions)]
 const MAX_PENDING_HISTORY_TRANSFER_BYTES_TEST_ENV: &str =
     "HMUX_RUNTIME_TEST_MAX_PENDING_HISTORY_TRANSFER_BYTES";
 const TEST_GUARDIAN_CUT_PHASE_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_PHASE";
 const TEST_GUARDIAN_CUT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_MARKER";
 const BUILD_INFO_SUBCOMMAND: &str = "hmux-build-info";
 const HOST_BUILD_ID: &str = env!("HMUX_BUILD_ID");
-#[cfg(feature = "terminal-state-stream")]
 const RUNTIME_PRODUCT_PROFILE: &str = "structured-terminal-v1";
-#[cfg(not(feature = "terminal-state-stream"))]
-const RUNTIME_PRODUCT_PROFILE: &str = "runtime-core-v1";
-#[cfg(feature = "terminal-state-stream")]
 const PRODUCT_PROFILE_MARKER_TEXT: &str = "hmux-product-profile=structured-terminal-v1";
-#[cfg(not(feature = "terminal-state-stream"))]
-const PRODUCT_PROFILE_MARKER_TEXT: &str = "hmux-product-profile=runtime-core-v1";
 const BUILD_PROVENANCE_TEXT: &str = concat!(
     "{\"schemaVersion\":1,\"product\":\"hmux\",\"binary\":\"hmux-runtime\",\"buildId\":\"",
     env!("HMUX_BUILD_ID"),
@@ -353,41 +336,28 @@ const HOST_CAPABILITIES: &[&str] = &[
 ];
 
 fn advertised_base_capabilities() -> Vec<String> {
-    #[cfg(feature = "terminal-state-stream")]
     let mut capabilities = HOST_CAPABILITIES
         .iter()
         .map(|value| (*value).to_string())
         .collect::<Vec<_>>();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let capabilities = HOST_CAPABILITIES
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect::<Vec<_>>();
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.push(TERMINAL_STATE_BINARY_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(viewport_projection_cutover::capabilities_when_ready().map(str::to_string));
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.push(
         hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY.to_string(),
     );
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string());
     capabilities
 }
 
 fn managed_host_capabilities() -> Vec<String> {
-    let capabilities = [
+    let mut capabilities = [
         hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
@@ -404,9 +374,6 @@ fn managed_host_capabilities() -> Vec<String> {
     ]
     .map(str::to_string)
     .to_vec();
-    #[cfg(feature = "terminal-state-stream")]
-    let mut capabilities = capabilities;
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
         [
             AGENT_PROMPT_CAPABILITY,
@@ -2538,11 +2505,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     let writer = pair.master.take_writer()?;
     let master = pair.master;
 
-    #[cfg(feature = "terminal-state-stream")]
     let recovered_terminal_checkpoint = recovered_presentation
         .as_ref()
         .map(PresentationCheckpoint::terminal_checkpoint);
-    #[cfg(feature = "terminal-state-stream")]
     let mut session_host = match SessionHost::new_with_durable_terminal_history(
         fence.clone(),
         provider_process.clone(),
@@ -2563,16 +2528,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             return Err(error.into());
         }
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let mut session_host = SessionHost::new_with_default_colors(
-        fence.clone(),
-        provider_process.clone(),
-        initial_rows,
-        initial_columns,
-        terminal_replay_limits()?,
-        1,
-        packet.terminal_default_colors,
-    )?;
     if let Some(identity) = packet.conversation_identity.as_ref() {
         session_host.observe_provider_conversation_identity(
             &fence,
@@ -2584,12 +2539,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         )?;
     }
     if let Some(checkpoint) = recovered_presentation {
-        #[cfg(feature = "terminal-state-stream")]
         let terminal_checkpoint = recovered_terminal_checkpoint
             .clone()
             .unwrap_or_else(|| checkpoint.terminal_checkpoint());
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let terminal_checkpoint = checkpoint.terminal_checkpoint();
         if let Err(error) = session_host.restore_checkpoint(
             &fence,
             checkpoint.recovered_presentation(),
@@ -2648,7 +2600,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         reserved_priority_connections: HOST_RESERVED_PRIORITY_CONNECTIONS,
         max_queued_bytes: HOST_MAX_SUBSCRIBER_QUEUED_BYTES,
     });
-    #[cfg(feature = "terminal-state-stream")]
     session_host.activate_durable_terminal_history(&fence)?;
     let state = Arc::new(ServerState {
         common: common.clone(),
@@ -2660,7 +2611,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         resources,
         host_process,
         host: Mutex::new(session_host),
-        #[cfg(feature = "terminal-state-stream")]
         agent_prompt_admission:
             agent_prompt_admission::AgentPromptAdmissionSignal::default(),
         pty_fd,
@@ -2679,13 +2629,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         publish_order: Mutex::new(()),
         attachments: Mutex::new(HashSet::new()),
         next_client: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         next_terminal_state_record: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         terminal_surfaces: Mutex::new(TerminalSurfaceActor::default()),
-        #[cfg(feature = "terminal-state-stream")]
         viewport_publication: ViewportProjectionPublication::new(),
-        #[cfg(feature = "terminal-state-stream")]
         viewport_capture_budget: ViewportCaptureBudget::new(),
         retirement_policy: Mutex::new(packet.retirement_policy),
         resurrection_recipe: Mutex::new(packet.resurrection_recipe.clone()),
@@ -2749,9 +2695,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         output_loop(output_state);
         let _ = output_done_tx.send(());
     });
-    #[cfg(feature = "terminal-state-stream")]
     let viewport_state = Arc::clone(&state);
-    #[cfg(feature = "terminal-state-stream")]
     let viewport_thread = thread::spawn(move || viewport_projection_loop(viewport_state));
     let identity_state = Arc::clone(&state);
     let identity_thread =
@@ -2783,7 +2727,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         state.diagnostics.provider_exit_degraded(code);
         runtime_log(code);
     });
-    #[cfg(feature = "terminal-state-stream")]
     state.agent_prompt_admission.notify();
     exit.best_effort("retirement_timer", state.retirement_timer.shutdown());
     let stop = || {
@@ -2804,21 +2747,18 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         && exit
             .best_effort("output_worker", output_thread.join())
             .is_some();
-    #[cfg(feature = "terminal-state-stream")]
-    {
-        let history_ready = output_drained
-            && exit
-                .best_effort("history", state.finish_terminal_history())
-                .is_some();
-        // Finish earlier registrations. After provider_exit_observed the
-        // guarded admission check in serve_client refuses every later one.
-        drop(lock_attach_gate(&state.attach_gate));
-        if history_ready {
-            exit.best_effort(
-                "viewport",
-                state.close_terminal_viewport_publication().ok_or(()),
-            );
-        }
+    let history_ready = output_drained
+        && exit
+            .best_effort("history", state.finish_terminal_history())
+            .is_some();
+    // Finish earlier registrations. After provider_exit_observed the
+    // guarded admission check in serve_client refuses every later one.
+    drop(lock_attach_gate(&state.attach_gate));
+    if history_ready {
+        exit.best_effort(
+            "viewport",
+            state.close_terminal_viewport_publication().ok_or(()),
+        );
     }
     let mut status = provider_exit_status(
         &completion.status,
@@ -2891,7 +2831,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             .into_iter()
             .collect();
         state.broadcast_after_host(host, broadcasts);
-        #[cfg(feature = "terminal-state-stream")]
         state.agent_prompt_admission.notify();
 
         let sequence = completed.tombstone.exit.final_output_seq;
@@ -2914,7 +2853,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         } else if !checkpoint_writer.shutdown(SkipFinalCheckpoint::Incomplete) {
             exit.degraded("checkpoint_shutdown");
         }
-        #[cfg(feature = "terminal-state-stream")]
         provider_exit::step(
             "publication_seal",
             state
@@ -2966,11 +2904,8 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     }
     stop();
     state.inspection_pace.stop();
-    #[cfg(feature = "terminal-state-stream")]
     state.viewport_publication.close();
-    #[cfg(feature = "terminal-state-stream")]
     state.close_attachment_viewport_workers();
-    #[cfg(feature = "terminal-state-stream")]
     exit.best_effort("viewport_worker", viewport_thread.join());
     exit.best_effort("identity_worker", identity_thread.join());
     exit.best_effort("discovery_worker", discovery_root_thread.join());
@@ -2993,7 +2928,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     published
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl ServerState {
     fn finish_terminal_history(&self) -> Result<()> {
         let deadline = Instant::now() + OUTPUT_DRAIN_TIMEOUT;
@@ -3089,7 +3023,7 @@ fn terminal_replay_limits() -> Result<TerminalReplayLimits> {
         max_snapshot_bytes: FrameLimits::default().max_snapshot_bytes,
         ..TerminalReplayLimits::default()
     };
-    #[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+    #[cfg(debug_assertions)]
     let limits = {
         let mut limits = limits;
         if let Some(value) = env::var_os(MAX_PENDING_HISTORY_TRANSFER_BYTES_TEST_ENV) {
@@ -3157,7 +3091,6 @@ struct ServerState {
     resources: Arc<HostResourceBudget>,
     host_process: ProcessProof,
     host: Mutex<SessionHost>,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal,
     pty_fd: RawFd,
     /// Serializes terminal I/O transactions. In addition to writes, a PTY read
@@ -3187,13 +3120,9 @@ struct ServerState {
     /// backpressure. Subscriber eviction must never manufacture "last client".
     attachments: Mutex<HashSet<u64>>,
     next_client: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     next_terminal_state_record: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_surfaces: Mutex<TerminalSurfaceActor>,
-    #[cfg(feature = "terminal-state-stream")]
     viewport_publication: ViewportProjectionPublication,
-    #[cfg(feature = "terminal-state-stream")]
     viewport_capture_budget: Arc<ViewportCaptureBudget>,
     retirement_policy: Mutex<Option<SessionRetirementPolicy>>,
     resurrection_recipe: Mutex<Option<StandaloneResurrectionRecipe>>,
@@ -3513,7 +3442,6 @@ impl ServerState {
         Ok(attachments.len())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn retire_attachment(&self, client_id: u64) {
         let attach = lock_attach_gate(&self.attach_gate);
         if let Ok(mut attachments) = self.attachments.lock() {
@@ -3522,7 +3450,6 @@ impl ServerState {
         let _ = self.subscribers.remove(client_id);
         drop(attach);
         release_client_control(self, client_id);
-        #[cfg(feature = "terminal-state-stream")]
         self.remove_terminal_surface(client_id);
     }
 
@@ -4135,7 +4062,6 @@ impl ServerState {
         {
             return false;
         }
-        #[cfg(feature = "terminal-state-stream")]
         self.agent_prompt_admission.notify();
         let Ok(_barrier) = self.termination_barrier.lock() else {
             self.termination_requested.store(false, Ordering::Release);
@@ -4171,7 +4097,6 @@ impl ServerState {
         if self.provider_exit_observed.load(Ordering::Acquire) {
             return Err(OperationReceiptReason::HostExiting);
         }
-        #[cfg(feature = "terminal-state-stream")]
         let _mutation =
             TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)
                 .map_err(|_| OperationReceiptReason::HostExiting)?;
@@ -4263,24 +4188,19 @@ impl ServerState {
             ));
             classify_resize_commit_failure(error)
         })?;
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = presentation_degradation;
-        #[cfg(feature = "terminal-state-stream")]
-        {
-            let output_sequence = host.current_output_seq();
-            drop(host);
-            drop(master);
-            if let Some(degradation) = presentation_degradation {
-                self.diagnostics.record(
-                    RuntimeDiagnosticEvent::TerminalPresentationDegraded,
-                    RuntimeDiagnosticFields::terminal_presentation_degraded(
-                        terminal_presentation_degradation_code(degradation),
-                        output_sequence,
-                    ),
-                );
-            }
-            let _ = self.viewport_publication.mark_dirty();
+        let output_sequence = host.current_output_seq();
+        drop(host);
+        drop(master);
+        if let Some(degradation) = presentation_degradation {
+            self.diagnostics.record(
+                RuntimeDiagnosticEvent::TerminalPresentationDegraded,
+                RuntimeDiagnosticFields::terminal_presentation_degraded(
+                    terminal_presentation_degradation_code(degradation),
+                    output_sequence,
+                ),
+            );
         }
+        let _ = self.viewport_publication.mark_dirty();
         Ok(())
     }
 
@@ -4305,7 +4225,6 @@ impl ServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn enqueue_terminal_record_ordered(
         &self,
         delivery: &Arc<SubscriberDelivery>,
@@ -4328,7 +4247,6 @@ impl ServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn broadcast_terminal_record_ordered(
         &self,
         record: terminal_state_protocol::TerminalStateRecord,
@@ -4403,7 +4321,6 @@ impl ServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn prepare_structured_batch(
         record: terminal_state_protocol::TerminalStateRecord,
         terminal_base_protocol_minor: u8,
@@ -4421,7 +4338,6 @@ impl ServerState {
         Ok((encoded, viewport_terminal_epoch))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn sequence_prepared_structured_batch(
         &self,
         mut prepared: (Vec<Vec<u8>>, Option<String>),
@@ -4533,7 +4449,6 @@ impl ClientRegistration {
         if self.owns_control {
             release_client_control(&self.state, self.client_id);
         }
-        #[cfg(feature = "terminal-state-stream")]
         self.state.remove_terminal_surface(self.client_id);
         self.active = false;
         Ok(())
@@ -4556,7 +4471,6 @@ impl Drop for ClientRegistration {
         if self.owns_control {
             release_client_control(&self.state, self.client_id);
         }
-        #[cfg(feature = "terminal-state-stream")]
         self.state.remove_terminal_surface(self.client_id);
     }
 }
@@ -4719,7 +4633,6 @@ fn serve_client(
             RetryPosture::Never,
         );
     }
-    #[cfg(feature = "terminal-state-stream")]
     if !terminal_capability_request_is_consistent(&hello.requested_capabilities) {
         return refuse(
             &codec,
@@ -4818,15 +4731,12 @@ fn serve_client(
     // authorization proof for the current Host generation.
     let managed_agent_state_report =
         agent_state_report && state.common.session_class == SessionClass::Managed;
-    #[cfg(feature = "terminal-state-stream")]
     let managed_agent_prompt_selection = select_managed_agent_prompt_capability(
         hello.requested_mode,
         state.common.session_class == SessionClass::Managed,
         &state.common.capabilities,
         &hello.requested_capabilities,
     );
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let managed_agent_prompt_selection = None;
     let managed_agent_prompt = managed_agent_prompt_selection.is_some();
     let client_id = state.next_client.fetch_add(1, Ordering::Relaxed);
     let mut owns_control = false;
@@ -4973,43 +4883,31 @@ fn serve_client(
     let screen_snapshot_profile = selected_capabilities
         .iter()
         .any(|capability| capability == SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_projection = selected_capabilities
         .iter()
         .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_input_intents = selected_capabilities
         .iter()
         .any(|capability| capability == TERMINAL_INPUT_INTENT_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = selected_capabilities
         .iter()
         .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let agent_prompt_while_working = selected_capabilities
         .iter()
         .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_wheel = terminal_viewport_wheel_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_history_find =
         hmux_runtime_contract::terminal_history_find_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let draft_guarded_input =
         hmux_runtime_contract::DraftGuardedInput::selected(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let attention_response_input =
         hmux_runtime_contract::terminal_attention_response_input_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let draft_resolution_input =
         hmux_runtime_contract::terminal_draft_resolution_input_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_base_protocol_minor =
         selected_terminal_base_protocol_minor(&selected_capabilities)
             .unwrap_or(TERMINAL_STATE_BASE_PROTOCOL_MINOR);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_multipart = terminal_viewport_multipart_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let mut terminal_viewport_active_connection = if terminal_viewport_projection {
         Some(
             permit
@@ -5082,7 +4980,6 @@ fn serve_client(
     ));
     let receiver = queue.receiver();
     let backpressure = Arc::new(AtomicBool::new(false));
-    #[cfg(feature = "terminal-state-stream")]
     let delivery = if terminal_viewport_projection {
         SubscriberDelivery::new_viewport(
             queue,
@@ -5100,21 +4997,9 @@ fn serve_client(
             snapshot_projection,
         )
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let delivery = SubscriberDelivery::new(
-        queue,
-        Arc::clone(&backpressure),
-        state.diagnostics.clone(),
-        snapshot_projection,
-    );
-    #[cfg(feature = "terminal-state-stream")]
     let mut viewport_worker = None;
     let (ack, reply, exit) = {
-        #[cfg(feature = "terminal-state-stream")]
         let mut host = lock(&state.host)?;
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let host = lock(&state.host)?;
-        #[cfg(feature = "terminal-state-stream")]
         let reply = if terminal_viewport_projection {
             None
         } else {
@@ -5126,36 +5011,21 @@ fn serve_client(
                 snapshot_projection,
             )?)
         };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let reply = Some(attach_reply(
-            &host,
-            &state.fence,
-            reconnect_cursor.as_ref(),
-            initial_snapshot_profile,
-            snapshot_projection,
-        )?);
         let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
-        #[cfg(feature = "terminal-state-stream")]
         let initial_agent_identity = (terminal_viewport_projection && agent_identity)
             .then(|| inspection.agent_identity.cloned())
             .flatten();
-        #[cfg(feature = "terminal-state-stream")]
         let initial_working_directory = (terminal_viewport_projection && working_directory_frame)
             .then(|| inspection.working_directory.cloned())
             .flatten();
-        #[cfg(feature = "terminal-state-stream")]
         let initial_agent_runtime_state = (terminal_viewport_projection && agent_runtime_state)
             .then(|| inspection.agent_runtime_state.cloned())
             .flatten();
-        #[cfg(feature = "terminal-state-stream")]
         let initial_provider_conversation_identity = (terminal_viewport_projection
             && provider_conversation_identity)
             .then(|| inspection.provider_conversation_identity.cloned())
             .flatten();
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = inspection;
         let exit = tombstone.map(|value| value.exit.clone());
-        #[cfg(feature = "terminal-state-stream")]
         let viewport_projection = if terminal_viewport_projection {
             let active_connection = terminal_viewport_active_connection
                 .take()
@@ -5183,7 +5053,6 @@ fn serve_client(
         // projection worker are both registered, making readiness one commit
         // point instead of an acknowledgement followed by asynchronous setup.
         let publish_order = lock(&state.publish_order)?;
-        #[cfg(feature = "terminal-state-stream")]
         let viewport_projection = {
             let semantic_seeds = [
                 initial_agent_runtime_state.map(FrameBody::AgentRuntimeState),
@@ -5252,7 +5121,6 @@ fn serve_client(
         };
         drop(host);
         drop(publish_order);
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(viewport) = viewport_projection {
             match state.register_seeded_terminal_view_projection(
                 client_id,
@@ -5387,27 +5255,16 @@ fn serve_client(
             provider_conversation_identity_only_report,
             provider_conversation_continuation,
             managed_authorization_grant,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_viewport_projection,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_input_intents,
-            #[cfg(feature = "terminal-state-stream")]
             agent_prompt: managed_agent_prompt_selection,
-            #[cfg(feature = "terminal-state-stream")]
             process_observed_agent_prompt,
-            #[cfg(feature = "terminal-state-stream")]
             agent_prompt_while_working,
-            #[cfg(feature = "terminal-state-stream")]
             draft_guarded_input,
-            #[cfg(feature = "terminal-state-stream")]
             attention_response_input,
-            #[cfg(feature = "terminal-state-stream")]
             draft_resolution_input,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_viewport_wheel,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_history_find,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_base_protocol_minor,
         },
     );
@@ -5423,7 +5280,6 @@ fn serve_client(
     );
     transport.interrupt();
     // The client has its answer. Only the closing record waits for this.
-    #[cfg(feature = "terminal-state-stream")]
     drop(viewport_worker);
     Ok(ConnectionEnd::Detached {
         attach_mode,
@@ -5459,42 +5315,22 @@ struct ClientPermissions {
     provider_conversation_identity_only_report: bool,
     provider_conversation_continuation: bool,
     managed_authorization_grant: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_viewport_projection: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_input_intents: bool,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt: Option<AgentPromptCapabilitySelection>,
-    #[cfg(feature = "terminal-state-stream")]
     process_observed_agent_prompt: bool,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt_while_working: bool,
-    #[cfg(feature = "terminal-state-stream")]
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-    #[cfg(feature = "terminal-state-stream")]
     attention_response_input: bool,
-    #[cfg(feature = "terminal-state-stream")]
     draft_resolution_input: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_viewport_wheel: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_history_find: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_base_protocol_minor: u8,
 }
 
 impl ClientPermissions {
     fn may_resize_terminal_surface(self) -> bool {
-        self.owns_control || self.shared || {
-            #[cfg(feature = "terminal-state-stream")]
-            {
-                self.terminal_viewport_projection
-            }
-            #[cfg(not(feature = "terminal-state-stream"))]
-            {
-                false
-            }
-        }
+        self.owns_control || self.shared || self.terminal_viewport_projection
     }
 }
 
@@ -5539,7 +5375,6 @@ fn client_read_loop(
             }
             Err(error) => return Err(error.into()),
         };
-        #[cfg(feature = "terminal-state-stream")]
         let body = if payload.starts_with(&terminal_state_protocol::ENVELOPE_MAGIC) {
             if !permissions.terminal_viewport_projection {
                 FrameBody::Error(ErrorFrame {
@@ -5635,11 +5470,6 @@ fn client_read_loop(
                 .into_valid()?
                 .body
         };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let body = codec
-            .decode_payload_for_dispatch(&payload)?
-            .into_valid()?
-            .body;
         let body = match body {
             FrameBody::SessionRetirementRequest(request) => {
                 if !permissions.session_retirement {
@@ -5680,7 +5510,6 @@ fn client_read_loop(
             }
             body => body,
         };
-        #[cfg(feature = "terminal-state-stream")]
         let mut resize_frame_barrier = None;
         let response = match body {
             FrameBody::Input(input) if permissions.owns_control || permissions.shared => {
@@ -5712,7 +5541,6 @@ fn client_read_loop(
                 } else {
                     generation
                 };
-                #[cfg(feature = "terminal-state-stream")]
                 let result = if permissions.terminal_viewport_projection {
                     resize_frame_barrier = Some(resize.request_id.clone());
                     let result = state.propose_terminal_surface(
@@ -5730,10 +5558,6 @@ fn client_read_loop(
                         .resize_terminal(mutation_generation, resize.rows, resize.columns)
                         .map(|()| (resize.rows, resize.columns))
                 };
-                #[cfg(not(feature = "terminal-state-stream"))]
-                let result = state
-                    .resize_terminal(mutation_generation, resize.rows, resize.columns)
-                    .map(|()| (resize.rows, resize.columns));
                 let (receipt_state, reason, applied) = match result {
                     Ok(geometry) => (ResizeReceiptState::AppliedToTerminal, None, Some(geometry)),
                     Err(
@@ -5850,7 +5674,6 @@ fn client_read_loop(
                     report,
                 );
                 state.broadcast_after_host(host, application.broadcasts);
-                #[cfg(feature = "terminal-state-stream")]
                 state.agent_prompt_admission.notify();
                 if let Some(degraded) = application.observed_conversation.as_ref().and_then(
                     |observed| {
@@ -5910,7 +5733,6 @@ fn client_read_loop(
             }),
         };
         state.enqueue_client_ordered(delivery, response)?;
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(receipt_barrier) = resize_frame_barrier {
             state.release_terminal_surface_frame(client_id, &receipt_barrier)?;
         }
@@ -5969,7 +5791,6 @@ fn poll_fd(fd: RawFd, events: libc::c_short, timeout: Duration) -> io::Result<bo
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn viewport_projection_loop(state: Arc<ServerState>) {
     let mut observed_generation = 0;
     while let Some(generation) = state.viewport_publication.wait_after(observed_generation) {
@@ -6048,7 +5869,6 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         }
         let inspection_failed = inspecting && identity.is_none();
         // A brief's Enter the program never read, claimed on this tick.
-        #[cfg(feature = "terminal-state-stream")]
         let resubmit_brief: bool;
         let changed = {
             let Ok(mut host) = state.host.lock() else {
@@ -6062,12 +5882,9 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
                 .flatten();
-            #[cfg(feature = "terminal-state-stream")]
-            {
-                resubmit_brief = host
-                    .claim_brief_resubmit(&state.fence, Instant::now())
-                    .unwrap_or(false);
-            }
+            resubmit_brief = host
+                .claim_brief_resubmit(&state.fence, Instant::now())
+                .unwrap_or(false);
             let mut metadata_changed = false;
             let mut agent_changed = false;
             let mut working_directory_changed = false;
@@ -6125,7 +5942,6 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             let changed = inspection_failed || metadata_changed || runtime_state.is_some();
             let mut broadcasts = Vec::with_capacity(2);
-            #[cfg(feature = "terminal-state-stream")]
             let agent_prompt_readiness_changed = runtime_state.is_some() || agent_changed;
             if let Some(runtime_state) = runtime_state {
                 // Publish the typed transition before the metadata snapshot.
@@ -6150,13 +5966,11 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 }
             }
             state.broadcast_after_host(host, broadcasts);
-            #[cfg(feature = "terminal-state-stream")]
             if agent_prompt_readiness_changed {
                 state.agent_prompt_admission.notify();
             }
             changed
         };
-        #[cfg(feature = "terminal-state-stream")]
         if resubmit_brief {
             brief_resubmit::start_writer(&state);
         }
@@ -6240,7 +6054,6 @@ fn classify_resize_commit_failure(error: SessionHostError) -> ResizeOperationFai
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn terminal_presentation_degradation_code(
     degradation: TerminalPresentationDegradation,
 ) -> &'static str {
@@ -6250,7 +6063,6 @@ fn terminal_presentation_degradation_code(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn terminal_history_degradation_code(error: &TerminalReplayError) -> &'static str {
     match error {
         TerminalReplayError::HistoryStorageBackpressure { .. } => "history_capacity",
@@ -6472,7 +6284,6 @@ mod tests {
     /// The oldest public desktop (v0.2.29) asks for both prompt lanes when it
     /// sends a prompt, and still gets the targeted one from a Host that no
     /// longer lists `initial_agent_prompt_v1`.
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn the_oldest_public_prompt_observer_still_gets_the_targeted_lane() {
         let requested = [
@@ -6492,7 +6303,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn managed_hosts_advertise_the_prompt_while_working() {
         assert!(
@@ -6652,7 +6462,6 @@ mod tests {
     fn expect_json_record(record: OutboundRecord) -> Arc<FrameBody> {
         match record {
             OutboundRecord::Json(body) => body,
-            #[cfg(feature = "terminal-state-stream")]
             OutboundRecord::TerminalState(_) | OutboundRecord::TerminalViewportBatch(_) => {
                 panic!("expected queued JSON control record")
             }

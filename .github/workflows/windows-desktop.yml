@@ -261,7 +261,7 @@ jobs:
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
         run: >-
           cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
-          --features terminal-state-stream --test windows_native_runtime session_files
+          --test windows_native_runtime session_files
       # The Rust tests and lint of the desktop app's Windows program, as
       # `pnpm app:windows:verify` runs them. No other check runs them, and once
       # neither passed with nobody told (#3951). A dispatch that names another

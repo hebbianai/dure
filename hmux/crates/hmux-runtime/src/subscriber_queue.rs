@@ -73,7 +73,6 @@ impl<T> BoundedQueue<T> {
     /// Atomically admits an ordered record batch. Multipart terminal snapshots
     /// must never leave a prefix in the queue: the client either receives the
     /// entire revision or reconnects for a fresh canonical snapshot.
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn try_push_batch(
         &self,
         values: impl IntoIterator<Item = (T, usize)>,
@@ -176,7 +175,6 @@ impl<T> BoundedQueue<T> {
     /// were ordered after its previous frame. A hard lifecycle barrier starts
     /// a new replacement segment: records before it remain ordered and the
     /// latest value is appended after it.
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn try_replace_matching_or_push(
         &self,
         value: T,
@@ -376,7 +374,6 @@ mod tests {
         assert_eq!(queue.try_push(2, 1), Err(PushError::Closed));
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn batch_admission_is_all_or_nothing() {
         let queue = BoundedQueue::new(3, 10, Duration::from_secs(5));
@@ -387,7 +384,6 @@ mod tests {
         assert_eq!(queue.pop(), None);
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn replaceable_tail_keeps_only_the_latest_matching_generation() {
         let queue = BoundedQueue::new(3, 10, Duration::from_secs(5));
@@ -415,7 +411,6 @@ mod tests {
         assert_eq!(queue.pop(), None);
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn replaceable_viewport_crosses_receipts_without_reordering_them() {
         let queue = BoundedQueue::new(4, 20, Duration::from_secs(5));
@@ -444,7 +439,6 @@ mod tests {
         assert_eq!(queue.pop(), None);
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn replaceable_viewport_never_crosses_a_lifecycle_barrier() {
         let queue = BoundedQueue::new(4, 20, Duration::from_secs(5));

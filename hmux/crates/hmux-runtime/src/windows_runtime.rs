@@ -16,13 +16,10 @@ mod managed_stop_intent;
 mod windows_conpty;
 mod windows_managed_stop;
 mod windows_provider_environment;
-#[cfg(feature = "terminal-state-stream")]
 mod windows_terminal;
-#[cfg(feature = "terminal-state-stream")]
 #[path = "terminal_surface/encoding.rs"]
 mod windows_terminal_encoding;
 
-#[cfg(feature = "terminal-state-stream")]
 use crate::terminal_geometry::{TerminalSurfaceGeometry, select_terminal_surface_geometry};
 
 use client_transport::{ClientTransport, SharedFrameWriter};
@@ -58,7 +55,6 @@ use hmux_host::local_protocol::{
     STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshotProfile, SessionFence,
     StandaloneTerminateReceipt, StandaloneTerminateReceiptState, VersionRange, WireFrame,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentRuntimeStateSource,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
@@ -73,7 +69,6 @@ use hmux_host::terminal_replay::{
     ExecutionLocationObservation, ProviderConversationIdentityObservation, ReplayResult,
     TerminalReplayLimits, WorkingDirectoryObservation,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::{AgentIdentityObservation, AgentRuntimeObservation};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
@@ -101,7 +96,6 @@ use hmux_runtime_contract::{
 use hmux_runtime_contract::{
     TERMINAL_INPUT_INTENT_CAPABILITY, terminal_capability_permitted_for_agent_prompt,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::{
     TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
@@ -122,9 +116,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use windows_conpty::ConPtyProcess;
 use windows_provider_environment::provider_environment;
-#[cfg(feature = "terminal-state-stream")]
 use crate::structured_upstream::StructuredUpstream;
-#[cfg(feature = "terminal-state-stream")]
 use windows_terminal::WindowsTerminalSurface;
 use crate::controller_input_effect::ControllerInputEffect;
 use windows_sys::Win32::Foundation::{
@@ -141,10 +133,7 @@ use windows_sys::Win32::System::Threading::{
 const BUILD_INFO_SUBCOMMAND: &str = "hmux-build-info";
 const INTERNAL_HOST_SUBCOMMAND: &str = "internal-hmux-windows-host";
 const HOST_BUILD_ID: &str = env!("HMUX_BUILD_ID");
-#[cfg(feature = "terminal-state-stream")]
 const RUNTIME_PRODUCT_PROFILE: &str = "structured-terminal-v1";
-#[cfg(not(feature = "terminal-state-stream"))]
-const RUNTIME_PRODUCT_PROFILE: &str = "runtime-core-v1";
 const READY_TIMEOUT: Duration = hmux_client::HOST_START_TIMEOUT;
 const READY_POLL: Duration = Duration::from_millis(25);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
@@ -158,10 +147,10 @@ const PROVIDER_JOB_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const TEST_GUARDIAN_CUT_PHASE_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_PHASE";
 #[cfg(debug_assertions)]
 const TEST_GUARDIAN_CUT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_MARKER";
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 const TEST_AGENT_PROMPT_POST_WAIT_MARKER_ENV: &str =
     "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_MARKER";
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 const TEST_AGENT_PROMPT_POST_WAIT_RELEASE_ENV: &str =
     "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_RELEASE";
 const HOST_CAPABILITIES: &[&str] = &[
@@ -175,17 +164,10 @@ const HOST_CAPABILITIES: &[&str] = &[
 ];
 
 fn advertised_capabilities() -> Vec<String> {
-    #[cfg(feature = "terminal-state-stream")]
     let mut capabilities = HOST_CAPABILITIES
         .iter()
         .map(|value| (*value).to_string())
         .collect::<Vec<_>>();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let capabilities = HOST_CAPABILITIES
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect::<Vec<_>>();
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
         [
             TERMINAL_STATE_BINARY_CAPABILITY,
@@ -216,9 +198,7 @@ fn advertised_capabilities() -> Vec<String> {
 }
 
 fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String> {
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = process_observed_agent_prompt;
-    let capabilities = [
+    let mut capabilities = [
         hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
@@ -251,9 +231,6 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     ]
     .map(str::to_string)
     .to_vec();
-    #[cfg(feature = "terminal-state-stream")]
-    let mut capabilities = capabilities;
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
         [
             AGENT_PROMPT_CAPABILITY,
@@ -261,7 +238,6 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         ]
         .map(str::to_string),
     );
-    #[cfg(feature = "terminal-state-stream")]
     if process_observed_agent_prompt {
         capabilities.push(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY.to_string());
     }
@@ -474,13 +450,10 @@ fn launch_managed_with_lineage(
     lineage: managed_create_intent::ManagedCreateIntentLineage,
 ) -> Result<ManagedCreateReceipt> {
     request.validate()?;
-    #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = {
         let (provider_program, _) = resolve_command(request.command());
         direct_launch::direct_launch_agent(request.provider_id(), &provider_program).is_some()
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let process_observed_agent_prompt = false;
     managed_create_failure::ensure_required_capabilities(
         &request,
         &effective_managed_host_capabilities(process_observed_agent_prompt),
@@ -1344,7 +1317,7 @@ fn cut_host_at_guardian_boundary_for_test(_phase: TestGuardianCutPhase) -> Resul
     Ok(())
 }
 
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 fn pause_after_agent_prompt_wait_for_test(
     wait: Option<crate::agent_prompt_admission::AgentPromptWaitOutcome>,
 ) -> Result<()> {
@@ -1382,7 +1355,7 @@ fn pause_after_agent_prompt_wait_for_test(
     Ok(())
 }
 
-#[cfg(all(feature = "terminal-state-stream", not(debug_assertions)))]
+#[cfg(not(debug_assertions))]
 fn pause_after_agent_prompt_wait_for_test(
     _wait: Option<crate::agent_prompt_admission::AgentPromptWaitOutcome>,
 ) -> Result<()> {
@@ -1406,10 +1379,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     };
     let launched_agent =
         direct_launch::direct_launch_agent(&packet.provider_id, &packet.provider_program);
-    #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = launched_agent.is_some();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let process_observed_agent_prompt = false;
     let mut capabilities = advertised_capabilities();
     match packet.session_class {
         SessionClass::Standalone => {
@@ -1574,7 +1544,6 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatusOrReport,
         )?;
     }
-    #[cfg(feature = "terminal-state-stream")]
     if let Some(agent) = launched_agent {
         session_host.observe_agent_identity(
             &fence,
@@ -1610,7 +1579,6 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         fence: fence.clone(),
         host_process,
         host: Mutex::new(session_host),
-        #[cfg(feature = "terminal-state-stream")]
         agent_prompt_admission:
             agent_prompt_admission::AgentPromptAdmissionSignal::default(),
         provider: Arc::clone(&provider),
@@ -1619,11 +1587,8 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         controller: Mutex::new(None),
         launch_owner_proof: Mutex::new(packet.launch_owner_proof.clone()),
         next_client: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         next_terminal_state_record: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         structured_publication: Mutex::new(()),
-        #[cfg(feature = "terminal-state-stream")]
         terminal_surfaces: Mutex::new(HashMap::new()),
         stopping: AtomicBool::new(false),
         termination_tx,
@@ -1653,7 +1618,6 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         }
         if let Some(code) = provider.wait_timeout(PROVIDER_WAIT_POLL)? {
             state.stopping.store(true, Ordering::Release);
-            #[cfg(feature = "terminal-state-stream")]
             state.agent_prompt_admission.notify();
             break code;
         }
@@ -1708,7 +1672,6 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
                 host.complete_provider(&fence, status.clone()),
             )?
         };
-        #[cfg(feature = "terminal-state-stream")]
         provider_exit::step(
             "publication_seal",
             state
@@ -1788,7 +1751,6 @@ fn drain_console(
 
 enum WindowsOutboundRecord {
     Control(Box<FrameBody>),
-    #[cfg(feature = "terminal-state-stream")]
     TerminalStateBatch(Vec<Vec<u8>>),
 }
 
@@ -1796,11 +1758,9 @@ enum WindowsOutboundRecord {
 struct WindowsSubscriber {
     sender: mpsc::SyncSender<WindowsOutboundRecord>,
     interrupt: Arc<dyn TransportInterrupt>,
-    #[cfg(feature = "terminal-state-stream")]
     surface: Option<Arc<Mutex<WindowsTerminalSurface>>>,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone, Copy)]
 struct WindowsTerminalSurfaceState {
     geometry: Option<TerminalSurfaceGeometry>,
@@ -1808,14 +1768,12 @@ struct WindowsTerminalSurfaceState {
     geometry_generation: u64,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 enum PreparedStructuredInput {
     StaleTerminalEpoch,
     StaleGeometryGeneration,
     Valid(crate::input_transaction::InputAdmission),
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl PreparedStructuredInput {
     fn admission(&self) -> Option<&crate::input_transaction::InputAdmission> {
         match self {
@@ -1831,7 +1789,6 @@ struct WindowsServerState {
     fence: SessionFence,
     host_process: ProcessProof,
     host: Mutex<SessionHost>,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal,
     provider: Arc<ConPtyProcess>,
     controller_submit: Mutex<crate::controller_input::SubmitScanner>,
@@ -1839,11 +1796,8 @@ struct WindowsServerState {
     controller: Mutex<Option<u64>>,
     launch_owner_proof: Mutex<Option<String>>,
     next_client: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     next_terminal_state_record: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     structured_publication: Mutex<()>,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_surfaces: Mutex<HashMap<u64, WindowsTerminalSurfaceState>>,
     stopping: AtomicBool,
     termination_tx: mpsc::SyncSender<()>,
@@ -1886,7 +1840,6 @@ impl WindowsServerState {
                 )
             },
         );
-        #[cfg(feature = "terminal-state-stream")]
         self.agent_prompt_admission.notify();
         Ok(transaction)
     }
@@ -1898,7 +1851,6 @@ impl WindowsServerState {
         };
         if let Some(runtime_state) = runtime_state {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
-            #[cfg(feature = "terminal-state-stream")]
             self.agent_prompt_admission.notify();
         }
         Ok(())
@@ -1921,7 +1873,6 @@ impl WindowsServerState {
     fn broadcast_classic_output(&self, body: FrameBody) {
         if let Ok(subscribers) = self.subscribers.lock() {
             for subscriber in subscribers.values() {
-                #[cfg(feature = "terminal-state-stream")]
                 if subscriber.surface.is_some() {
                     continue;
                 }
@@ -1951,7 +1902,6 @@ impl WindowsServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn apply_structured_upstream(&self, client_id: u64, payload: &[u8]) -> Result<()> {
         let surface = lock(&self.subscribers)?
             .get(&client_id)
@@ -2043,7 +1993,6 @@ impl WindowsServerState {
         Ok(())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn validated_input_admission(
         &self,
         record_id: u64,
@@ -2076,7 +2025,6 @@ impl WindowsServerState {
         Ok(PreparedStructuredInput::Valid(admission))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn wait_for_agent_prompt(
         &self,
         admission: &crate::input_transaction::InputAdmission,
@@ -2099,7 +2047,6 @@ impl WindowsServerState {
             .map(Some)
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn apply_structured_input(
         &self,
         client_id: u64,
@@ -2356,7 +2303,6 @@ impl WindowsServerState {
         Ok((receipt, false))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn apply_structured_viewport(
         &self,
         surface: &Arc<Mutex<WindowsTerminalSurface>>,
@@ -2413,7 +2359,6 @@ impl WindowsServerState {
         )))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn enqueue_terminal_record(
         &self,
         client_id: u64,
@@ -2435,7 +2380,6 @@ impl WindowsServerState {
         )
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn publish_structured_viewports_locked(&self) -> Result<()> {
         let subscribers = lock(&self.subscribers)?
             .iter()
@@ -2490,7 +2434,6 @@ impl WindowsServerState {
         Ok(())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn detach_terminal_surface(
         &self,
         client_id: u64,
@@ -2635,7 +2578,6 @@ fn serve_client(
         )?;
         return Ok(());
     }
-    #[cfg(feature = "terminal-state-stream")]
     if !terminal_capability_request_is_consistent(&hello.requested_capabilities) {
         send_body(
             &codec,
@@ -2661,15 +2603,12 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .any(|capability| capability == AGENT_STATE_REPORT_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let managed_agent_prompt_selection = select_managed_agent_prompt_capability(
         hello.requested_mode,
         managed,
         &state.common.capabilities,
         &hello.requested_capabilities,
     );
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let managed_agent_prompt_selection = None;
     let managed_agent_prompt = managed_agent_prompt_selection.is_some();
     let generation = if hello.requested_mode == AttachMode::Controller {
         if managed {
@@ -2857,12 +2796,9 @@ fn serve_client(
     let reconnect = selected_capabilities
         .iter()
         .any(|capability| capability == RECONNECT_RESUME_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let structured = selected_capabilities
         .iter()
         .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let structured = false;
     let profile = if profiles {
         hello
             .initial_snapshot_profile
@@ -2873,13 +2809,8 @@ fn serve_client(
     let (sender, receiver) = mpsc::sync_channel(CLIENT_QUEUE_CAPACITY);
     let writer_interrupt = transport.interrupt_handle();
     {
-        #[cfg(feature = "terminal-state-stream")]
         let _publication = lock(&state.structured_publication)?;
-        #[cfg(feature = "terminal-state-stream")]
         let mut host = lock(&state.host)?;
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let host = lock(&state.host)?;
-        #[cfg(feature = "terminal-state-stream")]
         let (surface, mut terminal_seed) = if structured {
             let (surface, records) = WindowsTerminalSurface::attach(
                 &mut host,
@@ -2915,7 +2846,6 @@ fn serve_client(
         sender.send(WindowsOutboundRecord::Control(Box::new(
             FrameBody::HelloAck(ack),
         )))?;
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(mut records) = terminal_seed.take() {
             windows_terminal_encoding::sequence_prepared_structured_record(
                 &state.next_terminal_state_record,
@@ -2933,7 +2863,6 @@ fn serve_client(
                 sender.send(WindowsOutboundRecord::Control(Box::new(body)))?;
             }
         }
-        #[cfg(feature = "terminal-state-stream")]
         if structured {
             lock(&state.terminal_surfaces)?.insert(
                 client_id,
@@ -2949,7 +2878,6 @@ fn serve_client(
             WindowsSubscriber {
                 sender: sender.clone(),
                 interrupt: Arc::clone(&writer_interrupt),
-                #[cfg(feature = "terminal-state-stream")]
                 surface,
             },
         );
@@ -2962,7 +2890,6 @@ fn serve_client(
                 WindowsOutboundRecord::Control(body) => {
                     (send_body(&codec, &writer, frame_id, *body), 1)
                 }
-                #[cfg(feature = "terminal-state-stream")]
                 WindowsOutboundRecord::TerminalStateBatch(records) => (
                     send_terminal_state_batch(&writer, &records),
                     u64::try_from(records.len()).unwrap_or(u64::MAX),
@@ -2985,7 +2912,6 @@ fn serve_client(
                 Ok(None) | Err(TransportError::Interrupted) => break,
                 Err(error) => return Err(error.into()),
             };
-            #[cfg(feature = "terminal-state-stream")]
             if payload.starts_with(&terminal_state_protocol::ENVELOPE_MAGIC) {
                 state.apply_structured_upstream(client_id, &payload)?;
                 continue;
@@ -3043,7 +2969,6 @@ fn serve_client(
                     )?;
                     if termination {
                         state.stopping.store(true, Ordering::Release);
-                        #[cfg(feature = "terminal-state-stream")]
                         state.agent_prompt_admission.notify();
                         let _ = state.termination_tx.try_send(());
                         break;
@@ -3089,7 +3014,6 @@ fn serve_client(
                     }
                 }
                 FrameBody::AgentStateReport(report) => {
-                    #[cfg(feature = "terminal-state-stream")]
                     let _publication = lock(&state.structured_publication)?;
                     let mut host = lock(&state.host)?;
                     let application = agent_state_report::apply(
@@ -3132,7 +3056,6 @@ fn serve_client(
                     {
                         eprintln!("hmux-runtime: {degraded}");
                     }
-                    #[cfg(feature = "terminal-state-stream")]
                     state.agent_prompt_admission.notify();
                     state.enqueue(
                         client_id,
@@ -3155,12 +3078,9 @@ fn serve_client(
         Ok(())
     })();
     let subscriber = lock(&state.subscribers)?.remove(&client_id);
-    #[cfg(feature = "terminal-state-stream")]
     if let Some(surface) = subscriber.and_then(|subscriber| subscriber.surface) {
         state.detach_terminal_surface(client_id, surface);
     }
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = subscriber;
     if owns_control {
         let mut controller = lock(&state.controller)?;
         if *controller == Some(client_id) {
@@ -3359,7 +3279,6 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        #[cfg(feature = "terminal-state-stream")]
         let _publication = lock(&state.structured_publication)?;
         let ingested = lock(&state.host)?.ingest_output(&state.fence, &buffer[..read])?;
         state.broadcast_classic_output(FrameBody::OutputDelta(ingested.delta));
@@ -3367,7 +3286,6 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
-        #[cfg(feature = "terminal-state-stream")]
         state.publish_structured_viewports_locked()?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
@@ -3390,7 +3308,6 @@ fn send_body(
     Ok(())
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn send_terminal_state_batch(
     writer: &SharedFrameWriter,
     records: &[Vec<u8>],

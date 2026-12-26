@@ -52,7 +52,7 @@ if (process.argv[3] === "--owned-windows-test-child") {
     await admitted;
     run("cargo", [
       "test", "--locked", "--manifest-path", "hmux/Cargo.toml", "--package", "hmux-runtime",
-      "--features", "terminal-state-stream", "--test", testTarget, "--", "--nocapture", "--test-threads=1",
+      "--test", testTarget, "--", "--nocapture", "--test-threads=1",
     ]);
   } finally {
     if (process.connected) process.disconnect();
@@ -63,7 +63,7 @@ if (process.argv[3] === "--owned-windows-test-child") {
   // terminal rendering or the desktop suite.
   run("cargo", [
     "build", "--locked", "--manifest-path", "hmux/Cargo.toml",
-    "--package", "hmux-runtime", "--features", "terminal-state-stream", "--bin", "hmux-runtime",
+    "--package", "hmux-runtime", "--bin", "hmux-runtime",
   ]);
   console.log(JSON.stringify({
     observation: "native-windows-lifecycle-build",

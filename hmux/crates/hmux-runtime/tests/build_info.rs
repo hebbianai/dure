@@ -11,10 +11,7 @@ fn build_info_exposes_the_compiled_product_profile() {
 
     let payload: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("build info JSON");
-    #[cfg(feature = "terminal-state-stream")]
     let expected = "structured-terminal-v1";
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let expected = "runtime-core-v1";
     assert_eq!(payload["productProfile"], expected);
     assert!(
         payload["capabilities"]

@@ -11,7 +11,6 @@ pub const STATE_WAIT: Duration = Duration::from_secs(60);
 /// The session projections a surface subscribes to. They can land while a
 /// test waits for something else: the Host's 750 ms process inspection, for
 /// one, replaces the launch-fallback working directory at a time of its own.
-#[cfg(feature = "terminal-state-stream")]
 pub fn is_session_projection(body: &hmux_host::local_protocol::FrameBody) -> bool {
     use hmux_host::local_protocol::FrameBody;
     matches!(
