@@ -4,6 +4,7 @@ import {
 	requestMaintenanceLaneInterval,
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
+import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
 import {
 	executeUnavailableManagedAgentRecovery,
 	inspectDisconnectedManagedAgentRecovery,
@@ -17,68 +18,50 @@ import {
 } from "@/lib/sessions/managed/managedAgentRehostSynchronization";
 import {
 	MANAGED_OBSERVATION_SHARE_MS,
+	type ManagedControlPlaneObservation,
 	observeManagedControlPlane,
 } from "@/lib/sessions/managed/managedControlPlaneObservation";
 import {
 	type AutomaticManagedRebootRecoveryCandidate,
-	assessManagedRebootRecovery,
 	automaticManagedRebootRecoveryCandidates,
-	type ManagedRebootRecoveryAssessment,
 } from "@/lib/sessions/managed/managedRebootRecovery";
 import { runRebootRecoveryPass } from "@/lib/sessions/managed/managedRebootRecoveryTurn";
-import {
-	publishRestoreAllOffer,
-	restoreAllOffer,
-} from "@/lib/sessions/managed/managedRestoreAllOffer";
-import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
+import { recoverInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
 
 const REBOOT_RECOVERY_PASS_MS = 5_000;
 const REBOOT_RECOVERY_INITIAL_DELAY_MS = 2_000;
-const REBOOT_RECOVERY_FAILURE_COOLDOWN_MS = 15_000;
+const REBOOT_RECOVERY_RETRY_MS = 15_000;
+const REBOOT_RECOVERY_MAX_RETRY_MS = 5 * 60_000;
 
-function rebootRecoverySnapshot(sessions: readonly HmuxSessionSummary[]) {
+function rebootRecoveryCandidates(observation: ManagedControlPlaneObservation) {
 	const state = useStore.getState();
-	return {
+	return automaticManagedRebootRecoveryCandidates({
 		agents: state.agents,
 		projects: state.projects,
 		layouts: state.layouts,
 		mounted: mountedDockviewEntries(),
-		sessions,
-	};
+		...observation,
+	});
 }
 
-/** Every local Agent whose exact Host is gone, in every Space. */
-export async function observeManagedRebootRecovery(): Promise<
-	ManagedRebootRecoveryAssessment[] | undefined
-> {
-	const observation = await observeManagedControlPlane({ maxAgeMs: 0 });
-	return observation
-		? assessManagedRebootRecovery(rebootRecoverySnapshot(observation.sessions))
-		: undefined;
-}
-
-export interface RebootRecoveryProgress {
+interface RebootRecoveryProgress {
 	/** Set once a successor exists, so a later failure is not a failed restore. */
 	replacement?: HmuxSessionSummary;
 }
 
-/** Restore one Agent whose Host is gone into its own pane and conversation.
- * A journaled restore is finished first; otherwise eligibility is recomputed
- * from a fresh exact observation at the destructive boundary. `scope` names
- * the Spaces whose panes may restore: the visible ones unattended, every
- * Space after an explicit Restore all. Resolves false when the Agent is no
- * longer eligible, and throws when the restore fails. */
-export async function recoverRebootStaleManagedAgent(
+/** Restore one Agent whose Host is gone into its own conversation. A journaled
+ * restore is finished first; otherwise eligibility is recomputed from a fresh
+ * exact observation at the destructive boundary. No pane is looked up or
+ * opened: panes follow their Agent, and one without a pane goes on in Work.
+ * Resolves false when the Agent is no longer eligible, and throws when the
+ * restore fails. */
+async function recoverRebootStaleManagedAgent(
 	candidate: AutomaticManagedRebootRecoveryCandidate,
-	scope: "visible" | "all",
-	progress: RebootRecoveryProgress = {},
+	progress: RebootRecoveryProgress,
 ): Promise<boolean> {
-	const reconciled = await reconcileManagedAgentRehost(
-		candidate.agentId,
-		candidate.panelId,
-	);
+	const reconciled = await reconcileManagedAgentRehost(candidate.agentId);
 	if (reconciled) {
 		progress.replacement = reconciled.replacement;
 		const committed = await commitReconciledManagedAgentRehostReceipt(
@@ -90,25 +73,19 @@ export async function recoverRebootStaleManagedAgent(
 	}
 
 	const observation = await observeManagedControlPlane({ maxAgeMs: 0 });
-	if (!observation) return false;
-	const assessment = assessManagedRebootRecovery(
-		rebootRecoverySnapshot(observation.sessions),
-		scope === "visible" ? observation.visibleDesktopIds : undefined,
-	).find(
-		(current) =>
-			current.outcome === "restorable" &&
-			current.candidate.identity === candidate.identity,
-	);
-	if (assessment?.outcome !== "restorable") return false;
-	const stillEligible = assessment.candidate;
+	const stillEligible =
+		observation &&
+		rebootRecoveryCandidates(observation).find(
+			(current) => current.identity === candidate.identity,
+		);
+	if (!stillEligible) return false;
 	const inspection = await inspectDisconnectedManagedAgentRecovery(
 		stillEligible.agentId,
 		stillEligible.conversationId,
-		stillEligible.panelId,
+		null,
 	);
 	if (
 		inspection.sourceLifecycle !== "unavailable" ||
-		inspection.desktopId !== stillEligible.desktopId ||
 		inspection.sourceBinding.sessionId !==
 			useStore
 				.getState()
@@ -133,48 +110,43 @@ export async function recoverRebootStaleManagedAgent(
 }
 
 function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
-	const cooldownUntil = new Map<string, number>();
+	const retries = new Map<string, { atMs: number; waitMs: number }>();
+	/** Each try that brings nothing back doubles the wait before the next. */
+	const retryLater = (identity: string) => {
+		const waitMs = Math.min(
+			(retries.get(identity)?.waitMs ?? REBOOT_RECOVERY_RETRY_MS / 2) * 2,
+			REBOOT_RECOVERY_MAX_RETRY_MS,
+		);
+		retries.set(identity, { atMs: Date.now() + waitMs, waitMs });
+	};
 	return async () => {
 		const observation = await observeManagedControlPlane({
 			maxAgeMs: MANAGED_OBSERVATION_SHARE_MS,
 		});
 		if (!observation) return false;
-		const snapshot = rebootRecoverySnapshot(observation.sessions);
-		// Background Spaces wait for an explicit Restore all; offer it here.
-		publishRestoreAllOffer(
-			restoreAllOffer(
-				assessManagedRebootRecovery(snapshot),
-				observation.visibleDesktopIds,
-				snapshot.agents,
-			),
-		);
-		const candidates = automaticManagedRebootRecoveryCandidates({
-			...snapshot,
-			visibleDesktopIds: observation.visibleDesktopIds,
-		}).sort((left, right) => left.identity.localeCompare(right.identity));
 		const now = Date.now();
 		let changed = false;
-		await recoverPanesInTurn(
-			candidates.filter(
-				({ identity }) => (cooldownUntil.get(identity) ?? 0) <= now,
+		// One at a time, however many were running before the restart.
+		await recoverInTurn(
+			rebootRecoveryCandidates(observation).filter(
+				({ identity }) => (retries.get(identity)?.atMs ?? 0) <= now,
 			),
 			"automatic_reboot_recovery",
 			async (candidate, fail) => {
 				const progress: RebootRecoveryProgress = {};
+				let recovered = false;
 				try {
-					if (
-						await recoverRebootStaleManagedAgent(candidate, "visible", progress)
-					) {
-						cooldownUntil.delete(candidate.identity);
-						changed = true;
+					if ((await inspectAgentWorktree(candidate.agentId)) === "missing") {
+						fail("worktree_missing");
+					} else {
+						recovered = await recoverRebootStaleManagedAgent(
+							candidate,
+							progress,
+						);
 					}
 				} catch (error) {
 					// A completed successor is not a failed recovery.
 					if (!progress.replacement) fail("automatic_reboot_recovery_failed");
-					cooldownUntil.set(
-						candidate.identity,
-						Date.now() + REBOOT_RECOVERY_FAILURE_COOLDOWN_MS,
-					);
 					console.warn("[automatic managed reboot recovery]", {
 						error,
 						phase: progress.replacement ? "synchronization" : "replacement",
@@ -182,6 +154,12 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 						agentId: candidate.agentId,
 						identity: candidate.identity,
 					});
+				}
+				if (recovered) {
+					retries.delete(candidate.identity);
+					changed = true;
+				} else {
+					retryLater(candidate.identity);
 				}
 				return progress.replacement !== undefined;
 			},
