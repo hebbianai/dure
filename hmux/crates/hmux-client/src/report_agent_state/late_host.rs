@@ -16,8 +16,8 @@ use hmux_runtime_contract::{
 };
 use hmux_session_protocol::{
     AGENT_PROGRESS_CAPABILITY, AGENT_STATE_REPORT_CAPABILITY,
-    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AgentStateReport, AgentStateReportOutcome,
-    AgentStateReportReceipt, AuthorizationPosture, ErrorCode, ErrorFrame,
+    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AgentStateReportOutcome, AgentStateReportReceipt,
+    AuthorizationPosture, ErrorCode, ErrorFrame,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec, FrameLimits,
     HelloAck, LifecycleState, PROTOCOL_V1, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProcessProof,
@@ -61,8 +61,6 @@ pub(crate) enum Answer {
 pub(crate) struct Received {
     pub(crate) proof: Option<String>,
     pub(crate) reports: usize,
-    /// The reports themselves, in the order they came.
-    pub(crate) delivered: Vec<AgentStateReport>,
 }
 
 pub(crate) struct Fixture {
@@ -148,7 +146,6 @@ fn serve(listener: &UnixListener, answer: Answer, fence: &SessionFence) -> Recei
     let mut received = Received {
         proof: hello.authorization_proof_reference,
         reports: 0,
-        delivered: Vec::new(),
     };
     let mut frame_id = 0;
     let mut send = |stream: &mut UnixStream, body| {
@@ -193,7 +190,6 @@ fn serve(listener: &UnixListener, answer: Answer, fence: &SessionFence) -> Recei
             continue;
         };
         received.reports += 1;
-        received.delivered.push(report.clone());
         if matches!(answer, Answer::TakesReport) {
             continue;
         }
