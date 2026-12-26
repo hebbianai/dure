@@ -12,14 +12,14 @@ use super::files::{string, Files};
 use super::refusal::ssh_host_refusal;
 use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasHost};
 use super::target::SshTargetRequest;
-use super::trust::KeyQuestion;
+use super::trust::{unreached, KeyQuestion};
 use super::{known_hosts, SshOptions, DEFAULT_BUDGET};
 use crate::remote_hmux::{build_config_from, hub_config_from};
 use dure_phone_hub::permission::PhonePermission;
 use hmux_client::gateway_invocation::gateway_invocation_for;
 use hmux_ssh_transport::{
-    execute_bounded_over_ssh, GatewayLogin, OpenSsh, OtherHostKey, RejectedKey, SavedAlias,
-    ShownKey, SshAuthentication, SshEndpoint,
+    execute_bounded_over_ssh, FailedJumpHost, GatewayLogin, JumpHostFailure, OpenSsh, OtherHostKey,
+    ProxyRoute, RejectedKey, SavedAlias, ShownKey, SshAuthentication, SshEndpoint, SshTransportError,
 };
 use serde_json::json;
 use std::collections::HashSet;
@@ -1905,10 +1905,50 @@ fn adding_a_host_reports_the_key_its_server_shows_and_what_to_do() {
             "state": "unchecked",
             "advice": "127.0.0.1 could not be reached, so its host key was not read.",
             "detail": null,
+            "unreached": true,
         })
     );
 
     assert_eq!(lab.logins(), 0, "checking a key logged in");
+}
+
+/// A check that got no answer from the server says so for a caller to branch
+/// on. What stopped at a jump host that answered, or nobody knows where, says
+/// nothing of the server.
+#[test]
+fn only_a_server_that_gave_no_answer_is_unreached() {
+    let target = || "127.0.0.1:22".to_string();
+    let at_jump_host = |failure| {
+        let name = "jump".to_string();
+        SshTransportError::JumpHostFailed(FailedJumpHost { name, failure })
+    };
+    for away in [
+        SshTransportError::Connect { target: target(), detail: "refused".into() },
+        SshTransportError::Timeout { phase: "dialling the SSH server", after: Duration::from_secs(10) },
+        at_jump_host(JumpHostFailure::Refused),
+        at_jump_host(JumpHostFailure::TimedOut),
+        at_jump_host(JumpHostFailure::NotFound),
+    ] {
+        assert!(unreached(&away, None), "{away:?}");
+    }
+    for unknown in [
+        SshTransportError::RouteUnclear { target: target() },
+        SshTransportError::Algorithms { target: target(), kind: "ciphers", offered: "none".into() },
+        at_jump_host(JumpHostFailure::Untrusted),
+        at_jump_host(JumpHostFailure::HostKey),
+        at_jump_host(JumpHostFailure::SignIn),
+        at_jump_host(JumpHostFailure::Other),
+    ] {
+        assert!(!unreached(&unknown, None), "{unknown:?}");
+    }
+    // Past its jump hosts a route proves the server gone; a proxy command may
+    // have failed on this computer, and time may have run out anywhere.
+    let jump = ProxyRoute::Jump(vec!["jump".into()]);
+    let closed = SshTransportError::Connect { target: target(), detail: "closed".into() };
+    assert!(unreached(&closed, Some(&jump)));
+    assert!(!unreached(&closed, Some(&ProxyRoute::Command)));
+    let late = SshTransportError::Timeout { phase: "the key", after: Duration::ZERO };
+    assert!(!unreached(&late, Some(&jump)));
 }
 
 /// A Host behind a jump host is checked through it, under its own
@@ -1944,6 +1984,21 @@ fn a_host_behind_a_jump_host_is_checked_through_it() {
     assert_eq!(jump["command"], jump["refusal"]["connect"]);
     assert!(jump["advice"].as_str().unwrap().starts_with("the jump host jump-trust "), "{jump}");
 
+    // Past the jump host, the server that gives no answer is unreached; a jump
+    // host that refuses the sign-in says nothing of the server behind it.
+    lab.trust(&[]);
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    lab.configure(&format!("Host db.lab\n Port {closed}"));
+    let away = SshOptions { port: Some(closed), ..alias.clone() };
+    let gone = serde_json::to_value(lab.local().check_key(&question(&away))).unwrap();
+    assert_eq!(gone["state"], "unchecked", "{gone}");
+    assert_eq!(gone["unreached"], true, "{gone}");
+    lab.configure("Host jump\n PubkeyAuthentication no");
+    let (refused, _) = check();
+    assert_eq!(refused["state"], "unchecked", "{refused}");
+    assert_eq!(refused.get("unreached"), None, "{refused}");
+    assert!(refused["detail"].as_str().unwrap().contains("refused the sign-in"), "{refused}");
+
     // A route that fails is said by Dure; what its proxy printed is the detail.
     lab.trust(&[]);
     lab.configure("Host db.lab\n ProxyCommand /bin/sh -c 'echo the proxy gave up >&2; exit 1'");
@@ -1951,6 +2006,7 @@ fn a_host_behind_a_jump_host_is_checked_through_it() {
     assert_eq!(failed["state"], "unchecked", "{failed}");
     assert_eq!(failed["advice"], "db.lab could not be reached, so its host key was not read.");
     assert!(failed["detail"].as_str().unwrap().contains("the proxy gave up"), "{failed}");
+    assert_eq!(failed.get("unreached"), None, "{failed}");
 }
 
 /// A key check through a jump host, like any connection through it, leaves

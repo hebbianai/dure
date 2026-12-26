@@ -28,8 +28,8 @@ use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
 use super::route::{saved_alias, saved_host, Local};
 use hmux_ssh_transport::{
-    host_key_algorithms, key_type_of, read_server_host_key, HostKey, KnownHost, Located,
-    RejectedKey, SavedHost, ShownKey, SshEndpoint, Untrusted,
+    host_key_algorithms, key_type_of, read_server_host_key, HostKey, JumpHostFailure, KnownHost,
+    Located, ProxyRoute, RejectedKey, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -157,16 +157,23 @@ pub(crate) enum KeyCheck {
         advice: String,
     },
     /// Its key could not be read. `detail` is what the route printed, as it
-    /// printed it.
+    /// printed it. `unreached` is there only where the server gave no answer
+    /// ([`unreached`]).
     Unchecked {
         advice: String,
         detail: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unreached: bool,
     },
 }
 
 impl KeyCheck {
     fn unchecked(advice: String, detail: Option<String>) -> Self {
-        Self::Unchecked { advice, detail }
+        Self::Unchecked {
+            advice,
+            detail,
+            unreached: false,
+        }
     }
 
     /// What this answer says about the Host's name, to keep.
@@ -682,14 +689,15 @@ impl Local {
         let asked = host_key_algorithms(&known_types);
         let key = match read_key(&mut located, &asked, KEY_TIMEOUT) {
             Ok(key) => key,
-            Err(detail) => {
-                return unseen(KeyCheck::unchecked(
-                    format!(
+            Err(unread) => {
+                return unseen(KeyCheck::Unchecked {
+                    advice: format!(
                         "{} could not be reached, so its host key was not read.",
                         question.name()
                     ),
-                    detail,
-                ))
+                    detail: unread.detail,
+                    unreached: unread.unreached,
+                })
             }
         };
         let check = if trusted.contains(&key) {
@@ -1100,18 +1108,44 @@ fn given_answer(
     }
 }
 
+/// Why the server's key was not read.
+struct Unread {
+    detail: Option<String>,
+    unreached: bool,
+}
+
 /// The key the server shows when it is asked for `algorithms`, within
-/// `limit`. A failure says nothing of a direct socket, so a refused port and a
-/// silent one read alike; through a route it carries what the route's proxy
-/// printed.
+/// `limit`. A failure says no more of a direct socket than that it got no
+/// answer, so a refused port and a silent one read alike; through a route it
+/// carries what the route's proxy printed.
 fn read_key(
     located: &mut Located,
     algorithms: &[&str],
     limit: Duration,
-) -> Result<HostKey, Option<String>> {
-    let routed = located.destination.proxy().is_some();
-    read_server_host_key(&mut located.destination, algorithms, limit)
-        .map_err(|error| routed.then(|| error.to_string()))
+) -> Result<HostKey, Unread> {
+    let route = located.destination.proxy().cloned();
+    read_server_host_key(&mut located.destination, algorithms, limit).map_err(|error| Unread {
+        unreached: unreached(&error, route.as_ref()),
+        detail: route.map(|_| error.to_string()),
+    })
+}
+
+/// Whether `error`, on the way through `route`, means that the server gave no
+/// answer: no SSH session began with it, or the jump host before it gave none
+/// either. A route that stopped nobody knows where, a jump host that answered
+/// and a `ProxyCommand`, which may have failed on this computer, say nothing
+/// of it.
+pub(super) fn unreached(error: &SshTransportError, route: Option<&ProxyRoute>) -> bool {
+    match error {
+        SshTransportError::Connect { .. } => !matches!(route, Some(ProxyRoute::Command)),
+        // Of a route, the time may have run out anywhere.
+        SshTransportError::Timeout { .. } => route.is_none(),
+        SshTransportError::JumpHostFailed(jump_host) => matches!(
+            jump_host.failure,
+            JumpHostFailure::Refused | JumpHostFailure::TimedOut | JumpHostFailure::NotFound
+        ),
+        _ => false,
+    }
 }
 
 /// What a key that is not among the trusted ones for `name` means.

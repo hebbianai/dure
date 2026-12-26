@@ -419,6 +419,26 @@ impl RouteProcess {
         }
     }
 
+    /// Whether the route goes through jump hosts, whose logs say where it
+    /// stopped. What a `ProxyCommand` reaches, nothing says.
+    pub(crate) fn has_jump_hosts(&self) -> bool {
+        !self.0.hops.is_empty()
+    }
+
+    /// [`Self::never_reached`] of a route that ended, once it has.
+    pub(crate) fn ended(&self, target: String) -> SshTransportError {
+        self.never_reached(target, !self.has_ended())
+    }
+
+    /// Whether the proxy is gone, given a moment to go.
+    fn has_ended(&self) -> bool {
+        let deadline = Instant::now() + EXIT_GRACE;
+        while !self.0.stderr_reader.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        self.0.stderr_reader.is_finished()
+    }
+
     /// Where the route stopped. One without jump hosts has none to stop at.
     fn stopped(&self, waiting: bool) -> Stopped {
         hop_log::stopped(&self.0.hops, waiting.then_some(self.0.started))
@@ -428,14 +448,11 @@ impl RouteProcess {
     /// `ProxyCommand` wrote to its standard error. Why a route ended is only
     /// ever there: the SSH client over it can only see that its stream closed.
     pub fn explain(&self, failure: impl fmt::Display) -> String {
-        let deadline = Instant::now() + EXIT_GRACE;
-        while !self.0.stderr_reader.is_finished() && Instant::now() < deadline {
-            thread::sleep(POLL_INTERVAL);
-        }
-        let why = if self.0.hops.is_empty() {
-            self.last_words()
+        let ended = self.has_ended();
+        let why = if self.has_jump_hosts() {
+            self.stopped(!ended).why()
         } else {
-            self.stopped(!self.0.stderr_reader.is_finished()).why()
+            self.last_words()
         };
         self.with_reason(failure, why)
     }

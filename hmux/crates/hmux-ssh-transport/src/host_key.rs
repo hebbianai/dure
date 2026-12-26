@@ -177,13 +177,19 @@ async fn observe(
     if let Some(host_key) = observed.lock().expect("observed host-key lock").take() {
         return Ok(host_key);
     }
-    Err(match result {
-        Err(error) => SshTransportError::not_connected(target, &error, |error| {
+    Err(match (result, &process) {
+        // Of a route that ended: which machine it did not get past.
+        (Err(error), Some(process))
+            if process.has_jump_hosts() && !matches!(error, russh::Error::NoCommonAlgo { .. }) =>
+        {
+            process.ended(target)
+        }
+        (Err(error), _) => SshTransportError::not_connected(target, &error, |error| {
             process
                 .as_ref()
                 .map_or_else(|| error.to_string(), |process| process.explain(error))
         }),
-        Ok(_) => SshTransportError::Connect {
+        (Ok(_), _) => SshTransportError::Connect {
             target,
             detail: "the SSH handshake offered no host key".to_string(),
         },

@@ -23,11 +23,14 @@ import {
 	type AgentRemovalPlan,
 	AgentRemovalTargetMismatchError,
 	executeAgentRemovalDispatch,
+	executeAgentRemovalDispatches,
 	finalizeStoppedAgentRemoval,
 	prepareAgentRemovalDispatch,
+	prepareAgentRemovalDispatches,
 	prepareAgentRemovalPlans,
 	type StoppedAgentRemoval,
 	stoppedAgentRemovalAppliesToAgent,
+	unstoppedAgentRemovalPlans,
 } from "@/lib/agents/agentRemovalRuntime";
 import {
 	inspectPreparedAgentWorktreeScope,
@@ -45,6 +48,7 @@ import {
 	captureSshHostRemovalLayouts,
 	type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
+import { onSshHostServer } from "@/lib/agents/sshHostUnreached";
 import { t } from "@/lib/i18n";
 import {
 	markSshHostRegistered,
@@ -591,26 +595,6 @@ async function assertDurableRemovalScope(
 	throw new PaneCommandError("pane_changed", message);
 }
 
-async function prepareAgentRemovalDispatches(
-	plans: readonly AgentRemovalPlan[],
-): Promise<AgentRemovalDispatch[]> {
-	const dispatches: AgentRemovalDispatch[] = [];
-	for (const plan of plans) {
-		dispatches.push(await prepareAgentRemovalDispatch(plan));
-	}
-	return dispatches;
-}
-
-async function executeAgentRemovalDispatches(
-	dispatches: readonly AgentRemovalDispatch[],
-): Promise<StoppedAgentRemoval[]> {
-	const stopped: StoppedAgentRemoval[] = [];
-	for (const dispatch of dispatches) {
-		stopped.push(await executeAgentRemovalDispatch(dispatch));
-	}
-	return stopped;
-}
-
 async function durableAgentTargets(
 	removals: readonly StoppedAgentRemoval[],
 	authority: Pick<DurableProjectionScopeState, "projects" | "sshHosts">,
@@ -827,13 +811,22 @@ function sshHostBatchApplies(
 	});
 }
 
+/** Removes the Host of `plan` with its agents, projects and panes, once its
+ * server has stopped those agents. `fromAppOnly` asks the server nothing, for
+ * one that could not be reached: its agents may go on running there. */
 export async function executeSshHostRemoval(
 	plan: SshHostRemovalPlan,
+	{ fromAppOnly = false }: { readonly fromAppOnly?: boolean } = {},
 ): Promise<SshHostRemovalPlan> {
 	assertSshHostPaneScope(plan);
 	assertSshHostRemovalScope(plan);
-	const agents = await prepareAgentRemovalPlans(plan.agents);
-	const dispatches = await prepareAgentRemovalDispatches(agents);
+	const dispatches = await onSshHostServer(plan, async () =>
+		prepareAgentRemovalDispatches(
+			fromAppOnly
+				? unstoppedAgentRemovalPlans(plan.agents)
+				: await prepareAgentRemovalPlans(plan.agents),
+		),
+	);
 	await assertSshHostRemovalBackends(plan);
 	assertSshHostPaneScope(plan);
 	assertSshHostRemovalScope(plan);
@@ -854,7 +847,9 @@ export async function executeSshHostRemoval(
 	await takeBackSshHostKeys(plan.hostId, { removed: true });
 	try {
 		const authority = useStore.getState();
-		const stopped = await executeAgentRemovalDispatches(dispatches);
+		const stopped = await onSshHostServer(plan, () =>
+			executeAgentRemovalDispatches(dispatches),
+		);
 		const targets = await durableAgentTargets(stopped, authority);
 		const applied = await removeAgentProjectionDurably({
 			mode: "batch",

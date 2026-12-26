@@ -330,6 +330,14 @@ function agentRemovalPlan(
 	};
 }
 
+/** Plans that take `agents` out of this app only: nothing is asked to stop,
+ * and nothing says that they did. */
+export function unstoppedAgentRemovalPlans(
+	agents: readonly Agent[],
+): AgentRemovalPlan[] {
+	return agents.map((agent) => agentRemovalPlan(agent, { kind: "registry" }));
+}
+
 function assertExecutionTargetSource(
 	source: "local" | "ssh",
 	executionTarget?: AgentRemovalExecutionTarget,
@@ -490,6 +498,16 @@ export async function prepareAgentRemovalDispatch(
 	return { kind: "registry", plan, finalizationIdentity };
 }
 
+export async function prepareAgentRemovalDispatches(
+	plans: readonly AgentRemovalPlan[],
+): Promise<AgentRemovalDispatch[]> {
+	const dispatches: AgentRemovalDispatch[] = [];
+	for (const plan of plans) {
+		dispatches.push(await prepareAgentRemovalDispatch(plan));
+	}
+	return dispatches;
+}
+
 export async function executeAgentRemovalDispatch(
 	dispatch: AgentRemovalDispatch,
 	options: { readonly resumeCanonical?: boolean } = {},
@@ -572,6 +590,16 @@ export async function executeAgentRemovalDispatch(
 		plan: dispatch.plan,
 		finalizationIdentity: dispatch.finalizationIdentity,
 	};
+}
+
+export async function executeAgentRemovalDispatches(
+	dispatches: readonly AgentRemovalDispatch[],
+): Promise<StoppedAgentRemoval[]> {
+	const stopped: StoppedAgentRemoval[] = [];
+	for (const dispatch of dispatches) {
+		stopped.push(await executeAgentRemovalDispatch(dispatch));
+	}
+	return stopped;
 }
 
 export async function stoppedAgentRemovalAppliesToAgent(

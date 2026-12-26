@@ -100,6 +100,14 @@ impl RouteProcess {
     pub(crate) fn never_reached(&self, _target: String, _waiting: bool) -> SshTransportError {
         match self.0 {}
     }
+
+    pub(crate) fn has_jump_hosts(&self) -> bool {
+        match self.0 {}
+    }
+
+    pub(crate) fn ended(&self, _target: String) -> SshTransportError {
+        match self.0 {}
+    }
 }
 
 pub(crate) enum AsyncProxyStream {}
