@@ -44,6 +44,7 @@ import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStorePro
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import {
 	currentCredentialActionContext,
+	findTargetAgent,
 	getAgentRuntimeRouteKey,
 	resolveTargetAgent,
 	validateAgentRuntimeProjection,
@@ -633,7 +634,7 @@ export const recoverStructuredAgentRuntimeProjection =
 				expectedGeneration,
 			),
 		isCurrentSource: (source) => {
-			const profile = getAgentById(source.agentId)?.interactionProfile;
+			const profile = findTargetAgent(source)?.interactionProfile;
 			return (
 				profile?.kind === "structured_protocol" &&
 				profile.backendProfileId === source.backendProfileId &&
@@ -643,9 +644,13 @@ export const recoverStructuredAgentRuntimeProjection =
 		project: (agentId, observation) => {
 			projectAgentRuntimeTransition(agentId, observation);
 		},
-		observeRepair: observeAgentRuntimeRepair,
-		currentOwnerKey: (agentId) => {
-			const agent = getAgentById(agentId);
+		// Repairs are kept by ID, for the Agent that ID finds here.
+		observeRepair: (source, observation) => {
+			if (findTargetAgent(source) === getAgentById(source.agentId))
+				observeAgentRuntimeRepair(source.agentId, observation);
+		},
+		currentOwnerKey: (source) => {
+			const agent = findTargetAgent(source);
 			return agent ? agentRuntimePresentationOwnerKey(agent) : undefined;
 		},
 	});

@@ -72,15 +72,6 @@ export function publishAgentSessionLaunchSelection(
 /** Runs one launch pill step inside the window that owns the source pane. */
 export const executeAgentSessionLaunchSelectionStep = channel.execute;
 
-/** The launch pills of one of this window's panes, seen from elsewhere in the
- * window, such as the Work view: the pane's presentation as it changes, and
- * every command run on the pane's own handlers. */
-export function agentPaneLaunchSelection(
-	paneId: string,
-): AgentSessionLaunchSelectionMirror {
-	return channel.follow(paneId);
-}
-
 /** A large window's view of its source pane's launch pills. `send` delivers
  * each step to the window that owns the source pane; presentations arrive
  * from there in sequence, and an older one never replaces a newer one. */

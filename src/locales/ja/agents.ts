@@ -183,9 +183,6 @@ export const agents: Record<string, string> = {
 		"{host} にファイルをアップロードできませんでした。もう一度送信すると再試行します。",
 	"agents.chat.effortLabel": "推論の強さ",
 	"agents.chat.modelLabel": "モデル",
-	"agents.chat.launchInPane": "ペインでモデルと推論の強さを変更",
-	"agents.chat.launchInPaneOpen":
-		"ペインを開いてモデル、推論の強さ、権限を変更",
 	"agents.launch.quotaLimit": "{account} は {group} の上限に達しています",
 	"agents.chat.permissionDefault": "デフォルト権限",
 	"agents.chat.permissionLabel": "権限",
@@ -384,6 +381,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "保留中の変更をキャンセル",
 	"agents.runtime.pendingSettingsFailed": "設定を適用できませんでした。再選択するかキャンセルしてください。",
 	"agents.runtime.switchFailed": "ランタイムの切り替えを確認できませんでした。再試行すると現在のセッション状態に復旧します。",
+	"agents.runtime.pickFailed": "この選択がエージェントに反映されたか確認できませんでした。もう一度選ぶと、再度試します。",
+	"agents.runtime.pickRefused": "この選択は反映されませんでした。エージェントは現在の設定のままです。",
 	"agents.runtime.busyRefused": "処理中だったため未変更",
 	"agents.runtime.busyRefusedDetail": "エージェントが処理中だったため、この選択は反映されませんでした。終わったらもう一度選んでください。",
 	"agents.runtime.viewLabel": "表示",

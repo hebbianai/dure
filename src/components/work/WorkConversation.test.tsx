@@ -24,6 +24,9 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
+import { chooseSelectValue, openSelect } from "@/test/select";
 
 const mocks = vi.hoisted(() => ({
 	chatSession: vi.fn<() => AgentChatSessionView>(),
@@ -31,6 +34,9 @@ const mocks = vi.hoisted(() => ({
 	readTranscript: vi.fn(),
 	followTranscript: vi.fn(),
 	terminalProps: vi.fn(),
+	inspectRuntime: vi.fn(),
+	changeSettings: vi.fn(),
+	catalog: vi.fn(),
 }));
 
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
@@ -48,6 +54,29 @@ vi.mock("@/lib/ipc/conversations", () => ({
 		mocks.readTranscript(...args),
 	followProviderConversationTranscript: (...args: unknown[]) =>
 		mocks.followTranscript(...args),
+}));
+
+vi.mock("@/lib/agents/agentRuntimeProjectionInspection", () => ({
+	inspectAgentRuntimeProjection: (...args: unknown[]) =>
+		mocks.inspectRuntime(...args),
+}));
+
+vi.mock(
+	"@/lib/agents/agentRuntimeLaunchSelectionChange",
+	async (importOriginal) => ({
+		...(await importOriginal<
+			typeof import("@/lib/agents/agentRuntimeLaunchSelectionChange")
+		>()),
+		requestAgentLaunchSelectionChange: (...args: unknown[]) =>
+			mocks.changeSettings(...args),
+	}),
+);
+
+vi.mock("@/lib/agents/providerModelCatalogSource", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/agents/providerModelCatalogSource")
+	>()),
+	agentProviderCatalogSource: () => ({ key: "catalog", load: mocks.catalog }),
 }));
 
 vi.mock("@/components/terminal/TerminalView", () => ({
@@ -173,8 +202,26 @@ describe("WorkConversation", () => {
 		});
 		mocks.followTranscript.mockReset().mockResolvedValue(() => {});
 		mocks.terminalProps.mockReset();
+		mocks.inspectRuntime.mockReset().mockResolvedValue({
+			state: "stable",
+			interactionProfile: "native_cli",
+			routeAuthority: testDureBackendRouteAuthority("dure-local", "one", "local"),
+			sessionId: "s-native",
+			workspaceId: "ws-native",
+			selectionRevision: 4,
+			launchSelection: {
+				model: "fable",
+				effort: "high",
+				permissionMode: "auto_edit",
+			},
+		});
+		mocks.changeSettings.mockReset().mockResolvedValue({ outcome: "applied" });
+		mocks.catalog
+			.mockReset()
+			.mockResolvedValue({ models: claudeModelCatalog });
 		useStore.setState({
 			agents: [chatty, nativeClaude],
+			agentRuntimeLaunchPresentation: {},
 			chatDrafts: {},
 			hmuxSessionMetadata: {
 				[hmuxSessionMetadataKey("ws-native", "s-native")]: {
@@ -356,5 +403,50 @@ describe("WorkConversation", () => {
 		expect(document.activeElement).toBe(
 			screen.getByLabelText(t("terminal.input.ariaLabel")),
 		);
+	});
+
+	it("offers an agent without a pane its own model, effort and permissions, and says a pick restarts it before one is made (#4171)", async () => {
+		render(
+			<TooltipProvider>
+				<WorkConversation agent={nativeClaude} />
+			</TooltipProvider>,
+		);
+		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+		const effort = await waitFor(() => {
+			const pill = screen.getByRole("combobox", {
+				name: t("agents.chat.effortLabel"),
+			});
+			expect(pill.textContent).toMatch(/high/i);
+			return pill;
+		});
+		expect(mocks.inspectRuntime).toHaveBeenCalledWith({
+			agentId: nativeClaude.id,
+			backendProfileId: "local",
+		});
+
+		openSelect(effort);
+		expect(await screen.findByText(t("agents.runtime.pickRestarts"))).toBeTruthy();
+		expect(mocks.changeSettings).not.toHaveBeenCalled();
+		await waitFor(() =>
+			expect(
+				screen
+					.getAllByRole("option")
+					.some((option) => option.dataset.value === "max"),
+			).toBe(true),
+		);
+		chooseSelectValue(effort, "max");
+		await waitFor(() => expect(mocks.changeSettings).toHaveBeenCalledOnce());
+		const [request] = mocks.changeSettings.mock.calls[0];
+		expect(request).toMatchObject({
+			agentId: nativeClaude.id,
+			backendProfileId: "local",
+		});
+		expect(
+			request.update({
+				model: "fable",
+				effort: "high",
+				permissionMode: "auto_edit",
+			}),
+		).toMatchObject({ model: "fable", effort: "max" });
 	});
 });

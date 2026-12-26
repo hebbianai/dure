@@ -26,6 +26,7 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { useStore } from "@/store";
 import { conversationClientFixture } from "@/test/agentConversationClientFixture";
 import { agentFixture } from "@/test/agentFixtures";
+import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project } from "@/types";
@@ -39,7 +40,7 @@ const mocks = vi.hoisted(() => ({
 	/** Each time a transcript is drawn. */
 	transcript: vi.fn(),
 	saveFiles: vi.fn(),
-	/** The launch pills the agent's pane publishes. */
+	/** The agent's launch settings, as Work's box reads them. */
 	launch: vi.fn(),
 }));
 
@@ -96,9 +97,8 @@ vi.mock("@/lib/files/sessionFileTransfer", async (original) => ({
 	...(await original<object>()),
 	saveChatSessionAttachments: (...args: unknown[]) => mocks.saveFiles(...args),
 }));
-vi.mock("@/components/workspace/useAgentSessionWindowLaunchSelection", async (original) => ({
-	...(await original<object>()),
-	useAgentPaneLaunchSelection: () => mocks.launch(),
+vi.mock("@/components/work/useWorkLaunchSelection", () => ({
+	useWorkLaunchSelection: () => ({ launch: mocks.launch(), busy: false }),
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
 // The main window, by its label: without one a window says no view at all,
@@ -749,7 +749,7 @@ describe("QuickMessageChatSender", () => {
 	});
 
 	it("holds Send in the composer's words while a pick on the agent's pane waits for the backend", async () => {
-		mocks.launch.mockReturnValue({ presentation: { switching: true } });
+		mocks.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, switching: true }));
 		const { chat, deliverInput } = stage();
 		want(chat);
 		await waitFor(() => expect(says().held).toBe(t("agents.chat.switching")));
