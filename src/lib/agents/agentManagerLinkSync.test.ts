@@ -249,6 +249,12 @@ describe("an Agent of a server under one of this computer's", () => {
 		// Messages from that server are off here.
 		expect(await reads(told, { ...started, leadNotTold: true })).toBe(true);
 		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		expect(await reads(told, { ...started, leadNotTold: true })).toBe(true);
+		// Asking everything again doesn't clear it meanwhile.
+		const records = f.recorded.length;
+		await f.announce("local");
+		expect(notTold()).toBe(true);
+		expect(f.recorded).toHaveLength(records);
 		// They were turned off: this computer keeps the Run no more.
 		expect(await reads(told, told)).toBe(true);
 		expect(worker(f)).toEqual(started);

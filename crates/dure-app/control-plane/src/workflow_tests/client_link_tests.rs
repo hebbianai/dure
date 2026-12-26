@@ -2219,6 +2219,37 @@ async fn an_agents_links_say_whether_its_reports_reach_its_parent_here() {
     );
     assert_eq!(not_told("remote-b").await, Value::Null);
     keeper.abort();
+
+    // While the consents can't be read, no lead counts as told; once they
+    // can, clients hear it.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    rename("client_link_consents", "consents_away").await;
+    assert_eq!(not_told("remote-a").await, json!([child]));
+    rename("consents_away", "client_link_consents").await;
+    let mut changes = state
+        .agent_manager_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), changes.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        crate::agent_change_feed::AgentChangeEvent::Resync
+    );
+    assert_eq!(not_told("remote-a").await, Value::Null);
+    keeper.abort();
 }
 
 /// A parent without steering, busy while 20 of its Runs there end, holds every

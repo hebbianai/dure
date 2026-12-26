@@ -113,7 +113,9 @@ export function serverAgentManagerLink(
 	// The server says whether the Run reports at all, and this computer whether
 	// a report reaches its agent here: never once it keeps that Run no more.
 	const missed = shown.runParent && here && (here.leadNotTold || !here.runParent);
-	const leadNotTold = missed ? true : server?.leadNotTold;
+	// Until this computer answered, the server's word alone clears nothing.
+	const unsure = shown.runParent && !here && !server?.leadNotTold;
+	const leadNotTold = missed ? true : unsure ? undefined : server?.leadNotTold;
 	return {
 		...said,
 		...recorded,
