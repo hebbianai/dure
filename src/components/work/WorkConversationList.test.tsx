@@ -92,7 +92,7 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 }
 
 it("shows the logo of an agent this app doesn't list once its backend names its provider (#3622)", () => {
-	const party = { principal: "agent", kind: "agent", agentId: "told", name: "told", here: false } as const;
+	const party = { principal: "agent", kind: "agent", agentId: "told", name: "told" } as const;
 	listed.rows = [row("told", 0, { with: [{ ...party, provider: "claude" }] }), row("untold", 0), agentRow("own", 0, "waiting")];
 	render(<WorkConversationList />);
 	const logo = (key: string) => named(key).querySelector<HTMLElement>("[data-provider]")?.dataset.provider;
