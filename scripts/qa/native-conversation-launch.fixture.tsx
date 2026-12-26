@@ -13,6 +13,7 @@ import {
 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
@@ -244,6 +245,26 @@ useStore.setState({
 		},
 	],
 	sessionAgentRuntimeState: resting ? {} : { [sessionId]: hostState },
+	// Work's box shows the agent's own launch settings: what a read of its
+	// backend left in this window.
+	...(workView && !resting
+		? {
+				agentRuntimeLaunchPresentation: {
+					[agent.id]: {
+						ownerKey: agentRuntimePresentationOwnerKey(agent),
+						routeAuthority: {
+							schemaVersion: 1,
+							profileId: LOCAL_BACKEND_PROFILE,
+							revision: `sha256:${"a".repeat(64)}`,
+							backend: { id: "dure-local", generation: "backend-1" },
+							target: { source: "local", hostId: "local" },
+						},
+						selectionRevision: 1,
+						launchSelection: selection,
+					},
+				},
+			}
+		: {}),
 });
 useAgentAttention.setState({
 	restingSince: resting ? { [agent.id]: Date.now() - 3_600_000 } : {},
