@@ -215,7 +215,18 @@ enum CredentialState {
     Replaced,
 }
 
-async fn legacy_credential_target(credential: CredentialState) {
+/// A terminal that rests on an account adopted without its generation.
+struct LegacyTerminal {
+    state: ServiceState,
+    hmux: RealHmux,
+    agent_id: AgentIdV1,
+    source: WorkflowSessionGenerationV1,
+    profile: std::path::PathBuf,
+    accounts: std::path::PathBuf,
+    generation: Option<String>,
+}
+
+async fn legacy_terminal(credential: &CredentialState) -> LegacyTerminal {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(
         root.path().join("codex-fixture"),
@@ -281,6 +292,59 @@ async fn legacy_credential_target(credential: CredentialState) {
         AgentRuntimeAttention::None,
         true,
     );
+    LegacyTerminal {
+        generation: registration.map(|registered| registered.credential_generation),
+        state,
+        hmux,
+        agent_id,
+        source,
+        profile,
+        accounts,
+    }
+}
+
+/// A change of the permission mode alone pins the login as a sleep does.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux and disposable credential registration"]
+async fn runtime_legacy_credential_restarts_in_another_permission_mode_real_hmux() {
+    let LegacyTerminal {
+        state,
+        agent_id,
+        generation,
+        ..
+    } = legacy_terminal(&CredentialState::Current).await;
+    call(
+        &state,
+        "transition",
+        "legacy-account-permission",
+        json!({
+            "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+            "targetInteractionProfile": "native_cli",
+            "targetLaunchSelection": { "permissionMode": "auto_edit" },
+        }),
+    )
+    .await
+    .unwrap();
+    let receipt = inspect(&state, &agent_id).await["receipt"].clone();
+    assert_eq!(receipt["permissionMode"], "auto_edit");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        receipt["executionProfile"],
+        json!({ "kind": "credential_reference", "reference_id": "idle-account",
+            "credential_generation": generation })
+    );
+}
+
+async fn legacy_credential_target(credential: CredentialState) {
+    let LegacyTerminal {
+        state,
+        hmux,
+        agent_id,
+        source,
+        profile,
+        accounts,
+        generation,
+    } = legacy_terminal(&credential).await;
     let body = observe_idle_body(&state, &hmux, &agent_id, &source).await;
     let original = hmux.session(&source);
     if matches!(credential, CredentialState::Replaced) {
@@ -342,7 +406,7 @@ async fn legacy_credential_target(credential: CredentialState) {
         transition.intent.target_execution_profile,
         AgentExecutionProfileV1::CredentialReference {
             reference_id: "idle-account".into(),
-            credential_generation: Some(registration.unwrap().credential_generation),
+            credential_generation: generation,
         }
     );
     let awake = call(&state, "wake", "wake-legacy-account", json!({

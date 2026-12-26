@@ -24,8 +24,8 @@
 use std::path::Path;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
+    AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
 };
 use dure_provider_profile::background_work::{
     BackgroundWorkList, PendingWakeup, ScheduledPrompt, claude_records_readable,
