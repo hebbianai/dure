@@ -71,6 +71,8 @@ pub(crate) const KEPT_NOTICES: &str = "kept_notices.v1";
 /// The longest a watch waits for something to be logged before it answers
 /// that nothing was: well within a client's 10 s for a request.
 const WATCH_WAIT: Duration = Duration::from_secs(6);
+/// How often one request reads on for the rows that discarded starts leave out.
+const MAX_REFILLS: usize = 8;
 
 /// The most agents and principals one `team.personal_agents` asks about,
 /// each.
@@ -113,6 +115,7 @@ pub(super) async fn serve(
             let personal = matches!(who, Who::Person { .. });
             let mut query = request.query;
             let mut kept = Vec::new();
+            let mut refills = 0;
             let mut starts = personal_direct::Starts::new();
             let size = match &query {
                 Query::Recent { limit, .. } if personal && given.is_some() => {
@@ -142,9 +145,12 @@ pub(super) async fn serve(
                         if let Some(size) = size {
                             kept.append(&mut page.items);
                             // Follow the authorized cursor for exactly the missing rows.
+                            // Past the bound the page stays short, with its place to go on.
                             if kept.len() < size
+                                && refills < MAX_REFILLS
                                 && let Some(after) = page.next.take()
                             {
+                                refills += 1;
                                 query = Query::Recent {
                                     kinds: page.kinds.clone(),
                                     after: Some(after),

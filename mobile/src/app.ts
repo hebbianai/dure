@@ -908,8 +908,9 @@ export function startApp(root: HTMLElement): () => void {
     if (listed) { home.landed(); chatOnly.listed(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
-    // Search closes with the list, and the conversation now open is the one the app opens on next time.
-    if (state.screen.kind !== "home" && state.screen.kind !== "sessions") state = { ...state, workSearch: undefined };
+    // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
+    const isList = (screen: State["screen"]) => screen.kind === "home" || screen.kind === "sessions";
+    if (!isList(state.screen)) state = { ...state, workSearch: undefined, ...(isList(prior) ? { failedStartKey: undefined } : {}) };
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {
       state = { ...state, lastConversation: open };

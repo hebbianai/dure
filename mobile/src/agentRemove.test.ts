@@ -119,6 +119,17 @@ describe("createAgentRemover", () => {
     expect(port.onRefusal).toHaveBeenCalledWith(t("agentRemove.refused.started"));
   });
 
+  it("says that a failed start has changed when its retry failed again", async () => {
+    const { port, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    sent.mockResolvedValueOnce(refused("not_removable")).mockResolvedValueOnce(refused("not_removable"));
+    await remover.remove({ hubId, agentId, title, startFailedAtMs: 123 });
+    await remover.remove(target);
+    expect(port.onRefusal.mock.calls).toEqual([
+      [t("agentRemove.refused.startChanged")], [t("agentRemove.refused.notRemovable")],
+    ]);
+  });
+
   it("binds a lost failed-start removal to that start across retries and owner checks", async () => {
     const { confirm, remover } = setUp();
     const { hubId, agentId, title } = target;

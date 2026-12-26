@@ -7779,6 +7779,20 @@ describe("세션 화면의 데스크탑 묶음", () => {
     } finally { source.restore(); }
   });
 
+  it("closes an open failed start when another screen opens", async () => {
+    const source = await failedConversation();
+    try {
+      const { root, row } = await openRemovable();
+      row()?.click();
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeTruthy();
+      pick(root, ".work-foot__add").click();
+      await settle();
+      expect(root.querySelector(".new-agent")).toBeTruthy();
+      expect(root.querySelector(".failed-start")).toBeNull();
+    } finally { source.restore(); }
+  });
+
   it("opens a failed start without a composer and keeps its reason until Remove succeeds", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
     const source = await failedConversation();

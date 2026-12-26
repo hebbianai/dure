@@ -122,8 +122,7 @@ export function createAgentRemover(port: {
         }
         if (answer.code !== "screen_silent") open = undefined;
         if (answer.removed) port.report(t("agentRemove.done"));
-        else refusal = startFailedAtMs !== undefined && answer.code === "source_retained"
-          ? t("agentRemove.refused.started") : agentRemoveRefusalText(answer.code);
+        else refusal = (startFailedAtMs !== undefined && failedStartRefusal(answer.code)) || agentRemoveRefusalText(answer.code);
       } catch (error) {
         refusal = port.describeError(error);
       }
@@ -150,6 +149,14 @@ const REFUSALS: { readonly [Code in HubAgentRemoveRefusal]: string } = {
 };
 
 /** Why the computer did not remove the agent, in this phone's words. */
+/** A start that was tried again since the person looked: it got its agent
+ * running, or it failed anew and is another failure than the one shown. */
+function failedStartRefusal(code: HubAgentRemoveRefusal | null): string | undefined {
+  if (code === "source_retained") return t("agentRemove.refused.started");
+  if (code === "not_removable") return t("agentRemove.refused.startChanged");
+  return undefined;
+}
+
 export function agentRemoveRefusalText(code: HubAgentRemoveRefusal | null): string {
   return t(REFUSALS[code ?? "unknown"]);
 }

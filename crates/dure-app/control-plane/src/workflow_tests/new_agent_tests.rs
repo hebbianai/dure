@@ -1620,6 +1620,13 @@ pub(super) async fn phone_recent(
     phone: &crate::phone_hub::test_support::Phone,
     limit: usize,
 ) -> Vec<Value> {
+    phone_recent_page(phone, limit).await["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+async fn phone_recent_page(phone: &crate::phone_hub::test_support::Phone, limit: usize) -> Value {
     use dure_hub_protocol::personal::PersonalOutcome;
     let query = json!({"read":"recent","kinds":["dm"],"limit":limit});
     let PersonalOutcome::Result(read) =
@@ -1627,7 +1634,7 @@ pub(super) async fn phone_recent(
     else {
         panic!("expected the person's recent conversations")
     };
-    read["answer"]["with"]["items"].as_array().unwrap().clone()
+    read["answer"]["with"].clone()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1775,6 +1782,15 @@ async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
         discard(&state, &json!(run.operation_id)).await.unwrap();
     }
     assert_eq!(phone_recent(&phone, 3).await.len(), 3);
+    // Many discarded starts in a row don't make one request read without end.
+    for i in 54..62 {
+        let run = recorded(&state, &format!("many-{i}")).await;
+        discard(&state, &json!(run.operation_id)).await.unwrap();
+    }
+    let short = phone_recent_page(&phone, 1).await;
+    assert_eq!(short["items"], json!([]));
+    assert!(short["next"].is_object(), "{short}");
+    assert_eq!(phone_recent(&phone, 4).await.len(), 4);
     on_store(&state, "UPDATE agent_spawn_receipts SET receipt_json = '{}' WHERE operation_id = (SELECT operation_id FROM agent_spawn_receipts WHERE state='retry_required' ORDER BY updated_at_ms DESC LIMIT 1)").await;
     let page = phone_recent(&phone, 50).await;
     assert_eq!(page.len(), 50);
