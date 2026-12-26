@@ -6,6 +6,12 @@ import {
 } from "@/lib/agents/agentRowModel";
 
 describe("agentRowModel", () => {
+	it("says since when an agent rests, with the mark of an idle one, until a session of it runs", () => {
+		const resting = { agentId: "a", title: "t", restingSinceMs: 5 };
+		expect(agentRowModel({ ...resting, state: "exited" })).toMatchObject({ restingSinceMs: 5, dot: { state: "waiting" } });
+		expect(agentRowModel({ ...resting, state: "working" })).not.toHaveProperty("restingSinceMs");
+	});
+
 	it("keeps only the facts it has: every agent still gets a row", () => {
 		expect(agentRowModel({ agentId: "a", title: "Fix the build" })).toEqual({
 			agentId: "a",

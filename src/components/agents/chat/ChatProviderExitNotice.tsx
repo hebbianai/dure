@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { useChatRestingSince } from "@/components/agents/chat/useChatRestingSince";
 import { Button } from "@/components/ui/button";
 import {
 	type ChatProviderExit,
@@ -23,6 +24,7 @@ export function ChatProviderExitNotice({
 	exit: ChatProviderExit;
 	session: Pick<
 		AgentChatSessionView,
+		| "page"
 		| "providerResume"
 		| "queuedMessages"
 		| "startingForInput"
@@ -38,6 +40,8 @@ export function ChatProviderExitNotice({
 		exit,
 		exitResume(session, exit),
 		sendRefused,
+		undefined,
+		useChatRestingSince(session),
 	);
 	// While the backend holds the session (#3099), Resume waits for the time
 	// the notice names, and comes back on its own then.
@@ -50,14 +54,14 @@ export function ChatProviderExitNotice({
 	}, [heldUntilMs]);
 	return (
 		<ChatAlert
-			tone="warn"
+			tone={notice.resting ? "neutral" : "warn"}
 			surface="strip"
 			role="status"
 			action={
 				<Button
 					type="button"
 					size="xs"
-					variant="attention"
+					variant={notice.resting ? "outline" : "attention"}
 					disabled={disabled || notice.pending || heldUntilMs !== undefined}
 					onClick={() => void session.resumeProvider().catch(() => {})}
 				>

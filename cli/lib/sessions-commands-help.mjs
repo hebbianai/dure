@@ -160,6 +160,14 @@ reset alone starts nothing, so send the agent a message after it.`,
     },
     {
       about: ["list", "show"],
+      text: `LIVE shows resting, and for how long, on an exited Session whose Agent was stopped
+while it was idle. Such an Agent keeps its conversation, and a message starts it
+again where it can. resting holds it ({agentId, name, sinceMs}), read from the
+backend that owns the row; it is null on every other row and when that backend
+cannot say. liveness still says what the Host observed, exited.`,
+    },
+    {
+      about: ["list", "show"],
       text: `HOST and hostBuild ({id, version, installedId, installedVersion, state}) name
 the Dure release the Session's Host runs. A Host keeps the release it started
 with, so after an update a Session that was already running keeps its bugs

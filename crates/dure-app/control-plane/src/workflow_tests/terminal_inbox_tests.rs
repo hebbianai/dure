@@ -157,6 +157,219 @@ async fn a_terminal_without_an_inbox_is_given_the_message_as_typed_text_once() {
     ));
 }
 
+/// The Host sees the first typed message but holds back its receipt.
+struct HeldReceipt {
+    prompts: FakePromptDeliverer,
+    release: Arc<Notify>,
+}
+
+impl WorkflowPromptDeliverer for HeldReceipt {
+    fn deliver(&self, request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1 {
+        let receipt = self.prompts.deliver(request);
+        let first = self.prompts.requests().len() == 1;
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            if first {
+                release.notified().await;
+            }
+            receipt.await
+        })
+    }
+}
+
+enum Handover {
+    FirstDelivery,
+    TurnEnd,
+    LateReceipt,
+}
+
+async fn handover_while_typing(when: Handover) {
+    use super::team_personal_files_tests::direct_with;
+    use super::team_personal_tests::{command, post, switch};
+    use crate::phone_hub::personal_ops::opened_at_home;
+    use crate::phone_hub::personal_route::{Route, Runtimes, pass};
+    use dure_team::conversation::DeliveryState;
+    use dure_team::id::HomeId;
+    use std::sync::Weak;
+
+    let (_root, mut state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 3],
+    )
+    .await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let agent = &child.plan.agent_id;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report(&state, &authority, "waiting", ("none", None));
+    let release = Arc::new(Notify::new());
+    state.workflow_prompt_deliverer = Arc::new(HeldReceipt {
+        prompts: prompts.clone(),
+        release: Arc::clone(&release),
+    });
+    let state = Arc::new(state);
+    let hub = &state.phone_hub;
+    // Both messages must be on the same page when the route starts.
+    hub.host(Weak::new()).await.unwrap();
+    switch(&state, true).await;
+    let dm = direct_with(&state, agent.as_str()).await;
+    for id in ["first", "second"] {
+        command(&state, None, &post(&dm, id, id)).await.unwrap();
+    }
+    let home = HomeId::new(state.scope_id.as_str()).unwrap();
+    let waiting = opened_at_home(&state)
+        .await
+        .pending(&home, None, 3, Default::default())
+        .await
+        .unwrap();
+    let [(first, recipient), (second, _)] = waiting.as_slice() else {
+        panic!("expected two pending messages")
+    };
+    let together = matches!(when, Handover::TurnEnd);
+    if together {
+        use crate::team::Planned;
+        use dure_team::home::{Held, HomeChange, Origin, Turn};
+        use dure_team::host::{Deliver, Settlement};
+        use dure_team::id::TurnId;
+
+        // An older backend held both messages behind the running turn (#2973).
+        // The route will see the terminal waiting and release both at once.
+        let opened = opened_at_home(&state).await;
+        let mut changes = vec![HomeChange::SetTurn {
+            agent: recipient.clone(),
+            turn: Turn::Running {
+                origin: Origin::Direct,
+                turn: TurnId::new("working").unwrap(),
+            },
+        }];
+        let mut settled = Vec::new();
+        for (id, agent) in &waiting {
+            let held = Held::Team(Deliver {
+                organization: opened.organization.clone(),
+                delivery: opened.delivery(id).await.unwrap(),
+            });
+            changes.push(HomeChange::Seen(held.id()));
+            changes.push(HomeChange::Hold {
+                agent: agent.clone(),
+                held,
+            });
+            settled.push((id.clone(), Settlement::Held));
+        }
+        opened
+            .keep(&home, Planned::of(changes, settled))
+            .await
+            .unwrap();
+        for id in [first, second] {
+            assert_eq!(
+                opened.delivery(id).await.unwrap().state,
+                DeliveryState::Held
+            );
+        }
+    }
+    hub.shutdown().await;
+    hub.host(Arc::downgrade(&state)).await.unwrap();
+    eventually(async || !prompts.requests().is_empty())
+        .await
+        .expect("route did not type");
+    assert_eq!(Arc::strong_count(&state), 2);
+
+    let outlasts_grace = matches!(when, Handover::LateReceipt);
+    if outlasts_grace {
+        tokio::time::timeout(Duration::from_secs(3), hub.shutdown())
+            .await
+            .expect("shutdown waited for the Host");
+        assert!(crate::phone_hub::test_support::host_lock_held(&state.home));
+        release.notify_one();
+        eventually(async || Arc::strong_count(&state) == 1)
+            .await
+            .unwrap();
+    } else if together {
+        // Stop new decisions during the first prompt. Let the route finish
+        // before polling shutdown again so the second Host query, a separate
+        // process, does not race the grace timer.
+        let opened = opened_at_home(&state).await;
+        let mut shutdown = std::pin::pin!(hub.shutdown());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        assert!(matches!(
+            opened.begin_work(),
+            Err(crate::team::PersonalError::Closed)
+        ));
+        release.notify_one();
+        eventually(async || !state.agent_runtime_changes.followed())
+            .await
+            .expect("the route did not finish the turn");
+        shutdown.await;
+    } else {
+        let mut shutdown = std::pin::pin!(hub.shutdown());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        release.notify_one();
+        shutdown.await;
+    }
+
+    // Run the next host's first pass explicitly, including any replay.
+    hub.host(Weak::new()).await.unwrap();
+    let opened = opened_at_home(&state).await;
+    if !outlasts_grace {
+        assert_eq!(
+            opened.delivery(first).await.unwrap().state,
+            DeliveryState::Taken
+        );
+    }
+    assert_eq!(
+        opened.delivery(second).await.unwrap().state,
+        if together {
+            DeliveryState::Taken
+        } else {
+            DeliveryState::Pending
+        }
+    );
+    assert_eq!(
+        prompts.requests().len(),
+        if together { 2 } else { 1 },
+        "the old route must finish exactly one decision"
+    );
+    pass(&state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    for id in [first, second] {
+        assert_eq!(
+            opened.delivery(id).await.unwrap().state,
+            DeliveryState::Taken
+        );
+    }
+    let requests = prompts.requests();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(
+        requests[0].delivery_idempotency_key,
+        requests[1].delivery_idempotency_key
+    );
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn handover_records_a_terminal_delivery_that_finishes_within_the_grace() {
+    handover_while_typing(Handover::FirstDelivery).await;
+}
+
+#[tokio::test]
+async fn handover_records_both_messages_released_when_a_turn_ends() {
+    handover_while_typing(Handover::TurnEnd).await;
+}
+
+/// The same process hosts again, retaining its `TypedMessages`.
+#[tokio::test]
+async fn handover_preserves_the_typing_claim_when_the_host_outlasts_the_grace() {
+    handover_while_typing(Handover::LateReceipt).await;
+}
+
 /// A schedule's prompt takes a turn of its own: a terminal agent that works,
 /// or waits on its person, is not given it. Its occurrence waits, and the
 /// prompt is typed once the agent is at rest.

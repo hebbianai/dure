@@ -5,6 +5,7 @@
 //! never the user's. Keys are enrolled by running the command a refusal
 //! suggests, so these tests also hold that the command works.
 
+use crate::fixture_executable::write_fixture_executable;
 use super::accepted::DureKeys;
 use super::command::{config_from, converse_with, run_with, Runs};
 use super::files::{string, Files};
@@ -227,18 +228,12 @@ impl Lab {
             assert_eq!(parts["connect"], command, "{parts}");
         }
         let before = std::fs::read_to_string(self.known_hosts()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let said = self.run_as_told(command);
-            if std::fs::read_to_string(self.known_hosts()).unwrap() != before {
-                return;
-            }
-            // A script just written can be briefly busy on Linux.
-            assert!(
-                Instant::now() < deadline,
-                "`{command}` enrolled nothing: {said}"
-            );
-        }
+        let said = self.run_as_told(command);
+        assert_ne!(
+            std::fs::read_to_string(self.known_hosts()).unwrap(),
+            before,
+            "`{command}` enrolled nothing: {said}"
+        );
     }
 
     /// What `command` says to a person who answers yes to all it asks. `ssh`
@@ -246,8 +241,7 @@ impl Lab {
     /// the person's own is offered.
     fn run_as_told(&self, command: &str) -> String {
         let answer = self.path("answer-yes");
-        std::fs::write(&answer, "#!/bin/sh\necho yes\n").unwrap();
-        std::fs::set_permissions(&answer, PermissionsExt::from_mode(0o700)).unwrap();
+        write_fixture_executable(&answer, "#!/bin/sh\necho yes\n");
         // Only `ssh` is told where the lab's configuration is.
         let script = format!("ssh() {{ command ssh -F \"$LAB_CONFIG\" \"$@\"; }}\n{command}");
         let output = Command::new("/bin/sh")

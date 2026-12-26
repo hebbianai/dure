@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use hmux_client::{ManagedSessionCreator, StandaloneSessionCreator};
 use crate::shell_words;
 use dure_app::{GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1, OperationIdV1};
@@ -70,9 +71,9 @@ fn fixture_provider(home: &Path, checkout: &Path) -> PathBuf {
     let provider = bin.join("codex");
     // Keep the same fake TUI used by terminal QA. Only this fixture wrapper
     // supplies private rollout/database descriptors for real OS inspection.
-    private_file(
+    write_fixture_executable(
         &provider,
-        &format!(
+        format!(
             "#!/bin/sh\nexec 3<{}\nexec 4<{}\nexport DURE_QA_CAPTURE_DIR={}\nexport DURE_HMUX_TEST_STATE_ROOT={}\ncase \"${{1:-}}\" in --version|-v) exec {} \"$@\" ;; esac\nexec node {} \"$@\"\n",
             shell_words::quote(&rollout.to_string_lossy()),
             shell_words::quote(&database.to_string_lossy()),
@@ -81,7 +82,6 @@ fn fixture_provider(home: &Path, checkout: &Path) -> PathBuf {
             shell_words::quote(&tui.to_string_lossy()),
             shell_words::quote(&native.to_string_lossy()),
         ),
-        0o700,
     );
     private_file(
         &home.join(".profile"),

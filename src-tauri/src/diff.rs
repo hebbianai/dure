@@ -578,6 +578,8 @@ mod observation_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
     use crate::gitx::run_git;
     use std::fs;
     use std::path::Path;
@@ -1041,19 +1043,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_repository_cannot_make_a_diff_read_run_its_own_program() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let repo = test_repo();
         let p = repo.path();
         let outside = tempfile::tempdir().expect("tempdir");
         let sentinel = outside.path().join("fsmonitor-ran");
         let hook = outside.path().join("hook.sh");
-        fs::write(
+        write_fixture_executable(
             &hook,
             format!("#!/bin/sh\ntouch {}\nexit 1\n", sentinel.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         git(p, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
         git(p, &["status", "--porcelain"]);
         assert!(

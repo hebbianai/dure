@@ -20,7 +20,7 @@ import {
 	DialogDescription,
 	DialogTitle,
 } from "@/components/ui/dialog";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	openAgentPanelOnDesktop,
@@ -163,9 +163,7 @@ export function NativeSearchDialog({
 	const shortcutOverrides = useStore((current) => current.shortcutOverrides);
 	const teamSpace = useChannelsTabShown();
 	const pluginViews = usePluginViewsShown(usePluginViewCatalog().containers);
-	const agentDisplayStates = useAgentAttention(
-		(current) => current.displayStates,
-	);
+	const agentDisplayStates = useAgentAttention(listedDisplayStates);
 	const [open, setOpen] = useState(Boolean(request));
 	const [query, setQuery] = useState(request?.initialQuery ?? "");
 	const [asyncItems, setAsyncItems] = useState<NativeSearchItem[]>([]);

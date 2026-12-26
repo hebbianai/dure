@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { run, cargoArtifact } from "./managed-provider-fixture.mjs";
+import { controlPlanePrograms, providerProgram, run } from "./managed-provider-fixture.mjs";
 
-const requiredPath = (name) => {
-  assert(process.env[name], `${name} must select the exact executable under qualification`);
-  return fs.realpathSync(process.env[name]);
-};
-const opencode = requiredPath("DURE_QA_OPENCODE_BIN");
-const hmuxRuntime = requiredPath("DURE_QA_HMUX_RUNTIME");
+const VERSION = "1.18.29";
+
+assert(process.env.DURE_QA_HMUX_RUNTIME, "DURE_QA_HMUX_RUNTIME must name a built Hmux runtime");
+const hmuxRuntime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
 assert(process.env.DURE_HMUX_TEST_STATE_ROOT, "run this fixture through scripts/run-hmux-tests.mjs");
 const root = path.join(fs.realpathSync(process.env.DURE_HMUX_TEST_STATE_ROOT), "oc");
 fs.mkdirSync(root, { mode: 0o700 });
@@ -85,12 +83,18 @@ const server = http.createServer(async (request, response) => {
 });
 
 try {
-  const testBinary = await cargoArtifact(["test", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane", "--lib", "--no-run"], "dure_control_plane");
-  const controlPlane = await cargoArtifact(["build", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane", "--bin", "dure-control-plane"], "dure-control-plane");
+  const { test, controlPlane } = await controlPlanePrograms();
+  // The npm package `opencode-ai` only starts this one, the program itself.
+  const native = `opencode-${process.platform}-${process.arch}`;
+  const opencode = await providerProgram("DURE_QA_OPENCODE_BIN", { release: `${native}@${VERSION}`, program: `${native}/bin/opencode`, root });
+  // The model list is read from the `opencode` on PATH, whatever the file's own name.
+  const programs = path.join(root, "bin");
+  fs.mkdirSync(programs, { mode: 0o700 });
+  fs.symlinkSync(opencode, path.join(programs, "opencode"));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const model = { name: "Fixture model", reasoning: true, variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } }, limit: { context: 8192, output: 1024 } };
   const env = {
-    HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: root, LANG: "en_US.UTF-8",
+    HOME: home, PATH: `${programs}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: root, LANG: "en_US.UTF-8",
     XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"), XDG_STATE_HOME: path.join(home, ".local/state"),
     DURE_HOME: path.join(home, "dure"), HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
     OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1",
@@ -101,23 +105,17 @@ try {
     DURE_QA_OPENCODE_OFFLINE_RELEASE: `http://127.0.0.1:${server.address().port}/fixture/release-offline-turn`,
     DURE_QA_OPENCODE_BIN: opencode, DURE_QA_CONTROL_PLANE_BIN: controlPlane, DURE_QA_HMUX_RUNTIME: hmuxRuntime, DURE_QA_OPENCODE_RUNTIME_ROOT: root,
   };
-  assert.equal((await run(opencode, ["--version"], { env })).trim(), "1.18.29", "qualify and update the pinned provider contract before changing this version");
-  for (const test of [
-    "live_opencode_keeps_the_exact_conversation_across_settings_and_reconnect",
-    "live_opencode_opens_a_long_terminal_conversation_in_chat",
-    "live_opencode_reads_a_large_file_in_the_terminal_and_in_chat",
-    "live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure",
-  ]) process.stdout.write(await run(testBinary, ["--ignored", "--exact", `managed_structured_runtime::opencode_tests::${test}`, "--nocapture"], { env }));
+  assert.equal((await run(opencode, ["--version"], { env })).trim(), VERSION, "qualify and update the pinned provider contract before changing this version");
+  process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_opencode_"], { env }));
   const actual = observations.filter((entry) => entry.mainTurn);
-  for (const [modelId, effort] of [["fixture-model", "low"], ["fixture-alternate", "low"], ["fixture-alternate", "high"]]) {
-    assert(actual.some((entry) => entry.model === modelId && entry.effort === effort), `missing actual LLM request for ${modelId}/${effort}`);
-  }
-  assert.equal(actual.filter((entry) => entry.needsPermission).length, 4);
+  // Only Chat asks for the permission, after each switch of its settings and once offline.
+  assert.deepEqual(actual.filter((entry) => entry.needsPermission).map((entry) => `${entry.model}/${entry.effort}`),
+    ["fixture-model/low", "fixture-alternate/low", "fixture-alternate/high", "fixture-alternate/high"], "each Chat turn uses the settings it was switched to");
   assert.equal(actual.filter((entry) => entry.largeRead).length, 2, "OpenCode reads the large PDF once in the Terminal and once in Chat");
   assert.deepEqual(actual.map((entry) => entry.refused).filter(Boolean), [401, 503, 400], "OpenCode asks again only for a request it retries");
   const evidence = process.env.DURE_QA_OPENCODE_EVIDENCE ?? `/tmp/dure-opencode-conformance-${process.pid}.json`;
-  fs.writeFileSync(evidence, JSON.stringify({ version: "1.18.29", observations }, null, 2), { mode: 0o600 });
-  console.log(`OpenCode 1.18.29 conformance passed; evidence: ${evidence}`);
+  fs.writeFileSync(evidence, JSON.stringify({ version: VERSION, observations }, null, 2), { mode: 0o600 });
+  console.log(`OpenCode ${VERSION} conformance passed; evidence: ${evidence}`);
 } finally {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));

@@ -27,6 +27,20 @@ pub(super) enum AgentRuntimeObservedV1 {
     },
 }
 
+impl AgentRuntimeObservedV1 {
+    /// Since when the Agent rests: it hibernated, and nothing has ended or
+    /// woken it since (#3928).
+    pub(super) fn resting_since_ms(&self) -> Option<i64> {
+        match self {
+            Self::Transitioning {
+                transition,
+                source_close: None,
+            } if transition.is_resting() => Some(transition.updated_at_ms),
+            _ => None,
+        }
+    }
+}
+
 pub(super) enum AgentRuntimeSourceBoundaryV1 {
     Active,
     Stopped {

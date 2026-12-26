@@ -11,6 +11,7 @@ import type {
 	AgentRowStatus,
 	TerminalWaitReason,
 } from "@/lib/agents/agentRowModel";
+import { restingText } from "@/lib/agents/restingWords";
 import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -44,13 +45,15 @@ function agentRowStatusLabel(status: AgentRowStatus): string {
 
 /** What an agent's recovery does by itself, in the words every list of
  * agents uses: when it continues after its usage limit resets, that it is
- * switching account, or that a limit nothing continues stopped it and when
+ * switching account, that it rests and for how long, or that a limit nothing continues stopped it and when
  * that resets; undefined when the note says none. */
 export function agentRecoveryText(
 	note: AgentRecoveryNote,
 	nowMs?: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
+	if (note.restingSinceMs !== undefined)
+		return restingText(note.restingSinceMs, nowMs);
 	if (note.limitResetsAtMs !== undefined) {
 		return t("agents.row.limitReached", {
 			time: clockTimeLabel(note.limitResetsAtMs, currentLang(), nowMs),

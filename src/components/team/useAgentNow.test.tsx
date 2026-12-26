@@ -2,7 +2,8 @@
 
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useWorkedFor } from "@/components/team/useAgentNow";
+import { useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { restingText } from "@/lib/agents/restingWords";
 import { compactDuration } from "@/lib/ui/moment";
 
 const NOW = 1_800_000_000_000;
@@ -37,5 +38,13 @@ describe("useWorkedFor", () => {
 		appWindow.inFront = true;
 		expect(renderHook(() => useWorkedFor(undefined)).result.current).toBe("");
 		expect(clock.follows).toEqual([false, false]);
+	});
+});
+
+describe("useRestingText", () => {
+	it("says how long an agent has rested off the shared clock, and follows none for one that doesn't rest", () => {
+		expect(renderHook(() => useRestingText(NOW - 2 * 60 * 60_000)).result.current).toBe(restingText(NOW - 2 * 60 * 60_000, NOW));
+		expect(renderHook(() => useRestingText(undefined)).result.current).toBe("");
+		expect(clock.follows).toEqual([true, false]);
 	});
 });

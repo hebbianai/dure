@@ -1,21 +1,28 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { WorkRow } from "@/components/work/useWorkConversations";
+import { useWorkConversations, type WorkRow } from "@/components/work/useWorkConversations";
+import { WorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { t } from "@/lib/i18n";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { createDirectConversations, type DirectConversations } from "@/lib/team/direct/directConversations";
+import type { TeamParty } from "@/lib/team/teamModel";
 import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useStore } from "@/store";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
-const held = vi.hoisted(() => ({ list: undefined as unknown }));
-vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => held.list }));
+const held = vi.hoisted(() => ({} as { list: DirectConversations }));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({
+	directConversations: () => held.list,
+	useDirectConversations: () => useSyncExternalStore(held.list.subscribe, held.list.getState),
+}));
 // Every row, as a window tall enough for them shows them.
 vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) => (
@@ -56,6 +63,7 @@ const said = (seq: number, author: string, body: string) => ({
 function server() {
 	const there = {
 		down: false,
+		party: { principal: "prn-docs", kind: "agent", agentId: "agent-docs", name: "docs-site" } as TeamParty,
 		/** The messages are not answered. */
 		silent: false,
 		asked: [] as string[],
@@ -88,7 +96,7 @@ function server() {
 								{
 									conversation: "cnv-docs",
 									kind: "dm",
-									with: [{ principal: "prn-docs", kind: "agent", agentId: "agent-docs", name: "docs-site" }],
+									with: [there.party],
 									newest: { seq: 1, atMs: 1_797_760_000_001, author: "prn-docs", text: "Deployed.", files: 0 },
 									unread: 1,
 									lastReadSeq: 0,
@@ -274,6 +282,95 @@ describe("a server agent's question (#2825)", () => {
 		const { stop } = await showAsked({ response: publishOrNot, state: "open" });
 		expect(document.querySelector('[data-slot="team-ask"]')).not.toBeNull();
 		expect(namesServer()).toBeUndefined();
+		stop();
+	});
+});
+
+/** Keep the same conversation open while Work's list changes. */
+function ServerConversation() {
+	const { every, choices } = useWorkConversations();
+	const row = every.find((each) => each.direct?.source.profile === "server-1")!;
+	return (
+		<TooltipProvider>
+			<WorkConversationRow
+				row={row}
+				menu={{ choices, names: [], shortId: (id) => id }}
+				under={false}
+				pinMark={false}
+				markedUnread={false}
+				selected
+				onSelect={() => {}}
+			/>
+			<WorkConversationSource profile="server-1">
+				<WorkDirectConversation row={row} />
+			</WorkConversationSource>
+		</TooltipProvider>
+	);
+}
+
+describe("Work message authors (#3136)", () => {
+	const original = useStore.getState().agents;
+	afterEach(() => {
+		localStorage.clear();
+		useStore.setState({ agents: original });
+	});
+
+	async function showReply(there: ReturnType<typeof server>, here?: ReturnType<typeof server>) {
+		there.messages.push({ ...said(2, "prn-me", "Thanks"), answers: { seq: 1 } });
+		const list = listOf(there, here);
+		const stop = list.watch();
+		await pass(2_000);
+		render(<ServerConversation />);
+		await pass(2_000);
+		return { list, stop };
+	}
+
+	function expectAuthor(name: string, icon: string) {
+		expect(document.querySelector('[data-slot="work-row-name"]')?.textContent).toBe(name);
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(name);
+		const article = screen.getAllByRole("article")[0];
+		expect(article.querySelector("header > span")?.textContent).toBe(name);
+		expect(article.getAttribute("aria-label")).toBe(name);
+		expect(article.querySelector(icon)).not.toBeNull();
+		expect(article.querySelector('[data-slot="team-name-unknown"], [data-slot="team-avatar-unknown"]')).toBeNull();
+		const quote = t("team.message.quote", { name, words: "Deployed the install page." });
+		expect(screen.getByRole("button", { name: quote }).title).toBe(quote);
+	}
+
+	it.each([
+		{ change: "a rename", party: { name: "editor" }, expected: "editor" },
+		{ change: "removal with a kept name", party: { here: false, name: "Last name" }, expected: "Last name" },
+		{ change: "removal without a kept name", party: { here: false }, expected: "agent-docs" },
+		{ change: "removal with a blank name", party: { here: false, name: " " }, expected: "agent-docs" },
+	])("follows the list through $change without a pane, even with the same id locally", async ({ party, expected }) => {
+		const here = server();
+		const there = server();
+		there.party.name = "reviewer";
+		useStore.setState({ agents: [agentFixture({ id: "agent-docs", displayName: "Local", provider: "claude" })] });
+		const { list, stop } = await showReply(there, here);
+		expectAuthor("reviewer", ".lucide-bot");
+
+		// The list reads again while the open workspace still holds the old people.
+		stop();
+		there.party = { principal: "prn-docs", kind: "agent", agentId: "agent-docs", ...party };
+		const finish = list.watch();
+		await pass(0);
+		expectAuthor(expected, ".lucide-bot");
+		finish();
+	});
+
+	it("follows the pane title and provider when the app lists the agent", async () => {
+		const app = agentFixture({
+			id: "agent-docs",
+			provider: "codex",
+			displayName: "Reviewer",
+			runtimeBinding: managedBindingFixture({ backendProfileId: "server-1" }),
+		});
+		useStore.setState({ agents: [app] });
+		const { stop } = await showReply(server());
+		expectAuthor("Reviewer", '[data-provider="codex"]');
+		act(() => useStore.setState({ agents: [{ ...app, displayName: "Editor" }] }));
+		expectAuthor("Editor", '[data-provider="codex"]');
 		stop();
 	});
 });

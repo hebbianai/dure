@@ -7,6 +7,7 @@ import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
+	restingMarkState,
 } from "@/lib/agents/agentStateModel";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
@@ -121,6 +122,9 @@ export interface AgentRecoveryNote {
 	/** Its quota group's limit stopped it and nothing continues it by itself:
 	 * when the group runs again. Only while the agent shows the error. */
 	readonly limitResetsAtMs?: number;
+	/** Since when it rests: its backend stopped it while it was idle, and a
+	 * message or a person wakes it. Only while no session of it runs. */
+	readonly restingSinceMs?: number;
 }
 
 export interface AgentRowFacts extends AgentRecoveryNote {
@@ -229,7 +233,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		title: facts.title,
 		// A result nobody has looked at keeps the unread ring.
 		dot: {
-			state: dotState,
+			state: dotState && restingMarkState(dotState, facts.restingSinceMs),
 			unread: status?.kind === "result" && facts.unread !== false,
 			...(facts.stateUnreported || folderWaits ? { unnamed: true as const } : {}),
 		},
@@ -248,7 +252,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 /** What a row says its agent's recovery does by itself: a limit nothing
  * continues, which says why the agent stopped on its error, listed or not;
  * otherwise nothing when the row already says why it is listed; a sign-out
- * recovery is moving; otherwise its backend's usage-limit wait, unless the
+ * recovery is moving; that it rests; otherwise its backend's usage-limit wait, unless the
  * agent is working again (a person answered before the reset). */
 export function agentRecoveryNote(
 	recovery: AgentRecoveryNote,
@@ -260,6 +264,8 @@ export function agentRecoveryNote(
 	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
+	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown"))
+		return { restingSinceMs: recovery.restingSinceMs };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};
 	return {
 		continuesAtMs: recovery.continuesAtMs,

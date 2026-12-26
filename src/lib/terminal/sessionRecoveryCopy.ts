@@ -1,5 +1,6 @@
 import { t } from "@/lib/i18n";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
+import { momentLabel } from "@/lib/ui/moment";
 
 /** What a pane that lost its session says about it: docked below the last
  * screen, or on a status card, which has room for one short line. */
@@ -14,7 +15,7 @@ const everywhere = (text: string): SessionRecoveryCopy => ({
 });
 
 export function sessionRecoveryCopy(
-	recovery: Pick<TerminalAttachRecovery, "intent" | "worktree" | "signIn">,
+	recovery: Pick<TerminalAttachRecovery, "intent" | "worktree" | "signIn" | "restingSinceMs">,
 	found: {
 		/** The recorded checkout is gone. */
 		readonly worktreeMissing: boolean;
@@ -39,6 +40,14 @@ export function sessionRecoveryCopy(
 				? t("terminal.recovery.signInBody", { account })
 				: t("terminal.recovery.signInBodyUnnamed"),
 			card: t("terminal.recovery.signInTitle"),
+		};
+	}
+	if (recovery.restingSinceMs !== undefined && recovery.intent === "resume") {
+		return {
+			pane: t("sessions.recovery.resting", {
+				time: momentLabel(recovery.restingSinceMs, Date.now()),
+			}),
+			card: t("agents.row.resting"),
 		};
 	}
 	if (recovery.intent === "reconnect" || found.endUnconfirmed) {
