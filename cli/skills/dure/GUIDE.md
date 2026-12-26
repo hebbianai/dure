@@ -783,8 +783,8 @@ with `--project PROJECT` or `--path`, or with
 `--worktree PATH` in the project's existing Git worktree rooted at PATH. That
 folder must be where the conversation started; `dure runs resume <agent-id>`
 names it for a removed Agent. A Claude conversation that started in a subfolder
-of it resumes in that subfolder, without another option; one that started
-anywhere else is refused. Pass `--account` for the account that owns it. The
+of the same checkout resumes in that subfolder while it exists, and any other
+one in that root folder. Pass `--account` for the account that owns it. The
 Apply command also retries after an uncertain response. A
 conversation another session still holds is refused and that session keeps
 running. A running local app lists the new Agent, as it does a `dure run`, and an

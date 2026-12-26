@@ -2503,9 +2503,6 @@ fn agent_spawn_preview_failure(
     {
         return BackendDispatchError::terminal(&code);
     }
-    if let Some(sentence) = conversation_folder::refusal(&code) {
-        return BackendDispatchError::terminal(conversation_folder::REFUSED).with_message(sentence);
-    }
     let Some(reason) = agent_spawn_api::provider_preflight_reason(&code) else {
         return agent_spawn_preview::account_refusal(code);
     };
@@ -2626,24 +2623,7 @@ async fn apply_agent_spawn_once(
         agent_spawn_apply::validate_project_authority(&receipt, &project)?;
         let start_folder = match &receipt.plan.launch {
             AgentSpawnLaunchPlanV1::NativeCli { .. } => {
-                let request = &receipt.plan.request;
-                let folder = conversation_folder::for_start(
-                    state,
-                    &request.provider_id,
-                    &request.execution_profile,
-                    &request.provider_conversation_ref,
-                    project.root(),
-                    &request.worktree,
-                )
-                .await;
-                // A session that started already is not refused any more.
-                match folder {
-                    Err(_) if agent_spawn_apply::launched(&receipt) => None,
-                    Err(refused) => {
-                        return Err(agent_spawn_preview_failure(state, &Value::Null, refused));
-                    }
-                    Ok(folder) => folder,
-                }
+                conversation_folder::for_start(state, &receipt.plan.request, project.root()).await
             }
             AgentSpawnLaunchPlanV1::StructuredProtocol => None,
         };
@@ -2734,7 +2714,7 @@ async fn apply_agent_spawn_once(
                     .folder_questions
                     .hold(state, &receipt)
                     .await?
-                    .started_in(start_folder),
+                    .started_in(start_folder.as_deref()),
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },

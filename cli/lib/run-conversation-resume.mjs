@@ -22,11 +22,11 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * holds is refused there and that session is never stopped. The terminal
  * surface is pinned because only the Hmux create takes that reservation.
  * It runs in the project's root folder, or in the existing linked worktree
- * rooted at `worktreePath`. The backend starts a Claude conversation in the
- * folder of that checkout it started in, as Claude recorded it, and refuses one
- * from anywhere else. Like a `dure run`, the started Agent is registered with
- * the local app, which then lists it, and the app's record of an earlier Agent
- * on the same conversation points to it. `agentLookup` says why it is a new Agent: `none` has the
+ * rooted at `worktreePath`; the backend starts a Claude conversation in the
+ * subfolder of it that Claude recorded as its start. Like a
+ * `dure run`, the started Agent is registered with the local app, which then
+ * lists it, and the app's record of an earlier Agent on the same conversation
+ * points to it. `agentLookup` says why it is a new Agent: `none` has the
  * conversation, the caller asked for one (`not_asked`), or the backend cannot
  * say (`unsupported`); `notice` what could not be checked. `running` are the
  * sessions that run the conversation now; `heldBy` are the Agents that have the conversation: only this Run's own,
@@ -198,7 +198,8 @@ export function formatRunConversationResume(report) {
       `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
-      ...(report.providerId === "claude" ? ["A conversation that started in a subfolder there resumes in that subfolder."] : []),
+      ...(report.providerId === "claude"
+        ? ["A conversation that started in a subfolder there resumes in that subfolder if it still exists."] : []),
     ] : []),
     ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,
       `Open: ${dureCommandLine(["runs", "open", show(report.agentId)])} --space <space-id>`] : []),

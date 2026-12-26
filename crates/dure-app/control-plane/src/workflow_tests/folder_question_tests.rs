@@ -199,6 +199,49 @@ async fn a_start_whose_provider_may_run_already_is_not_held() {
     assert_eq!(held, Ok(FolderHold::AnywhereBut(on.folder.into())));
 }
 
+/// A Claude conversation that goes on in a subfolder (#2062) is asked about
+/// that folder, and one whose provider may run there already is not held.
+#[tokio::test]
+async fn a_conversation_from_a_subfolder_is_asked_about_that_folder() {
+    let mut on = untrusting().await;
+    let project =
+        super::conversation_resume_tests::ClaudeProject::new(on._root.path(), &mut on.state).await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let started = project.root.join("packages/app");
+    project.started_in(&started);
+    let planned = call(state, "agent_spawn.preview", project.request("subfolder")).await;
+    let plan = planned.unwrap()["receipt"]["plan"].clone();
+    let apply = |run: &dure_app::AgentSpawnJournalReceiptV1| {
+        json!({"schemaVersion":1, "operationId":plan["operationId"], "planToken":plan["planToken"],
+            "expectedLastSequence":run.last_sequence, "prompt":null})
+    };
+    let run = recorded(state, "subfolder").await;
+    let waiting = call(state, "agent_spawn.apply", apply(&run)).await.unwrap();
+    let recovery = &waiting["receipt"]["recovery"];
+    assert_eq!(recovery["error_code"], WAITING, "{waiting}");
+    assert_eq!(questions(state).await[0]["folder"], json!(started));
+
+    let run = cut_off(state, "subfolder").await;
+    let release = state.store.release_agent_start(&run.operation_id).await;
+    release.unwrap();
+    let dure_app::AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &run.plan.launch else {
+        panic!("the start asks for a terminal")
+    };
+    drop(
+        hmux_client::recovery_journal::managed_create_ledger::reserve(
+            &state.hmux_identity.discovery_root,
+            run.plan.workspace_id.as_str(),
+            session_id,
+            &agent_spawn_apply::launch_key(&run.operation_id),
+            &"a".repeat(64),
+        ),
+    );
+    call(state, "agent_spawn.apply", apply(&run)).await.unwrap();
+    assert!(questions(state).await.is_empty());
+    assert_eq!(on.launcher.requests().len(), 1);
+}
+
 /// The prompt of a start that ended while no backend ran, or whose record is
 /// gone, is forgotten when the backend starts. One that waits keeps its own.
 #[tokio::test]

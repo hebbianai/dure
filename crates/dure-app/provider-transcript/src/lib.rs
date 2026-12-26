@@ -42,7 +42,7 @@ pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
 use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
-pub use claude_project::{ClaudeFolderRefusal, claude_conversation_folder, claude_project_key};
+pub use claude_project::{claude_conversation_folder, claude_project_key};
 pub use conversation_summary::CompactionTrigger;
 use conversation_summary::{CLAUDE_SUMMARY_FLAG, CompactionReader, take_command};
 pub use images::{
@@ -487,30 +487,18 @@ pub fn codex_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
     Some((ConversationTurnRole::Agent, text))
 }
 
-/// The most recently written copy of a conversation, as its project folder
-/// under `root` and its file.
 pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(PathBuf, PathBuf)> {
-    claude_conversation_copies(root, conversation_id)
-        .max_by_key(|(modified, _, _)| *modified)
-        .map(|(_, project, path)| (project, path))
-}
-
-/// Every copy of a conversation Claude keeps under `root`: when it was
-/// written, its project folder and its file.
-fn claude_conversation_copies(
-    root: &Path,
-    conversation_id: &str,
-) -> impl Iterator<Item = (u64, PathBuf, PathBuf)> {
-    fs::read_dir(root)
-        .into_iter()
-        .flatten()
+    let projects = fs::read_dir(root).ok()?;
+    projects
         .flatten()
         .take(MAX_TRANSCRIPT_DISCOVERY_ENTRIES)
         .filter(|project| project.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(move |project| {
+        .filter_map(|project| {
             let path = project.path().join(format!("{conversation_id}.jsonl"));
             path.is_file().then(|| (mtime(&path), project.path(), path))
         })
+        .max_by_key(|(modified, _, _)| *modified)
+        .map(|(_, project, path)| (project, path))
 }
 
 pub fn codex_file_has_identity(path: &Path, conversation_id: &str) -> bool {

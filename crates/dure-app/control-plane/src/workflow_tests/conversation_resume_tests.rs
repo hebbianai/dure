@@ -217,50 +217,42 @@ async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
     assert_eq!(launcher.requests().len(), 1);
 }
 
-/// Claude with a settings file that its launch can add to.
-pub(super) fn claude_providers(home: &Path) -> Arc<dure_app::AgentProviderRegistry> {
-    let settings = home.join("managed-claude-settings.json");
-    fs::write(&settings, "{}").unwrap();
-    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
-    Arc::new(provider_extension::test_integrated_provider_registry(
-        "claude",
-        home.join("codex-fixture").to_str().unwrap(),
-        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
-            path: settings.to_str().unwrap().into(),
-        },
-        None,
-    ))
-}
-
 /// Claude's record of `conversation`, started in `folder`.
 pub(super) fn record_claude_conversation(projects: &Path, conversation: &str, folder: &Path) {
     let folder = folder.to_str().unwrap();
-    let project = projects.join(dure_provider_profile::transcript::claude_project_key(
-        folder,
-    ));
-    fs::create_dir(&project).unwrap();
-    fs::write(
-        project.join(format!("{conversation}.jsonl")),
-        format!("{}\n", json!({ "type": "user", "cwd": folder })),
-    )
-    .unwrap();
+    let key = dure_provider_profile::transcript::claude_project_key(folder);
+    fs::create_dir(projects.join(&key)).unwrap();
+    let record = json!({ "type": "user", "sessionId": conversation, "cwd": folder });
+    let file = projects.join(key).join(format!("{conversation}.jsonl"));
+    fs::write(file, format!("{record}\n")).unwrap();
 }
 
 /// A Claude account whose conversations a test writes as Claude does, and a
 /// registered project with the subfolder `packages/app`.
-struct ClaudeProject {
+pub(super) struct ClaudeProject {
     _repository: TempDir,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     projects: PathBuf,
     profile: Value,
 }
 
 impl ClaudeProject {
-    async fn new(home: &Path, state: &mut ServiceState) -> Self {
+    pub(super) async fn new(home: &Path, state: &mut ServiceState) -> Self {
         let repository = register_resume_project(state).await;
         let root = repository.path().canonicalize().unwrap();
         fs::create_dir_all(root.join("packages/app")).unwrap();
-        state.agent_providers = claude_providers(home);
+        // Its launch adds to a settings file.
+        let settings = home.join("managed-claude-settings.json");
+        fs::write(&settings, "{}").unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+        state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
+            "claude",
+            home.join("codex-fixture").to_str().unwrap(),
+            dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+                path: settings.to_str().unwrap().into(),
+            },
+            None,
+        ));
         let accounts = home.join("accounts");
         let account = accounts.join("claude-work");
         let shared = home.join(".claude/projects");
@@ -297,42 +289,32 @@ impl ClaudeProject {
     }
 
     /// Forgets every conversation, and records one as started in `folder`.
-    fn started_in(&self, folder: &Path) {
+    pub(super) fn started_in(&self, folder: &Path) {
         for project in fs::read_dir(&self.projects).unwrap() {
             fs::remove_dir_all(project.unwrap().path()).unwrap();
         }
         record_claude_conversation(&self.projects, CONVERSATION, folder);
     }
 
-    fn request(&self, key: &str) -> Value {
+    pub(super) fn request(&self, key: &str) -> Value {
         let mut request = resume_request(key);
         request["providerId"] = json!("claude");
         request["executionProfile"] = self.profile.clone();
         request
     }
-
-    /// How a client is told that this start is refused.
-    async fn refusal(&self, state: &ServiceState, request: Value) -> (String, String) {
-        let mut wire = orchestration_backend_request(state, "resume-refused", "", Value::Null);
-        wire.operation = "agent_spawn.preview".into();
-        wire.expected.required_capabilities = Vec::new();
-        wire.body = request;
-        let refused = dispatch(state, &wire).await.unwrap_err();
-        assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
-        (refused.code, refused.message)
-    }
 }
 
-/// Claude keeps a conversation per working folder. The start finds that folder
-/// in Claude's own record, while the Agent's workspace stays the checkout.
+fn succeeding(starts: usize) -> Vec<LaunchOutcome> {
+    std::iter::repeat_with(|| LaunchOutcome::Succeed)
+        .take(starts)
+        .collect()
+}
+
+/// The start finds the folder in Claude's own record, while the Agent's
+/// workspace stays the checkout.
 #[tokio::test]
 async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
-    let (root, mut state, launcher, _) = fixture(vec![
-        LaunchOutcome::Succeed,
-        LaunchOutcome::Succeed,
-        LaunchOutcome::Succeed,
-    ])
-    .await;
+    let (root, mut state, launcher, _) = fixture(succeeding(2)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
     let started = project.root.join("packages/app");
     project.started_in(&started);
@@ -342,22 +324,13 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
     let launched = |index: usize| PathBuf::from(&launcher.requests()[index].working_directory);
     assert_eq!(launched(0), started);
     let workspace = preview["receipt"]["plan"]["workspaceId"].as_str().unwrap();
-    let workspace = state
-        .store
-        .workspace(&WorkspaceIdV1::new(workspace).unwrap())
-        .await
-        .unwrap()
-        .unwrap();
+    let workspace = WorkspaceIdV1::new(workspace).unwrap();
+    let workspace = state.store.workspace(&workspace).await.unwrap().unwrap();
     assert_eq!(Path::new(&workspace.root_path), project.root);
     // A replay starts nothing again, also once the folder is gone.
     fs::remove_dir(&started).unwrap();
     assert_eq!(preview_and_apply_request(&state, &request).await.1, applied);
     assert_eq!(launcher.requests().len(), 1);
-
-    // A conversation of the project's root still starts there.
-    project.started_in(&project.root);
-    preview_and_apply_request(&state, &project.request("resume-root")).await;
-    assert_eq!(launched(1), project.root);
 
     // So does one from a subfolder of the worktree the request names.
     let checkout =
@@ -370,104 +343,64 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
     in_worktree["worktree"] =
         json!({ "kind": "existing_checkout_path", "path": checkout.canonical_path });
     preview_and_apply_request(&state, &in_worktree).await;
-    assert_eq!(launched(2), nested);
-    // Without --worktree it is no subfolder of the project.
-    let (code, message) = project
-        .refusal(&state, project.request("resume-other-worktree"))
-        .await;
-    assert_eq!(code, crate::conversation_folder::REFUSED);
-    assert!(
-        message.contains(&format!("add --worktree {} ", checkout.canonical_path)),
-        "{message}"
-    );
-    assert_eq!(launcher.requests().len(), 3);
+    assert_eq!(launched(1), nested);
 }
 
+/// Claude finds a conversation by its ID from the root too, so a start that
+/// can't use the recorded folder is neither refused nor put anywhere else.
 #[tokio::test]
-async fn spawn_never_resumes_a_claude_conversation_outside_the_project() {
-    let (root, mut state, launcher, _) = fixture(Vec::new()).await;
+async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
+    let (root, mut state, launcher, _) = fixture(succeeding(7)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
-    let started = project.root.join("packages/app");
+    let app = project.root.join("packages/app");
     let elsewhere = tempfile::tempdir().unwrap();
     let elsewhere = elsewhere.path().canonicalize().unwrap();
-    let refused = async |key: &str| {
-        let (code, message) = project.refusal(&state, project.request(key)).await;
-        assert_eq!(code, crate::conversation_folder::REFUSED, "{message}");
-        assert!(message.chars().count() <= 512, "{message}");
-        assert!(message.contains("nothing was started"), "{message}");
-        message
+    let starts_at = async |expected: &Path, request: Value| {
+        let (_, applied) = preview_and_apply_request(&state, &request).await;
+        assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+        let launched = launcher.requests().pop().unwrap().working_directory;
+        assert_eq!(Path::new(&launched), expected, "{}", request["agentName"]);
     };
 
-    assert!(refused("never-recorded").await.contains("--account"));
+    starts_at(&project.root, project.request("no-record")).await;
     project.started_in(&elsewhere);
-    let outside = refused("outside").await;
-    assert!(outside.contains(elsewhere.to_str().unwrap()), "{outside}");
-    assert!(outside.contains("--project"), "{outside}");
-    project.started_in(&started);
-    fs::remove_dir(&started).unwrap();
-    assert!(refused("missing").await.contains("restore that folder"));
-    std::os::unix::fs::symlink(&elsewhere, &started).unwrap();
-    assert!(refused("linked-outside").await.contains("which is outside"));
-    fs::remove_file(&started).unwrap();
-    std::os::unix::fs::symlink(&project.root, &started).unwrap();
-    assert!(refused("linked-inside").await.contains("now a link"));
+    starts_at(&project.root, project.request("outside")).await;
+    project.started_in(&app);
+    fs::remove_dir(&app).unwrap();
+    starts_at(&project.root, project.request("gone")).await;
+    std::os::unix::fs::symlink(&elsewhere, &app).unwrap();
+    starts_at(&project.root, project.request("link-outside")).await;
+    fs::remove_file(&app).unwrap();
+    fs::create_dir(project.root.join("other")).unwrap();
+    std::os::unix::fs::symlink(project.root.join("other"), &app).unwrap();
+    starts_at(&project.root, project.request("link-inside")).await;
 
-    // The folder can also go away between the preview and its Apply.
-    fs::remove_file(&started).unwrap();
-    fs::create_dir(&started).unwrap();
-    let planned = preview_agent_spawn(&state, &authority(&state), &project.request("goes-away"))
-        .await
-        .unwrap();
-    let planned: dure_app::AgentSpawnJournalReceiptV1 =
-        serde_json::from_value(planned["receipt"].clone()).unwrap();
-    fs::remove_dir(&started).unwrap();
-    let body = agent_spawn_apply::AgentSpawnApplyBody {
-        schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
-        operation_id: planned.operation_id.clone(),
-        plan_token: planned.plan.plan_token.clone(),
-        expected_last_sequence: planned.last_sequence,
-        prompt: None,
-    };
-    let gone = apply_agent_spawn(&state, &authority(&state), body)
-        .await
-        .unwrap_err();
-    assert_eq!(gone.code, crate::conversation_folder::REFUSED);
-    assert!(
-        gone.message.starts_with("This conversation"),
-        "{}",
-        gone.message
-    );
-    assert!(launcher.requests().is_empty());
-}
+    let checkout =
+        crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project.root)
+            .await;
+    let nested = Path::new(&checkout.canonical_path).join("packages/app");
+    assert!(nested.starts_with(&project.root));
+    fs::create_dir_all(&nested).unwrap();
+    project.started_in(&nested);
+    starts_at(&project.root, project.request("other-worktree")).await;
 
-/// A stopped Agent's next session finds the same folder, and one whose record
-/// names no folder in its checkout keeps starting at the root.
-#[tokio::test]
-async fn a_restart_goes_on_in_the_subfolder_its_conversation_started_in() {
-    let (root, mut state, _, _) = fixture(Vec::new()).await;
-    let project = ClaudeProject::new(root.path(), &mut state).await;
-    let home = project.projects.parent().unwrap();
-    let restart = async |provider: &str, conversation: Option<&str>| {
-        crate::conversation_folder::for_restart(
-            Some(home.to_path_buf()),
-            &ProviderIdV1::new(provider).unwrap(),
-            conversation,
-            project.root.clone(),
-        )
-        .await
-    };
-    let started = project.root.join("packages/app");
-    project.started_in(&started);
-    assert_eq!(restart("claude", Some(CONVERSATION)).await, started);
-    for (provider, conversation) in [
-        ("codex", Some(CONVERSATION)),
-        ("claude", Some("never-written")),
-        ("claude", None),
-    ] {
-        assert_eq!(restart(provider, conversation).await, project.root);
-    }
-    project.started_in(root.path());
-    assert_eq!(restart("claude", Some(CONVERSATION)).await, project.root);
+    // The project can also be a folder without a `.git` of its own.
+    let below = project.root.join("packages/web");
+    let nested = below.join(".worktrees/x/src");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(below.join(".worktrees/x/.git"), "gitdir: elsewhere\n").unwrap();
+    let path = below.to_str().unwrap().to_owned();
+    register_project(
+        &state.projects_catalog_path,
+        "below".into(),
+        "Below".into(),
+        path,
+    )
+    .unwrap();
+    project.started_in(&nested);
+    let mut request = project.request("worktree-below-the-repository-root");
+    request["projectId"] = json!("below");
+    starts_at(&below, request).await;
 }
 
 #[tokio::test]

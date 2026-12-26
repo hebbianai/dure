@@ -88,9 +88,9 @@ impl FolderHold {
 
     /// The records name the root of the checkout an earlier try ran in. A
     /// conversation that goes on in a subfolder ran, and may ask, there.
-    pub(crate) fn started_in(self, folder: Option<PathBuf>) -> Self {
+    pub(crate) fn started_in(self, folder: Option<&str>) -> Self {
         match (self, folder) {
-            (Self::AnywhereBut(_), Some(folder)) => Self::AnywhereBut(folder),
+            (Self::AnywhereBut(_), Some(folder)) => Self::AnywhereBut(folder.into()),
             (hold, _) => hold,
         }
     }

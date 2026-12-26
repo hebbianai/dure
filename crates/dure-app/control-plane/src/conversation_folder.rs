@@ -1,115 +1,97 @@
-//! The folder a new terminal session on an existing conversation starts in.
-//! Claude resumes a conversation only in the folder it started in, which can
-//! be a subfolder of the project's root or of one of its worktrees (#2062).
-//! The Agent's recorded workspace stays that root. Its conversation's own
-//! record, read again at each start, says where inside it the session runs.
+//! Where inside its checkout a terminal session goes on with a Claude
+//! conversation (#2062). None is the checkout's root, which also stays the
+//! Agent's recorded workspace. Claude finds a conversation by its ID from
+//! either folder, so nothing here refuses a start.
 use std::path::{Path, PathBuf};
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentProviderConversationPlanV1, AgentSpawnWorktreePolicyV1,
-    ProviderIdV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionIntentV1, AgentSpawnPreviewRequestV1,
+    AgentSpawnWorktreePolicyV1,
 };
-use dure_provider_profile::transcript::{
-    ClaudeFolderRefusal, TranscriptRoots, claude_conversation_folder,
-};
+use dure_provider_profile::transcript::{TranscriptRoots, claude_conversation_folder};
+use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
 
-use crate::{ServiceState, provider_credential_profile, workspace_git};
+use crate::{ServiceState, provider_credential_profile::provider_state_directory};
 
-/// Starts every refusal here; its sentence follows after `: `.
-pub(crate) const REFUSED: &str = "agent_spawn_conversation_folder_unavailable";
-
-/// The sentence of a refusal from [`for_start`].
-pub(crate) fn refusal(error: &str) -> Option<&str> {
-    error.strip_prefix(REFUSED)?.strip_prefix(": ")
-}
-
-/// Where a new terminal Agent goes on with its conversation: in `project`, or
-/// in the worktree `worktree` names. None starts it at the root of its
-/// checkout, as every start that names no conversation of Claude's does.
+/// Where a new Agent goes on: in the subfolder that Claude's own record says
+/// the conversation started in.
 pub(crate) async fn for_start(
     state: &ServiceState,
-    provider: &ProviderIdV1,
-    profile: &AgentExecutionProfileV1,
-    conversation: &AgentProviderConversationPlanV1,
+    request: &AgentSpawnPreviewRequestV1,
     project: &Path,
-    worktree: &AgentSpawnWorktreePolicyV1,
-) -> Result<Option<PathBuf>, String> {
-    let root = match worktree {
-        AgentSpawnWorktreePolicyV1::ProjectRoot => project,
-        AgentSpawnWorktreePolicyV1::ExistingCheckout { instance, .. } => {
-            Path::new(&instance.canonical_path)
-        }
-        _ => return Ok(None),
-    };
-    let Some(conversation) = conversation
-        .as_option()
-        .filter(|_| provider.as_str() == "claude")
-    else {
-        return Ok(None);
-    };
-    let resolved = state
-        .credential_profiles
-        .resolve(provider, profile)
-        .await
-        .map_err(|error| error.code().to_string())?;
-    let home = provider_credential_profile::provider_state_directory(provider, resolved.as_ref());
-    inside(home, provider, conversation, root)
-        .await
-        .map(|folder| Some(folder).filter(|folder| folder != root))
-        .map_err(|sentence| format!("{REFUSED}: {sentence}"))
-}
-
-/// Where an Agent that has its conversation already starts its next session:
-/// the same folder, or `root` when the record names none in it.
-pub(crate) async fn for_restart(
-    home: Option<PathBuf>,
-    provider: &ProviderIdV1,
-    conversation: Option<&str>,
-    root: PathBuf,
-) -> PathBuf {
-    match conversation.filter(|_| provider.as_str() == "claude") {
-        Some(conversation) => inside(home, provider, conversation, &root)
-            .await
-            .unwrap_or(root),
-        None => root,
+) -> Option<String> {
+    let provider = &request.provider_id;
+    let conversation = request.provider_conversation_ref.as_option()?.to_owned();
+    if provider.as_str() != "claude" {
+        return None;
     }
-}
-
-async fn inside(
-    home: Option<PathBuf>,
-    provider: &ProviderIdV1,
-    conversation: &str,
-    root: &Path,
-) -> Result<PathBuf, String> {
-    let (id, base) = (conversation.to_owned(), root.to_path_buf());
-    let claude = provider.clone();
-    let folder = tokio::task::spawn_blocking(move || {
-        let personal = provider_credential_profile::provider_state_directory(&claude, None);
-        let projects = conversations(&home?, personal.as_deref());
-        Some(claude_conversation_folder(&projects, &id, &base))
+    let root = match &request.worktree {
+        AgentSpawnWorktreePolicyV1::ProjectRoot => project.to_path_buf(),
+        AgentSpawnWorktreePolicyV1::ExistingCheckout { instance, .. } => {
+            PathBuf::from(&instance.canonical_path)
+        }
+        _ => return None,
+    };
+    let account = state
+        .credential_profiles
+        .resolve(provider, &request.execution_profile)
+        .await
+        .ok()?;
+    let home = provider_state_directory(provider, account.as_ref())?;
+    let personal = provider_state_directory(provider, None);
+    tokio::task::spawn_blocking(move || {
+        let projects = conversations(&home, personal.as_deref());
+        let started = claude_conversation_folder(&projects, &conversation)?;
+        subfolder(&root, &started)?.to_str().map(str::to_owned)
     })
     .await
-    .ok()
-    .flatten()
-    .unwrap_or(Err(ClaudeFolderRefusal::NotRecorded))
-    .map_err(|refused| sentence(&refused, root))?;
-    if folder == root {
-        return Ok(folder);
+    .ok()?
+}
+
+/// Where an Agent's next session goes on: in the subfolder of `root` that
+/// Hmux recorded for the launch of the session that ended. Claude's record
+/// doesn't count here, as it doesn't follow an Agent to another project.
+pub(crate) async fn for_restart(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+    root: &Path,
+) -> Option<PathBuf> {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &intent.source_authority else {
+        return None;
+    };
+    intent.provider_conversation_ref.as_option()?;
+    if intent.source.provider_id.as_str() != "claude" {
+        return None;
     }
-    // A worktree inside the project is a checkout of its own.
-    match workspace_git::linked_worktree_of(root, &folder).await {
-        Ok(None) => Ok(folder),
-        Ok(Some(worktree)) => Err(format!(
-            "This conversation started in another worktree of this project, so nothing was started; \
-             add --worktree {} to resume it there.",
-            shown(&worktree, 300)
-        )),
-        Err(code) => Err(format!(
-            "Git could not list the worktrees of {} ({code}), so nothing was started; check that \
-             git worktree list works there, then try again.",
-            shown(root, 150)
-        )),
+    let discovery = state.hmux_identity.discovery_root.clone();
+    let workspace = authority.runtime_workspace_id.clone();
+    let session = authority.binding.session_id.clone();
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let ended = managed_rehost_recipe(&discovery, &workspace, &session).ok()??;
+        subfolder(&root, ended.provider_cwd())
+    })
+    .await
+    .ok()?
+}
+
+/// `folder`, when it is a folder below `root` in the same checkout. One that
+/// is reached through a link now isn't the one that was recorded, and a `.git`
+/// on the way up, or one that can't be ruled out, makes it another checkout.
+fn subfolder(root: &Path, folder: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let same = folder.canonicalize().ok()? == folder && folder.is_dir();
+    if !same || folder == root || !folder.starts_with(&root) {
+        return None;
     }
+    folder
+        .ancestors()
+        .take_while(|above| *above != root)
+        .all(|above| {
+            let git = above.join(".git").symlink_metadata();
+            git.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+        .then(|| folder.to_path_buf())
 }
 
 /// Where Claude finds the conversations of the account at `home`. An account
@@ -121,47 +103,6 @@ fn conversations(home: &Path, personal: Option<&Path>) -> PathBuf {
             TranscriptRoots::in_state_directory(personal).claude_projects
         }
         _ => own,
-    }
-}
-
-fn sentence(refused: &ClaudeFolderRefusal, root: &Path) -> String {
-    match refused {
-        ClaudeFolderRefusal::NotRecorded => {
-            "Claude has no record of this conversation on this account, so nothing was started; \
-             check the conversation ID, or choose the account that has it with --account."
-                .into()
-        }
-        ClaudeFolderRefusal::Unknown => {
-            "Claude's record of this conversation doesn't say which folder it started in, so \
-             nothing was started; run claude --resume in that folder instead."
-                .into()
-        }
-        ClaudeFolderRefusal::Missing(folder) => format!(
-            "This conversation started in {}, which is no longer a folder, so nothing was started; \
-             restore that folder, then try again.",
-            shown(folder, 150)
-        ),
-        ClaudeFolderRefusal::Outside(folder) => format!(
-            "This conversation started in {}, which is outside {}, so nothing was started; choose \
-             the project or worktree that has that folder with --project or --worktree.",
-            shown(folder, 150),
-            shown(root, 150)
-        ),
-        ClaudeFolderRefusal::Moved(folder) => format!(
-            "This conversation started in {}, which is now a link to another folder, so nothing was \
-             started; put the original folder back, then try again.",
-            shown(folder, 150)
-        ),
-    }
-}
-
-/// A folder as a refusal names it. Clients take a message of at most 512
-/// characters without control characters, so a longer path keeps its end.
-fn shown(path: &Path, most: usize) -> String {
-    let path = path.to_string_lossy().replace(char::is_control, "\u{fffd}");
-    match path.chars().count().checked_sub(most) {
-        None | Some(0) => path,
-        Some(over) => format!("…{}", path.chars().skip(over).collect::<String>()),
     }
 }
 
@@ -177,26 +118,7 @@ mod tests {
         let shared = personal.join("projects");
         assert_eq!(conversations(&account, Some(&personal)), shared);
         let own = account.join("projects");
-        assert_eq!(conversations(&account, None), own);
         std::fs::create_dir(&own).unwrap();
         assert_eq!(conversations(&account, Some(&personal)), own);
-    }
-
-    #[test]
-    fn a_refusal_stays_within_what_clients_show() {
-        let long = Path::new("/work").join("é\n".repeat(400)).join("app");
-        for refused in [
-            ClaudeFolderRefusal::NotRecorded,
-            ClaudeFolderRefusal::Unknown,
-            ClaudeFolderRefusal::Missing(long.clone()),
-            ClaudeFolderRefusal::Outside(long.clone()),
-            ClaudeFolderRefusal::Moved(long.clone()),
-        ] {
-            let said = sentence(&refused, &long);
-            assert!(said.chars().count() <= 512, "{said}");
-            assert!(!said.contains(char::is_control), "{said}");
-        }
-        assert!(shown(&long, 20).ends_with("/app"));
-        assert_eq!(shown(Path::new("/work/app"), 9), "/work/app");
     }
 }

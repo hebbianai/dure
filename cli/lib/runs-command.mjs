@@ -171,8 +171,8 @@ It runs as a terminal session in the project's root folder, or with --worktree i
 the project's existing Git worktree rooted at PATH, which also selects the project
 unless --project is given. That folder must be the one the conversation started
 in; dure runs resume AGENT_ID names it for a removed Agent. A Claude conversation
-that started in a subfolder of it resumes in that subfolder, which Claude's own
-record names; one that started anywhere else is refused. --account selects the
+that started in a subfolder of the same checkout resumes in that subfolder while it
+exists, and any other one in that root folder. --account selects the
 account that owns the conversation, as for dure run. The preview records the plan
 and returns an exact Apply command; --confirm-restart starts the Agent and prints
 its Agent ID. A running local app lists it, as it does a dure run. A conversation

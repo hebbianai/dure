@@ -80,25 +80,3 @@ pub(crate) fn frozen_checkout_root_is(policy: &AgentSpawnWorktreePolicyV1, path:
                 .is_ok_and(|canonical| canonical == Path::new(&reference.canonical_path))
     })
 }
-
-/// The worktree inside the checkout at `root`, other than that one, which
-/// holds `folder`. A folder without a repository has none.
-pub(crate) async fn linked_worktree_of(
-    root: &Path,
-    folder: &Path,
-) -> Result<Option<PathBuf>, String> {
-    if root
-        .join(".git")
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Ok(None);
-    }
-    Ok(list_worktrees(root)
-        .await
-        .map_err(|failure| failure.code)?
-        .into_iter()
-        .map(|entry| entry.path)
-        .filter(|path| path != root && path.starts_with(root) && folder.starts_with(path))
-        .max_by_key(|path| path.components().count()))
-}
