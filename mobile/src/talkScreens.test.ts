@@ -311,12 +311,13 @@ describe("a conversation with an agent, from home to the answer", () => {
 
 			kept.messages.push({ ...kept.messages[0], id: "msg-later", seq: 90, body: "And this?" });
 			kept.notify!("changed");
+			// At once, as the listing is older than `RETURN_READ_MS`, then every two seconds.
 			await vi.advanceTimersByTimeAsync(4_000);
-			expect(reads()).toBe(before + 4);
+			expect(reads()).toBe(before + 5);
 			kept.messages.push({ ...kept.messages[0], id: "msg-answer", seq: 91, author: AGENT, body: "Done" });
 			kept.notify!("changed");
 			await vi.advanceTimersByTimeAsync(6_000);
-			expect(reads()).toBe(before + 4);
+			expect(reads()).toBe(before + 5);
 		});
 
 		it.each(["blocked", "input"])("refreshes the %s card without a waiting message until the card goes", async (displayState) => {
