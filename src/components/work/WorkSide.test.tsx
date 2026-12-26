@@ -930,6 +930,11 @@ describe("WorkSide right panel", () => {
 		const session = within(aside).getByTestId("work-session");
 		expect(session.getAttribute("data-force-terminal")).toBe("true");
 		expect(session.getAttribute("data-focus-terminal-token")).toBe("1");
+		// The terminal shows already: the line offers no way there until it closes.
+		const waits = () => screen.getByText(t("agents.status.approvalRequired")).closest("button");
+		expect(waits()).toBeNull();
+		act(() => useWorkSideStore.getState().close(row.key));
+		expect(waits()).not.toBeNull();
 
 		// 2) Answerable approval (#3091 card): pins the interactive card with its
 		// buttons at the top of the side panel above WorkConversation, and hides

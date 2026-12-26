@@ -22,7 +22,7 @@ export interface QuickChatComposer {
 	/** Why the conversation could not be loaded, where the session says. */
 	error?: string;
 	/** What the session says of a send it could not confirm. */
-	actionError?: string;
+	actionError?: AgentChatSessionSnapshot["actionError"];
 	/** This sender has said, since it stands, whether the composer takes a
 	 * message. */
 	said: boolean;

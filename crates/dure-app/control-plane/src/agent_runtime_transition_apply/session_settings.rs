@@ -24,9 +24,10 @@ use dure_provider_profile::transcript::{
 
 use super::ServiceState;
 
-/// The selection a native successor launches with. An explicit target
-/// selection is installed as requested; an inherited one adopts the settings
-/// of the conversation's latest recorded turn, read from the history that the
+/// The selection a native successor launches with. A target selection with a
+/// model or effort of its own is installed as requested; one that inherits
+/// them, also where only the permission mode changes, adopts the settings of
+/// the conversation's latest recorded turn, read from the history that the
 /// successor resumes in `provider_home`: those written since Dure last
 /// relaunched it with a selection of its own, when `relaunched_at_ms` names
 /// that time ([`relaunched_at_ms`]).
@@ -36,8 +37,8 @@ pub(super) async fn successor_launch_selection(
     relaunched_at_ms: Option<u64>,
 ) -> AgentRuntimeLaunchSelectionV1 {
     let inherited = intent.effective_launch_selection();
-    let (None, Some(conversation), Some(home)) = (
-        &intent.target_launch_selection,
+    let (true, Some(conversation), Some(home)) = (
+        intent.inherits_model_and_effort(),
         intent.provider_conversation_ref.as_option(),
         provider_home,
     ) else {
@@ -184,7 +185,8 @@ fn carry_session_settings(
 /// When Dure last relaunched the conversation with a selection of its own,
 /// the person's pick or the one it moved back to (#2662): the change that
 /// made `source`, or the latest before it, back through the changes that
-/// carried their settings over from the records. The conversation runs that
+/// carried their model and effort over from the records, as one that
+/// changes only the permission mode does. The conversation runs that
 /// selection since, whatever its records from before say. `None` where no
 /// change did, or where the walk reaches an operation the journal doesn't
 /// hold, such as a rehost. Each step goes one revision back, so it ends.
@@ -201,7 +203,7 @@ pub(super) async fn relaunched_at_ms(
             .await
             .ok()
             .flatten()?;
-        if change.intent.target_launch_selection.is_some() {
+        if !change.intent.inherits_model_and_effort() {
             return u64::try_from(selection.updated_at_ms).ok();
         }
         if change.intent.source.revision >= selection.revision {
@@ -430,6 +432,37 @@ mod tests {
         assert_eq!(
             launch(turn_ms).await,
             selection(Some("claude-sonnet-5-5"), Some("low"))
+        );
+    }
+
+    #[tokio::test]
+    async fn another_permission_mode_keeps_an_in_session_model_and_effort_change() {
+        let home = tempfile::tempdir().unwrap();
+        write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
+        let launched = selection(Some("opus"), Some("high"));
+        let mut intent = account_switch("claude", launched.clone());
+        intent.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let mut asked = |model, permission_mode| {
+            intent.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+                permission_mode: Some(permission_mode),
+                ..selection(model, Some("high"))
+            });
+            intent.clone()
+        };
+        let mode = ProviderPermissionModeV1::AutoEdit;
+        let changed = asked(Some("opus"), mode.clone());
+        assert_eq!(
+            successor_launch_selection(&changed, Some(home.path().into()), None).await,
+            AgentRuntimeLaunchSelectionV1 {
+                permission_mode: Some(mode.clone()),
+                ..selection(Some("claude-sonnet-5-5"), Some("low"))
+            }
+        );
+        // A model picked with it is the one that starts.
+        let picked = asked(Some("haiku"), mode);
+        assert_eq!(
+            successor_launch_selection(&picked, Some(home.path().into()), None).await,
+            picked.effective_launch_selection()
         );
     }
 

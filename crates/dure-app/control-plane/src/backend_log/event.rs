@@ -759,6 +759,7 @@ log_codes! {
         /// Removing files that no message came for.
         SweepFiles => "sweep_files",
         KeepNotice => "keep_notice",
+        ReadOrders => "read_orders",
         /// Taking back what a removed Agent asks.
         WithdrawQuestions => "withdraw_questions",
         /// Passing a question whose time came.

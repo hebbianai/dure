@@ -5,11 +5,12 @@ use super::child_limit_stop_tests::limited_turn;
 use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_conversation_activity::{
-    ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1,
+    ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1, SINCE_CAPABILITY,
+    WAIT_CAPABILITY,
 };
 use dure_app::{
     AgentPendingRequestKindV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
 };
 use tokio::sync::broadcast;
 use tokio::time::Duration;
@@ -1234,12 +1235,12 @@ async fn next_record(
 }
 
 /// Opens the activity feed over the backend's socket, as the app's transport
-/// does, asking for the wait form when `wait`; with the record it opened
-/// with for `agent`.
+/// does, asking for `form` too, if any; with the record it opened with for
+/// `agent`.
 async fn subscribe_activity(
     state: &Arc<ServiceState>,
     agent: &AgentIdV1,
-    wait: bool,
+    form: Option<&str>,
 ) -> (
     tokio::io::BufReader<tokio::net::UnixStream>,
     tokio::task::JoinHandle<std::io::Result<()>>,
@@ -1250,9 +1251,7 @@ async fn subscribe_activity(
         "agent_conversation.activity.v1",
         "backend.connection.persistent",
     ];
-    if wait {
-        required.push(crate::agent_conversation_activity::WAIT_CAPABILITY);
-    }
+    required.extend(form);
     let request = json!({
         "schemaVersion": 1,
         "apiVersion": BACKEND_PROTOCOL_API,
@@ -1292,6 +1291,36 @@ async fn subscribe_activity(
     (client, served, opened)
 }
 
+/// The since form, the whole way over the backend's socket: a subscriber
+/// that asks for it is told when an open request began, as its provider left
+/// it undated. One that asks for the wait form alone is not (#4149).
+#[tokio::test]
+async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_request_began() {
+    let chat = chat_agent().await;
+    let mut conversation = ChatConversation {
+        binding: chat.binding.clone(),
+        sequence: 0,
+    };
+    let mut asks = conversation.ask("permission-1", AgentPendingRequestKindV1::Permission);
+    if let AgentTimelineMutationV1::PutPending { request } = &mut asks {
+        request.created_at_ms = 0;
+    }
+    conversation.commit(&chat.state, vec![asks]).await;
+    let recorded = conversation.at_ms();
+    let state = Arc::new(chat.state);
+    let agent = &chat.binding.agent_id;
+    for (form, since) in [
+        (SINCE_CAPABILITY, json!(recorded)),
+        (WAIT_CAPABILITY, Value::Null),
+    ] {
+        let (client, served, opened) = subscribe_activity(&state, agent, Some(form)).await;
+        assert_eq!(opened["attentionId"], "permission-1", "{opened}");
+        assert_eq!(opened["attentionSinceUnixMs"], since, "{opened}");
+        drop(client);
+        served.await.unwrap().unwrap();
+    }
+}
+
 /// The wait form, the whole way over the backend's socket (#3475). A
 /// subscriber that requires `agent_conversation.activity.wait.v1` is told
 /// what a prompt waiting on a person waits on, in the record it opens with
@@ -1328,13 +1357,14 @@ async fn a_subscriber_that_asks_for_the_wait_form_hears_what_a_prompt_waits_on()
     ));
     let state = Arc::new(state);
 
-    let (plain, plain_served, opened) = subscribe_activity(&state, &binding.agent_id, false).await;
+    let (plain, plain_served, opened) = subscribe_activity(&state, &binding.agent_id, None).await;
     assert_eq!(opened["attention"], "error", "{opened}");
     assert!(opened.get("wait").is_none(), "{opened}");
     drop(plain);
     plain_served.await.unwrap().unwrap();
 
-    let (mut client, served, opened) = subscribe_activity(&state, &binding.agent_id, true).await;
+    let (mut client, served, opened) =
+        subscribe_activity(&state, &binding.agent_id, Some(WAIT_CAPABILITY)).await;
     assert_eq!(
         opened["wait"],
         json!({

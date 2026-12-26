@@ -112,7 +112,7 @@ export function WorkDirectConversation({
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
 	if (row.child) return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={false}>
 			<section className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				<div className="m-auto w-full max-w-lg py-4"><WorkFailedStart row={row} name={name} line={null} /></div>
 			</section>
@@ -247,8 +247,10 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		requestInSide({ kind: "work_card", quiet: true });
 		openSideTab(row.key, tab);
 	};
+	const workShown = !!side?.open && side.tab === "work";
 	const openAttention = useMemo(() => {
-		if (!agent || attentionRoute.kind === "none") return undefined;
+		if (!agent || attentionRoute.kind === "none" || (attentionRoute.kind === "terminal" && terminalShown)) return undefined;
+		if (attentionRoute.kind === "show_work" && workShown) return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
@@ -259,14 +261,14 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				answerInTerminal();
 				return;
 			}
-			if (route.kind === "reveal_pane") {
-				revealAgent(agent.id);
-			}
+			if (route.kind === "show_work") openSideTab(row.key, "work");
+			if (route.kind === "reveal_pane") revealAgent(agent.id);
 		};
 	}, [
 		agent,
-		attentionRoute.kind,
+		attentionRoute.kind, terminalShown, workShown,
 		attentionRouteFor,
+		openSideTab, row.key,
 		requestInSide,
 		answerInTerminal,
 	]);
@@ -285,7 +287,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		[agent, openFilePreview, row.key],
 	);
 	return (
-		<WorkConversationArea openWork={openAttention} openTerminal={openOwnTerminal}>
+		<WorkConversationArea rowKey={row.key} sideOpen={!!agent && !!side?.open} dialog={dialog} openWork={openAttention} openTerminal={openOwnTerminal}>
 			{agent && <WorkConversationFollow key={agent.id} agent={agent} />}
 			<section
 				data-work-agent={agent?.id}
@@ -316,7 +318,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									name={name}
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
-									sideOpen={Boolean(side?.open)}
+									sideOpen={Boolean(side?.open)} workShown={workShown}
 									onOpenTerminal={terminalShown ? null : answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
@@ -436,7 +438,7 @@ function AgentWork({
 		? () => void openAgentSessionWindow(agent.id, name, paneOwnerId)
 		: undefined;
 	return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={!!side?.open}>
 			<WorkConversationFollow key={agent.id} agent={agent} />
 			<section
 				ref={sectionRef}
@@ -456,6 +458,7 @@ function AgentWork({
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
+					firstMessage={row.agent && { profile: row.agent.profile, name }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
@@ -745,7 +748,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
-	sideOpen,
+	sideOpen, workShown,
 	onOpenTerminal,
 	reviewAction,
 	fileContext,
@@ -756,6 +759,7 @@ function DirectTimeline({
 	name: string;
 	asking?: Agent;
 	sideOpen: boolean;
+	workShown: boolean;
 	onOpenTerminal?: (() => void) | null;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
@@ -839,6 +843,7 @@ function DirectTimeline({
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks
 				agent={asking}
+				workBeside={workShown}
 				title={name}
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}

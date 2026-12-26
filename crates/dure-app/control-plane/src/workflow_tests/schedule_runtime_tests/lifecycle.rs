@@ -80,6 +80,15 @@ async fn restore(state: &ServiceState, agent: &AgentIdV1, wake: &OperationIdV1) 
         .unwrap();
 }
 
+#[tokio::test]
+async fn a_resting_scheduled_run_is_not_a_manager_feed_child() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let launched = launch(&root, &state).await;
+    let rest = put_to_rest(&state, &launched.agent, "schedule-rest").await;
+    assert!(rest.is_resting());
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
+}
+
 /// "Run now" of a schedule is a person's request (#3249).
 #[tokio::test]
 async fn a_schedule_run_by_hand_starts_its_agent_by_request() {

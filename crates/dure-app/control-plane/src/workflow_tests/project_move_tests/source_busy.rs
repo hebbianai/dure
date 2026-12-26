@@ -748,7 +748,7 @@ async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
     ];
     let fable = Turn::Reply("claude-fable-5-2");
     let opus = Turn::Reply("claude-opus-5-6");
-    let pick_opus = Some("claude-opus-5-6");
+    let pick_opus = Relaunch::Picked("claude-opus-5-6");
     for (label, relaunches, before, since, goes) in [
         (
             "a pick of Opus after turns on Fable",
@@ -759,14 +759,14 @@ async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
         ),
         (
             "a pick of Fable after turns on Opus",
-            &[Some("claude-fable-5-2")][..],
+            &[Relaunch::Picked("claude-fable-5-2")][..],
             &[opus][..],
             &[][..],
             true,
         ),
         (
             "a pick of Opus after turns on Fable, then a switch that carried it over",
-            &[pick_opus, None][..],
+            &[pick_opus, Relaunch::Carried][..],
             &[fable][..],
             &[][..],
             false,
@@ -780,7 +780,14 @@ async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
         ),
         (
             "a change that carried its model over from turns on Fable",
-            &[None][..],
+            &[Relaunch::Carried][..],
+            &[fable][..],
+            &[][..],
+            true,
+        ),
+        (
+            "a change of permission mode only, after turns on Fable",
+            &[Relaunch::PermissionOnly][..],
             &[fable][..],
             &[][..],
             true,
@@ -796,8 +803,8 @@ async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
         .await;
         let now = now_ms().unwrap();
         record_turns_ending(root.path(), before, now - 60_000);
-        for (at_ms, model) in (now - 30_000..).step_by(1_000).zip(relaunches) {
-            relaunched_with(&state, *model, at_ms).await;
+        for (at_ms, relaunch) in (now - 30_000..).step_by(1_000).zip(relaunches) {
+            relaunched_with(&state, *relaunch, at_ms).await;
         }
         record_turns_ending(root.path(), since, now - 10_000);
         make_fixture_mutation_authority(&mut state);
@@ -842,7 +849,7 @@ async fn a_move_after_a_relaunch_launches_with_its_model() {
         &[Turn::Reply("claude-fable-5-2")],
         now - 60_000,
     );
-    relaunched_with(&state, Some("claude-opus-5-6"), now - 30_000).await;
+    relaunched_with(&state, Relaunch::Picked("claude-opus-5-6"), now - 30_000).await;
     let plan = preview(&state, "move-after-relaunch").await.unwrap()["plan"].clone();
     write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
     state.hmux_identity = resolve_hmux_toolchain_identity(
@@ -863,10 +870,20 @@ async fn a_move_after_a_relaunch_launches_with_its_model() {
     );
 }
 
-/// Stores the committed change that relaunched the Agent at `at_ms`, with
-/// `model` as a person's pick of it does, or with none of its own as a move
-/// to another project does, and the selection it made.
-async fn relaunched_with(state: &ServiceState, model: Option<&str>, at_ms: i64) {
+/// A change that relaunched the Agent, as [`relaunched_with`] stores it.
+#[derive(Clone, Copy)]
+enum Relaunch {
+    /// With this model of its own, as a person's pick of it does.
+    Picked(&'static str),
+    /// With none of its own, as a move to another project does.
+    Carried,
+    /// With another permission mode only, which carries its model over too.
+    PermissionOnly,
+}
+
+/// Stores the committed change that relaunched the Agent at `at_ms`, and the
+/// selection it made.
+async fn relaunched_with(state: &ServiceState, relaunch: Relaunch, at_ms: i64) {
     let agent = AgentIdV1::new("coordinator-1").unwrap();
     let source = state
         .store
@@ -880,8 +897,27 @@ async fn relaunched_with(state: &ServiceState, model: Option<&str>, at_ms: i64) 
         .await
         .unwrap()
         .unwrap();
-    let intent = match model {
-        Some(model) => {
+    let target_launch_selection = match relaunch {
+        Relaunch::Picked(model) => Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
+            effort: None,
+            permission_mode: None,
+        }),
+        Relaunch::PermissionOnly => Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: source.model.clone(),
+            effort: source.effort.clone(),
+            permission_mode: Some(
+                if source.permission_mode == ProviderPermissionModeV1::AutoEdit {
+                    ProviderPermissionModeV1::BypassApprovals
+                } else {
+                    ProviderPermissionModeV1::AutoEdit
+                },
+            ),
+        }),
+        Relaunch::Carried => None,
+    };
+    let intent = match target_launch_selection {
+        Some(target_launch_selection) => {
             let operation = format!("relaunch-{}", source.revision);
             dure_app::AgentRuntimeTransitionIntentV1 {
                 schema_version: 1,
@@ -898,11 +934,7 @@ async fn relaunched_with(state: &ServiceState, model: Option<&str>, at_ms: i64) 
                 .unwrap(),
                 target_interaction_profile: source.interaction_profile,
                 target_execution_profile: source.execution_profile.clone(),
-                target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-                    model: Some(dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
-                    effort: None,
-                    permission_mode: None,
-                }),
+                target_launch_selection: Some(target_launch_selection),
                 workspace_move: None,
                 requested_at_ms: at_ms,
                 pending_scheduled_prompts: None,
@@ -1355,6 +1387,29 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     fs::rename(&away, &records).unwrap();
     let _ = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
     assert!(active_switch(&state).await.is_some());
+}
+
+/// No message can wake an Antigravity terminal, so one that a person started
+/// stays awake (#3928).
+#[tokio::test]
+async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
+    use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
+    let (_root, _destination, mut state, _launcher) =
+        setup_provider(Vec::new(), "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "antigravity", json!({}), false, None);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let rule = IdleRule {
+        after: std::time::Duration::from_secs(60),
+        revision: 1,
+        scheduled: false,
+    };
+    let look = look_at_terminal(&state, &agent_id, rule).await;
+    assert!(
+        matches!(&look, Ok(Look::Held(_, reason)) if reason == "runtime_idle_not_woken_by_message"),
+        "{look:?}"
+    );
+    assert_eq!(active_switch(&state).await, None);
 }
 
 /// An adopted session's account can lack its generation (#3928). Its records

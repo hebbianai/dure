@@ -23,6 +23,7 @@
  */
 
 import "./agentChatView.css";
+import { turnErrorDetail, type TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -131,6 +132,10 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
+function detailText(detail: TurnFailureDetail): string {
+  return typeof detail === "string" ? detail : t(detail.key, detail.vars);
+}
+
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
   retry: "chat.retry",
@@ -149,7 +154,8 @@ function failureRow(
   const block = element("div", "agent-chat__failure");
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   if (failure.detail) {
-    block.append(withMessageLang(element("p", "agent-chat__failure-detail", failure.detail), failure.detail));
+    const detail = detailText(failure.detail);
+    block.append(withMessageLang(element("p", "agent-chat__failure-detail", detail), detail));
   }
   if (failure.recoveries.length > 0 || onRemove) {
     const actions = element("div", "agent-chat__failure-actions");
@@ -217,7 +223,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
         failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
-      return row(() => element("p", "agent-chat__error-row", item.message));
+      return row(() => element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))));
     case "conversation_summary":
       return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
     case "skipped_hooks": {

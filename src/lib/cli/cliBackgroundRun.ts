@@ -31,7 +31,7 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 		return;
 	const read = await readRunLaunch(authority, agentId, operationId);
 	if (read.interactionProfile !== "native_cli") return;
-	const { interactionProfile: _native, ...launch } = read;
+	const { interactionProfile: _native, hasClientParent: _remoteParent, ...launch } = read;
 	const { project } = current.projectionContext;
 	if (
 		(current.launchIdempotencyKey !== null &&

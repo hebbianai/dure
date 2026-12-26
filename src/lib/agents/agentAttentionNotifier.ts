@@ -79,7 +79,7 @@ const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificat
   // only a person can sign it in. Phones hear it on
   // the input push, whose body is generic, under the same "all" preference
   // that hears a question.
-  signIn: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: false },
+  signIn: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: true },
   exited: { pref: "agentExited", suppressWhenVisible: true, phone: null, answeredInWork: false },
   // `dure notify`: a visible pane shows nothing of it, so does not hide it; its
   // kept conversation in view does (`kept`). A backend raises the phones' part itself (`phone_hub/notices.rs`).

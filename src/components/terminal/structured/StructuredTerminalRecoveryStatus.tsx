@@ -52,6 +52,9 @@ interface StructuredTerminalRecoveryStatusProps {
 	readonly signInRequired?: boolean;
 	readonly onPresentationChange?: (visible: boolean) => void;
 	readonly placement?: SessionMessagePlacement;
+	/** What a surface that wakes a resting Agent by writing to it shows in
+	 * place of the status, unless something else has to be done first. */
+	readonly renderResting?: () => ReactNode;
 	/** What the place shows while there is nothing to say. */
 	readonly fallback?: ReactNode;
 }
@@ -67,6 +70,7 @@ export function StructuredTerminalRecoveryStatus({
 	signInRequired = false,
 	onPresentationChange,
 	placement = "pane",
+	renderResting,
 	fallback = null,
 }: StructuredTerminalRecoveryStatusProps) {
 	const [resumeState, setResumeState] = useState<
@@ -386,6 +390,22 @@ export function StructuredTerminalRecoveryStatus({
 				)}
 			/>
 		);
+	}
+
+	if (
+		renderResting &&
+		attachRecovery.restingSinceMs !== undefined &&
+		// Until the inspection answers, a worktree counts as there: nearly every
+		// one is, and the status would only flash before the box.
+		!worktreeMissing &&
+		resumeState !== "failed" &&
+		!signInRequired &&
+		!checking &&
+		!continuation &&
+		!heldElsewhere &&
+		!failedStartCause
+	) {
+		return renderResting();
 	}
 
 	return (

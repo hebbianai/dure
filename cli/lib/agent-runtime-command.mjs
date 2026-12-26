@@ -70,9 +70,11 @@ get also takes the first 6 or more characters of an Agent ID; the others take wh
 Idle shows retained observations for a bounded page, not a complete session census.
 Journal outcomes cover hibernations among the latest 64 runtime transition admissions.
 Confirmed source stops do not measure reclaimed memory or every auxiliary process.
-Automatic hibernation defaults off for agents a person started. Agents started
-by a schedule always hibernate after 30 minutes of confirmed idle; this setting
-can shorten that, but idle disable does not cover them.
+An agent rests after one day of confirmed idle, in a terminal or as a Chat, and a
+message, a click or typing in the app wakes it with its conversation. Antigravity and
+Cursor terminals, which no message can wake, stay awake. Agents started by a schedule
+rest after 30 minutes; this setting can shorten that, but idle disable does not cover
+them. To keep one agent awake, use dure runs keep-awake.
 Idle set persists a backend policy across restarts
 (1000..2592000000 milliseconds); idle disable persists an opt-out.
 Use idle to read the policy revision before configuring. Host-measured idle time
@@ -222,6 +224,8 @@ export async function collectAgentRuntimeCommand({
   // The app's Agent list with how much of it was read (loadSessionClientProjection).
   loadAgentList,
   credentialGeneration,
+  // The model, effort and permission mode a switch starts the agent with; without it they stay.
+  launchSelection,
   onlyIfEnded = false,
   wakeAfterStop = false,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
@@ -324,6 +328,7 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
+              targetLaunchSelection: launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
@@ -509,6 +514,13 @@ function registryAgentName(registry, agentId) {
   return match ? agentDisplayName(match) : undefined;
 }
 
+/** Older backends count nothing. */
+function formatLastWeek(week) {
+  const counts = [week?.rests, week?.wakes, week?.failedWakes];
+  return counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+    ? [`Last 7 days: ${counts[0]} rested · ${counts[1]} woken · ${counts[2]} failed to wake`] : [];
+}
+
 export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   const labelFor = (agentId, explicitName) =>
@@ -534,6 +546,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
       `Scope: ${status.partial ? "partial page" : "last scan page"} (${status.agents.length} agents)`,
       ...(status.reasonCode ? [`Reason: ${status.reasonCode}`] : []),
       ...status.agents.map((agent) => `${labelFor(agent.agentId, agent.name)}: ${agent.state}${agent.reasonCode ? ` · ${agent.reasonCode}` : ""}${agent.observedIdleMs === null ? "" : ` · ${agent.observedIdleMs} ms observed idle`}`),
+      ...formatLastWeek(status.lastWeek),
       ...formatReclamation(status.reclamation, labelFor),
       `Request: ${report.requestId}`,
     ].join("\n");

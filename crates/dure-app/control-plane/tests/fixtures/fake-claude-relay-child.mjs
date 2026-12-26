@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -8,7 +9,7 @@ function fixtureArguments(arguments_) {
 		arguments_.length !== 6 ||
 		arguments_[0] !== "--state-dir" ||
 		arguments_[2] !== "--mode" ||
-		!["echo", "exit", "wait"].includes(arguments_[3]) ||
+		!["echo", "exit", "leave-stderr", "leave-stdout", "wait"].includes(arguments_[3]) ||
 		arguments_[4] !== "--exit-code"
 	) {
 		throw new Error("fake_claude_relay_child_invalid_arguments");
@@ -25,24 +26,38 @@ function fixtureArguments(arguments_) {
 	return { exitCode, mode: arguments_[3], stateDirectory };
 }
 
-function writeMarker(stateDirectory, mode) {
-	const target = path.join(stateDirectory, "child.json");
-	const staging = path.join(stateDirectory, `.child.${process.pid}.tmp`);
-	fs.writeFileSync(
-		staging,
-		`${JSON.stringify({ role: "fake-claude-relay-child", mode, pid: process.pid, parentPid: process.ppid })}\n`,
-		{ flag: "wx", mode: 0o600 },
-	);
+function writeMarker(stateDirectory, name, value) {
+	const target = path.join(stateDirectory, `${name}.json`);
+	const staging = path.join(stateDirectory, `.${name}.${process.pid}.tmp`);
+	fs.writeFileSync(staging, `${JSON.stringify(value)}\n`, { flag: "wx", mode: 0o600 });
 	fs.renameSync(staging, target);
 }
 
 const { exitCode, mode, stateDirectory } = fixtureArguments(process.argv.slice(2));
-writeMarker(stateDirectory, mode);
+writeMarker(stateDirectory, "child", {
+	role: "fake-claude-relay-child",
+	mode,
+	pid: process.pid,
+	parentPid: process.ppid,
+});
 
 if (mode === "wait") {
 	setInterval(() => {}, 300_000);
 } else if (mode === "exit") {
 	// Ends on its own with its input still open, as no host asked it to.
+	process.exit(exitCode);
+} else if (mode === "leave-stderr" || mode === "leave-stdout") {
+	// Ends while a process it started still holds its stderr or stdout open.
+	// Whoever runs this fixture ends that process.
+	const leftover = spawn("sleep", ["600"], {
+		stdio: [
+			"ignore",
+			mode === "leave-stdout" ? "inherit" : "ignore",
+			mode === "leave-stderr" ? "inherit" : "ignore",
+		],
+	});
+	writeMarker(stateDirectory, "leftover", { pid: leftover.pid });
+	fs.writeSync(1, "last words");
 	process.exit(exitCode);
 } else {
 	process.stderr.write(`stderr-start-${"x".repeat(3_000)}-stderr-end`);

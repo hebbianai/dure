@@ -103,7 +103,7 @@ pub(super) async fn name_parties(
     let agents = || {
         page.items
             .iter()
-            .flat_map(|item| &item.with)
+            .filter_map(|item| item.with.first())
             .filter(|party| party.kind.is(PrincipalKind::AGENT))
             .filter_map(|party| party.agent_id.clone())
     };
@@ -118,14 +118,30 @@ pub(super) async fn name_parties(
             slot.insert(name);
         }
     }
-    let parties = page.items.iter_mut().flat_map(|item| &mut item.with);
-    for party in parties {
-        let Some(agent) = party.agent_id.clone() else {
-            continue;
-        };
-        let now = live.get(&agent).cloned().flatten();
-        party.here = Some(now.is_some());
-        party.name = now.or_else(|| last.get(&agent).cloned());
+    for row in &mut page.items {
+        let mut parties = row.with.iter_mut();
+        if let Some(party) = parties.next()
+            && let Some(agent) = &party.agent_id
+        {
+            let now = live.get(agent).cloned().flatten();
+            party.here = Some(now.is_some());
+            party.name = now.or_else(|| last.get(agent).cloned());
+        }
+        // Only the first party is a DM target. A phone may also need a
+        // speaker for an old order. Use the current title once per lead
+        // on this page, without publishing a second address or a raw ID.
+        for speaker in parties {
+            let Some(agent) = speaker.agent_id.take() else {
+                continue;
+            };
+            let name = match live.entry(agent.clone()) {
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(live_name(state, &agent).await.ok().flatten())
+                }
+            };
+            speaker.name = name.clone().filter(|name| name != agent.as_str());
+        }
     }
     Ok(())
 }

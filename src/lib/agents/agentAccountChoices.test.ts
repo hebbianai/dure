@@ -59,6 +59,18 @@ describe("agentUsesBackendLogins (#3901)", () => {
 			} as Agent["runtimeBinding"],
 		});
 
+	it("uses the runtime host for a Run without an IDE project", () => {
+		const agent = onHost("remote-box");
+		const child = {
+			...agent, projectId: agent.id,
+			canonicalSpawn: { schemaVersion: 1 as const, operationId: "spawn", backendProfileId: "remote-box" },
+		};
+		expect(agentLoginBackendProfileId(child, undefined)).toBe("remote-box");
+		expect(agentLoginBackendProfileId({
+			...child, runtimeBinding: managedBindingFixture({ backendProfileId: "remote-box" }),
+		}, undefined)).toBeUndefined();
+	});
+
 	it("is true only for an agent a remote backend runs", () => {
 		expect(agentUsesBackendLogins(onHost("remote-box"), remote)).toBe(true);
 		// Its project names another Host, so no route to its backend is known.

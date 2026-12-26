@@ -146,8 +146,8 @@ export function isWorkAttentionState(display: AgentDisplayState): boolean {
 /** Where clicking an agent's attention mark (approval, input, sign-in) in Work
  * opens so the person can always act on it — never a read-only view. */
 export type WorkAttentionRoute =
-	/** Work can answer this request with its interactive card (`answeredInWork`,
-	 * `#3091` / `#3085`): open the side panel's Work tab with that card and its
+	/** Work can answer this request with its interactive card
+	 * (`#3091` / `#3085`): open the side panel's Work tab with that card and its
 	 * action buttons pinned at the top. */
 	| { readonly kind: "work_card" }
 	/** Work cannot answer this request with a card (terminal-only approval,
@@ -159,6 +159,8 @@ export type WorkAttentionRoute =
 	 * in-place terminal here (for example a structured Chat agent or an exited
 	 * signed-out agent): reveal the agent's pane where Sign in / recovery lives. */
 	| { readonly kind: "reveal_pane" }
+	/** A failed turn of a Chat agent: its work beside has the whole of it. */
+	| { readonly kind: "show_work" }
 	/** No interactive surface can answer this state: keep the status line
 	 * non-clickable and never open a read-only view. */
 	| { readonly kind: "none" };
@@ -179,15 +181,19 @@ export function resolveWorkAttentionRoute({
 	 * request cards the session holds. `undefined` while not yet read. */
 	pendingChatRequestCount?: number;
 }): WorkAttentionRoute {
-	if (!agent || !isWorkAttentionState(display)) {
+	if (!agent || !(isWorkAttentionState(display) || display === "error")) {
 		return { kind: "none" };
 	}
 	const target = agentSessionWindowTarget(agent);
 	if (!target) {
 		return { kind: "none" };
 	}
-	// Sign-in is never answered by Work's approval/question card
-	// (`answeredInWork: false`). Open the live terminal in place when this
+	if (display === "error") {
+		if (target.kind === "chat") return { kind: "show_work" };
+		return { kind: runtime?.lifecycle === "exited" ? "none" : "terminal" };
+	}
+	// Sign-in is never answered by Work's approval/question card. Open the
+	// live terminal in place when this
 	// agent runs one; otherwise reveal its pane where sign-in controls live.
 	if (display === "signedOut") {
 		if (target.kind === "terminal" && runtime?.lifecycle !== "exited") {

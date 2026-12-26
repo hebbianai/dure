@@ -71,6 +71,7 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "Ver su trabajo",
 	"work.conversation.openPane": "Abrir panel del agente",
 	"work.conversation.nothingYet": "Aún no hay nada. Lo que este agente te diga aparece aquí.",
+	"work.conversation.resting": "En reposo desde {time}. Un mensaje lo despierta.",
 	"work.conversation.reading": "Leyendo…",
 	"work.conversation.unreachable": "No se puede conectar con {server}.",
 	"work.conversation.notRead": "No se pudo leer esta conversación.",

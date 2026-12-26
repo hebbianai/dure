@@ -71,6 +71,7 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "作業を表示",
 	"work.conversation.openPane": "作業ペインを開く",
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
+	"work.conversation.resting": "{time}から休止中です。メッセージを送ると再開します。",
 	"work.conversation.reading": "読み込み中…",
 	"work.conversation.unreachable": "{server} に接続できません。",
 	"work.conversation.notRead": "この会話を読み込めませんでした。",

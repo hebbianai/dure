@@ -1,4 +1,5 @@
 import { sameAgentCanonicalSpawn } from "@/lib/agents/agentCanonicalSpawn";
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import {
 	type AgentRunPresentationWorktree,
 	snapshotAgentRunPresentationWorktree,
@@ -193,7 +194,8 @@ async function presentManagedRunBackground(
 		failCliManagedRunPresentation,
 	);
 	const existing = exactExistingProjection(initial, request, sshHostId);
-	if (existing) return existing;
+	// One kept by its place may have a project by now.
+	if (existing && !keptByPlace(existing)) return existing;
 	const binding = ended
 		? endedManagedRunBinding(request, sshHostId)
 		: await dependencies.inspectBinding(request, initial);

@@ -72,6 +72,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.openPane": "Open agent pane",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
+	"work.conversation.resting": "Resting since {time}. A message wakes it.",
 	"work.conversation.reading": "Reading…",
 	"work.conversation.unreachable": "Can't reach {server}.",
 	"work.conversation.notRead": "This conversation couldn't be read.",

@@ -269,8 +269,8 @@ impl PersonalBackend for ScreenMessages {
 /// The app's way to the messages servers keep. `host_id` is a server's id in
 /// the layout the app published.
 pub trait ServerMessages: Send + Sync {
-    /// One of that server's backend's own operations, as the person. It fails
-    /// as [`not_served`] where that backend keeps no messages.
+    /// One of the server's operations, as the person. Before the first
+    /// conversation only open can succeed. Older apps may refuse it too.
     fn request(
         &self,
         host_id: &str,

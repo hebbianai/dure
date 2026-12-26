@@ -110,6 +110,8 @@ export async function readRunLaunch(
 		projectId: target.projectId,
 		...(executionProfile ? { executionProfile } : {}),
 		parent: request.parentAgent ?? request.parent ?? undefined,
+		// Only the starting computer can resolve this link to a local lead.
+		...(asRecord(request.parentClient) ? { hasClientParent: true } : {}),
 		startedAtMs: receipt.createdAtMs,
 		worktree: runWorktreeEvidence(
 			completed,

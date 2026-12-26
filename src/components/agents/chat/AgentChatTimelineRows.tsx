@@ -70,8 +70,9 @@ import {
 import {
 	parseTurnFailureReason,
 	presentTurnFailure,
+	turnErrorDetail,
 } from "@/lib/agents/chat/turnFailureReason";
-import { messageLang, t } from "@/lib/i18n";
+import { messageLang, resolveText, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -327,7 +328,7 @@ function TimelineRow({
 		case "error":
 			return (
 				<ChatAlert>
-					<span data-selectable>{body.message}</span>
+					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>
 				</ChatAlert>
 			);
 		case "history_boundary":
@@ -494,7 +495,7 @@ function TurnFooter({
 					data-selectable
 					className="mt-0.5 basis-full break-words text-muted-foreground/80"
 				>
-					{failure.detail}
+					{resolveText(failure.detail)}
 				</span>
 			)}
 			{move && (

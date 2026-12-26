@@ -16,7 +16,7 @@ import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
-import { setLang, t } from "@/lib/i18n";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { agentKey } from "@/lib/work/conversationList";
@@ -61,6 +61,8 @@ const busy = scene.includes("busy");
 const scheduled = scene === "scheduled";
 const background = scene.endsWith("background") || scheduled;
 const workView = scene.startsWith("work");
+const resting = scene.startsWith("work-resting-");
+const language = scene.endsWith("-ko") ? "ko" : "en";
 const paneId = "agent:fixture-agent";
 
 const models: readonly ObservedProviderModelV1[] = [
@@ -128,7 +130,7 @@ const agent: Agent = managedAgentFixture({
 });
 
 const turnsByScene: Record<string, number> = { empty: 0, many: 9 };
-const turns = turnsByScene[scene] ?? 2;
+const turns = resting ? (scene.includes("-long") ? 9 : 1) : (turnsByScene[scene] ?? 2);
 const entries = Array.from({ length: turns }, (_, index) => [
 	{
 		role: "user" as const,
@@ -207,9 +209,10 @@ const hostState = {
 	...(scheduled ? { scheduledOnly: true as const } : {}),
 };
 
-setLang("en");
+await ensureLangLoaded(language);
+setLang(language);
 useStore.setState({
-	language: "en",
+	language,
 	uiPrefs: {
 		...useStore.getState().uiPrefs,
 		interfaceMode: "pro",
@@ -237,11 +240,12 @@ useStore.setState({
 			isRepo: true,
 		},
 	],
-	sessionAgentRuntimeState: { [sessionId]: hostState },
+	sessionAgentRuntimeState: resting ? {} : { [sessionId]: hostState },
 });
 useAgentAttention.setState({
+	restingSince: resting ? { [agent.id]: Date.now() - 3_600_000 } : {},
 	displayStates: {
-		[agent.id]: resolveAgentState({ hmux: hostState, hmuxObserved: true }),
+		[agent.id]: resting ? "exited" : resolveAgentState({ hmux: hostState, hmuxObserved: true }),
 	},
 });
 setNativeAgentView(agent.id, agent.nativeView ?? "terminal");
@@ -364,7 +368,7 @@ function Work() {
 }
 
 if (workView) {
-	if (scene !== "work-elsewhere") {
+	if (!resting && scene !== "work-elsewhere") {
 		publishAgentSessionLaunchSelection(paneId, launchSelection);
 	}
 	useWorkConversationStore

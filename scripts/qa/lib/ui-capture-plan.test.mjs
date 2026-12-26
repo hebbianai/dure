@@ -51,6 +51,17 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("covers both transcript lengths, languages, widths and themes for resting terminals in Work", () => {
+    for (const name of ["work-resting", "work-resting-narrow"]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport.width).toBe(name.endsWith("narrow") ? 440 : 1100);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("are pages of this checkout", () => {
     for (const [name, { page, viewport }] of Object.entries(UI_CAPTURE_FIXTURES)) {
       expect(existsSync(resolve(repoRoot, page)), name).toBe(true);
@@ -72,6 +83,10 @@ describe("ui:capture fixtures", () => {
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["ssh-config-routes"])).toContainEqual({
       scene: "refused",
       theme: "dark",
+    });
+    expect(uiCaptureViews(UI_CAPTURE_FIXTURES["chat-cloud"])).toContainEqual({
+      scene: "cloud_refused_followup",
+      theme: "light",
     });
     expect(uiCaptureFileName(null, "light", "few")).toBe("few-light.png");
     expect(uiCaptureFileName("before", "dark", "few")).toBe("before-few-dark.png");

@@ -20,7 +20,7 @@ mod advance;
 pub use advance::advance_agent_runtime_transition_v1;
 mod deferred;
 pub use deferred::{
-    AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionWakeRequestV1,
+    AgentRestOutcomeV1, AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionWakeRequestV1,
     authorize_agent_runtime_transition_wake_v1,
 };
 mod history;
@@ -736,6 +736,20 @@ impl AgentRuntimeTransitionIntentV1 {
         effective.model != self.source.model
             || effective.effort != self.source.effort
             || self.effective_permission_mode() != self.source.permission_mode
+    }
+
+    /// Whether the target launches with the source's own model and effort: no
+    /// selection was asked for, or one that changes only the permission mode.
+    pub fn inherits_model_and_effort(&self) -> bool {
+        self.target_provider_id.is_none()
+            && self.target_launch_selection.as_ref().is_none_or(|target| {
+                target.model == self.source.model
+                    && target.effort == self.source.effort
+                    && target
+                        .permission_mode
+                        .as_ref()
+                        .is_some_and(|mode| *mode != self.source.permission_mode)
+            })
     }
 
     /// Whether this intent changes only the model and effort of a structured
@@ -1947,6 +1961,34 @@ mod tests {
             (stopped.journal_revision, stopped.deferred_target.clone()),
             (2, Some(AgentRuntimeDeferredTargetV1::Waiting))
         );
+        {
+            use AgentRestOutcomeV1::{Rests, WakeFailed, Woken};
+            use AgentRuntimeTransitionStateV1 as Stage;
+            let asked = AgentRuntimeDeferredTargetV1::Requested {
+                operation_id: OperationIdV1::new("wake-by-a-message").unwrap(),
+                requested_at_ms: 130,
+            };
+            let own_wake = AgentRuntimeDeferredTargetV1::Requested {
+                operation_id: stopped.wake_after_stop(120).unwrap().wake_operation_id,
+                requested_at_ms: 120,
+            };
+            let waiting = AgentRuntimeDeferredTargetV1::Waiting;
+            for (state, target, outcome) in [
+                (Stage::Admitted, &waiting, None),
+                (Stage::SourceRetained, &waiting, None),
+                (Stage::SourceStopped, &waiting, Some(Rests)),
+                (Stage::Superseded, &waiting, Some(Rests)),
+                (Stage::SourceStopped, &asked, Some(Rests)),
+                (Stage::Committed, &asked, Some(Woken)),
+                (Stage::RepairRequired, &asked, Some(WakeFailed)),
+                (Stage::Superseded, &asked, Some(WakeFailed)),
+                (Stage::Committed, &own_wake, None),
+            ] {
+                let mut record = stopped.clone();
+                (record.state, record.deferred_target) = (state, Some(target.clone()));
+                assert_eq!(record.rest_outcome(), outcome, "{state:?} {target:?}");
+            }
+        }
         for mut kept in [retained, stopped.clone()] {
             kept.deferred_target = Some(AgentRuntimeDeferredTargetV1::WakeAfterStop);
             assert!(kept.validate().is_err(), "{:?}", kept.state);

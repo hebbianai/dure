@@ -27,6 +27,8 @@ vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { reconciledAgentBackendProfile } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import {
 	projectRuntimeTransition,
 	resolveAgentRuntimeProjectionProject,
@@ -418,6 +420,34 @@ describe("committed project moves through the shared pane projector", () => {
 			},
 		},
 	});
+	it("follows a projectless Run through a move to an unknown project, rest and wake", () => {
+		const child = agentFixture({
+			...agent, projectId: agent.id, runParent: { agentId: "lead" },
+			canonicalSpawn: { schemaVersion: 1, operationId: "spawn", backendProfileId: "local" },
+		});
+		useStore.setState({ agents: [child], projects: [] });
+		const move = moved();
+		expect(() => projectAgentRuntimeTransition(agent.id, { ...move, selectionRevision: 1 }))
+			.toThrow("client_agent_runtime_transition_conflict");
+		projectAgentRuntimeTransition(agent.id, move);
+		const snapshot = useStore.getState();
+		expect(snapshot.agents[0]).toMatchObject({
+			projectId: agent.id, worktreePath: destination.path, branch: "", sessionId: target.sessionId,
+		});
+		const lists = { waits: [], signedOutSwitches: [], restingSince: { [agent.id]: 5 } };
+		const reports = new Map([["local", { lists, covers: new Set([agent.id]), failures: 0 }]]);
+		expect(mergeRecoveryWaits(snapshot, reports).restingSince).toEqual(lists.restingSince);
+		expect(reconciledAgentBackendProfile(snapshot, snapshot.agents[0])).toBe("local");
+		projectAgentRuntimeTransition(agent.id, {
+			...move, selectionRevision: move.selectionRevision + 1, sessionId: "woken",
+			stopFence: stopFenceFixture({ terminalEpoch: "woken" }), launchIdempotencyKey: "wake",
+		});
+		expect(useStore.getState().agents).toMatchObject([{
+			projectId: agent.id, worktreePath: destination.path, runtimeBinding: { sessionId: "woken" },
+		}]);
+		expect(useStore.getState().projects).toEqual([]);
+	});
+
 	it("converges the existing pane's project, cwd and generation, and replays idempotently", () => {
 		useStore.setState({ projects: [project, destination] });
 		const transition = moved();

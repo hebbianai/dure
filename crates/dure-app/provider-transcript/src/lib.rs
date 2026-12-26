@@ -818,6 +818,30 @@ struct WindowRecord {
     tool_calls: usize,
 }
 
+/// One line of a transcript.
+enum TranscriptRecord {
+    Blank,
+    Unreadable,
+    /// `lossless` unless a byte of it is no UTF-8.
+    Read {
+        value: Value,
+        lossless: bool,
+    },
+}
+
+impl TranscriptRecord {
+    fn decode(raw: &[u8]) -> Self {
+        let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            return Self::Blank;
+        }
+        let line = String::from_utf8_lossy(raw);
+        let lossless = matches!(line, std::borrow::Cow::Borrowed(_));
+        serde_json::from_str(&line).map_or(Self::Unreadable, |value| Self::Read { value, lossless })
+    }
+}
+
 struct TranscriptWindow {
     final_turn: Option<final_turn::FinalTurn>,
     transcript: ProviderConversationTranscript,
@@ -923,25 +947,22 @@ fn read_window(
         {
             continue;
         }
-        let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
-        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        if raw.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let line = match std::str::from_utf8(raw) {
-            Ok(line) => std::borrow::Cow::Borrowed(line),
-            Err(_) => {
-                lossless = false;
-                final_turn.unread_record();
-                String::from_utf8_lossy(raw)
-            }
-        };
-        let value = match serde_json::from_str::<Value>(&line) {
-            Ok(value) => value,
-            Err(_) => {
+        let value = match TranscriptRecord::decode(raw) {
+            TranscriptRecord::Blank => continue,
+            TranscriptRecord::Unreadable => {
                 lossless = false;
                 final_turn.unread_record();
                 continue;
+            }
+            TranscriptRecord::Read {
+                value,
+                lossless: whole,
+            } => {
+                if !whole {
+                    lossless = false;
+                    final_turn.unread_record();
+                }
+                value
             }
         };
         unterminated_tail = !terminated;

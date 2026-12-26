@@ -170,6 +170,7 @@ impl CodexCloud {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        check(&self.program).await?;
         Ok(command)
     }
 
@@ -187,8 +188,19 @@ impl CodexCloud {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let mut command = self.command(binding, intent).await?;
-        check(&self.program).await?;
+        let mut command = match self.command(binding, intent).await {
+            Err(error) if error.code.starts_with("cloud_") => {
+                // No exec stream will report a missing thread or unusable CLI.
+                let failure = Failure {
+                    reason: AgentTurnFailureReasonV1::ProviderError,
+                    error,
+                };
+                // Preserve the refusal even if recording it fails, as finish does.
+                let _ = failure.record(&journal, &turn).await;
+                return Err(failure.error);
+            }
+            command => command?,
+        };
         let mut child = command
             .spawn()
             .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
@@ -369,6 +381,36 @@ pub(super) async fn lost_client(
     .await
 }
 
+impl Failure {
+    async fn record(
+        &self,
+        journal: &Journal,
+        turn: &AgentTimelineActiveTurnV1,
+    ) -> Result<(), CommandError> {
+        let boundary = TurnBoundary::Failed(self.reason).body();
+        let code = match self.error.code.as_str() {
+            // Local providers use the bare limit codes for their own words.
+            "usage_limit" => "cloud_usage_limit",
+            "rate_limit" => "cloud_rate_limit",
+            code if code.starts_with("cloud_") => code,
+            // Internal errors before acknowledgment can carry private paths.
+            _ => return append(journal, turn, [boundary]).await,
+        };
+        append(
+            journal,
+            turn,
+            [
+                AgentTimelineItemBodyV1::Error {
+                    code: code.into(),
+                    message: self.error.detail.clone(),
+                },
+                boundary,
+            ],
+        )
+        .await
+    }
+}
+
 impl Turn {
     async fn append<const N: usize>(
         &self,
@@ -406,21 +448,11 @@ impl Turn {
                 return self.lost_client(&reason).await;
             }
         };
-        let boundary = TurnBoundary::Failed(failure.reason).body();
+        let result = failure.record(&self.journal, &self.turn).await;
         if let Some(ack) = self.ack.take() {
-            let result = self.append([boundary]).await;
             let _ = ack.send(Err(failure.error));
-            return result;
         }
-        self.append([
-            // Shown with the failure, not as a row of its own.
-            AgentTimelineItemBodyV1::Error {
-                code: AGENT_PROVIDER_ERROR_CODE_V1.into(),
-                message: failure.error.detail,
-            },
-            boundary,
-        ])
-        .await
+        result
     }
 
     async fn message(&self, markdown: String) -> Result<(), CommandError> {

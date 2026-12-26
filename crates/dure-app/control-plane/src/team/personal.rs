@@ -39,6 +39,7 @@ use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore
 mod delivery;
 mod direct;
 mod files;
+mod orders;
 mod replies;
 mod route;
 mod secret;
@@ -69,6 +70,7 @@ type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
 /// The person's personal workspace, while this backend hosts.
 pub(crate) struct PersonalWorkspace {
     on_delete: Arc<OnDelete>,
+    orders: Arc<orders::Orders>,
     waiting: Arc<Waiting>,
     home: TeamHome,
     clock: Clock,
@@ -101,6 +103,7 @@ pub(crate) struct Opened {
     /// Its one person: this backend's.
     pub(crate) person: PrincipalId,
     store: TeamStore,
+    orders: Arc<orders::Orders>,
     work: Arc<tokio::sync::Semaphore>,
     clock: Clock,
     wake: Arc<Wake>,
@@ -186,6 +189,7 @@ impl PersonalWorkspace {
             home,
             clock,
             on_delete: Arc::new(on_delete),
+            orders: Arc::default(),
             waiting: Arc::new(waiting),
             wake: Arc::default(),
             route: Arc::default(),
@@ -305,6 +309,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    orders: Arc::clone(&self.orders),
                     work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
                     wake: Arc::clone(&self.wake),
@@ -362,6 +367,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    orders: Arc::clone(&self.orders),
                     work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
                     wake: Arc::clone(&self.wake),
@@ -398,8 +404,10 @@ impl PersonalWorkspace {
         );
         let (wake, route) = (Arc::clone(&self.wake), Arc::clone(&self.route));
         let on_delete = Arc::clone(&self.on_delete);
+        let orders = Arc::clone(&self.orders);
         let stored = move |stored: Stored| {
             for change in &stored.changes {
+                orders.changed(change);
                 if let Change::DeleteMessage {
                     conversation, seq, ..
                 } = change

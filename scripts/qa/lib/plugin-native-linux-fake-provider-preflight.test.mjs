@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
   LINUX_NATIVE_PROVIDER_FAKE_FIXTURE_ID,
@@ -25,6 +25,7 @@ import {
   LINUX_NATIVE_PROVIDER_CONTAINMENT_POLICY_SHA256,
   LinuxNativeProviderContainmentAuthorityError,
 } from "../../lib/plugin-native-linux-containment-capability.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf } from "../../lib/typescript-source.mjs";
 
 const TARGET = Object.freeze({ os: "linux", arch: "x86_64" });
 const EXPECTED_CASES = Object.freeze([
@@ -314,20 +315,14 @@ describe("Linux fake-provider preflight remains non-qualifying", () => {
       ),
       "utf8",
     );
-    const parsed = ts.createSourceFile(
-      "plugin-native-linux-fake-provider-preflight.mjs",
-      source,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.JS,
-    );
+    const parsed = parseSource("plugin-native-linux-fake-provider-preflight.mjs", source, ts.ScriptKind.JS);
     const dependencies = [];
     const dynamicLoaders = [];
     const visit = (node) => {
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
         node.moduleSpecifier &&
-        ts.isStringLiteralLike(node.moduleSpecifier)
+        isStringLiteralLike(node.moduleSpecifier)
       ) {
         dependencies.push(node.moduleSpecifier.text);
       }
@@ -352,10 +347,10 @@ describe("Linux fake-provider preflight remains non-qualifying", () => {
       ) {
         dynamicLoaders.push(node.getText(parsed));
       }
-      ts.forEachChild(node, visit);
+      forEachChild(node, visit);
     };
     visit(parsed);
-    expect(parsed.parseDiagnostics).toEqual([]);
+    expect(syntaxErrorOf("plugin-native-linux-fake-provider-preflight.mjs", source)).toBeNull();
     expect(dependencies).toEqual([
       "node:crypto",
       "../../lib/plugin-native-linux-containment-capability.mjs",

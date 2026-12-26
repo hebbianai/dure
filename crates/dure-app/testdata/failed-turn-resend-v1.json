@@ -3,6 +3,39 @@
   "about": "Whether a failed turn holds only the message that opened it, so sending that message again repeats no work. Read by dure-app's failed_turn_holds_only_its_message, by which the phone hub offers it, and by the desktop chat's projectAgentChatTranscript. Each case lists the rows of a page that ends at the turn's failure.",
   "cases": [
     {
+      "case": "the cloud environment refused this message",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.codex","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"error","code":"cloud_environment_unavailable","message":"Cloud detail"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "a newer cloud diagnostic belongs to this failed message",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.codex","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"error","code":"cloud_future","message":"Cloud detail"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "a cloud diagnostic belongs to a different message",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.codex","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-2","providerMessageId":null,"body":{"type":"error","code":"cloud_future","message":"Cloud detail"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
       "case": "the provider refused before the agent began",
       "rows": [
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},

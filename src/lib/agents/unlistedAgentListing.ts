@@ -59,8 +59,8 @@ type StoppedWorkAgentRuntime = ClosedAgentRuntime & {
 };
 
 export interface UnlistedAgentScope {
-	/** A manager feed names a child without a conversation. Only a live
-	 * runtime can list it. An unlaunched Run may still need the person. */
+	/** A manager feed names a child without a conversation. A running or
+	 * resting child can be listed. An unlaunched Run may still need the person. */
 	readonly child?: {
 		profile: string;
 		current(): boolean;
@@ -191,9 +191,8 @@ function receiptFolder(worktree: AgentRunReceiptWorktree, projectPath: string) {
 	);
 }
 
-/** Lists `agentId` from the selected backend when its runtime is steady (or a
- * stopped Work Run kept after runtime stop) and `scope` accepts it. Returns
- * whether it was listed. */
+/** Lists a steady Agent, a resting child or a stopped Run with a Work
+ * conversation on the selected backend. Returns whether it was listed. */
 export async function listUnlistedAgent(
 	agentId: string,
 	scope: UnlistedAgentScope = {},
@@ -207,11 +206,15 @@ export async function listUnlistedAgent(
 		scope.child?.absent(runtime.state === "closed" ? "ended" : "unmanaged");
 	}
 	const stopped = isStoppedWorkRuntime(runtime, scope.work) ? runtime : undefined;
+	// Account recovery can also leave a dormant target. Only a hibernation
+	// carries the backend's rest time, and only until a wake or close.
+	const resting =
+		scope.child && runtime.state === "dormant" && runtime.restingSinceMs !== undefined
+			? runtime
+			: undefined;
 	const stable = runtime.state === "stable" ? runtime : undefined;
-	if (!stopped && (!stable || scope.accepts?.(stable) === false)) {
-		return false;
-	}
-	const active = stable ?? stopped!;
+	const active = stable ?? stopped ?? resting;
+	if (!active || (stable && scope.accepts?.(stable) === false)) return false;
 	const { projectionContext: context, routeAuthority } = active;
 	if (routeAuthority.profileId !== backendProfileId || context.agent.agentId !== agentId || work?.current() === false)
 		return false;
@@ -227,10 +230,12 @@ export async function listUnlistedAgent(
 	// The start service uses the agent's own ID as the authority for its
 	// private folder. Keep the location for the binding, never add a project.
 	const known = projectAtPath(projects, context.project.rootPath, host);
-	// An unlisted child can also work in a project this app hasn't added
-	// (for example on SSH). Keep just its location in that case too.
-	const owned = work && (context.project.projectId === agentId || (scope.child && !known));
-	let project: Project | undefined = owned
+	const chosen = scope.work?.startedHere?.(context.project.rootPath) === true;
+	const ownFolder = context.project.projectId === agentId;
+	// Work also lists an agent in a project this app hasn't added (for example
+	// on a server, #3622). Keep just its location in that case too.
+	const placeOnly = work && (ownFolder || (!known && !chosen));
+	let project: Project | undefined = placeOnly
 		? {
 				id: agentId,
 				name: "",
@@ -240,21 +245,15 @@ export async function listUnlistedAgent(
 			}
 		: known ??
 			(sameFolder ? projects.find(({ id }) => id === before.projectId) : undefined);
-	if (!project && !work?.startedHere?.(context.project.rootPath)) return false;
+	if (!project && !chosen) return false;
 	const run = await deps.readAgentRun(agentId, routeAuthority);
 	if (work && (!run || !work.current())) return false;
 	const projectPath = project?.path ?? context.project.rootPath;
 	const atRoot = rootPath === normalizedPath(projectPath);
-	const interactionProfile = stable
-		? stable.interactionProfile
-		: stopped!.source.interactionProfile;
-	const providerId = stable ? stable.providerId : context.agent.providerId;
-	const permissionMode = stable
-		? stable.launchSelection.permissionMode
-		: stopped!.source.launchSelection.permissionMode;
-	const providerConversationRef = stable
-		? stable.providerConversationRef
-		: (stopped!.providerConversationRef ?? null);
+	const selection = stable ?? stopped?.source;
+	const interactionProfile = selection?.interactionProfile ?? resting?.targetInteractionProfile;
+	const providerId = stable?.providerId ?? context.agent.providerId;
+	const providerConversationRef = active.providerConversationRef ?? null;
 	const terminalBase = {
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
@@ -265,7 +264,6 @@ export async function listUnlistedAgent(
 		projectPath,
 		providerId,
 		providerConversationRef,
-		permissionMode,
 	};
 	if (!run) {
 		// Without a Run, only a live terminal Agent is listed, by its runtime alone.
@@ -279,6 +277,7 @@ export async function listUnlistedAgent(
 				};
 		const request = parseAgentRuntimeProjectionInput({
 			...terminalBase,
+			permissionMode: stable.launchSelection.permissionMode,
 			executionProfile: stable.executionProfile,
 			identity: "agent_runtime",
 			// The backend keeps no display name of an Agent without a Run.
@@ -308,9 +307,10 @@ export async function listUnlistedAgent(
 	) {
 		return false;
 	}
-	const executionProfile = stable
-		? stable.executionProfile
-		: (stopped!.source.executionProfile ?? launch.executionProfile);
+	// A dormant projection names the account it will wake on but says
+	// nothing about current permissions. Never restore an earlier grant.
+	const executionProfile = selection?.executionProfile ?? resting?.targetExecutionProfile ?? launch.executionProfile;
+	const permissionMode = selection?.launchSelection.permissionMode ?? "default";
 	const interactionSessionId = stable
 		? stable.interactionProfile === "structured_protocol"
 			? stable.interactionSessionId
@@ -335,6 +335,8 @@ export async function listUnlistedAgent(
 	const parent =
 		parseAgentRunParentAgentV1(launch.parent) ??
 		parseAgentRunParentSessionV1(launch.parent);
+	// A schedule's Run has no parent, even if someone later chose a manager.
+	if (resting && !parent && !launch.hasClientParent) return false;
 	const startedAtMs =
 		typeof launch.startedAtMs === "number" ? launch.startedAtMs : undefined;
 	if (launch.interactionProfile === "structured_protocol") {
@@ -356,16 +358,17 @@ export async function listUnlistedAgent(
 			backendProfileId,
 			interactionSessionId: interactionSessionId!,
 		};
-		if (stopped) {
+		if (stopped || resting) {
 			await deps.presentEndedChat(chatRun, project, parent, startedAtMs, target);
 		} else {
 			await deps.presentChat(chatRun, project, parent, startedAtMs, target);
 		}
 		return true;
 	}
-	if (stopped) {
+	if (stopped || resting) {
 		const request = parseManagedRunProjectionInput({
 			...terminalBase,
+			permissionMode,
 			...(executionProfile ? { executionProfile } : {}),
 			operationId: run.operationId,
 			agentName: launch.agentName,
@@ -393,6 +396,7 @@ export async function listUnlistedAgent(
 			: undefined);
 	const request = parseManagedRunProjectionInput({
 		...terminalBase,
+		permissionMode,
 		executionProfile: stable.executionProfile,
 		operationId: run.operationId,
 		agentName: launch.agentName,

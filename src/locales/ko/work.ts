@@ -71,6 +71,7 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.openPane": "작업창 열기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
+	"work.conversation.resting": "{time}부터 쉬는 중이에요. 메시지를 보내면 깨어나요.",
 	"work.conversation.reading": "읽는 중…",
 	"work.conversation.unreachable": "{server}에 연결할 수 없습니다.",
 	"work.conversation.notRead": "이 대화를 읽지 못했습니다.",

@@ -1,4 +1,5 @@
-import { t } from "@/lib/i18n";
+import { cloudTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { resolveText, t } from "@/lib/i18n";
 import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
 import {
 	CLOUD_ENVIRONMENTS,
@@ -90,23 +91,10 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 			});
 		},
 		failure(code) {
-			const vars = {
-				name: this.name,
-				provider: this.reviewIn,
-				version: "0.179.0",
-			};
-			switch (code) {
-				case "cloud_cli_old":
-					return t("work.cloud.update", vars);
-				case "cloud_cli_missing":
-					return t("work.cloud.install", vars);
-				case "cloud_sign_in":
-					return t("work.cloud.signIn", vars);
-				case "cloud_environment_unavailable":
-					return t("work.cloud.publish", vars);
-				case "cloud_not_resumable":
-					return t("work.cloud.notResumable", vars);
-			}
+			// Beside a failed turn this code's words are only the next step. A
+			// failed start has no such line, so it keeps the start's own.
+			const failure = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code);
+			if (failure) return resolveText(failure);
 		},
 		environments: {
 			setup: "https://chatgpt.com/cloud-environments/new",

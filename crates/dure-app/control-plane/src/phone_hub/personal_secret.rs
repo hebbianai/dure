@@ -247,7 +247,8 @@ fn card_status(seq: u64, given_at_ms: i64, ended: Option<(Ended, i64)>) -> Value
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
     pub(crate) elapsed: Option<Duration>,
-    pub(crate) phone_limit: Option<Duration>,
+    /// How long a phone's request has, in place of the product's budget.
+    pub(crate) phone_budget: Option<Duration>,
     pub(crate) pause_lookup: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_install: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_use: Option<Arc<tokio::sync::Barrier>>,

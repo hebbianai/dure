@@ -19,12 +19,18 @@ const OTHER: &str = "other-agent";
 const MARKER: &str = "mk-2843-a1b2c3d4e5";
 const NOW_MS: i64 = 1_800_000_000_000;
 
+/// How long a phone's request has in these tests: longer than a slow machine
+/// takes over one. A test whose request runs out of time moves the clock on by
+/// this much itself.
+const PHONE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// Each agent's session root, and the made-up processes below them: 300 is
 /// a command the lead's shell 200 started, 400 runs outside every session,
 /// and 600 is the other agent's.
 fn computer(state: &ServiceState) {
     *state.phone_hub.secrets.test() = personal_secret::TestComputer {
         now_ms: Some(NOW_MS),
+        phone_budget: Some(PHONE_BUDGET),
         roots: HashMap::from([
             (LEAD.to_string(), made_up(100).0),
             (OTHER.to_string(), made_up(500).0),

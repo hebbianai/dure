@@ -194,62 +194,25 @@ pub(crate) async fn list_receipts(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
-    let (selector, parent, parent_agent) = match listing {
-        AgentSpawnListing::All => (None, None, None),
-        AgentSpawnListing::Selected(selector) => (Some(selector), None, None),
-        AgentSpawnListing::ChildrenOfSession(parent) => (None, Some(parent), None),
-        AgentSpawnListing::ChildrenOfAgent(agent_id) => (None, None, Some(agent_id.as_str())),
-    };
     let mut connection = pool
         .acquire()
         .await
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
     begin_read(&mut connection, "list_agent_spawn_receipts").await?;
     let result = async {
-        let ids: Vec<String> = if let Some(selector) = selector {
-            let mut agents =
-                crate::agent_names::agents_called_on(&mut connection, selector).await?;
-            agents.push(selector.to_owned());
-            sqlx::query_scalar(SELECTED_RECEIPTS)
-                .bind(after.map(OperationIdV1::as_str))
-                .bind(selector)
-                .bind(serde_json::json!(agents).to_string())
-                .bind(selector.to_lowercase())
-                .fetch_all(&mut *connection)
-                .await
-        } else {
-            sqlx::query_scalar(
-            r#"SELECT operation_id FROM agent_spawn_receipts
-               WHERE (?1 IS NULL OR operation_id > ?1)
-                 AND (?2 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?2
-                      AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?3))
-                 AND (?4 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?4
-                      OR (json_extract(receipt_json, '$.plan.request.parentAgent.agentId') IS NULL
-                          AND json_extract(receipt_json, '$.plan.request.parent.sessionId') IS NOT NULL
-                          AND ?4 = (SELECT CASE COUNT(*) WHEN 1 THEN MIN(history.agent_id) END
-                                    FROM agent_runtime_session_history AS history
-                                    WHERE history.session_id = json_extract(receipt_json, '$.plan.request.parent.sessionId')
-                                      AND history.runtime_workspace_id = json_extract(receipt_json, '$.plan.request.parent.workspaceId')
-                                      AND history.agent_id <> json_extract(receipt_json, '$.plan.agentId'))))
-               ORDER BY operation_id LIMIT 65"#,
-        )
-        .bind(after.map(OperationIdV1::as_str))
-        .bind(parent.map(|parent| parent.session_id.as_str()))
-        .bind(parent.map(|parent| parent.workspace_id.as_str()))
-        .bind(parent_agent)
-        .fetch_all(&mut *connection).await
-        }
-        .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
+        let ids = crate::agent_spawn_lookup::page_on(&mut connection, after, listing).await?;
         let mut receipts = Vec::with_capacity(ids.len());
         for id in ids {
             let id = OperationIdV1::new(id)
                 .map_err(|error| corrupt_identifier("agent_spawn_receipts.operation_id", error))?;
-            let receipt = validated_receipt_by_operation(&mut connection, &id).await?
+            let receipt = validated_receipt_by_operation(&mut connection, &id)
+                .await?
                 .ok_or_else(|| storage("missing_agent_spawn_receipt", "catalog receipt missing"))?;
             receipts.push(receipt);
         }
         Ok(receipts)
-    }.await;
+    }
+    .await;
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
@@ -1001,7 +964,48 @@ fn fold(
     })
 }
 
+/// The immutable part of a Run plan needed to identify a start's author.
+/// Skip the runtime, provider defaults and stages when reading many Runs.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunParentage {
+    pub operation_id: OperationIdV1,
+    pub agent_id: AgentIdV1,
+    pub authority: dure_app::AgentSpawnAuthorityV1,
+    pub request: dure_app::AgentSpawnPreviewRequestV1,
+}
+
 impl SqliteDomainStore {
+    /// A missing receipt or one that disagrees with the planned event
+    /// cannot establish who wrote a note. Drive the read from receipts,
+    /// probing only the first event instead of scanning the event journal.
+    pub async fn parented_runs(&self) -> Result<Vec<RunParentage>, DomainStoreErrorV1> {
+        let plans: Vec<String> = sqlx::query_scalar(
+            r#"SELECT json_extract(r.receipt_json, '$.plan')
+               FROM agent_spawn_receipts r
+               WHERE json_valid(r.receipt_json)
+                 AND (json_extract(r.receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+                   OR json_extract(r.receipt_json, '$.plan.request.parentClient') IS NOT NULL)
+                 AND r.operation_id = json_extract(r.receipt_json, '$.plan.operationId')
+                 AND r.idempotency_key = json_extract(r.receipt_json, '$.plan.request.idempotencyKey')
+                 AND EXISTS (
+                     SELECT 1 FROM agent_spawn_events e
+                     WHERE e.operation_id = r.operation_id AND e.sequence = 1
+                       AND e.plan_token = r.plan_token AND e.idempotency_key = r.idempotency_key
+                       AND e.agent_id = json_extract(r.receipt_json, '$.plan.agentId')
+                       AND json_valid(e.body_json)
+                       AND json_extract(e.body_json, '$.plan') = json_extract(r.receipt_json, '$.plan')
+                 )"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_parented_runs", error))?;
+        Ok(plans
+            .iter()
+            .filter_map(|plan| serde_json::from_str(plan).ok())
+            .collect())
+    }
+
     /// When the manager feed opens, scan each Run receipt once for child
     /// IDs. No index covers this filter. An open runtime can outlive any Run
     /// outcome. Before launch, offer a failure for one day, or a held folder

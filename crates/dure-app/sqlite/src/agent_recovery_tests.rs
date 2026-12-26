@@ -1835,7 +1835,7 @@ mod native {
             policy(),
         )
         .await;
-        let idle = || store.agent_runtime_native_candidates(None);
+        let idle = || store.agent_runtime_idle_candidates(None);
         assert_eq!(idle().await.unwrap(), vec![agent()]);
         let source = selection(AgentInteractionProfileV1::NativeCli);
         let close = admit_close(&store, &source, "close").await;

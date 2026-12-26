@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { create } from "zustand";
 import {
 	type AgentRuntimeRepairPresentationV1,
 	type AgentRuntimeRepairResumeFailure,
@@ -27,6 +28,10 @@ interface ResumeAttempt {
 	readonly operationId: string;
 	readonly failure?: AgentRuntimeRepairResumeFailure;
 }
+
+/** The parked change each Agent's account was last signed in for, whichever
+ * surface did it: the one that offers Resume then may be another one. */
+const useSignedInFor = create<Readonly<Record<string, string | undefined>>>()(() => ({}));
 
 /** A refused Resume's code and words, with the check of the account's
  * folder its login failed when the refusal names one (#2662). */
@@ -73,7 +78,7 @@ export function useAgentRuntimeRepair(
 	const accounts = useStore((state) => state.accounts);
 	const [resuming, setResuming] = useState<string>();
 	const [attempt, setAttempt] = useState<ResumeAttempt>();
-	const [signedInFor, setSignedInFor] = useState<string>();
+	const signedInFor = useSignedInFor((state) => state[agentId]);
 	// Every surface that shows the change reads it when it opens, so one with
 	// no pane of the Agent beside it shows it too.
 	useEffect(() => refreshAgentRuntimeRepairOf(agentId), [agentId]);
@@ -88,7 +93,7 @@ export function useAgentRuntimeRepair(
 			setAttempt({ operationId });
 		} catch (error) {
 			// A sign-in noted before this Resume did not make it start.
-			setSignedInFor(undefined);
+			useSignedInFor.setState({ [agentId]: undefined });
 			setAttempt({
 				operationId,
 				failure:
@@ -101,8 +106,8 @@ export function useAgentRuntimeRepair(
 		}
 	}, [agentId, repair]);
 	const noteSignIn = useCallback(() => {
-		if (repair) setSignedInFor(repair.operationId);
-	}, [repair]);
+		if (repair) useSignedInFor.setState({ [agentId]: repair.operationId });
+	}, [agentId, repair]);
 	if (!repair) return undefined;
 	const current = (id: string | undefined) => id === repair.operationId;
 	const failure = current(attempt?.operationId) ? attempt?.failure : undefined;

@@ -42,6 +42,16 @@ export function idleObservationReason(reason: string): string {
 			return t("usage.cleanup.waitsForChild");
 		case "runtime_idle_records_unreadable":
 			return t("usage.cleanup.recordsUnreadable");
+		case "runtime_idle_command_running":
+			return t("usage.cleanup.commandRunning");
+		case "runtime_idle_not_woken_by_message":
+			return t("usage.cleanup.notWokenByMessage");
+		case "runtime_idle_folder_gone":
+			return t("usage.cleanup.folderGone");
+		case "runtime_idle_last_turn_failed":
+			return t("usage.cleanup.lastTurnFailed");
+		case "runtime_idle_waits_for_answer":
+			return t("usage.cleanup.waitsForAnswer");
 		case "runtime_idle_source_not_stable":
 			return t("usage.cleanup.notStable");
 		case "agent_runtime_provider_conversation_unavailable":
@@ -49,6 +59,7 @@ export function idleObservationReason(reason: string): string {
 		case "runtime_idle_authority_unavailable":
 		case "runtime_idle_candidates_unavailable":
 		case "runtime_idle_policy_unavailable":
+		case "runtime_idle_source_unavailable":
 		case "hmux_semantic_idle_observation_unavailable":
 		case "hmux_agent_runtime_state_mismatch":
 			return t("usage.cleanup.unavailable");

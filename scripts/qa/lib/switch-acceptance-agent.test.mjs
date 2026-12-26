@@ -21,7 +21,7 @@ describe("the scripted agent of the switch acceptance run", () => {
   test("starts its job first, as the provider's background shell or detached", () => {
     expect(step([person(taskPrompt(marks))])).toEqual({ shell: { command: commands.start, background: true } });
     expect(commands.start).toContain(marks.start);
-    expect(jobCommands(marks, "/p/f", { seconds: 5, detached: true }).start).toMatch(/^\(setsid -f sh -c .*\) >\/dev\/null 2>&1 <\/dev\/null; echo QA-JOB-START-n1$/u);
+    expect(jobCommands(marks, "/p/f", { seconds: 5, detached: true }).start).toMatch(/^\(setsid -w sh -c '\(.*\) &' \|\| \(nohup sh -c .* &\)\) >\/dev\/null 2>&1 <\/dev\/null; echo QA-JOB-START-n1$/u);
   });
 
   test("ends its first turn held, once the job runs", () => {

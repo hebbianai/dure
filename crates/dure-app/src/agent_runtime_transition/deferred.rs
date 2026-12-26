@@ -22,6 +22,16 @@ pub enum AgentRuntimeDeferredTargetV1 {
     },
 }
 
+/// What came of an Agent's rest ([`AgentRuntimeTransitionRecordV1::rest_outcome`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentRestOutcomeV1 {
+    /// It rests, or is about to wake.
+    Rests,
+    Woken,
+    /// Its first start failed, also when a later one worked.
+    WakeFailed,
+}
+
 impl AgentRuntimeTransitionRecordV1 {
     /// Persist the same-conversation replacement intent before stopping.
     /// Admission is not proof that the live provider is safe to stop.
@@ -82,6 +92,42 @@ impl AgentRuntimeTransitionRecordV1 {
     #[must_use]
     pub fn is_resting(&self) -> bool {
         self.is_dormant() && keeps_its_account(&self.intent)
+    }
+
+    /// What came of the rest this journal was: `None` when it was none, such
+    /// as a restart that wakes by its own stop, or its source never stopped.
+    #[must_use]
+    pub fn rest_outcome(&self) -> Option<AgentRestOutcomeV1> {
+        use AgentRuntimeTransitionStateV1 as Stage;
+        if !keeps_its_account(&self.intent) {
+            return None;
+        }
+        match self.deferred_target.as_ref()? {
+            // Superseded, it was resumed or ended by something else.
+            AgentRuntimeDeferredTargetV1::Waiting
+                if matches!(self.state, Stage::SourceStopped | Stage::Superseded) =>
+            {
+                Some(AgentRestOutcomeV1::Rests)
+            }
+            AgentRuntimeDeferredTargetV1::Requested { operation_id, .. }
+                if wake_after_stop_operation_id(&self.intent.operation_id)
+                    .is_ok_and(|own| own != *operation_id) =>
+            {
+                Some(
+                    if self.last_repair_operation_id.is_some()
+                        // Only a failed start is superseded once it was asked for.
+                        || matches!(self.state, Stage::RepairRequired | Stage::Superseded)
+                    {
+                        AgentRestOutcomeV1::WakeFailed
+                    } else if self.state == Stage::Committed {
+                        AgentRestOutcomeV1::Woken
+                    } else {
+                        AgentRestOutcomeV1::Rests
+                    },
+                )
+            }
+            _ => None,
+        }
     }
 
     /// The conversation of a dormant Chat runtime, which wakes on the same

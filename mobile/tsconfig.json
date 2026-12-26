@@ -6,7 +6,6 @@
     "lib": ["ES2021", "DOM", "DOM.Iterable"],
     "skipLibCheck": true,
     "moduleResolution": "bundler",
-    "baseUrl": ".",
     "paths": { "@/*": ["../src/*"] },
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,

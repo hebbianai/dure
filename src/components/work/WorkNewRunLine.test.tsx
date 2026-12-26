@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BackendSignInState } from "@/lib/agents/backendSignIn";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
@@ -8,14 +10,22 @@ import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import type { useWorkNew } from "./useWorkNew";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
+const signIn = vi.hoisted(() => ({ run: vi.fn(), cancel: vi.fn() }));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: signIn.run,
+}));
+vi.mock("@/components/agents/AccountsDialog", () => ({
+	AccountsDialog: () => <div>accounts of this computer</div>,
+}));
 vi.mock("@/lib/agents/repoBranchLoad", () => ({
 	readRepoBranchState: async () => ({ branches: [], worktrees: [] }),
 }));
 afterEach(cleanup);
 
-function line(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = []) {
+function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = []) {
 	const folder = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo };
-	const state = {
+	return {
 		choices: { provider: "codex", projectId: "cedar", permission: "inherit", hostId: null },
 		change: vi.fn(),
 		hosts: [],
@@ -34,6 +44,9 @@ function line(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = []) 
 		isRepo,
 		checkout,
 	} as unknown as ReturnType<typeof useWorkNew>;
+}
+function line(...args: Parameters<typeof newState>) {
+	const state = newState(...args);
 	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
 	const button = screen.getByRole("button", { name: t("work.new.runSettings") });
 	const text = button.textContent;
@@ -73,4 +86,134 @@ it("names the agent in a place as its Work row does", async () => {
 		t("work.new.agentWorksHere", { name: agentTitle(app, { sessionTitle: {}, sessionCwd: {} }) }),
 	);
 	expect(own.textContent).not.toContain("launch-name");
+});
+
+describe("signing in on a server (#3940)", () => {
+	let say: (state: BackendSignInState) => void;
+	beforeEach(() => {
+		vi.clearAllMocks();
+		signIn.run.mockImplementation((_target, onState) => {
+			say = onState;
+			return { answer: vi.fn(), cancel: signIn.cancel };
+		});
+	});
+	const work = { id: "codex-work", name: "work", reading: { signedIn: false, usage: null } };
+	const state = (accountChoices: AccountChoice[], remote = true) => {
+		const local = newState(false, { kind: "own" });
+		return {
+			...local,
+			accountChoices,
+			logins: { retry: vi.fn() },
+			...(remote && {
+				choices: { ...local.choices, hostId: "host-1" },
+				hosts: [{ id: "host-1", name: "Build" }],
+				profile: "build-box",
+			}),
+		} as unknown as ReturnType<typeof useWorkNew>;
+	};
+	/** The run line in its box, whose form starts the agent. */
+	const box = (shown: ReturnType<typeof useWorkNew>, submit = vi.fn()) => (
+		<form onSubmit={submit}>
+			<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />
+		</form>
+	);
+	const openAccounts = async () => {
+		fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+		fireEvent.keyDown(item(t("work.new.account"))!, { key: "Enter" });
+		return screen.findByRole("menuitem", { name: t("agents.account.add") });
+	};
+
+	it("signs a new account in on the backend the run would start on", async () => {
+		const submit = vi.fn();
+		const shown = state([work]);
+		const view = render(box(shown, submit));
+		const add = await openAccounts();
+		expect(document.body.textContent).not.toContain("dure accounts add");
+		fireEvent.click(add);
+		expect((await screen.findByRole("dialog")).textContent).toContain(
+			t("agents.signIn.addTitle", { provider: "Codex", server: "Build" }),
+		);
+		const name = screen.getByLabelText(t("agents.signIn.name"));
+		const login = () => fireEvent.click(screen.getByRole("button", { name: t("common.login") }));
+		// The accounts the backend lists keep their names.
+		fireEvent.change(name, { target: { value: "work" } });
+		login();
+		expect(signIn.run).not.toHaveBeenCalled();
+		fireEvent.change(name, { target: { value: "side" } });
+		login();
+		expect(signIn.run.mock.calls.map(([target]) => target)).toEqual([
+			{ profileId: "build-box", provider: "codex", directory: "codex-side", again: false },
+		]);
+		// Naming the account doesn't start the agent.
+		expect(submit).not.toHaveBeenCalled();
+		act(() => say({ kind: "done", name: "side" }));
+		fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
+		// Once the backend lists it, it can be chosen.
+		view.rerender(box({ ...shown, accountChoices: [work, { id: "codex-side", name: "side" }] }));
+		await openAccounts();
+		fireEvent.click(screen.getByRole("menuitem", { name: /side/ }));
+		expect(shown.change).toHaveBeenCalledExactlyOnceWith({ accountId: "codex-side", model: null, effort: null });
+	});
+
+	it("signs an account that is signed out there in again, under its row", async () => {
+		const submit = vi.fn();
+		// One login under two IDs; only the second names its folder.
+		const registry = {
+			profiles: ["app-id", "codex-work"].map((referenceId) => ({
+				schemaVersion: 1,
+				providerId: "codex",
+				referenceId,
+				credentialGeneration: "generation-work",
+			})),
+		};
+		const signedIn = { id: "codex-side", name: "side", reading: { signedIn: true, usage: null } };
+		const shown = {
+			...state([{ ...work, id: "app-id" }, signedIn]),
+			logins: { retry: vi.fn(), registry },
+		} as unknown as ReturnType<typeof useWorkNew>;
+		render(box(shown, submit));
+		await openAccounts();
+		const label = (account: string) => t("agents.chat.recovery.signInTo", { account });
+		expect(screen.queryByRole("menuitem", { name: label("side") })).toBeNull();
+		fireEvent.click(screen.getByRole("menuitem", { name: label("work") }));
+		await screen.findByRole("dialog");
+		expect(signIn.run.mock.calls.map(([target]) => target)).toEqual([
+			{ profileId: "build-box", provider: "codex", directory: "codex-work", again: true },
+		]);
+		// The row was not chosen, and nothing started.
+		expect(shown.change).not.toHaveBeenCalled();
+		expect(submit).not.toHaveBeenCalled();
+	});
+
+	it("cancels when the dialog or the run line closes", async () => {
+		const view = render(box(state([])));
+		const begin = async () => {
+			fireEvent.click(await openAccounts());
+			fireEvent.click(await screen.findByRole("button", { name: t("common.login") }));
+		};
+		await begin();
+		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+		expect(signIn.cancel).toHaveBeenCalledOnce();
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await begin();
+		view.unmount();
+		expect(signIn.cancel).toHaveBeenCalledTimes(2);
+	});
+
+	it("says a backend too old for it needs an update", async () => {
+		render(box(state([])));
+		fireEvent.click(await openAccounts());
+		fireEvent.click(await screen.findByRole("button", { name: t("common.login") }));
+		act(() => say({ kind: "failed", reason: "outdated", detail: "provider_sign_in_unsupported" }));
+		expect(screen.getByRole("alert").textContent).toContain(
+			t("agents.signIn.failed.outdated", { provider: "Codex", server: "Build" }),
+		);
+	});
+
+	it("still manages this computer's own accounts for a run here", async () => {
+		render(box(state([], false)));
+		fireEvent.click(await openAccounts());
+		expect(await screen.findByText("accounts of this computer")).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
 });

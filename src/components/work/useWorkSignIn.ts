@@ -1,0 +1,151 @@
+import { createContext, useEffect, useRef, useState } from "react";
+import type { BackendSignInDialogTarget } from "@/components/agents/BackendSignInDialog";
+import type { ChatSignIn } from "@/lib/agents/chat/chatSignIn";
+import { t } from "@/lib/i18n";
+import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
+import { errorMessage } from "@/lib/payloadGuards";
+import { showErrorToast } from "@/lib/toast";
+import { openStartSignIn } from "@/lib/work/startSignIn";
+
+type Shell = Awaited<ReturnType<typeof openStartSignIn>>;
+
+/** Which login to sign in, and the words on its button. */
+interface WorkSignInTarget {
+	readonly action: ChatSignIn;
+	readonly label: string;
+	/** Whose login a `backend` action signs in, as its dialog names it. */
+	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
+	/** Runs once that sign-in worked. */
+	readonly onSignedIn?: () => void;
+}
+
+export interface WorkSignIn {
+	/** The sign-in under way; its terminal once that is there. */
+	readonly panel?: { readonly label: string; readonly shell?: Shell };
+	/** A named login of a remote backend signs in here instead. */
+	readonly dialog?: BackendSignInDialogTarget;
+	/** Signs `target` in; true once its terminal is there, or once its dialog
+	 * closes signed in. The same login again shows the terminal that already
+	 * runs, true too, and another one replaces it.
+	 * `confirm` reads the login once more first: if it is another one by then,
+	 * nothing is signed in. */
+	open(
+		target: WorkSignInTarget,
+		confirm?: () => Promise<WorkSignInTarget | undefined>,
+	): Promise<boolean>;
+	/** The dialog's sign-in worked. What waits for it hears so once the dialog
+	 * closes: a child's row goes with the answer, before the person read it. */
+	signedIn(): void;
+	/** Its terminal ended. One that failed stays to be read. */
+	exited(exitCode: number | null | undefined): void;
+	close(): void;
+}
+
+/** Opens a sign-in beside the conversation it is asked for in. The column
+ * holds it, not what asked for it, which may go away meanwhile. */
+export const WorkSignInPlace = createContext<WorkSignIn["open"] | null>(null);
+
+interface Attempt {
+	readonly target: WorkSignInTarget;
+	shell?: Shell;
+	failed?: boolean;
+	signedIn?: boolean;
+	/** Answers `open` once the dialog closes. */
+	dialogClosed?: (signedIn: boolean) => void;
+}
+
+function end(attempt: Attempt | null) {
+	if (attempt?.signedIn) attempt.target.onSignedIn?.();
+	attempt?.dialogClosed?.(attempt.signedIn ?? false);
+	if (attempt?.shell) void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
+}
+
+/** The one sign-in of a column. One click owns one shell: an async open can
+ * outlive the column or a later click. `onShow` brings its terminal in view. */
+export function useWorkSignIn(onShow: () => void): WorkSignIn {
+	const current = useRef<Attempt | null>(null);
+	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
+	const [dialog, setDialog] = useState<BackendSignInDialogTarget>();
+	useEffect(() => () => {
+		end(current.current);
+		current.current = null;
+	}, []);
+	const close = () => {
+		const attempt = current.current;
+		current.current = null;
+		setPanel(undefined);
+		setDialog(undefined);
+		end(attempt);
+	};
+	const open: WorkSignIn["open"] = async (target, confirm) => {
+		const running = current.current;
+		const inTerminal = target.action.kind !== "backend";
+		if (inTerminal) onShow();
+		if (running && !running.failed && sameLogin(running.target.action, target.action)) {
+			return running.shell !== undefined;
+		}
+		end(running);
+		const attempt: Attempt = { target };
+		current.current = attempt;
+		const { label } = target;
+		setPanel(inTerminal ? { label } : undefined);
+		setDialog(undefined);
+		try {
+			const checked = confirm ? await confirm() : target;
+			if (current.current !== attempt) return false;
+			if (!checked || checked.label !== label || !sameLogin(target.action, checked.action)) {
+				throw new Error(t("ipc.dureBackend.generationChanged"));
+			}
+			const { action, login } = checked;
+			if (action.kind === "backend") {
+				if (!login) throw new Error(t("ipc.dureBackend.generationChanged"));
+				const { account, ...where } = login;
+				setDialog({ ...where, account: { name: account, directory: action.directory }, accounts: [] });
+				return await new Promise<boolean>((resolve) => {
+					attempt.dialogClosed = resolve;
+				});
+			}
+			const shell = await openStartSignIn(action);
+			if (current.current !== attempt) {
+				end({ target, shell });
+				return false;
+			}
+			attempt.shell = shell;
+			setPanel({ label, shell });
+			return true;
+		} catch (cause) {
+			if (current.current !== attempt) return false;
+			close();
+			const detail = errorMessage(cause);
+			showErrorToast(
+				inTerminal
+					? t("terminal.failure.create", { detail })
+					: target.login && dureBackendReachFailure(cause) === "unreachable"
+						? t("agents.signIn.failed.unreachable", { server: target.login.server })
+						: detail,
+			);
+			return false;
+		}
+	};
+	const exited: WorkSignIn["exited"] = (exitCode) => {
+		const attempt = current.current;
+		if (!attempt) return;
+		if (exitCode !== 0) {
+			attempt.failed = true;
+			return;
+		}
+		attempt.signedIn = true;
+		close();
+	};
+	const signedIn = () => {
+		if (current.current) current.current.signedIn = true;
+	};
+	return { panel, dialog, open, signedIn, exited, close };
+}
+
+/** The rest of a host's record can change under it. */
+function sameLogin(a: ChatSignIn, b: ChatSignIn) {
+	const key = (action: ChatSignIn) =>
+		JSON.stringify(action.kind === "host_terminal" ? [action.host.id, action.commandLine] : action);
+	return key(a) === key(b);
+}

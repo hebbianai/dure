@@ -23,6 +23,9 @@ import { agentFixture } from "@/test/agentFixtures";
 
 const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
+const signIn = vi.hoisted(() => ({ needed: { signIn: false, signedOut: false }, open: vi.fn(() => Promise.resolve(true)) }));
+vi.mock("@/components/work/useWorkNeedsSignIn", () => ({ useWorkNeedsSignIn: () => signIn.needed }));
+vi.mock("@/components/work/useWorkAgentSignIn", () => ({ useWorkAgentSignIn: () => ({ label: "", open: signIn.open }) }));
 const needs = vi.hoisted(() => new Map<string, NeedsPerson>());
 vi.mock("@/components/agents/useNeedsPerson", () => ({ useNeedsPerson: () => needs }));
 afterEach(() => needs.clear());
@@ -180,21 +183,26 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		runsHere("signedOut");
 		shows(undefined, openWork);
-		expect(line()).toBe(`${t("agents.status.signedOut")}${t("work.conversation.showWork")}`);
-		fireEvent.click(showWork() as HTMLElement);
+		// The sign-in is what the terminal is opened for, so the line names it (#4173).
+		expect(line()).toBe(`${t("agents.status.signedOut")}${t("agents.row.signInExit")}`);
+		fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
 		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
-	it("stays a non-clickable bar where there is no work to open, and uses danger tone for errors", () => {
+	it("stays a non-clickable bar where there is no work to open", () => {
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows();
 		expect(showWork()).toBeNull();
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
-		cleanup();
+	});
+
+	it("says that the turn failed and leads to the agent's work, never the bare word Error (#4284)", () => {
+		const openWork = vi.fn();
 		runsHere("error");
-		shows(undefined, vi.fn());
-		expect(line()).toBe(t("agents.status.error"));
-		expect(showWork()).toBeNull();
+		shows(undefined, openWork);
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${t("work.conversation.showWork")}`);
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
 		expect(errorBar?.className).toContain("border-status-error");
@@ -295,5 +303,24 @@ describe("TeamAgentNow", () => {
 		shows(undefined, vi.fn());
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		expect(line()).toContain(t("agents.status.approvalRequired"));
+	});
+
+	it("offers the sign-in to an agent that ended at it, and Resume once it is signed in (#4173)", () => {
+		runsHere("exited");
+		signIn.needed = { signIn: true, signedOut: true };
+		resume.mockClear();
+		const view = shows();
+		expect(line()).toBe(`${t("agents.status.signedOut")}${t("agents.row.signInExit")}`);
+		fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
+		expect(signIn.open).toHaveBeenCalledOnce();
+		expect(resume).not.toHaveBeenCalled();
+		// Its login may work all the same: both ways on, the sign-in first.
+		signIn.needed = { signIn: true, signedOut: false };
+		view.rerender(<TeamAgentNow listed={listed} />);
+		expect(line()).toBe(`${t("agents.row.stoppedAtSignIn")}${t("agents.row.signInExit")}${t("common.resumeContinue")}`);
+		signIn.needed = { signIn: false, signedOut: false };
+		view.rerender(<TeamAgentNow listed={listed} />);
+		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.row.signInExit") })).toBeNull();
 	});
 });
