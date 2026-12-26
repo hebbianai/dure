@@ -33,7 +33,7 @@ struct RestedSessionV1 {
 
 pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
     if *body != json!({"schemaVersion": 1}) {
-        return Err("agent_runtime_resting_request_invalid".into());
+        return Err("agent_runtime_inspect_request_invalid".into());
     }
     let candidates = state
         .store
