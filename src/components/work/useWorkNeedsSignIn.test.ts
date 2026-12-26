@@ -25,9 +25,9 @@ const ended = (id: string, binding: Partial<NonNullable<Agent["runtimeBinding"]>
 	return agent;
 };
 const needs = (agent: Agent) => renderHook(() => useWorkNeedsSignIn(agent)).result;
-const SIGN_IN_ONLY = { signIn: true, resume: false };
-const EITHER = { signIn: true, resume: true };
-const RESUME_ONLY = { signIn: false, resume: true };
+const SIGN_IN_ONLY = { signIn: true, signedOut: true, resume: false };
+const EITHER = { signIn: true, signedOut: false, resume: true };
+const RESUME_ONLY = { signIn: false, signedOut: false, resume: true };
 
 beforeEach(() => {
 	clock += 60_000;
@@ -49,8 +49,8 @@ it("keeps the sign-in for a stored login, which may have expired, with the Resum
 
 it("notices a sign-in made outside Dure when the person comes back to the window", async () => {
 	const result = needs(ended("a"));
-	await waitFor(() => expect(read).toHaveBeenCalledOnce());
-	expect(result.current).toEqual(SIGN_IN_ONLY);
+	await waitFor(() => expect(result.current).toEqual(SIGN_IN_ONLY));
+	expect(read).toHaveBeenCalledOnce();
 	read.mockResolvedValue({ status: "authenticated" });
 	act(() => void window.dispatchEvent(new Event("focus")));
 	await waitFor(() => expect(result.current).toEqual(EITHER));

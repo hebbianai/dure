@@ -6,7 +6,7 @@ import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata"
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-const SETTLED = { signIn: false, resume: true };
+const SETTLED = { signIn: false, signedOut: false, resume: true };
 
 /** The login `agent` runs on, as its sign-in is noted. */
 export function useWorkAgentLogin(agent: Agent) {
@@ -21,7 +21,12 @@ export function useWorkAgentLogin(agent: Agent) {
  * screen needs a sign-in, until one to its login has worked since. A stored
  * login can be expired, and one on a server isn't read, so only a login that
  * is known to be signed out rules a Resume out meanwhile. */
-export function useWorkNeedsSignIn(agent: Agent): { readonly signIn: boolean; readonly resume: boolean } {
+export function useWorkNeedsSignIn(agent: Agent): {
+	readonly signIn: boolean;
+	/** The login is known to be signed out. */
+	readonly signedOut: boolean;
+	readonly resume: boolean;
+} {
 	const exited = useExitedAtSignIn(agent);
 	const binding = agent.runtimeBinding;
 	const exitedAtMs = useStore((state) =>
@@ -45,5 +50,7 @@ export function useWorkNeedsSignIn(agent: Agent): { readonly signIn: boolean; re
 		return () => window.removeEventListener("focus", reread);
 	}, [read, dir]);
 	if (!signIn) return SETTLED;
-	return { signIn, resume: !read || (identity !== null && identity.status !== "unauthenticated") };
+	const signedOut = identity?.status === "unauthenticated";
+	// The Resume waits for the reading, rather than going away with it.
+	return { signIn, signedOut, resume: !signedOut && (!read || identity !== null) };
 }

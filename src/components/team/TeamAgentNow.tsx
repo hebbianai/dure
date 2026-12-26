@@ -109,7 +109,9 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 		);
 	return (
 		<>
-			<span className="shrink-0">{t("agents.status.signedOut")}</span>
+			<span className="shrink-0">
+				{t(needed.signedOut ? "agents.status.signedOut" : "agents.row.stoppedAtSignIn")}
+			</span>
 			<Button
 				type="button"
 				size="xs"
