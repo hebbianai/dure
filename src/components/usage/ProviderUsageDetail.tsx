@@ -3,6 +3,7 @@
 // drawn from the shared ProviderUsageView (useProviderUsageState).
 
 import { Check } from "lucide-react";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Titled } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,7 +15,7 @@ import {
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { openProviderSignIn } from "@/lib/agents/providerSignIn";
+import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { withCodexCheck } from "@/lib/usage/accountUsageMeter";
 import {
 	accountCheckFreshness,
@@ -60,6 +61,7 @@ function ProviderCredentialList({
 }) {
 	const { accounts, activeId, setActiveAccount } =
 		useProviderCredentialListState(provider);
+	const terminal = useSignInDialog();
 	const pool = accounts.filter((a) => a.provider === provider);
 	if (pool.length === 0) return null;
 	const profiles: CredentialProfile[] = [
@@ -88,10 +90,13 @@ function ProviderCredentialList({
 					summary={summaryFor?.(profile)}
 					onSelect={() => setActiveAccount(provider, profile.id)}
 					onLogin={() =>
-						openProviderSignIn(provider, profile.name, profile.account)
+						void terminal.open(
+							providerSignIn(provider, profile.name, profile.account),
+						)
 					}
 				/>
 			))}
+			{terminal.dialog}
 		</div>
 	);
 }

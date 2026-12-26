@@ -23,17 +23,21 @@ export function WorkSignInPanel({ signIn: { panel, dialog, signedIn, exited, clo
 				<span className="flex-1 truncate text-xs">{title}</span>
 				<IconButton title={t("common.close")} onClick={close}><X className="size-3.5" /></IconButton>
 			</div>
-			{panel.shell ? (
-				<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-					<TerminalView
-						key={panel.shell.sessionId}
-						kind="pty" sessionId={panel.shell.sessionId} surfaceId={panel.shell.ownerId} binding={panel.shell.binding}
-						onHmuxSessionExit={({ exitCode }) => exited(exitCode)}
-					/>
-				</div>
-			) : (
-				<p role="status" className="p-3 text-xs">{t("work.side.terminal.starting")}</p>
-			)}
+			<SignInTerminal shell={panel.shell} exited={exited} />
 		</aside>
+	);
+}
+
+/** The terminal itself, once it is there. */
+export function SignInTerminal({ shell, exited }: Pick<WorkSignIn, "exited"> & Pick<NonNullable<WorkSignIn["panel"]>, "shell">) {
+	if (!shell) return <p role="status" className="p-3 text-xs">{t("work.side.terminal.starting")}</p>;
+	return (
+		<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+			<TerminalView
+				key={shell.sessionId}
+				kind="pty" sessionId={shell.sessionId} surfaceId={shell.ownerId} binding={shell.binding}
+				onHmuxSessionExit={({ exitCode }) => exited(exitCode)}
+			/>
+		</div>
 	);
 }

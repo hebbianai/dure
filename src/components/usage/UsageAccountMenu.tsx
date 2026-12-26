@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -15,7 +16,7 @@ import {
 	accountMenuLimitDescription,
 } from "@/components/usage/AccountMenuLabel";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { openProviderSignIn } from "@/lib/agents/providerSignIn";
+import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -117,6 +118,8 @@ export function UsageAccountMenu({
 				account,
 			})),
 	];
+	// Outlives the menu, which closes as a sign-in is chosen in it.
+	const terminal = useSignInDialog();
 	if (profiles.length === 1) {
 		return (
 			<div className="flex h-7 min-w-0 items-center px-2 text-xs">
@@ -127,51 +130,56 @@ export function UsageAccountMenu({
 		);
 	}
 	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger asChild>
-				<Button
-					type="button"
-					variant="ghost"
-					size="sm"
-					aria-label={t("usage.account.switch", { provider: title })}
-					className="w-full min-w-0 justify-between gap-2 px-2 font-normal transition-colors"
-				>
-					<Titled title={activeLabel}>
-						<span className="min-w-0 truncate">{activeLabel}</span>
-					</Titled>
-					<ChevronDown
-						aria-hidden="true"
-						className="size-3 text-muted-foreground"
-					/>
-				</Button>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent
-				side="bottom"
-				align="start"
-				collisionPadding={8}
-				collisionBoundary={menuBoundary ?? undefined}
-				className={cn(
-					OPAQUE_SURFACE_CLASS,
-					"w-(--radix-dropdown-menu-trigger-width) max-w-(--radix-dropdown-menu-content-available-width)",
-				)}
-			>
-				<DropdownMenuRadioGroup
-					value={activeId ? `credential:${activeId}` : "default"}
-				>
-					{profiles.map((profile) => (
-						<AccountItem
-							key={profile.id ?? "default"}
-							provider={provider}
-							profile={profile}
-							limit={accountLimit?.(profile) ?? null}
-							onSelect={() => setActiveAccount(provider, profile.id)}
-							onLogin={() =>
-								openProviderSignIn(provider, profile.name, profile.account)
-							}
+		<>
+			<DropdownMenu>
+				<DropdownMenuTrigger asChild>
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						aria-label={t("usage.account.switch", { provider: title })}
+						className="w-full min-w-0 justify-between gap-2 px-2 font-normal transition-colors"
+					>
+						<Titled title={activeLabel}>
+							<span className="min-w-0 truncate">{activeLabel}</span>
+						</Titled>
+						<ChevronDown
+							aria-hidden="true"
+							className="size-3 text-muted-foreground"
 						/>
-					))}
-				</DropdownMenuRadioGroup>
-			</DropdownMenuContent>
-		</DropdownMenu>
+					</Button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent
+					side="bottom"
+					align="start"
+					collisionPadding={8}
+					collisionBoundary={menuBoundary ?? undefined}
+					className={cn(
+						OPAQUE_SURFACE_CLASS,
+						"w-(--radix-dropdown-menu-trigger-width) max-w-(--radix-dropdown-menu-content-available-width)",
+					)}
+				>
+					<DropdownMenuRadioGroup
+						value={activeId ? `credential:${activeId}` : "default"}
+					>
+						{profiles.map((profile) => (
+							<AccountItem
+								key={profile.id ?? "default"}
+								provider={provider}
+								profile={profile}
+								limit={accountLimit?.(profile) ?? null}
+								onSelect={() => setActiveAccount(provider, profile.id)}
+								onLogin={() =>
+									void terminal.open(
+										providerSignIn(provider, profile.name, profile.account),
+									)
+								}
+							/>
+						))}
+					</DropdownMenuRadioGroup>
+				</DropdownMenuContent>
+			</DropdownMenu>
+			{terminal.dialog}
+		</>
 	);
 }

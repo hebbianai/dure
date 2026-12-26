@@ -321,7 +321,7 @@ export function SettingsDialog({
                   {([
                     ["accounts", t("settings.accounts.title"), () => (
                       <>
-                        <AccountsPage embedded onClose={onClose} />
+                        <AccountsPage embedded />
                         <TrustedFolders />
                         <SettingsSection>
                           <AccountRecoverySettings
@@ -331,7 +331,7 @@ export function SettingsDialog({
                         </SettingsSection>
                       </>
                     )],
-                    ["providers", t("settings.providers.title"), () => <ProvidersPage onClose={onClose} />],
+                    ["providers", t("settings.providers.title"), () => <ProvidersPage />],
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
                   ] as const).map(([id, title, body]) => (

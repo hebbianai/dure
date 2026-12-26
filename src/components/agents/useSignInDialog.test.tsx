@@ -1,0 +1,78 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+
+const { close, openStartSignIn } = vi.hoisted(() => {
+	const close = vi.fn(async () => {});
+	return {
+		close,
+		openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close })),
+	};
+});
+vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn }));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
+		<>
+			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
+			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
+		</>
+	),
+}));
+
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
+import { t } from "@/lib/i18n";
+
+const worked = vi.fn();
+function Page({ finishesAlone }: { finishesAlone?: boolean }) {
+	const { open, dialog } = useSignInDialog();
+	const run = () =>
+		void open({ label: "Sign in", action: { kind: "command", command: "claude auth login" }, onSignedIn: worked, finishesAlone });
+	return (
+		<>
+			<button type="button" onClick={run}>run</button>
+			{dialog}
+		</>
+	);
+}
+
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+});
+
+it("closes by itself once the command worked, and only then says so", async () => {
+	render(<Page />);
+	fireEvent.click(screen.getByText("run"));
+	fireEvent.click(await screen.findByText("exit 1"));
+	expect(screen.getByRole("dialog", { name: "Sign in" })).toBeTruthy();
+	expect(worked).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByText("exit 0"));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(worked).toHaveBeenCalledOnce();
+});
+
+it("leaves Escape to the terminal, and ends the command when closed", async () => {
+	render(<Page />);
+	fireEvent.click(screen.getByText("run"));
+	await screen.findByText("exit 0");
+	fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+	expect(screen.getByRole("dialog")).toBeTruthy();
+	expect(close).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(close).toHaveBeenCalledOnce();
+	expect(worked).not.toHaveBeenCalled();
+});
+
+it("lets an installer go on when the page goes away, and ends a sign-in", async () => {
+	const installer = render(<Page finishesAlone />);
+	fireEvent.click(screen.getByText("run"));
+	await screen.findByText("exit 0");
+	installer.unmount();
+	expect(close).not.toHaveBeenCalled();
+	const signIn = render(<Page />);
+	fireEvent.click(screen.getByText("run"));
+	await screen.findByText("exit 0");
+	signIn.unmount();
+	expect(close).toHaveBeenCalledOnce();
+});

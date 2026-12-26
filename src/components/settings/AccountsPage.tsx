@@ -23,6 +23,7 @@ import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,7 +51,7 @@ import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { openProviderSignIn } from "@/lib/agents/providerSignIn";
+import { providerSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -425,11 +426,9 @@ function AccountRecoveryNotice({
 /** AI 제공업체 계정 페이지 (디자인 상세) */
 export function AccountsPage({
 	embedded,
-	onClose,
 	recovery,
 	initialAddingProvider,
 }: {
-	onClose: () => void;
 	embedded?: boolean;
 	recovery?: CredentialProfileRecovery;
 	initialAddingProvider?: Provider;
@@ -527,14 +526,12 @@ export function AccountsPage({
 		};
 	};
 
-	// The sign-in pane takes focus, so the page closes once it opens.
+	const terminal = useSignInDialog();
 	const signIn = (
 		provider: Provider,
 		name: string,
 		account?: AccountProfile,
-	) => {
-		if (openProviderSignIn(provider, name, account)) onClose();
-	};
+	) => void terminal.open(providerSignIn(provider, name, account));
 
 	const loginFor = (
 		provider: Provider,
@@ -752,7 +749,7 @@ export function AccountsPage({
 														onConfirm={() => {
 															setError(null);
 															setRemoving((ids) => new Set(ids).add(a.id));
-															void removeAccountFromApp(a, registry).then((outcome) => {
+															void removeAccountFromApp(a, registry, terminal.open).then((outcome) => {
 																setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
 																setConfirmingRemoveId((id) => (id === a.id ? null : id));
 																if (outcome === "recovery_failed")
@@ -875,6 +872,7 @@ export function AccountsPage({
 					);
 				})}
 			</div>
+			{terminal.dialog}
 		</>
 	);
 }

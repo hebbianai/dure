@@ -27,8 +27,8 @@ vi.mock("@/lib/agents/loginIdentity", () => ({
 }));
 
 import {
-	openProviderAccountRemoval,
 	openProviderSignIn,
+	providerAccountRemoval,
 } from "@/lib/agents/providerSignIn";
 import {
 	providerAccountRemoveCmd,
@@ -137,23 +137,24 @@ describe("openProviderSignIn", () => {
 	});
 });
 
-describe("openProviderAccountRemoval", () => {
-	it("reveals the active Space when opening an account removal pane", () => {
-		const account: AccountProfile = {
-			id: "acc-agy",
-			provider: "antigravity",
-			name: "agy-work",
-			dir: "/tmp/antigravity-work",
-		};
+describe("providerAccountRemoval", () => {
+	const account: AccountProfile = {
+		id: "acc-agy",
+		provider: "antigravity",
+		name: "agy-work",
+		dir: "/tmp/antigravity-work",
+	};
+
+	it("names the account and runs the backend's own removal", () => {
 		const command = providerAccountRemoveCmd(account);
 		expect(command).toBeTruthy();
-
-		expect(openProviderAccountRemoval(account)).toBe(true);
-		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
-		expect(mocks.openCommandTerminalOn).toHaveBeenCalledWith(api, {
-			title: t("common.removeWithName", { name: "agy-work" }),
-			command,
-			closeOnSuccess: true,
+		expect(providerAccountRemoval(account)).toEqual({
+			label: t("common.removeWithName", { name: "agy-work" }),
+			action: { kind: "command", command },
 		});
+	});
+
+	it("has nothing to run for an account whose folder stays", () => {
+		expect(providerAccountRemoval({ ...account, provider: "codex" })).toBeUndefined();
 	});
 });

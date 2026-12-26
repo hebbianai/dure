@@ -27,8 +27,7 @@ const checkBehindMock = vi.fn();
 const collectorStatusMock = vi.fn();
 const collectorInstallMock = vi.fn();
 const accountLoginIdentityMock = vi.fn();
-const getDockviewMock = vi.fn();
-const openCommandTerminalOnMock = vi.fn();
+const openStartSignIn = vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} }));
 const createAccountDirMock = vi.fn();
 const accountPreflightMock = vi.fn();
 
@@ -50,19 +49,10 @@ vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 		accountPreflightMock(...args),
 }));
 
-vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/workspace/dock/dockRegistry")
-	>()),
-	getDockview: (...args: unknown[]) => getDockviewMock(...args),
+vi.mock("@/lib/work/startSignIn", () => ({
+	openStartSignIn: (action: unknown) => openStartSignIn(action),
 }));
-vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/workspace/dock/openCommandTerminal")
-	>()),
-	openCommandTerminalOn: (...args: unknown[]) =>
-		openCommandTerminalOnMock(...args),
-}));
+vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
 
 import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
@@ -207,8 +197,6 @@ describe("UsageBadge", () => {
 		"adds a %s account from its usage popover",
 		async (providerId, meter) => {
 			mockUsage({});
-			const dockview = {};
-			getDockviewMock.mockReturnValue(dockview);
 			seedAccounts([{ id: "existing", provider: providerId, name: "work" }], {
 				[providerId]: "existing",
 			});
@@ -231,13 +219,10 @@ describe("UsageBadge", () => {
 				within(dialog).getByRole("button", { name: t("common.add") }),
 			);
 			await waitFor(() =>
-				expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-					dockview,
-					expect.objectContaining({
-						closeOnSuccess: true,
-						command: expect.any(String),
-					}),
-				),
+				expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+					kind: "command",
+					command: expect.stringContaining("/accounts/new-work"),
+				}),
 			);
 			expect(accountPreflightMock).toHaveBeenCalledWith(providerId);
 			expect(createAccountDirMock).toHaveBeenCalledWith(providerId, "new-work");
@@ -909,8 +894,6 @@ describe("UsageBadge", () => {
 					plan: null,
 				}),
 		);
-		const dockview = {};
-		getDockviewMock.mockReturnValue(dockview);
 		seedAccounts(
 			[{ id: "acc-logged-out", provider: "codex", name: "logged-out" }],
 			{ codex: "acc-logged-out" },
@@ -923,15 +906,14 @@ describe("UsageBadge", () => {
 			name: "로그인 · logged-out",
 		});
 		fireEvent.click(login);
-		expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-			dockview,
-			expect.objectContaining({
-				title: "로그인 · logged-out",
-				command:
-					"env CODEX_HOME='/accounts/logged-out' CODEX_SQLITE_HOME=\"$HOME/.codex\" codex login",
-				closeOnSuccess: true,
-			}),
-		);
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command:
+				"env CODEX_HOME='/accounts/logged-out' CODEX_SQLITE_HOME=\"$HOME/.codex\" codex login",
+		});
+		// The menu closes; the dialog it opened stays.
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		expect(screen.getByRole("dialog", { name: "로그인 · logged-out" })).toBeTruthy();
 	});
 
 	it("opens usage-detail account login with success-only auto-close", async () => {
@@ -940,8 +922,6 @@ describe("UsageBadge", () => {
 			email: null,
 			plan: null,
 		});
-		const dockview = {};
-		getDockviewMock.mockReturnValue(dockview);
 		seedAccounts([
 			{ id: "detail-login", provider: "claude", name: "detail-login" },
 		]);
@@ -965,14 +945,11 @@ describe("UsageBadge", () => {
 		fireEvent.click(
 			await screen.findByRole("button", { name: "로그인 · detail-login" }),
 		);
-		expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-			dockview,
-			expect.objectContaining({
-				command:
-					"env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
-				closeOnSuccess: true,
-			}),
-		);
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: "env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
+		});
+		expect(screen.getByRole("dialog", { name: "로그인 · detail-login" })).toBeTruthy();
 	});
 
 	it("lists the active Claude account's model weekly window in the usage detail", async () => {
