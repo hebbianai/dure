@@ -115,6 +115,19 @@ it("reads the agent's Run on the exact server generation that reported the runti
 });
 
 describe("readRunLaunch", () => {
+	it("keeps the launch permission and recognizes a parent on another computer without making it local", async () => {
+		const value = receipt("native_cli");
+		Reflect.deleteProperty(value.plan.request, "parentAgent");
+		Object.assign(value.plan.request, {
+			permissionMode: "auto_edit",
+			parentClient: { clientId: "another-computer", agentId: "agent-lead" },
+		});
+		answer.receipt = value;
+		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toMatchObject({
+			permissionMode: "auto_edit", parent: undefined, hasClientParent: true,
+		});
+	});
+
 	it("reads a terminal Run's launch, with the Session it launched, on the generation that answered", async () => {
 		answer.receipt = receipt("native_cli");
 		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toEqual({

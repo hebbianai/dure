@@ -11,6 +11,7 @@ import {
 	runWorktreeEvidence,
 } from "./dureAgentRun";
 import type { ParsedWorktree } from "./dureAgentRunWorktree";
+import { isProviderPermissionMode } from "./dureAgentRuntime";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
@@ -109,7 +110,10 @@ export async function readRunLaunch(
 		agentName: request.agentName as string,
 		projectId: target.projectId,
 		...(executionProfile ? { executionProfile } : {}),
+		...(isProviderPermissionMode(request.permissionMode) ? { permissionMode: request.permissionMode } : {}),
 		parent: request.parentAgent ?? request.parent ?? undefined,
+		// Only the starting computer can resolve this link to a local lead.
+		...(asRecord(request.parentClient) ? { hasClientParent: true } : {}),
 		startedAtMs: receipt.createdAtMs,
 		worktree: runWorktreeEvidence(
 			completed,

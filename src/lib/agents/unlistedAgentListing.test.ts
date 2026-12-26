@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { createDureAgentRuntimeClient, type DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import { agentKey } from "@/lib/work/conversationList";
+import { workRowBox } from "@/lib/work/workRowBox";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { writeFirst } from "@/lib/work/writeFirst";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
+import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 import type { Project } from "@/types";
 import { listUnlistedAgent } from "./unlistedAgentListing";
 
@@ -102,6 +111,84 @@ const chatDeps = (patch: Record<string, unknown> = {}) =>
 	});
 
 describe("listUnlistedAgent", () => {
+	it.each([
+		{ targetInteractionProfile: "native_cli", projects: [project] },
+		{ targetInteractionProfile: "native_cli", projects: [] },
+		{ targetInteractionProfile: "structured_protocol", projects: [] },
+	])(
+		"opens a resting $targetInteractionProfile child under its lead for a first message (projects: $projects.length)",
+		async ({ targetInteractionProfile, projects }) => {
+			const agentId = receipt.agentId;
+			const invokeCommand = vi.fn().mockResolvedValue({
+				...agentRuntimeBackendEnvelope({ agentId }),
+				result: {
+					schemaVersion: 1, agentId, state: "transitioning", stage: "source_stopped",
+					operationId: "rest-again", journalRevision: 2, deferredTarget: { state: "waiting" },
+					targetInteractionProfile, targetExecutionProfile: executionProfile, projectionContext: context,
+					restingSinceMs: 5, providerConversationRef: "conversation-now",
+				},
+			});
+			const client = createDureAgentRuntimeClient({ invokeCommand });
+			const launch = targetInteractionProfile === "native_cli" ? terminalLaunch :
+				{ ...chatLaunch, interactionSessionId: "interaction-area" };
+			const child = { profile: "local", current: () => true, absent: vi.fn() };
+			const before = useStore.getState();
+			const attention = useAgentAttention.getState();
+			try {
+				useStore.setState({ agents: [managedAgentFixture({ id: "agent-lead" })], projects });
+				expect(await listUnlistedAgent(agentId, { child }, {
+					inspect: () => client.inspect(agentId),
+					readAgentRun: vi.fn().mockResolvedValue(run),
+					readRunLaunch: vi.fn().mockResolvedValue({ ...launch, providerId: "codex", permissionMode: "default" }),
+				})).toBe(true);
+				expect(child.absent).not.toHaveBeenCalled();
+				expect(useStore.getState().agentActivity[agentId]).toBe("exited");
+				useAgentAttention.setState({ displayStates: { [agentId]: "exited" } });
+				const lists = { waits: [], signedOutSwitches: [], restingSince: { [agentId]: 5 } };
+				const reports = new Map([["local", { lists, covers: new Set([agentId]), failures: 0 }]]);
+				useAgentAttention.getState().setRecoveryFacts(mergeRecoveryWaits(useStore.getState(), reports));
+				expect(useAgentAttention.getState().restingSince[agentId]).toBe(5);
+				const row = readWorkConversationList([]).rows.find((item) => item.key === agentKey("local", agentId));
+				expect(row?.direct).toBeUndefined();
+				expect(row?.agent).toMatchObject({
+					lead: agentKey("local", "agent-lead"),
+					app: { provider: "claude", executionProfile, conversationId: "conversation-now" },
+				});
+				expect(workRowBox({ written: false, app: row?.agent?.app }, undefined)).toBe("writeFirst");
+				const openWith = vi.fn().mockResolvedValue({ conversation: "dm-child", principal: "worker" });
+				const command = vi.fn().mockResolvedValue({ answer: "posted", with: { seq: 1 } });
+				const workspaceOf = vi.fn().mockReturnValue({ organization: "mine", client: { command } });
+				const to = { profile: row!.agent!.profile, agentId: row!.agent!.app.id };
+				expect(await writeFirst({ openWith, workspaceOf }, to, "Continue")).toEqual({ taken: true });
+				expect(openWith).toHaveBeenCalledWith("local", agentId);
+				expect(command).toHaveBeenCalledWith("mine", expect.objectContaining({ do: "post", conversation: "dm-child", body: "Continue" }));
+			} finally {
+				useStore.setState(before, true);
+				useAgentAttention.setState(attention, true);
+			}
+		},
+	);
+
+	it("does not list a dormant child without the backend's rest observation", async () => {
+		const child = { profile: "local", current: () => true, absent: vi.fn() };
+		const using = deps({ inspect: vi.fn().mockResolvedValue({ ...terminal, state: "dormant" }) });
+		expect(await listUnlistedAgent("agent-area", { child }, using)).toBe(false);
+		expect(using.readAgentRun).not.toHaveBeenCalled();
+	});
+
+	it("does not list a resting Run with no parent even if a later manager choice names it", async () => {
+		const child = { profile: "local", current: () => true, absent: vi.fn() };
+		const using = deps({
+			inspect: vi.fn().mockResolvedValue({
+				state: "dormant", restingSinceMs: 5, targetInteractionProfile: "native_cli",
+				targetExecutionProfile: executionProfile, routeAuthority, projectionContext: context,
+			}),
+			readRunLaunch: vi.fn().mockResolvedValue({ ...terminalLaunch, parent: undefined, permissionMode: "default" }),
+		});
+		expect(await listUnlistedAgent("agent-area", { child }, using)).toBe(false);
+		expect(using.presentEndedTerminal).not.toHaveBeenCalled();
+	});
+
 	it("does not present an exited child from a manager hint as an ended Work agent", async () => {
 		const child = { profile: "local", current: () => true, absent: vi.fn() };
 		const using = deps();
