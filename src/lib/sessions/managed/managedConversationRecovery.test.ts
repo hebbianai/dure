@@ -80,6 +80,7 @@ describe("shared Resume and Refresh recovery", () => {
 		useStore.setState({
 			agents: [
 				agentFixture({
+					conversationId: "conversation-1",
 					runtimeBinding: { ...sshBinding, backendProfileId: "profile-1" },
 				}),
 			],

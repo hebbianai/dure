@@ -3,12 +3,19 @@ import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	ended: vi.fn(),
+	follow: vi.fn(),
 	here: vi.fn(),
+	inspect: vi.fn(),
 	stopped: vi.fn(),
 	wake: vi.fn(),
 }));
 vi.mock("@/lib/agents/agentRuntimeStart", () => ({
+	followCommittedRuntime: mocks.follow,
 	startStoppedAgentRuntime: mocks.stopped,
+}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<object>()),
+	createDureAgentRuntimeClient: () => ({ inspect: mocks.inspect }),
 }));
 vi.mock("@/lib/sessions/managed/managedClosedLineageWake", () => ({
 	wakeClosedManagedLineage: mocks.wake,
@@ -20,6 +27,7 @@ vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (original) => ({
 	startEndedRemoteAgent: mocks.here,
 }));
 
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { resumeEndedRemoteAgent } from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { useStore } from "@/store";
 import {
@@ -33,6 +41,7 @@ function sshAgent(backendProfileId?: string): Agent {
 		id: "agent-1",
 		sessionId: "session-1",
 		sessionKind: "ssh",
+		conversationId: "conversation-1",
 		runtimeBinding: {
 			schemaVersion: 1,
 			runtime: "hmux_managed_v1",
@@ -79,6 +88,64 @@ describe("resumeEndedRemoteAgent", () => {
 		await expect(resume(sshAgent("profile-1"))).rejects.toThrow("still ready");
 		expect(mocks.stopped).not.toHaveBeenCalled();
 		expect(mocks.wake).not.toHaveBeenCalled();
+	});
+
+	it("refuses another conversation than the Agent's, which the backend would not bring back", async () => {
+		await expect(resume(sshAgent("profile-1"), "conversation-2")).rejects.toThrow(
+			"client_agent_runtime_transition_conflict",
+		);
+		expect(mocks.stopped).not.toHaveBeenCalled();
+		expect(mocks.wake).not.toHaveBeenCalled();
+	});
+
+	describe("when the backend refuses", () => {
+		const refusal = new DureBackendRequestError(
+			"agent_runtime_repair_required",
+			"agent_runtime_repair_required",
+			{ kind: "remote" } as never,
+		);
+		beforeEach(() => {
+			mocks.stopped.mockResolvedValue(false);
+			mocks.wake.mockRejectedValue(refusal);
+		});
+
+		it("gives the reason it keeps with the parked change", async () => {
+			mocks.inspect.mockResolvedValue({
+				state: "repair_required",
+				operationId: "operation-1",
+				failureKind: "launch_failed",
+				providerCode: "hmux_managed_conversation_writer_conflict",
+				targetExecutionProfile: { kind: "provider_default" },
+			});
+			await expect(resume(sshAgent("profile-1"))).rejects.toThrow(
+				/^hmux_managed_conversation_writer_conflict$/,
+			);
+		});
+
+		it("shows the session another window started meanwhile", async () => {
+			const running = {
+				state: "stable",
+				interactionProfile: "native_cli",
+				sessionId: "session-2",
+				providerConversationRef: "conversation-1",
+			};
+			mocks.inspect.mockResolvedValue(running);
+			await expect(resume(sshAgent("profile-1"))).resolves.toBe(true);
+			expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(
+				"agent-1",
+				running,
+				"profile-1",
+			);
+		});
+
+		it.each([
+			["still names the ended session", async () => ({ state: "stable", interactionProfile: "native_cli", sessionId: "session-1", providerConversationRef: "conversation-1" })],
+			["can't be read", async () => Promise.reject(new Error("offline"))],
+		])("keeps the refusal when the runtime %s", async (_name, inspect) => {
+			mocks.inspect.mockImplementation(inspect);
+			await expect(resume(sshAgent("profile-1"))).rejects.toBe(refusal);
+			expect(mocks.follow).not.toHaveBeenCalled();
+		});
 	});
 
 	it("starts a session here when only this app keeps the Agent's", async () => {
