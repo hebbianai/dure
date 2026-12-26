@@ -218,7 +218,7 @@ describe("a named login on a remote backend (#3940)", () => {
 
 	it("names the server it can't reach", async () => {
 		calls.confirm.mockRejectedValue(
-			new DureBackendRequestError("backend_transport_unavailable", "the backend request failed", { kind: "transport", disposition: "retryable" }),
+			new DureBackendRequestError("backend_transport_unavailable", "the backend request failed", { kind: "transport" }),
 		);
 		useFailedStarts.getState().keep("row", named);
 		show();
