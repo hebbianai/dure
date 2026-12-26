@@ -28,8 +28,8 @@ export function followDurableStore(
 		request,
 		stop: () => {
 			window.removeEventListener("storage", onStorage);
-			stopNotice();
 			rereading.dispose();
+			stopNotice();
 		},
 	};
 }

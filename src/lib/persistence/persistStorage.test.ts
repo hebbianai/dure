@@ -2580,6 +2580,23 @@ describe("rehydrateFromDurableStorage", () => {
 		expect(steps).toEqual(["merge", "merge", "read"]);
 	});
 
+	it("reads in the same step as its last look for a change", async () => {
+		const steps: string[] = [];
+		await rehydrateFromDurableStorage(
+			{
+				reconcile: async () => {},
+				pendingProjectionId: () => {
+					// What this window would change next comes after the read.
+					queueMicrotask(() => steps.push("next change"));
+					return null;
+				},
+			},
+			"store",
+			() => steps.push("read"),
+		);
+		expect(steps).toEqual(["read", "next change"]);
+	});
+
 	it("reads nothing when the save fails, so this window keeps its change", async () => {
 		const { steps, done } = reading([], () => Promise.reject(new Error("no turn")));
 		await expect(done).rejects.toThrow("no turn");

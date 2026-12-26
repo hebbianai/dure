@@ -49,7 +49,12 @@ describe("hidden agent panes in several running windows", () => {
 	beforeEach(async () => {
 		localStorage.clear();
 		await useHiddenPanes.persist.rehydrate();
+		const read = vi.spyOn(useHiddenPanes.persist, "rehydrate");
 		stop = followHiddenPanesOfOtherWindows();
+		// A window reads once when it starts to follow. What a test writes comes
+		// after that, so only what the test tells of can show it.
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		read.mockRestore();
 	});
 	afterEach(() => stop());
 
@@ -78,6 +83,27 @@ describe("hidden agent panes in several running windows", () => {
 		otherWindowWrites({ "agent-b": theirs }, false);
 		markPaneHidden("agent-a", "desk-1", "pane-a");
 		await expect.poll(() => Object.keys(stored()).sort()).toEqual(["agent-a", "agent-b"]);
+	});
+
+	it("keeps a hide that was still on its way out when another window's arrived", async () => {
+		markPaneHidden("agent-a", "desk-1", "pane-a");
+		otherWindowWrites({ "agent-b": theirs });
+		await vi.waitFor(() => expect(Object.keys(here()).sort()).toEqual(["agent-a", "agent-b"]));
+		expect(Object.keys(stored()).sort()).toEqual(["agent-a", "agent-b"]);
+	});
+
+	it("brings back no pane this window restored before it heard that another window saved it again", async () => {
+		markPaneHidden("agent-a", "desk-1", "pane-a");
+		await expect.poll(() => Object.keys(stored())).toEqual(["agent-a"]);
+		/** Another window of this app: its own state over the same storage. */
+		vi.resetModules();
+		const other = await import("@/lib/workspace/pane/hiddenPanesStore");
+		await other.useHiddenPanes.persist.rehydrate();
+		// It saves this window's record too, as it read it.
+		other.markPaneHidden("agent-b", "desk-2", "pane-b");
+		await expect.poll(() => Object.keys(stored()).sort()).toEqual(["agent-a", "agent-b"]);
+		useHiddenPanes.getState().clearHidden("agent-a");
+		await expect.poll(() => Object.keys(stored())).toEqual(["agent-b"]);
 	});
 });
 

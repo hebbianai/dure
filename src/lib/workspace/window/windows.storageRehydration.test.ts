@@ -85,21 +85,26 @@ describe("window durable-store synchronization", () => {
 			.mockResolvedValue(undefined);
 		const savedByAnotherWindow = () =>
 			window.dispatchEvent(new StorageEvent("storage", { key }));
-		const stop = startWindowSync();
+		let stop: (() => void) | undefined = startWindowSync();
+		const stopSync = () => {
+			stop?.();
+			stop = undefined;
+		};
 		try {
 			// Once when it starts to listen.
 			await vi.waitFor(() => expect(rehydrate).toHaveBeenCalledOnce());
 			rehydrate.mockClear();
 			savedByAnotherWindow();
 			await vi.waitFor(() => expect(rehydrate).toHaveBeenCalledOnce());
+			stopSync();
+			rehydrate.mockClear();
+			savedByAnotherWindow();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(rehydrate).not.toHaveBeenCalled();
 		} finally {
-			stop();
+			stopSync();
+			rehydrate.mockRestore();
+			reconcile.mockRestore();
 		}
-		rehydrate.mockClear();
-		savedByAnotherWindow();
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(rehydrate).not.toHaveBeenCalled();
-		rehydrate.mockRestore();
-		reconcile.mockRestore();
 	});
 });

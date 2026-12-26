@@ -53,7 +53,12 @@ describe("hidden file panes in several running windows", () => {
 	beforeEach(async () => {
 		localStorage.clear();
 		await useHiddenFilePanes.persist.rehydrate();
+		const read = vi.spyOn(useHiddenFilePanes.persist, "rehydrate");
 		stop = followHiddenFilePanesOfOtherWindows();
+		// A window reads once when it starts to follow. What a test writes comes
+		// after that, so only what the test tells of can show it.
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		read.mockRestore();
 	});
 	afterEach(() => stop());
 
