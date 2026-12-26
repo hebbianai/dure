@@ -82,7 +82,7 @@ export const PARTS = Object.freeze(
       },
     ],
     ...shards(INTERFACE_SHARDS, (shard, of) => [`interface-${shard}`, { runner: "linux", gates: [], javascript: { interface: [shard, of] } }]),
-    // Every on-demand test of the backend's libraries but the few
+    // Every on-demand test of the backend's libraries and Claude's driver but the few
     // scripts/qa/lib/on-demand-backend-tests.mjs names (#4006).
     ["backend-on-demand", { runner: "linux", gates: [], nightly: { "real Hmux": ["test:hmux-on-demand"] } }],
   ]),

@@ -9,7 +9,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
-import type { ConversationKey, TeamChannelsActions, TeamMessage, TeamPrincipal } from "@/lib/team/teamModel";
+import type { ConversationKey, PrincipalId, TeamChannelsActions, TeamMessage, TeamPrincipal } from "@/lib/team/teamModel";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 
@@ -21,6 +21,7 @@ const READY_MS = 8_000;
 export interface QuickConversations {
 	/** The backend's client it was opened over. */
 	client: TeamClient;
+	viewer: PrincipalId;
 	post: TeamChannelsActions["post"];
 	/** Waits until the conversation is read, or for `READY_MS` at most. */
 	ready(place: WorkConversationPlace): Promise<void>;
@@ -53,6 +54,7 @@ export function openQuickConversations(
 	};
 	return {
 		client,
+		viewer: there.person,
 		post: actions.post,
 		async ready(place) {
 			let bound: ReturnType<typeof setTimeout> | undefined;

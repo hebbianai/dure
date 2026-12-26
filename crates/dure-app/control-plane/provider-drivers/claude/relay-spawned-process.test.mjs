@@ -39,6 +39,21 @@ async function waitForPath(target, label) {
 	throw new Error(`${label}_never_appeared`);
 }
 
+/** The relay's socket exists a moment before the relay listens on it. */
+async function connectOnceListening(endpoint) {
+	const deadline = Date.now() + 5_000;
+	for (;;) {
+		const socket = net.createConnection({ path: endpoint });
+		try {
+			await once(socket, "connect");
+			return socket;
+		} catch (error) {
+			if (error?.code !== "ECONNREFUSED" || Date.now() >= deadline) throw error;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+	}
+}
+
 async function waitForProcessAbsence(processId) {
 	const deadline = Date.now() + 5_000;
 	while (Date.now() < deadline) {
@@ -847,8 +862,7 @@ test(
 		await withNativeRelay(async ({ endpoint, launchCapability, root }) => {
 			const stateDirectory = path.join(root, "child-state");
 			fs.mkdirSync(stateDirectory, { mode: 0o700 });
-			const socket = net.createConnection({ path: endpoint });
-			await once(socket, "connect");
+			const socket = await connectOnceListening(endpoint);
 			const decoder = new RelayFrameDecoder();
 			const ready = new Promise((resolve, reject) => {
 				socket.on("data", (chunk) => {
