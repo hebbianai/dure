@@ -440,10 +440,73 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
         })
     );
     assert_eq!(inspected().await["restingSinceMs"], 21);
+    // The phone's rows say it from the same reading.
+    let rows = async || crate::phone_hub::recovery::resting_sessions(&state.store).await;
+    let (session_id, workspace_id) = (
+        &authority.binding.session_id,
+        &authority.runtime_workspace_id,
+    );
+    let session = dure_phone_hub::seats::SessionKey {
+        session_id: session_id.clone(),
+        workspace_id: workspace_id.clone(),
+    };
+    assert_eq!(rows().await, [(session, 21)].into());
+    // With no screen, the hub finds whose Session it is.
+    let owner = crate::agent_runtime_session_lookup::session_agent(state, session_id, workspace_id);
+    assert_eq!(owner.await.as_ref(), Some(&rested.agent));
 
     wake(state, "sender-1", rested.body("hello")).await.unwrap();
     assert_eq!(list().await["agents"], json!([]));
     assert_eq!(inspected().await.get("restingSinceMs"), None);
+    assert!(rows().await.is_empty());
+}
+
+/// A list of agents leaves out a scheduled one that rests (#3595), so the
+/// list of the resting ones says which those are.
+#[tokio::test]
+async fn a_resting_agent_that_a_schedule_started_is_marked() {
+    let rested = rested("codex").await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(rested.state.store.database_path())
+        .foreign_keys(false);
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query(
+        "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+         VALUES ('scheduled-run', 'scheduled-key', 'plan', 'succeeded', 1, json_object('plan', json_object('agentId', ?1)), 1, 1)",
+    )
+    .bind(rested.agent.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let list = async || {
+        let body = json!({"schemaVersion": 1});
+        crate::agent_runtime_resting::list(&rested.state, &body)
+            .await
+            .unwrap()
+    };
+    assert_eq!(list().await["agents"][0].get("startedBySchedule"), None);
+    sqlx::query(
+        "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, schema_version, schedule_revision, run_template_json, state, operation_id, created_at_ms, updated_at_ms) \
+         VALUES ('scheduled-key', 'schedule-1', 2, 1, '{}', 'started', 'scheduled-run', 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(list().await["agents"][0]["startedBySchedule"], true);
+    let rows = crate::phone_hub::recovery::resting_sessions(&rested.state.store).await;
+    assert!(rows.is_empty(), "the phone reads it as ended");
+    // A receipt that names no agent readably costs only its own mark.
+    for receipt in ["{}", r#"{"plan":{"agentId":""}}"#, "not json"] {
+        sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = ?1 WHERE operation_id = 'scheduled-run'")
+            .bind(receipt)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let listed = list().await;
+        assert_eq!(listed["agents"][0]["restingSinceMs"], 21, "{receipt}");
+        assert_eq!(listed["agents"][0].get("startedBySchedule"), None);
+    }
+    pool.close().await;
 }
 
 #[tokio::test]

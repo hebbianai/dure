@@ -8,11 +8,12 @@ import {
 	type WorkPersonalTerminalTarget,
 } from "@/lib/work/workPersonalTerminal";
 import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 
 /** Cluster hook resolving the agent's computer and checkout folder for a
  * personal shell beside a Work conversation (#3327). */
-export function useWorkPersonalTerminalTarget(
+function useWorkPersonalTerminalTarget(
 	row: WorkRow | undefined,
 ): WorkPersonalTerminalTarget | undefined {
 	const agent = row?.agent?.app;
@@ -44,8 +45,28 @@ export function useWorkHasPersonalTerminal(rowKey: string | undefined): boolean 
 	);
 }
 
+/** The personal shell of a Work row: where it runs, and what opens it beside
+ * the conversation; absent where the agent has no folder to open one in. */
+export function useWorkPersonalShell(row: WorkRow) {
+	const target = useWorkPersonalTerminalTarget(row);
+	const has = useWorkHasPersonalTerminal(row.key);
+	const openTab = useWorkSideStore((state) => state.openTab);
+	const { key } = row;
+	const open = useMemo(
+		() =>
+			target || has
+				? () => {
+						openTab(key, "terminal");
+						openWorkPersonalTerminal(key, target);
+					}
+				: undefined,
+		[target, has, openTab, key],
+	);
+	return { target, open };
+}
+
 /** Opens or reattaches the personal shell for `rowKey` in `target`. */
-export function openWorkPersonalTerminal(
+function openWorkPersonalTerminal(
 	rowKey: string,
 	target: WorkPersonalTerminalTarget | undefined,
 ): void {

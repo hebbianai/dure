@@ -1029,3 +1029,6 @@ mod provider_exit;
 
 #[path = "claude_structured_runtime_hmux/restart.rs"]
 mod restart;
+
+#[path = "claude_structured_runtime_hmux/turn_settings.rs"]
+mod turn_settings;

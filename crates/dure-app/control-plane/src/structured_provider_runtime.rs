@@ -456,8 +456,9 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     }
 
     /// Whether `binding`'s exact live runtime, attached by this backend,
-    /// takes a pick of its model and effort from its next turn, without a
-    /// restart (#2718). `false` when it can't say: a pick replaces it.
+    /// takes a pick of its model and effort without a restart (#2718), from
+    /// its next turn at the latest. `false` when it can't say: a pick
+    /// replaces it.
     fn takes_turn_settings<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
@@ -465,9 +466,9 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
-    /// Starts every later turn of `binding`'s exact live runtime with
-    /// `settings`' model and effort, after their selection is committed in
-    /// place. `false` when that runtime no longer runs here: its next launch
+    /// Has `binding`'s exact live runtime run `settings`' model and effort
+    /// from its next turn at the latest, after their selection is committed
+    /// in place. `false` when that runtime no longer runs here: its next launch
     /// reads the committed selection.
     fn take_turn_settings<'a>(
         &'a self,
@@ -1028,6 +1029,34 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
             ClaudeStructuredRuntimeManager::source_activity(self, binding)
                 .await
                 .map_err(claude_error)
+        })
+    }
+
+    fn takes_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            ClaudeStructuredRuntimeManager::takes_turn_settings(self, binding)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn take_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            ClaudeStructuredRuntimeManager::take_turn_settings(
+                self,
+                binding,
+                &settings.model,
+                &settings.effort,
+            )
+            .await
+            .map_err(claude_error)
         })
     }
 

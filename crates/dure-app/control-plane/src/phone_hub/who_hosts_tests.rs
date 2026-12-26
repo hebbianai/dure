@@ -207,6 +207,24 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     closed(&next, next_follows).await;
 }
 
+#[tokio::test]
+async fn normal_shutdown_releases_the_host_lock_and_personal_tasks() {
+    let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let state = Arc::new(state);
+    let hub = &state.phone_hub;
+    hub.host(Arc::downgrade(&state)).await.unwrap();
+    until_followed("the personal route subscribed", async || {
+        state.agent_runtime_changes.followed()
+    })
+    .await;
+    let workspace = Arc::clone(&hub.hosting.lock().await.as_ref().unwrap().personal);
+    hub.shutdown().await;
+    assert_eq!(Arc::strong_count(&state), 1);
+    assert!(!state.agent_runtime_changes.followed());
+    assert_eq!(Arc::weak_count(&workspace), 0, "file sweep still running");
+    drop(hub.home.lock_host_in_test());
+}
+
 /// The team organizations are held by whichever backend holds the host
 /// lock: the first closes them before it lets the lock go, and the
 /// replacement opens them as it takes it.

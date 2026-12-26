@@ -13,7 +13,8 @@ import { Toaster } from "@/components/Toaster";
 import { setLang } from "@/lib/i18n";
 import { startUpdateChecks } from "@/lib/platform/updater";
 import {
-	dismissUpdateNotice,
+	closeUpdateCard,
+	openUpdateCard,
 	resetUpdateNotices,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
@@ -31,6 +32,11 @@ vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
 	checkAppUpdateFeed: mocks.check,
 }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
+vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/appRestart")>()),
+	withPreparedAppRestart: (commit: (verify: () => Promise<void>) => Promise<void>) =>
+		commit(async () => {}),
+}));
 vi.mock("@/lib/ipc/core", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/core")>()),
 	backendCapabilities: mocks.backendCapabilities,
@@ -126,7 +132,7 @@ describe("General app updates", () => {
 		expect(mocks.check).not.toHaveBeenCalled();
 	});
 
-	it("keeps the app action in Updates behind an earlier tooling card, including a dismissed app notice", async () => {
+	it("keeps the app action in Updates whether the update card is closed or open", async () => {
 		const toolingAction = vi.fn();
 		upsertUpdateNotice({
 			sourceRef: "tooling",
@@ -161,6 +167,9 @@ describe("General app updates", () => {
 				}),
 			);
 		});
+		// The new version shows in Settings while the card stays closed (#4105).
+		expect(screen.getAllByRole("heading", { name: "Update available" })).toHaveLength(1);
+		act(openUpdateCard);
 		expect(screen.getAllByRole("heading", { name: "Update available" })).toHaveLength(2);
 		expect(
 			within(page.container).getByText("Dure 91.2.4 is ready."),
@@ -170,10 +179,8 @@ describe("General app updates", () => {
 		).toBeNull();
 		expect(mocks.download).not.toHaveBeenCalled();
 		expect(mocks.relaunch).not.toHaveBeenCalled();
-		act(() => {
-			dismissUpdateNotice("dure.app");
-		});
-		expect(screen.getByRole("heading", { name: "Tooling update" })).toBeTruthy();
+		act(closeUpdateCard);
+		expect(screen.getAllByRole("heading", { name: "Update available" })).toHaveLength(1);
 		await act(async () => {
 			fireEvent.click(
 				within(page.container).getByRole("button", {
@@ -183,12 +190,12 @@ describe("General app updates", () => {
 		});
 		await act(async () => {
 			fireEvent.click(
-				within(page.container).getByRole("button", { name: "Download update" }),
+				within(page.container).getByRole("button", { name: "Install and restart" }),
 			);
 		});
 		expect(mocks.download).toHaveBeenCalledOnce();
-		expect(mocks.relaunch).not.toHaveBeenCalled();
-		expect(within(page.container).getByRole("button", { name: "Install and restart" })).toBeTruthy();
+		expect(mocks.relaunch).toHaveBeenCalledOnce();
+		expect(within(page.container).getByRole("button", { name: "Restart Dure" })).toBeTruthy();
 		expect(toolingAction).not.toHaveBeenCalled();
 	});
 

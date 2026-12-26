@@ -218,6 +218,12 @@ function directRow(profile: string, agent: Agent): WorkRow {
 	};
 }
 
+function openShell() {
+	const title = within(screen.getByRole("heading", { level: 1 })).getByRole("button");
+	fireEvent.keyDown(title, { key: "Enter" });
+	fireEvent.click(screen.getByRole("menuitem", { name: t("work.side.terminal.open") }));
+}
+
 describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () => {
 	beforeEach(() => {
 		localStorage.clear();
@@ -310,9 +316,7 @@ describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () 
 			</TooltipProvider>,
 		);
 
-		fireEvent.click(
-			screen.getByRole("button", { name: t("work.conversation.openTerminal") }),
-		);
+		openShell();
 
 		const aside = await screen.findByRole("complementary", {
 			name: t("work.side.label"),
@@ -339,9 +343,7 @@ describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () 
 		expect(mocks.stopManaged).not.toHaveBeenCalled();
 
 		// Reopening reattaches to the exact same personal shell.
-		fireEvent.click(
-			screen.getByRole("button", { name: t("work.conversation.openTerminal") }),
-		);
+		openShell();
 		const reopened = await screen.findByTestId("personal-terminal-view");
 		expect(reopened.getAttribute("data-session-id")).toBe("personal-local-1");
 		expect(mocks.createLocalShellSession).toHaveBeenCalledTimes(1);
@@ -391,9 +393,7 @@ describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () 
 			</TooltipProvider>,
 		);
 
-		fireEvent.click(
-			screen.getByRole("button", { name: t("work.conversation.openTerminal") }),
-		);
+		openShell();
 		expect(
 			(await screen.findByTestId("personal-terminal-view")).getAttribute(
 				"data-session-id",
@@ -411,9 +411,7 @@ describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () 
 		).toBeNull();
 
 		// Open personal shell on the remote server.
-		fireEvent.click(
-			screen.getByRole("button", { name: t("work.conversation.openTerminal") }),
-		);
+		openShell();
 		const remoteTerminal = await screen.findByTestId("personal-terminal-view");
 		expect(remoteTerminal.getAttribute("data-session-id")).toBe(
 			"personal-remote-1",

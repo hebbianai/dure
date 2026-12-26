@@ -943,7 +943,7 @@ async fn a_dormant_hibernated_chat_agent_reads_as_exited_not_connecting() {
         crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
             .await
             .unwrap(),
-        Some(crate::agent_conversation_outcome::ChatRuntime::Dormant(_))
+        Some(crate::agent_conversation_outcome::ChatRuntime::Dormant { .. })
     ));
     assert_eq!(
         crate::agent_conversation_outcome::observe_agent(&state, &agent_id).await,

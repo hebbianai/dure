@@ -171,21 +171,45 @@ pub(crate) async fn record_failed_restart(
     runtime: &AgentProviderRuntimeFenceV1,
     error: &StructuredProviderRuntimeErrorV1,
 ) {
-    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
-    // A later switch may give this conversation another provider. Keep
-    // the one that actually spoke alongside its words in the exit reason.
-    let provider = binding.provider_id.as_str();
-    let reason = match error.detail.as_deref().map(str::trim) {
-        Some(detail) if !detail.is_empty() => {
-            crate::wire_error_message(&format!("{code}: {provider}: {detail}"), code)
-        }
-        _ => format!("{code}: {provider}"),
-    };
+    let reason = failed_restart_reason(binding.provider_id.as_str(), error.detail.as_deref());
     let _ = state
         .agent_conversations
         .service()
         .record_session_ended(&binding.interaction_session_id, runtime, &reason)
         .await;
+}
+
+fn failed_restart_reason(provider: &str, detail: Option<&str>) -> String {
+    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
+    // A later switch may give this conversation another provider. Keep
+    // the one that actually spoke alongside its words in the exit reason.
+    // Clients quote the detail as the provider's own words, which a code of
+    // our connection driver is not. The failed session keeps that one.
+    let said = detail.map(str::trim).filter(|detail| {
+        !detail.is_empty() && !detail.starts_with(crate::codex_connection_driver::ERROR_PREFIX)
+    });
+    match said {
+        Some(detail) => crate::wire_error_message(&format!("{code}: {provider}: {detail}"), code),
+        None => format!("{code}: {provider}"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_failed_restart_quotes_the_provider_and_never_the_driver() {
+    let launch = crate::managed_structured_runtime::LAUNCH_FAILED;
+    let reason = |detail| failed_restart_reason("codex", detail);
+    assert_eq!(
+        reason(Some("out of credits")),
+        format!("{launch}: codex: out of credits")
+    );
+    let driver = format!(
+        "{}upstream_exited",
+        crate::codex_connection_driver::ERROR_PREFIX
+    );
+    for nothing_said in [None, Some(" "), Some(driver.as_str())] {
+        assert_eq!(reason(nothing_said), format!("{launch}: codex"));
+    }
 }
 
 /// Records a refusal under the Agent operation lock, for automatic recovery

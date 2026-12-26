@@ -344,6 +344,7 @@ mod tests {
             backend_profile_id: "remote".into(),
             provider_id: "codex".into(),
             name: None,
+            resting_since_ms: None,
         }];
         kept.publish(layout.clone());
         kept.close();

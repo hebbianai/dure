@@ -110,6 +110,7 @@ export function createRuntimeObservationClient({
 			wakeAfterStop,
 			scheduledWorkHolds,
 			stopBackgroundWork,
+			endedConversation,
 			routeAuthority,
 		}) => {
 			const body = agentRuntimeHibernateBody({
@@ -118,6 +119,7 @@ export function createRuntimeObservationClient({
 				wakeAfterStop,
 				scheduledWorkHolds,
 				stopBackgroundWork,
+				endedConversation,
 			});
 			if (!body) throw invalid();
 			return mutate(

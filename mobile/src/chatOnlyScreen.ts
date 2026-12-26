@@ -23,6 +23,7 @@ import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { isServer, placeOf } from "./personalPlaces";
+import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
@@ -138,12 +139,14 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     });
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
+  const restingSinceMs = sessionRestingSince(offers.presentation ? { ...session, presentation: offers.presentation } : session);
   return createEndedChatView({
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
     holdBack: deps.holdBack,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
+    ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
   });
 }
 

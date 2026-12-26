@@ -97,6 +97,16 @@ describe("mobile message resolution", () => {
 		);
 	});
 
+	/** #3928: how long an agent has rested, in its largest unit. */
+	it.each([
+		["en", "Resting · 2 days", "Resting"],
+		["ko", "쉬는 중 · 2일", "쉬는 중"],
+	] as const)("says that an agent rests in %s", (language, days, first) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		expect(recoveryText({ restingSinceMs: 0 }, 50 * 3_600_000)).toBe(days);
+		expect(recoveryText({ restingSinceMs: 0 }, 59_000)).toBe(first);
+	});
+
 	/** #2170: a reached model-group limit says so with its reset time in en
 	 * and ko, only while the reset time is in the future. */
 	it.each([

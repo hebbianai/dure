@@ -6,6 +6,7 @@ import {
 	fireEvent,
 	render,
 	screen,
+	within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
@@ -164,6 +165,62 @@ describe("always allow", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.chat.allowAlways") }),
 		).toBeNull();
+	});
+});
+
+describe("a send the terminal didn't take (#4106)", () => {
+	afterEach(() => cleanup());
+
+	const failed = (code: string, onContinueInTerminal?: () => void) => {
+		const chat = {
+			ownerKey: "owner",
+			pending: [],
+			livePending: [],
+			setPending: vi.fn(),
+			sendError: { code, atMs: 1 },
+			setSendError: vi.fn(),
+			setSending: vi.fn(),
+			setRequestAnswer: vi.fn(),
+		} as Partial<NativeAgentChatState> as NativeAgentChatState;
+		render(
+			<NativeAgentChatComposer
+				agent={managedAgentFixture()}
+				runtime={{
+					terminalEpoch: "epoch-one",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+					turnCompletedCount: "1",
+				}}
+				state="waiting"
+				chat={chat}
+				onContinueInTerminal={onContinueInTerminal}
+			/>,
+		);
+		return within(screen.getByRole("alert"));
+	};
+	const openTerminal = { name: t("agents.nativeChat.answer.openTerminal") };
+
+	it("offers the terminal beside the words that say why", () => {
+		const open = vi.fn();
+		const alert = failed("agent_runtime_native_not_idle", open);
+		expect(alert.getByText(t("agents.nativeChat.error.notIdle"))).toBeTruthy();
+		fireEvent.click(alert.getByRole("button", openTerminal));
+		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("offers another try, not the terminal, where the backend didn't take it", () => {
+		const alert = failed("backend_reconcile_cli_bootstrap_failed", () => {});
+		expect(alert.queryByRole("button", openTerminal)).toBeNull();
+		expect(alert.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+	});
+
+	it("offers nothing where no terminal can be shown", () => {
+		const alert = failed("agent_runtime_native_not_idle");
+		expect(alert.queryByRole("button")).toBeNull();
 	});
 });
 
