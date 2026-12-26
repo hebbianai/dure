@@ -680,6 +680,7 @@ describe("pane action menu surfaces", () => {
 
 describe("pane action menu's Move to Space", () => {
 	it("says at the pane that the move did not happen, and opens no dialog", async () => {
+		dialog.message.mockClear();
 		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 		const before = useStore.getState();
 		useStore.setState({
