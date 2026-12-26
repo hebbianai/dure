@@ -1532,7 +1532,7 @@ pub fn read_session_settings_roots(
 ) -> Result<ProviderSessionSettings, String> {
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let path = conversation_path(roots, provider, conversation_id)?;
-    Ok(read_newest_records(&path, |mut newest_first| {
+    Ok(read_newest_records(&path, |newest_first| {
         written_since(newest_first, written_since_ms)
             .find_map(|value| turn(&value).map(Found::Settled))
     })?
@@ -1714,7 +1714,7 @@ pub fn read_session_model_roots(
         })
     };
     let path = conversation_path(roots, provider, conversation_id)?;
-    let latest = read_newest_records(&path, |mut newest_first| {
+    let latest = read_newest_records(&path, |newest_first| {
         written_since(newest_first, written_since_ms)
             .find_map(|value| says(value).map(Found::Settled))
     })?;
