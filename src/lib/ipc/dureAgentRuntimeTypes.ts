@@ -170,7 +170,7 @@ export type DureAgentRuntimeInspectResultV1 =
 	| (RuntimeTransitionObservationV1 &
 			(
 				| { state: "transitioning"; stage: AgentRuntimeTransitionStageV1 }
-				| { state: "dormant"; stage: "source_stopped" }
+				| { state: "dormant"; stage: "source_stopped"; restingSinceMs?: number; providerConversationRef?: string }
 			))
 	| DureAgentRuntimeRepairRequiredV1
 	| ({ state: "stable" } & DureAgentRuntimeTransitionResultV1);

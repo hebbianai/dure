@@ -71,6 +71,7 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "查看其工作",
 	"work.conversation.openPane": "打开智能体面板",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
+	"work.conversation.resting": "自 {time} 起休息中。发送消息即可唤醒。",
 	"work.conversation.reading": "正在读取…",
 	"work.conversation.unreachable": "无法连接 {server}。",
 	"work.conversation.busyHere": "这台电脑上的 Dure 后端响应较慢。Dure 仍在等待。",
