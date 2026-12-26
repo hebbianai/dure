@@ -5,6 +5,7 @@ import {
 	listDureBackendProfiles,
 	hostBackend,
 	resolveSshHostDureBackendRouteAuthority,
+	sshHostIdsByProfile,
 	sshHostOfProfile,
 } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -246,6 +247,20 @@ describe("SSH Host backend routes", () => {
 		},
 	);
 
+	it("lists the Host of each profile that has one, by the profile's ID", () => {
+		const profiles = [
+			testDureBackendProfile("local", "local"),
+			// Each is called what the other Host is.
+			sshProfile("host-b", A, { appHostId: "host-a" }),
+			sshProfile("host-a", B, { appHostId: "host-b" }),
+			sshProfile("profile-gone", B, { appHostId: "host-gone" }),
+		];
+		expect([...sshHostIdsByProfile(profiles, hosts)]).toEqual([
+			["host-b", "host-a"],
+			["host-a", "host-b"],
+		]);
+	});
+
 	it("gives a pinned profile no Host once their addresses differ", () => {
 		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { appHostId: "host-a" });
 		const old = sshProfile("profile-old", A);
@@ -253,6 +268,9 @@ describe("SSH Host backend routes", () => {
 		expect(sshHostOfProfile(moved, [moved, old], hosts)).toBeUndefined();
 		// The Host is then reached as before the link: by its address.
 		expect(sshHostOfProfile(old, [moved, old], hosts)?.id).toBe("host-a");
+		// Nor is it the Host's that has the earlier address now.
+		const successor: SshHostConfig = { ...hosts[0], id: "host-successor", port: 2200 };
+		expect(sshHostIdsByProfile([moved], [...hosts, successor]).size).toBe(0);
 		// A profile pinned for a Host that is gone has none.
 		const gone = sshProfile("profile-gone", B, { appHostId: "host-gone" });
 		expect(sshHostOfProfile(gone, [gone], hosts)).toBeUndefined();

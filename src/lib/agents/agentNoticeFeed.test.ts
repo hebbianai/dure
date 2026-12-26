@@ -522,6 +522,34 @@ describe("showBackendNotice", () => {
 		]);
 	});
 
+	it("names the server a Chat agent of no project here runs on, by its backend", async () => {
+		const [agent] = asAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		useStore.setState({
+			agents: [
+				{
+					...agent,
+					projectId: agent.id,
+					runtimeBinding: undefined,
+					interactionProfile: {
+						schemaVersion: 1,
+						kind: "structured_protocol",
+						backendProfileId: SERVER,
+						interactionSessionId: "interaction-there",
+					},
+				},
+			],
+		});
+		const remote = dependencies("build box");
+		await showBackendNotice(
+			SERVER,
+			notice({ agentId: "agent-there", key: "claimed-key", name: "Builder" }),
+			remote,
+		);
+		expect(remote.relay.mock.calls.map(([request]) => request.onHost)).toEqual([HOST]);
+	});
+
 	it("relays the group count from the feed, never from the sentence", async () => {
 		withAgents([{ id: "agent-there", sessionId: "session-there", server: SERVER }]);
 		const remote = dependencies("build box");
