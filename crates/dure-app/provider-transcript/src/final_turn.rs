@@ -87,6 +87,8 @@ pub fn read_for_reply(
 
 /// How many transcripts are followed: those asked about last.
 const MAX_FOLLOWED: usize = 64;
+/// A transcript with a longer last answer is read again rather than kept.
+const MAX_FOLLOWED_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How much of what was read last must still be there to go on after it.
 const SEAM_BYTES: usize = 256;
 
@@ -114,8 +116,10 @@ impl Followed {
         let (follow, turn) = Follow::read(earlier, path, provider, parse, initial_prompt_at)?;
         let mut followed = lock();
         followed.retain(|it| it.path != path || it.initial_prompt_at != initial_prompt_at);
-        followed.push_front(follow);
-        followed.truncate(MAX_FOLLOWED);
+        if follow.collector.holds_at_most(MAX_FOLLOWED_RESPONSE_BYTES) {
+            followed.push_front(follow);
+            followed.truncate(MAX_FOLLOWED);
+        }
         Ok(turn)
     }
 }
@@ -198,6 +202,10 @@ impl Follow {
     /// This follow with the bytes added after it, or `None` when the file is
     /// another than the one read, or more was added than one read takes.
     fn added(self, file: &mut TranscriptFile) -> io::Result<Option<(Self, Vec<u8>)>> {
+        if self.through > 0 && self.seam.is_empty() {
+            // No whole record was read: nothing tells the file is the same.
+            return Ok(None);
+        }
         let from = self.through - self.seam.len() as u64;
         let limit = self.seam.len() as u64 + MAX_TRANSCRIPT_SOURCE_BYTES;
         let mut bytes = Vec::new();
@@ -373,6 +381,14 @@ impl Collector {
 
     pub(crate) fn finish(self) -> Option<FinalTurn> {
         self.last_finished
+    }
+
+    fn holds_at_most(&self, bytes: usize) -> bool {
+        [&self.last_finished, &self.completed]
+            .into_iter()
+            .flatten()
+            .filter_map(|turn| turn.response.as_ref())
+            .all(|response| response.len() <= bytes)
     }
 
     /// Takes in `records`, whose first starts at `offset`.
@@ -756,9 +772,36 @@ mod tests {
     }
 
     #[test]
-    fn only_so_many_transcripts_are_followed() {
+    fn a_file_replaced_before_a_whole_record_was_read_is_read_from_its_end() {
         let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.jsonl");
         let followed = followed();
+        // The end that is read holds no line break.
+        let long = fs::File::create(&path).unwrap();
+        long.set_len(MAX_TRANSCRIPT_SOURCE_BYTES + 10).unwrap();
+        assert_eq!(look(&followed, &path, None), None);
+        fs::write(
+            &path,
+            format!("{}\n{}\n", input("One"), done("one", "Answer")),
+        )
+        .unwrap();
+        let turn = look(&followed, &path, None).unwrap();
+        assert_eq!(turn.response.as_deref(), Some("Answer"));
+    }
+
+    #[test]
+    fn only_so_many_transcripts_and_no_long_answer_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let long = root.path().join("long");
+        let answer = "x".repeat(MAX_FOLLOWED_RESPONSE_BYTES + 1);
+        fs::write(
+            &long,
+            format!("{}\n{}\n", input("One"), done("one", &answer)),
+        )
+        .unwrap();
+        let followed = followed();
+        assert!(look(&followed, &long, None).is_some());
+        assert!(followed.0.lock().unwrap().is_empty());
         for index in 0..=MAX_FOLLOWED {
             let path = root.path().join(index.to_string());
             fs::write(&path, "").unwrap();
