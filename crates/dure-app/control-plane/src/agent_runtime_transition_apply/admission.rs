@@ -444,7 +444,9 @@ pub(super) async fn load_or_admit_with_activation(
         )?;
 
         // Only into a terminal session, whose launch can tell it that they
-        // ended. A Chat can't be told, so a move into Chat waits for them.
+        // ended. A Chat can't be told, so a move into Chat waits for them,
+        // and what its row holds besides goes ahead in the terminal
+        // (`at_rest::look_locked`).
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
             && activation.may_end_scheduled_prompts()
@@ -617,6 +619,29 @@ pub(super) async fn load_or_admit_with_activation(
                     // session is a stop boundary whatever runs beside it. The
                     // records say whether a shell or a subagent still does.
                     busy = recorded_running_work(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await;
+                }
+                // A move into Chat that waits for rest ends no prompt its
+                // Agent scheduled for later either, nor a wakeup it set
+                // (#3902). Its Host holds the move while those are all that
+                // is pending, and can't say after a turn that settled on an
+                // error or stopped at its account's limit: there the records
+                // do. The move then waits, and the account goes at once in
+                // the terminal, as without the move. A person's change that
+                // asks for no wait goes into Chat as before.
+                if busy.is_none()
+                    && at_rest.never_ends_work()
+                    && body.target_interaction_profile
+                        == AgentInteractionProfileV1::StructuredProtocol
+                    && (goes_at_limit || inspection.is_settled_on_error())
+                    && !inspection.is_exited_exact()
+                {
+                    busy = recorded_scheduled_work(
                         state,
                         &source,
                         &inspection,

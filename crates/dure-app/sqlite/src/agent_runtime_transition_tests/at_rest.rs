@@ -373,6 +373,114 @@ async fn the_commit_that_names_the_change_removes_it_in_its_own_transaction() {
     }
 }
 
+/// Drives `plan`, already admitted for a terminal session, through its stop
+/// and that session's start to its commit.
+async fn commit_in_a_terminal(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+    let operation = &plan.operation_id;
+    store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    let AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority: mut target,
+    } = native_authority()
+    else {
+        unreachable!()
+    };
+    target.binding.session_id = "session-b".into();
+    target.binding.credential_reference_id = Some("account-b".into());
+    target.binding.binding_generation = 2;
+    target.binding.bound_at_ms = 130;
+    target.runner_principal = "runner-principal-b".into();
+    target.runner_instance = "runner-instance-b".into();
+    target.channel_epoch = "2".into();
+    target.host_instance_id = "host-instance-b".into();
+    target.terminal_epoch = "terminal-epoch-b".into();
+    target.updated_at_ms = 130;
+    store
+        .upsert_agent_checkpoint_binding_authority(&target)
+        .await
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            2,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                launch_idempotency_key: Some("runtime-native-successor-key".into()),
+                authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: target,
+                }),
+            },
+            130,
+        ))
+        .await
+        .unwrap();
+    let committed = store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            3,
+            AgentRuntimeTransitionAdvanceV1::Committed,
+            140,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(committed.state, AgentRuntimeTransitionStateV1::Committed);
+}
+
+/// Prompts an Agent scheduled for later hold its move into Chat, and only
+/// the move: the change applies what else it chose in the terminal, and
+/// that commit leaves the row for the move. The commit that makes the move
+/// removes the row. So does a person's change, wherever it takes the Agent.
+#[tokio::test]
+async fn a_commit_in_the_terminal_keeps_the_row_for_the_move_into_chat_it_did_not_make() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    use AgentRuntimeAtRestEndKindV1::{Applies, Asked, Immediate};
+    for (kind, target, kept) in [
+        (Applies, NativeCli, true),
+        (Applies, StructuredProtocol, false),
+        (Asked, NativeCli, false),
+        (Immediate, NativeCli, false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let mut moves = put("moves", Some(&change("first")));
+        moves.change.choice.interaction_profile = Some(StructuredProtocol);
+        store
+            .put_agent_runtime_at_rest_change(&moves)
+            .await
+            .unwrap();
+
+        let mut plan = intent("transition-1", "apply-agent-1");
+        if target == NativeCli {
+            plan.target_interaction_profile = NativeCli;
+            plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+                reference_id: "account-b".into(),
+                credential_generation: Some("credential-b-1".into()),
+            };
+        }
+        store
+            .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("moves", kind))
+            .await
+            .unwrap();
+        if target == NativeCli {
+            commit_in_a_terminal(&store, &plan).await;
+        } else {
+            commit(&store, &plan).await;
+        }
+        assert_eq!(
+            held(&store).await,
+            kept.then(|| moves.change.clone()),
+            "{kind:?} into {target:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_commit_that_names_no_change_or_another_one_keeps_it() {
     let root = TempDir::new().unwrap();

@@ -1,14 +1,16 @@
 //! A terminal Agent's move into Chat waits for its rest in the row that keeps
 //! a change of its account, model or effort (#3902). These read what a
 //! request is answered, what the row keeps and what the reader asks for at
-//! rest, against the fake Host. The real Host carries the move out in
-//! `native_at_rest_tests`.
+//! rest, against the fake Host. Prompts the Agent scheduled for later hold
+//! the move, and only the move: what else the row holds goes ahead in the
+//! terminal. The real Host carries the move out in
+//! `native_at_rest_chat_tests`.
 
 use super::*;
-use crate::agent_runtime_transition_apply::{Look, try_at_rest_locked};
+use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
 use dure_app::{
     AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestEndKindV1, AgentRuntimeAtRestRowV1,
-    AgentRuntimeAtRestStore,
+    AgentRuntimeAtRestStore, AgentTurnFailureReasonV1,
 };
 
 const MODEL: &str = "gpt-6-astra";
@@ -31,12 +33,12 @@ async fn working_terminal() -> (TempDir, TempDir, ServiceState, FakeLauncher) {
     (root, destination, state, launcher)
 }
 
-/// Its provider can run it as a Chat too.
-fn offer_chat(state: &mut ServiceState, root: &TempDir) {
+/// Its `provider` can run it as a Chat too.
+fn offer_chat(state: &mut ServiceState, root: &TempDir, provider: &str) {
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
         .register(
-            ProviderIdV1::new("codex").unwrap(),
+            ProviderIdV1::new(provider).unwrap(),
             Arc::new(CountingStructuredRuntime {
                 supports_new_sessions: true,
                 attach_count: Arc::new(AtomicUsize::new(0)),
@@ -46,10 +48,83 @@ fn offer_chat(state: &mut ServiceState, root: &TempDir) {
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "codex",
+        provider,
         root.path().join("codex-fixture").to_str().unwrap(),
         true,
     ));
+}
+
+/// A terminal Agent of `provider` that can run as a Chat too, as its Host
+/// shows it: at rest but for what `shown` says.
+async fn terminal_that_can_chat(
+    provider: &'static str,
+    shown: Value,
+) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
+    let (root, destination, mut state, launcher) = setup_provider(Vec::new(), provider).await;
+    make_fixture_mutation_authority(&mut state);
+    source_busy::write_restart_inspection(&mut state, provider, shown, false, None);
+    offer_chat(&mut state, &root, provider);
+    (root, destination, state, launcher)
+}
+
+/// What a Host reports once the provider's turn settled on `reason`.
+fn settled_on(reason: &str) -> Value {
+    json!({"attention": "error", "attention_id": "error-1", "turn_failure": reason})
+}
+
+/// The fake Host shows the terminal session the Agent runs in since its last
+/// change committed, on the same conversation: at rest but for what `shown`
+/// says.
+async fn show_its_terminal(state: &ServiceState, shown: Value) {
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    let provider = selection(state).await.provider_id;
+    let extended = |mut value: Value, with: Value| {
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(with.as_object().unwrap().clone());
+        value
+    };
+    let session = json!({"session_id": authority.binding.session_id,
+        "workspace_id": authority.runtime_workspace_id,
+        "runner_principal": authority.runner_principal,
+        "runner_instance": authority.runner_instance, "channel_epoch": authority.channel_epoch,
+        "host_instance_id": authority.host_instance_id,
+        "terminal_epoch": authority.terminal_epoch, "provider_id": provider.as_str()});
+    let runtime = extended(
+        json!({"terminal_epoch": authority.terminal_epoch, "revision": "1",
+            "observed_through_output_seq": "0", "lifecycle": "running", "activity": "waiting",
+            "attention": "none", "attention_id": null, "source": "provider_event",
+            "turn_completed_count": "1"}),
+        shown,
+    );
+    let identity = extended(
+        session.clone(),
+        json!({"revision": "1", "observed_through_output_seq": "0",
+            "conversation_id": CONVERSATION, "source": "provider_event"}),
+    );
+    let shown = extended(
+        session,
+        json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready",
+            "health": "healthy", "output_seq": "0", "created_unix_ms": "1",
+            "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
+                hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
+            "controllerInputPending": false, "agentRuntimeState": runtime,
+            "providerConversationIdentity": identity}),
+    );
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id)),
+        shown.to_string(),
+    )
+    .unwrap();
 }
 
 /// What a person asks of the Agent on the account it runs on: to be `to`,
@@ -96,6 +171,32 @@ async fn request(
     dispatch(state, &request).await
 }
 
+/// The provider's own login instead of the account the Agent runs on, as
+/// `to`.
+fn on_its_own_login(
+    to: AgentInteractionProfileV1,
+) -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
+        ..asked(to, None)
+    }
+}
+
+/// What the loop does once a Host reading shows the Agent at rest.
+async fn look(state: &ServiceState) -> Tried {
+    let _agent_guard = state.agent_operations.acquire(&agent()).await;
+    try_at_rest_locked(state, &agent(), Look::AtRest).await
+}
+
+async fn selection(state: &ServiceState) -> AgentRuntimeSelectionV1 {
+    state
+        .store
+        .agent_runtime_selection(&agent())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 async fn held(state: &ServiceState) -> Option<AgentRuntimeAtRestChangeV1> {
     state
         .store
@@ -133,7 +234,7 @@ async fn a_busy_terminal_agent_keeps_its_move_into_chat_with_what_else_was_chose
         ("the model first", asked(NativeCli, Some(MODEL)), &picks),
     ] {
         let (root, _destination, mut state, launcher) = working_terminal().await;
-        offer_chat(&mut state, &root);
+        offer_chat(&mut state, &root, "codex");
 
         let waits = request(&state, "first", &first, Some(json!({})))
             .await
@@ -203,12 +304,7 @@ async fn a_busy_terminal_agent_keeps_its_move_into_chat_with_what_else_was_chose
             None,
             "{label}"
         );
-        let selection = state
-            .store
-            .agent_runtime_selection(&agent())
-            .await
-            .unwrap()
-            .unwrap();
+        let selection = selection(&state).await;
         assert_eq!(
             (selection.interaction_profile, selection.revision),
             (NativeCli, 1),
@@ -223,7 +319,7 @@ async fn a_busy_terminal_agent_keeps_its_move_into_chat_with_what_else_was_chose
 #[tokio::test]
 async fn at_rest_the_kept_move_is_asked_for_as_its_person_chose_it() {
     let (root, _destination, mut state, _launcher) = working_terminal().await;
-    offer_chat(&mut state, &root);
+    offer_chat(&mut state, &root, "codex");
     let waits = request(
         &state,
         "move",
@@ -234,10 +330,7 @@ async fn at_rest_the_kept_move_is_asked_for_as_its_person_chose_it() {
     .unwrap();
     source_busy::write_restart_inspection(&mut state, "codex", json!({}), false, None);
 
-    {
-        let _agent_guard = state.agent_operations.acquire(&agent()).await;
-        try_at_rest_locked(&state, &agent(), Look::AtRest).await;
-    }
+    look(&state).await;
 
     let tried = state
         .store
@@ -310,7 +403,7 @@ async fn a_move_into_chat_that_cannot_happen_or_asks_for_more_does_not_wait() {
     );
     assert_eq!(held(&state).await, None);
 
-    offer_chat(&mut state, &root);
+    offer_chat(&mut state, &root, "codex");
     // A wider permission mode never waits, with the move or without it.
     let mut wider = asked(StructuredProtocol, None);
     wider.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
@@ -330,4 +423,254 @@ async fn a_move_into_chat_that_cannot_happen_or_asks_for_more_does_not_wait() {
         assert_eq!(held(&state).await, None, "{label}");
     }
     assert!(launcher.requests().is_empty());
+}
+
+/// The move a reader's try asks for under `change_id`: into Chat, from the
+/// selection at `revision`, on the provider's own login.
+fn assert_asks_for_the_move(
+    tried: &AgentRuntimeTransitionRecordV1,
+    change_id: &str,
+    revision: i64,
+) {
+    let intent = &tried.intent;
+    assert_eq!(
+        intent.target_interaction_profile,
+        AgentInteractionProfileV1::StructuredProtocol
+    );
+    assert_eq!(
+        (&intent.source.execution_profile, intent.source.revision),
+        (&AgentExecutionProfileV1::ProviderDefault, revision)
+    );
+    assert_eq!(
+        intent.target_execution_profile,
+        AgentExecutionProfileV1::ProviderDefault
+    );
+    assert_applies(tried, change_id);
+}
+
+/// The try's journal names the change that applies itself: it ends no work.
+fn assert_applies(tried: &AgentRuntimeTransitionRecordV1, change_id: &str) {
+    let mark = tried
+        .ends_at_rest
+        .as_ref()
+        .expect("the try names its change");
+    assert_eq!(
+        (mark.kind, mark.change_id.as_deref()),
+        (AgentRuntimeAtRestEndKindV1::Applies, Some(change_id))
+    );
+}
+
+/// After the account went ahead in the terminal and committed, the row holds
+/// the move alone. While prompts are scheduled a try has nothing else to
+/// change, so it waits and asks for nothing: answered as unchanged, it would
+/// read as done and take the move with it. Once they are gone the move is
+/// asked for, from what the Agent runs on now.
+async fn assert_the_move_waits_for_scheduled_prompts(state: &ServiceState, change_id: &str) {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    let kept = held(state).await.expect("the move waits on");
+    assert_eq!(
+        (kept.change_id.as_str(), kept.cause.as_deref()),
+        (change_id, None)
+    );
+    assert_eq!(kept.choice.interaction_profile, Some(StructuredProtocol));
+    let runs_on = selection(state).await;
+    assert_eq!(
+        (
+            runs_on.interaction_profile,
+            &runs_on.execution_profile,
+            runs_on.revision
+        ),
+        (NativeCli, &AgentExecutionProfileV1::ProviderDefault, 2)
+    );
+
+    show_its_terminal(state, source_busy::only_scheduled()).await;
+    for _ in 0..2 {
+        assert_eq!(look(state).await, Tried::Waits);
+        assert_eq!(source_busy::active_switch(state).await, None);
+        assert_eq!(
+            held(state).await.map(|kept| (kept.change_id, kept.cause)),
+            Some((change_id.to_owned(), None))
+        );
+    }
+    assert_eq!(projection(state).await["atRest"]["changeId"], change_id);
+    assert_eq!(selection(state).await.revision, 2);
+
+    show_its_terminal(state, json!({})).await;
+    look(state).await;
+    let moved = source_busy::active_switch(state)
+        .await
+        .expect("the move is made once the prompts are gone");
+    assert_asks_for_the_move(&moved, change_id, 2);
+}
+
+/// Prompts its Agent scheduled for later hold the move into Chat, and only
+/// the move: a Chat can't be told that they ended. The account chosen with
+/// it goes ahead in the terminal, as it would without the move, so an Agent
+/// that loops does not keep its old account for a day. The row stays for
+/// the move.
+#[tokio::test]
+async fn scheduled_prompts_hold_the_move_and_the_account_goes_ahead_in_the_terminal() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    let (_root, _destination, state, launcher) =
+        terminal_that_can_chat("codex", source_busy::only_scheduled()).await;
+
+    let waits = request(
+        &state,
+        "both",
+        &on_its_own_login(StructuredProtocol),
+        Some(json!({})),
+    )
+    .await
+    .unwrap();
+    // No refusal and no cause: the wait ends by itself.
+    assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
+    assert!(waits.get("receipt").is_none(), "{waits}");
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"account": {"id": null}, "interactionProfile": "structured_protocol"}),
+        "{waits}"
+    );
+    assert!(waits["atRest"].get("cause").is_none(), "{waits}");
+    let change_id = waits["atRest"]["changeId"].as_str().unwrap();
+
+    // The account is asked for at once, in the terminal, whose launch says
+    // which prompts ended.
+    let admitted = source_busy::active_switch(&state)
+        .await
+        .expect("the account goes ahead");
+    assert_eq!(admitted.intent.target_interaction_profile, NativeCli);
+    assert_eq!(
+        admitted.intent.target_execution_profile,
+        AgentExecutionProfileV1::ProviderDefault
+    );
+    assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+    assert_applies(&admitted, change_id);
+    assert_eq!(held(&state).await.unwrap().change_id, change_id);
+
+    source_busy::commit_to_a_terminal(&state, &admitted).await;
+    assert_the_move_waits_for_scheduled_prompts(&state, change_id).await;
+    assert!(launcher.requests().is_empty());
+}
+
+/// The same at its account's limit, where the Host says nothing of what the
+/// turn left and the account change goes over everything: the records name
+/// the prompt. Nothing holds the account, which goes at once in the
+/// terminal and continues the turn there, and the move waits.
+#[tokio::test]
+async fn at_its_limit_the_account_goes_at_once_in_the_terminal_and_the_move_waits() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    let (root, _destination, state, _launcher) =
+        terminal_that_can_chat("claude", settled_on("usage_limit")).await;
+    source_busy::record_cron_job(root.path(), "job-1");
+
+    let waits = request(
+        &state,
+        "limit",
+        &on_its_own_login(StructuredProtocol),
+        Some(json!({})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"account": {"id": null}, "interactionProfile": "structured_protocol"}),
+        "{waits}"
+    );
+    let change_id = waits["atRest"]["changeId"].as_str().unwrap();
+
+    let admitted = source_busy::active_switch(&state)
+        .await
+        .expect("nothing holds an account change at a limit");
+    assert_eq!(admitted.intent.target_interaction_profile, NativeCli);
+    assert!(admitted.intent.moves_account());
+    assert_eq!(
+        admitted.intent.continues_turn_stopped_by,
+        Some(AgentTurnFailureReasonV1::UsageLimit)
+    );
+    assert_applies(&admitted, change_id);
+
+    source_busy::commit_to_a_terminal(&state, &admitted).await;
+    assert_the_move_waits_for_scheduled_prompts(&state, change_id).await;
+}
+
+/// A turn that ended on an error tells its Host nothing of what it left, so
+/// the session reads as at rest. The records say whether the conversation
+/// scheduled a prompt for later or set itself a wakeup: the move alone waits
+/// for either, and a try asks for nothing. **Apply now**, the same request
+/// without the wait, goes into Chat as before.
+#[tokio::test]
+async fn after_a_turn_that_ended_on_an_error_the_move_waits_for_what_the_records_schedule() {
+    use AgentInteractionProfileV1::StructuredProtocol;
+    type Record = fn(&std::path::Path);
+    fn cron_job(root: &std::path::Path) {
+        source_busy::record_cron_job(root, "job-1");
+    }
+    fn wakeup(root: &std::path::Path) {
+        source_busy::record_wakeup(root, 12 * 60_000);
+    }
+    let cases: [(&str, Option<Record>); 3] = [
+        ("a scheduled prompt", Some(cron_job as Record)),
+        ("a wakeup", Some(wakeup as Record)),
+        ("nothing scheduled", None),
+    ];
+    for (label, record) in cases {
+        let (root, _destination, state, launcher) =
+            terminal_that_can_chat("claude", settled_on("provider_error")).await;
+        if let Some(record) = record {
+            record(root.path());
+        }
+        let moves = asked(StructuredProtocol, None);
+        let answered = request(&state, "move", &moves, Some(json!({}))).await;
+
+        if record.is_none() {
+            // Nothing is scheduled: the move is made, and nothing waits.
+            let moved = source_busy::active_switch(&state)
+                .await
+                .unwrap_or_else(|| panic!("{label}: {answered:?}"));
+            assert_eq!(
+                moved.intent.target_interaction_profile, StructuredProtocol,
+                "{label}"
+            );
+            assert_eq!(held(&state).await, None, "{label}");
+            continue;
+        }
+        let waits = answered.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_eq!(
+            waits["reasonCode"], "agent_background_work",
+            "{label}: {waits}"
+        );
+        assert_eq!(
+            waits["atRest"]["choice"],
+            json!({"interactionProfile": "structured_protocol"}),
+            "{label}: {waits}"
+        );
+        let change_id = waits["atRest"]["changeId"].as_str().unwrap();
+        for _ in 0..2 {
+            assert_eq!(source_busy::active_switch(&state).await, None, "{label}");
+            assert_eq!(
+                held(&state).await.map(|kept| (kept.change_id, kept.cause)),
+                Some((change_id.to_owned(), None)),
+                "{label}"
+            );
+            assert_eq!(look(&state).await, Tried::Waits, "{label}");
+        }
+        assert!(launcher.requests().is_empty(), "{label}");
+
+        // Apply now: its person ends the scheduled prompts with the move.
+        let _ = request(&state, "apply-now", &moves, None).await;
+        let now = source_busy::active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("{label}: apply now is admitted"));
+        assert_eq!(
+            now.intent.target_interaction_profile, StructuredProtocol,
+            "{label}"
+        );
+        let mark = now.ends_at_rest.as_ref().expect("it ends the waiting move");
+        assert_eq!(
+            (mark.kind, mark.change_id.as_deref()),
+            (AgentRuntimeAtRestEndKindV1::Immediate, Some(change_id)),
+            "{label}"
+        );
+    }
 }

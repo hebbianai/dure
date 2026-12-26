@@ -509,18 +509,21 @@ async fn source_stop_fence(
     // settled on an error tells the Host nothing of what it left, so the
     // records decide here as they did at admission: a backend that quit in
     // between may meet a shell a later turn started.
-    if transition.never_ends_work()
-        && inspection.is_settled_on_error()
-        && super::recorded_running_work(
-            state,
-            &intent.source,
-            inspection,
-            intent.provider_conversation_ref.as_option(),
-        )
-        .await
-        .is_some()
-    {
-        return Err(kept_busy(AgentBusyReason::BackgroundWork));
+    if transition.never_ends_work() && inspection.is_settled_on_error() {
+        let conversation = intent.provider_conversation_ref.as_option();
+        let mut held =
+            super::recorded_running_work(state, &intent.source, inspection, conversation).await;
+        // Its move into Chat ends no prompt scheduled for later either.
+        if held.is_none()
+            && intent.target_interaction_profile
+                == dure_app::AgentInteractionProfileV1::StructuredProtocol
+        {
+            held = super::recorded_scheduled_work(state, &intent.source, inspection, conversation)
+                .await;
+        }
+        if held.is_some() {
+            return Err(kept_busy(AgentBusyReason::BackgroundWork));
+        }
     }
     let Some(admitted) = &intent.pending_scheduled_prompts else {
         return inspection

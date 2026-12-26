@@ -164,7 +164,9 @@ async fn remove_on(
 
 /// `committed` just committed, in the caller's transaction: the change it
 /// applied or replaced is over. A commit that names none leaves the row,
-/// which the backend's own changes carry.
+/// which the backend's own changes carry. So does the commit of a change
+/// that applied itself without the move into Chat its row holds: prompts its
+/// Agent scheduled for later hold that move, and only the move.
 pub(crate) async fn settle_committed_on(
     connection: &mut SqliteConnection,
     committed: &AgentRuntimeTransitionRecordV1,
@@ -177,11 +179,13 @@ pub(crate) async fn settle_committed_on(
     };
     sqlx::query(
         "DELETE FROM agent_runtime_at_rest_changes \
-        WHERE agent_id = ?1 AND change_id = ?2 AND (?3 OR cause IS NULL)",
+        WHERE agent_id = ?1 AND change_id = ?2 AND (?3 OR (cause IS NULL \
+        AND (interaction_profile IS NULL OR interaction_profile = ?4)))",
     )
     .bind(committed.intent.source.agent_id.as_str())
     .bind(change_id)
     .bind(end.removes_an_ended_change())
+    .bind(profile_name(committed.intent.target_interaction_profile))
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("commit_agent_runtime_transition", error))?;

@@ -18,7 +18,8 @@
 //! asked to wait for them, and an idle hibernation, read the records too, for
 //! the work the Host can't report (`refuse_recorded_work`). So does a change
 //! that waits for its Agent's rest, where the turn settled on an error
-//! (`recorded_running_work`).
+//! (`recorded_running_work`), and a move into Chat that waits for it, which
+//! ends no prompt its Agent scheduled either (`recorded_scheduled_work`).
 
 use std::path::Path;
 
@@ -141,8 +142,9 @@ pub(super) async fn refuse_recorded_work(
         return Ok(());
     };
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let wakeup_as_of = running_since.and(now_unix_ms);
     let work = read_records(state, source, move |projects| {
-        recorded_work_in_projects(projects, &conversation, running_since, now_unix_ms)
+        recorded_work_in_projects(projects, &conversation, running_since, wakeup_as_of)
     })
     .await;
     work.map_or(Ok(()), |work| {
@@ -154,7 +156,8 @@ pub(super) async fn refuse_recorded_work(
 /// the records of the account `source` runs on name work the conversation
 /// started in this session and has not ended. Its Host can't report what a
 /// turn that settled on an error left. Prompts scheduled for later hold no
-/// such change, and records that can't be read hold nothing.
+/// such change that stays in its terminal; a move into Chat asks
+/// `recorded_scheduled_work` too. Records that can't be read hold nothing.
 pub(super) async fn recorded_running_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -170,6 +173,27 @@ pub(super) async fn recorded_running_work(
     Some(source_busy(AgentBusyReason::BackgroundWork, Some(&work)))
 }
 
+/// The busy refusal of a move into Chat that waits for its Agent's rest
+/// (#3902), when the records of the account `source` runs on name prompts
+/// its conversation scheduled for later, or a wakeup it set. A Chat can't be
+/// told that they ended, as a terminal's launch is, and its Host says nothing
+/// of them after a turn that settled on an error, its account's limit
+/// included. Records that can't be read hold nothing.
+pub(super) async fn recorded_scheduled_work(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    inspection: &HmuxSessionInspection,
+    bound_conversation: Option<&str>,
+) -> Option<crate::BackendDispatchError> {
+    let conversation = claude_conversation(inspection, bound_conversation)?.to_owned();
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let work = read_records(state, source, move |projects| {
+        recorded_work_in_projects(projects, &conversation, None, now_unix_ms)
+    })
+    .await?;
+    Some(source_busy(AgentBusyReason::BackgroundWork, Some(&work)))
+}
+
 /// What `recorded_running_work` holds a change for, or `None`.
 fn running_work_in_projects(
     projects: &Path,
@@ -180,13 +204,15 @@ fn running_work_in_projects(
         .filter(|work| !work.running.items.is_empty())
 }
 
-/// The work `refuse_recorded_work` holds a source for, or `None`. A wakeup
+/// The work `refuse_recorded_work` and `recorded_scheduled_work` hold a
+/// source for, or `None`: its pending prompts, what it left running since
+/// `running_since`, and the wakeup pending as of `wakeup_as_of`. A wakeup
 /// has no id to name, so alone it leaves both lists empty.
 fn recorded_work_in_projects(
     projects: &Path,
     conversation_id: &str,
     running_since: Option<u64>,
-    now_unix_ms: Option<u64>,
+    wakeup_as_of: Option<u64>,
 ) -> Option<SourceBackgroundWork> {
     let mut scheduled =
         pending_prompts_in_projects(projects, conversation_id, None).unwrap_or_default();
@@ -205,9 +231,7 @@ fn recorded_work_in_projects(
         .and_then(|since| background_work_in_projects(projects, conversation_id, Some(since)))
         .map(|work| work.running)
         .unwrap_or_default();
-    let wakeup = running_since
-        .and(now_unix_ms)
-        .and_then(|now| wakeup_in_projects(projects, conversation_id, now));
+    let wakeup = wakeup_as_of.and_then(|now| wakeup_in_projects(projects, conversation_id, now));
     let only_scheduled = running.items.is_empty();
     if only_scheduled && scheduled.is_empty() && wakeup.is_none() {
         return None;

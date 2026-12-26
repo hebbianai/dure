@@ -84,6 +84,16 @@ impl AgentRuntimeAtRestChoiceV1 {
             && self.interaction_profile.is_none()
     }
 
+    /// Whether an Agent that is `interaction_profile` now still has this
+    /// choice's move into Chat to make. A change can apply without it:
+    /// prompts its Agent scheduled for later hold the move, and only the
+    /// move.
+    #[must_use]
+    pub fn still_moves_from(&self, interaction_profile: AgentInteractionProfileV1) -> bool {
+        self.interaction_profile
+            .is_some_and(|chosen| chosen != interaction_profile)
+    }
+
     /// The model and effort `source` runs with this choice over them.
     #[must_use]
     pub fn launch_over(&self, source: &AgentRuntimeSelectionV1) -> AgentRuntimeLaunchSelectionV1 {
@@ -533,6 +543,10 @@ mod tests {
         change.choice = moves.clone();
         change.validate().unwrap();
         assert_eq!(moves.launch_over(&source), launch);
+        // The move is still to make until its Agent is a Chat.
+        assert!(moves.still_moves_from(NativeCli));
+        assert!(!moves.still_moves_from(StructuredProtocol));
+        assert!(!asked(NativeCli).still_moves_from(NativeCli));
         // A row keeps no way back.
         change.choice.interaction_profile = Some(NativeCli);
         assert!(change.validate().is_err());

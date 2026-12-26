@@ -258,8 +258,9 @@ pub(crate) async fn hibernate_locked(
     // The start of an ended session never takes one that runs, so there the
     // change goes on waiting.
     if body.ended_conversation.is_none()
-        && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest).await
-            == at_rest::Tried::Applied
+        && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest)
+            .await
+            .restarted()
         && body.wake_after_stop
     {
         return inspect_projection_locked(state, body.agent_id)

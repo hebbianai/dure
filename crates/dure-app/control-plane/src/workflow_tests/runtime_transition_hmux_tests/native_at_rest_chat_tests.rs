@@ -1,7 +1,9 @@
 //! A busy terminal Agent's move into Chat waits in the row that keeps a
 //! change of its account, model or effort, and is made when the Agent rests
-//! (#3902). These run it against a real Host and the managed Chat runtime.
+//! (#3902). Prompts it scheduled for later hold the move, and only the move.
+//! These run it against a real Host and the managed Chat runtime.
 
+use super::native_account_recovery_tests::latest_session;
 use super::native_at_rest_tests::{
     MODEL, SLEEPS, Terminal, ask, change, held, look, model, projection, rests, selection, stop,
     works,
@@ -151,32 +153,97 @@ async fn a_chat_that_does_not_start_sends_the_agent_back_to_its_terminal() {
 }
 
 /// A terminal that restarts is told which scheduled prompts ended with it. A
-/// Chat can't be told, so the move waits for them, with what else its row
-/// holds, as it does while the app keeps it.
+/// Chat can't be told, so they hold the move, and only the move: the model
+/// picked with it is taken at once in a new terminal session, as it would be
+/// without the move, and the row stays for the move until they are gone.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux, control-plane driver and app-server protocol fixture; run pnpm test:hmux-on-demand"]
-async fn prompts_scheduled_for_later_hold_the_move_into_chat() {
+async fn prompts_scheduled_for_later_hold_the_move_into_chat_and_only_the_move() {
     let Terminal {
         hmux,
         state,
         agent_id,
         source,
-    } = working_terminal_that_can_chat("at-rest-chat-scheduled", None).await;
+    } = working_terminal_that_can_chat("at-rest-chat-scheduled", Some(CONVERSATION)).await;
     let original = hmux.session(&source);
     let waits = ask(&state, "chat-scheduled", &into_chat(&agent_id), json!({}))
         .await
         .unwrap();
+    let change_id = waits["atRest"]["changeId"].as_str().unwrap();
 
+    // The turn ended and only prompts the provider will submit later are
+    // pending: the model goes ahead in the terminal, and the move waits.
     state_reporter::report_only_scheduled_work(&hmux, &source);
-    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
-    assert!(hmux.session(&source).same_generation(&original));
-    let kept = held(&state, &agent_id).await.unwrap();
-    assert_eq!(kept.cause, None);
-    assert_eq!(kept.change_id, waits["atRest"]["changeId"]);
+    assert_eq!(look(&state, &agent_id).await, Tried::AppliedInPart);
+    RealHmux::assert_exited(&original).await;
+    assert_eq!(hmux.requests().len(), 2);
+    let took = selection(&state, &agent_id).await;
     assert_eq!(
-        selection(&state, &agent_id).await.interaction_profile,
+        (took.interaction_profile, took.model, took.revision),
+        (AgentInteractionProfileV1::NativeCli, model(MODEL).model, 2)
+    );
+    // Its journal says the prompts ended with the session, which is what
+    // the new session is told.
+    let (_, key) = dure_app::agent_runtime_transition_identity(&format!("{change_id}:0")).unwrap();
+    let journal = state
+        .store
+        .agent_runtime_transition_by_idempotency_key(&key)
+        .await
+        .unwrap()
+        .expect("the try's own journal");
+    assert_eq!(journal.state, AgentRuntimeTransitionStateV1::Committed);
+    assert_eq!(
+        journal.intent.target_interaction_profile,
         AgentInteractionProfileV1::NativeCli
     );
-    assert_eq!(hmux.requests().len(), 1);
+    assert!(journal.intent.pending_scheduled_prompts.is_some());
+    // The same change still waits, with no cause, and every client reads it.
+    let kept = held(&state, &agent_id).await.unwrap();
+    assert_eq!(
+        (kept.change_id.as_str(), kept.cause.as_deref()),
+        (change_id, None)
+    );
+    assert_eq!(
+        kept.choice.interaction_profile,
+        Some(AgentInteractionProfileV1::StructuredProtocol)
+    );
+    let current = projection(&state, &agent_id).await;
+    assert_eq!(current["state"], "stable", "{current}");
+    assert_eq!(current["atRest"]["changeId"], change_id, "{current}");
+    assert!(current["atRest"].get("cause").is_none(), "{current}");
+
+    // While the prompts stay scheduled a try has nothing else to change. It
+    // waits and starts nothing: the move is not taken for done.
+    let switched = latest_session(&hmux);
+    state_reporter::report_only_scheduled_work(&hmux, &switched);
+    let running = hmux.session(&switched);
+    for _ in 0..2 {
+        assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+        assert!(hmux.session(&switched).same_generation(&running));
+        assert_eq!(
+            held(&state, &agent_id)
+                .await
+                .map(|kept| (kept.change_id, kept.cause)),
+            Some((change_id.to_owned(), None))
+        );
+    }
+    assert_eq!(hmux.requests().len(), 2);
+    assert_eq!(selection(&state, &agent_id).await.revision, 2);
+
+    // Once they are gone the move is made: the terminal session ends for
+    // it. The protocol fixture resumes no conversation, so this Chat does
+    // not start, and the Agent is back in a terminal on the model it took.
+    // `a_busy_terminal_agent_moves_into_chat_once_at_rest` starts one.
+    rests(&hmux, &switched);
+    assert_eq!(look(&state, &agent_id).await, Tried::Ended);
+    RealHmux::assert_exited(&running).await;
+    let current = projection(&state, &agent_id).await;
+    assert_eq!(current["state"], "stable", "{current}");
+    assert!(current["atRest"]["cause"].is_string(), "{current}");
+    let back = selection(&state, &agent_id).await;
+    assert_eq!(
+        (back.interaction_profile, back.model),
+        (AgentInteractionProfileV1::NativeCli, model(MODEL).model)
+    );
     stop(&state, &agent_id, "chat-scheduled-close").await;
 }

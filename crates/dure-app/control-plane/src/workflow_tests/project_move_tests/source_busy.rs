@@ -129,11 +129,11 @@ fn switch_to(
 }
 
 /// What a Host reports while only prompts scheduled to run later are pending.
-fn only_scheduled() -> Value {
+pub(super) fn only_scheduled() -> Value {
     json!({"activity": "working", "background_work": true, "scheduled_only": true})
 }
 
-async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTransitionRecordV1> {
+pub(super) async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTransitionRecordV1> {
     state
         .store
         .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
@@ -833,7 +833,7 @@ fn record_shell(root: &std::path::Path) {
 
 /// Claude's own record of a recurring cron job the conversation scheduled,
 /// as Claude Code writes it, in the account's copy of the conversation.
-fn record_cron_job(root: &std::path::Path, job: &str) {
+pub(super) fn record_cron_job(root: &std::path::Path, job: &str) {
     let now = u64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -862,7 +862,7 @@ fn record_cron_job(root: &std::path::Path, job: &str) {
 
 /// Claude's own record of a `ScheduleWakeup` call, as Claude Code (2.1.353)
 /// writes it, due `due_in_ms` from now.
-fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
+pub(super) fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1902,7 +1902,10 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
 
 /// Commits `admitted` through the journal, without a Host: its target is a
 /// terminal session the fake Host never started.
-async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) {
+pub(super) async fn commit_to_a_terminal(
+    state: &ServiceState,
+    admitted: &AgentRuntimeTransitionRecordV1,
+) {
     let started = start_a_terminal(state, admitted).await;
     state
         .store
