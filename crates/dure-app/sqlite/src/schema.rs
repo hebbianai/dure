@@ -2231,6 +2231,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+    crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
+    crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
+    crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
+    crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
     crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS,
     crate::agent_recovery_pin::ADD_PIN_CHOICE,
     crate::client_outbox::CREATE_ALL[0],
@@ -4113,6 +4117,26 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     100,
                     &statements,
                     "migrate_v99_to_v100",
+                )
+                .await?;
+            }
+            100 => {
+                // Finding an agent's or a session's children, or a turn's
+                // message, reads its own rows (#4217). Indexes only: no row
+                // changes, and a host that writes this store keeps them.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    100,
+                    101,
+                    &[
+                        crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
+                        crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
+                        crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
+                        crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
+                    ],
+                    "migrate_v100_to_v101",
                 )
                 .await?;
             }

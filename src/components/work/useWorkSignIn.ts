@@ -1,6 +1,8 @@
 import { createContext, useEffect, useRef, useState } from "react";
+import type { BackendSignInDialogTarget } from "@/components/agents/BackendSignInDialog";
 import type { ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { t } from "@/lib/i18n";
+import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
 import { openStartSignIn } from "@/lib/work/startSignIn";
@@ -11,6 +13,8 @@ type Shell = Awaited<ReturnType<typeof openStartSignIn>>;
 interface WorkSignInTarget {
 	readonly action: ChatSignIn;
 	readonly label: string;
+	/** Whose login a `backend` action signs in, as its dialog names it. */
+	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
 }
@@ -18,15 +22,20 @@ interface WorkSignInTarget {
 export interface WorkSignIn {
 	/** The sign-in under way; its terminal once that is there. */
 	readonly panel?: { readonly label: string; readonly shell?: Shell };
-	/** Signs `target` in; true once its terminal is there. The same login
-	 * again shows the terminal that already runs, true too, and another one
-	 * replaces it.
+	/** A named login of a remote backend signs in here instead. */
+	readonly dialog?: BackendSignInDialogTarget;
+	/** Signs `target` in; true once its terminal is there, or once its dialog
+	 * closes signed in. The same login again shows the terminal that already
+	 * runs, true too, and another one replaces it.
 	 * `confirm` reads the login once more first: if it is another one by then,
 	 * nothing is signed in. */
 	open(
 		target: WorkSignInTarget,
 		confirm?: () => Promise<WorkSignInTarget | undefined>,
 	): Promise<boolean>;
+	/** The dialog's sign-in worked. What waits for it hears so once the dialog
+	 * closes: a child's row goes with the answer, before the person read it. */
+	signedIn(): void;
 	/** Its terminal ended. One that failed stays to be read. */
 	exited(exitCode: number | null | undefined): void;
 	close(): void;
@@ -40,9 +49,14 @@ interface Attempt {
 	readonly target: WorkSignInTarget;
 	shell?: Shell;
 	failed?: boolean;
+	signedIn?: boolean;
+	/** Answers `open` once the dialog closes. */
+	dialogClosed?: (signedIn: boolean) => void;
 }
 
 function end(attempt: Attempt | null) {
+	if (attempt?.signedIn) attempt.target.onSignedIn?.();
+	attempt?.dialogClosed?.(attempt.signedIn ?? false);
 	if (attempt?.shell) void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
 }
 
@@ -51,18 +65,22 @@ function end(attempt: Attempt | null) {
 export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const current = useRef<Attempt | null>(null);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
+	const [dialog, setDialog] = useState<BackendSignInDialogTarget>();
 	useEffect(() => () => {
 		end(current.current);
 		current.current = null;
 	}, []);
 	const close = () => {
-		end(current.current);
+		const attempt = current.current;
 		current.current = null;
 		setPanel(undefined);
+		setDialog(undefined);
+		end(attempt);
 	};
 	const open: WorkSignIn["open"] = async (target, confirm) => {
 		const running = current.current;
-		onShow();
+		const inTerminal = target.action.kind !== "backend";
+		if (inTerminal) onShow();
 		if (running && !running.failed && sameLogin(running.target.action, target.action)) {
 			return running.shell !== undefined;
 		}
@@ -70,14 +88,24 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 		const attempt: Attempt = { target };
 		current.current = attempt;
 		const { label } = target;
-		setPanel({ label });
+		setPanel(inTerminal ? { label } : undefined);
+		setDialog(undefined);
 		try {
 			const checked = confirm ? await confirm() : target;
 			if (current.current !== attempt) return false;
 			if (!checked || checked.label !== label || !sameLogin(target.action, checked.action)) {
 				throw new Error(t("ipc.dureBackend.generationChanged"));
 			}
-			const shell = await openStartSignIn(checked.action);
+			const { action, login } = checked;
+			if (action.kind === "backend") {
+				if (!login) throw new Error(t("ipc.dureBackend.generationChanged"));
+				const { account, ...where } = login;
+				setDialog({ ...where, account: { name: account, directory: action.directory }, accounts: [] });
+				return await new Promise<boolean>((resolve) => {
+					attempt.dialogClosed = resolve;
+				});
+			}
+			const shell = await openStartSignIn(action);
 			if (current.current !== attempt) {
 				end({ target, shell });
 				return false;
@@ -88,7 +116,14 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 		} catch (cause) {
 			if (current.current !== attempt) return false;
 			close();
-			showErrorToast(t("terminal.failure.create", { detail: errorMessage(cause) }));
+			const detail = errorMessage(cause);
+			showErrorToast(
+				inTerminal
+					? t("terminal.failure.create", { detail })
+					: target.login && dureBackendReachFailure(cause) === "unreachable"
+						? t("agents.signIn.failed.unreachable", { server: target.login.server })
+						: detail,
+			);
 			return false;
 		}
 	};
@@ -99,14 +134,18 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 			attempt.failed = true;
 			return;
 		}
+		attempt.signedIn = true;
 		close();
-		attempt.target.onSignedIn?.();
 	};
-	return { panel, open, exited, close };
+	const signedIn = () => {
+		if (current.current) current.current.signedIn = true;
+	};
+	return { panel, dialog, open, signedIn, exited, close };
 }
 
+/** The rest of a host's record can change under it. */
 function sameLogin(a: ChatSignIn, b: ChatSignIn) {
-	return a.kind === "command"
-		? b.kind === "command" && a.command === b.command
-		: b.kind === "host_terminal" && a.host.id === b.host.id && a.commandLine === b.commandLine;
+	const key = (action: ChatSignIn) =>
+		JSON.stringify(action.kind === "host_terminal" ? [action.host.id, action.commandLine] : action);
+	return key(a) === key(b);
 }

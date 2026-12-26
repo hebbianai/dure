@@ -59,7 +59,7 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 use super::*;
 use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
-use convergence::{HANG_DEADLINE, eventually};
+use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod account_server_tests;
 mod admitted_login_check_tests;
