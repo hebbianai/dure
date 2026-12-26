@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -2712,6 +2712,131 @@ test("through the pinned SDK, a message the driver cannot follow ends the sessio
 	const reason = "sdk_stream_failed:assistant_content_invalid";
 	assert.deepEqual(observed.terminals, [{ reason }]);
 	assert.deepEqual(hostFailures, [reason]);
+});
+
+// A child as the relay hands one to the host. The relay sends the end of
+// Claude's output and its exit only once the host has taken the last bytes
+// before them, so they reach the host in a later turn of its event loop than
+// those bytes. `hold()` keeps back what Claude writes from then on, and once
+// Claude has exited it is handed over in the closest order the relay allows:
+// the bytes in one turn of the loop, the end and the exit in the next.
+class RelayShapedChild extends EventEmitter {
+	#held;
+
+	constructor(options) {
+		super();
+		const claude = spawn(options.command, options.args, {
+			cwd: options.cwd,
+			env: options.env,
+			shell: false,
+			stdio: ["pipe", "pipe", "ignore"],
+		});
+		this.stdin = claude.stdin;
+		this.stdout = new Readable({ read() {} });
+		this.killed = false;
+		this.exitCode = null;
+		this.signalCode = null;
+		this.kill = (signal) => {
+			this.killed = true;
+			return claude.kill(signal);
+		};
+		let ended = false;
+		let exit;
+		const end = () => {
+			this.stdout.push(null);
+			[this.exitCode, this.signalCode] = exit;
+			this.emit("exit", ...exit);
+		};
+		const settle = () => {
+			if (!ended || exit === undefined) return;
+			if (!this.#held?.length) {
+				setImmediate(end);
+				return;
+			}
+			setImmediate(() => {
+				this.stdout.push(Buffer.concat(this.#held));
+				setImmediate(end);
+			});
+		};
+		claude.stdout.on("data", (chunk) => {
+			if (this.#held) this.#held.push(chunk);
+			else this.stdout.push(chunk);
+		});
+		claude.stdout.on("end", () => {
+			ended = true;
+			settle();
+		});
+		claude.on("exit", (code, signal) => {
+			exit = [code, signal];
+			settle();
+		});
+		claude.on("error", (error) => this.emit("error", error));
+	}
+
+	hold() {
+		this.#held = [];
+	}
+
+	// A plain child has no relay to tell why the host ends it.
+	recordHostFailure() {}
+}
+
+// #3633: a message is given again only when its turn holds the exit status
+// of Claude's process and nothing of Claude's. So what Claude wrote in its
+// last moment is in the turn before that exit ends the stream: here its
+// whole answer, which ends the turn instead of leaving it cut.
+test("through the pinned SDK, what Claude wrote last is in its turn when its exit follows at once", async () => {
+	const runtime = await loadPinnedClaudeSdkRuntime();
+	const executable = path.resolve(
+		path.dirname(fileURLToPath(import.meta.url)),
+		"../../tests/fixtures/fake-claude-agent-sdk-cli",
+	);
+	const prepared = Object.freeze({
+		...binding(8, null),
+		cwd: process.cwd(),
+		env: Object.freeze({
+			CLAUDE_CONFIG_DIR: "/private/tmp/dure-fake-agent-sdk-config",
+			HOME: process.env.HOME ?? "/private/tmp",
+			PATH: process.env.PATH ?? "/usr/bin:/bin",
+		}),
+		process: Object.freeze({ ...binding(8, null).process, command: executable }),
+	});
+	const observed = observations(prepared);
+	let child;
+	const factory = createClaudeAgentSdkQueryFactory({
+		claudeCodeVersion: runtime.metadata.claudeCodeVersion,
+		createRelaySpawner: () => (options) => {
+			child = new RelayShapedChild(options);
+			return child;
+		},
+		runtimeArtifact,
+		sdkVersion: runtime.metadata.sdkVersion,
+		startup: runtime.startup,
+	});
+	const controller = await factory({
+		binding: prepared,
+		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
+		signal: new AbortController().signal,
+		terminal: (value) => observed.terminals.push({ eventsBefore: observed.events.length, value }),
+	});
+	child.hold();
+	// The turn ends with Claude's answer; a turn its exit had cut is refused
+	// as `query_exited_during_turn`.
+	const result = await controller.startTurn({
+		clientMessageId: "pinned-sdk-last-output-1",
+		input: "exit-after-turn",
+	});
+	assert.equal(result.providerSessionId, "99999999-8888-4777-8666-555555555555");
+	await waitForCondition(() => observed.terminals.length === 1);
+	assert.deepEqual(observed.terminals, [
+		{ eventsBefore: observed.events.length, value: { code: 0, signal: null } },
+	]);
+	assert.equal(
+		observed.events.find(({ kind }) => kind === "assistant_delta").payload.text,
+		"sdk-echo:exit-after-turn",
+	);
+	await controller.close();
 });
 
 // What the pinned CLI reports for each uuid-stamped prompt it queues: queued

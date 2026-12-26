@@ -894,6 +894,10 @@ export function createClaudeAgentSdkQueryFactory({
 				exited.resolve(value);
 			}
 		};
+		// Claude's exit ends the session at once, and the stream loop reads no
+		// further. Nothing Claude wrote is lost by that: the relay sends the
+		// exit only after the host took the last of Claude's output, and all
+		// of it is handled before the host reads the relay again (#3633).
 		const processExit = (code, exitSignal) => {
 			if ((code === null) === (exitSignal === null)) {
 				deliverTerminal({ reason: "process_exit_invalid" });
