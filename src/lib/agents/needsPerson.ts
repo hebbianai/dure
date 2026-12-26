@@ -104,7 +104,7 @@ export function currentEpochFailure(
 
 /** How long an approval or a question of an agent that another agent started
  * is its lead's to answer, from when it began (#4149). */
-export const LEAD_ANSWERS_WITHIN_MS = 60_000;
+const LEAD_ANSWERS_WITHIN_MS = 60_000;
 
 /** The display states of a lead that takes no message now. One this window
  * can't read proves nothing, so it is not among them. */
