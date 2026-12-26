@@ -26,7 +26,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.cleanup.commandRunning": "A command still runs in its terminal.",
 	"usage.cleanup.notWokenByMessage": "A message couldn't wake it again after a rest.",
 	"usage.cleanup.folderGone": "Its folder is gone, so it couldn't start again.",
-	"usage.cleanup.recoveryContinues": "Its account recovery is going to continue it.",
+	"usage.cleanup.recoveryContinues": "Automatic recovery is going to continue it.",
 	"usage.cleanup.waitsForAnswer": "It waits for your answer.",
 	"usage.cleanup.noConversation": "The conversation needed to resume has not been confirmed.",
 	"usage.cleanup.unavailable": "Required runtime evidence is unavailable.",
