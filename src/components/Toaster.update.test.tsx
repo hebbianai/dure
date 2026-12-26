@@ -126,7 +126,7 @@ describe("app update notices", () => {
 		expect(screen.getByText("Dure 1.4.182 is ready.")).toBeTruthy();
 		expect(
 			screen.getByText(
-				"Downloads the update, then restarts Dure. If you are typing or have unsaved or unsent text, it waits.",
+				"Downloads the update, then restarts Dure. If you are typing or have unsent text, it waits.",
 			),
 		).toBeTruthy();
 		expect(

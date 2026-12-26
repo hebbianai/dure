@@ -55,6 +55,7 @@ import {
 	normalizePersistedState,
 	type PersistedAppState,
 } from "@/lib/persistence/persistedAppState";
+import { dropEditsOfRemovedProject, dropEditsOfRemovedSshHost } from "@/lib/files/removedPlaceEdits";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import type { GitCheckoutRemovalReceiptV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
@@ -706,6 +707,7 @@ export async function executeProjectRemoval(
 	if (!applied) {
 		throw new PaneCommandError("pane_changed", "project removal scope changed");
   }
+	if (plan.project) await dropEditsOfRemovedProject(plan.project);
 	return plan;
 }
 
@@ -883,10 +885,7 @@ export async function executeSshHostRemoval(
 			applies: (state) => sshHostBatchApplies(plan, targets, state),
 		});
 		if (!applied) {
-			throw new PaneCommandError(
-				"pane_changed",
-				"SSH host removal scope changed",
-			);
+			throw new PaneCommandError("pane_changed", "SSH host removal scope changed");
 		}
 	} catch (error) {
 		// A removal that failed leaves its Host listed: it takes keys again.
@@ -894,5 +893,6 @@ export async function executeSshHostRemoval(
 			await markSshHostRegistered(plan.hostId);
 		throw error;
 	}
+	await dropEditsOfRemovedSshHost(plan.hostId);
 	return plan;
 }

@@ -150,6 +150,7 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 			<img
 				src={source}
 				alt={label}
+				decoding="async"
 				draggable={false}
 				onLoad={(event) => {
 					const { naturalWidth: width, naturalHeight: height } =
