@@ -102,7 +102,17 @@ function runAll() {
   }));
   const selected = selectOnDemandTests(listed);
   console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
-  run("cli", [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected], native);
-  // Claude's driver has tests that skip themselves without the built relay.
-  run("cli", ["corepack", "pnpm", "--dir", claudeDriver, "run", "test:relay"], native);
+  const failed = [];
+  for (const tests of [
+    [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected],
+    // Two files of Claude's driver have tests that skip themselves without the built relay.
+    [process.execPath, "--test", `${claudeDriver}/relay-spawned-process.test.mjs`, `${claudeDriver}/shared-sdk-host-relay.test.mjs`],
+  ]) {
+    try {
+      run("cli", tests, native);
+    } catch (error) {
+      failed.push(error);
+    }
+  }
+  if (failed.length > 0) throw failed[0];
 }

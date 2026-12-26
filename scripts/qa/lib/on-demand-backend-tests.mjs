@@ -2,8 +2,9 @@
 // control plane's `tests/` folder: those `cargo test` leaves out, marked
 // `#[ignore]`. The rest of that folder isn't among them: Dure's browser and the
 // Team host's long tests. The nightly run of main runs all of them (#4006), so a
-// new one is covered the day it is written. Only what that run can't give a test
-// is named here, by the test's full name, with the reason.
+// new one is covered the day it is written. Only what needs something that run
+// hasn't, or measures instead of testing, is named here, by the test's full name,
+// with the reason.
 export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-session-runtime"]);
 export const TEST_FILES = "claude_*";
 
@@ -12,7 +13,7 @@ const OPENCODE = "needs a pinned OpenCode and a stand-in model: pnpm test:hmux-o
 const PI = "needs a pinned Pi and a stand-in model: pnpm test:hmux-pi";
 const ACCOUNT = "needs a signed-in provider account";
 const FOOTPRINT = "measures memory: scripts/qa/claude-sdk-driver-footprint-smoke.sh";
-const HELPER = "a program that another on-demand test starts";
+const HELPER = "a program that another test starts";
 
 export const NOT_IN_THE_NIGHTLY = Object.freeze({
   "browser_service::construction_tests::deletion::canceled_profile_delete_retains_pending_native_owner_and_resumes_after_exit": BROWSER,
@@ -62,9 +63,9 @@ export function listedTests(output) {
  * for a run.
  */
 export function selectOnDemandTests(listed, left = NOT_IN_THE_NIGHTLY) {
-  // An exception names no library, so it must not hide a second one's test.
+  // An exception names no test program, so it must not hide a second one's test.
   const twice = listed.filter((name, at) => listed.indexOf(name) !== at);
-  if (twice.length > 0) throw new Error(`two libraries have an on-demand test of the same name:\n${twice.join("\n")}`);
+  if (twice.length > 0) throw new Error(`two test programs have an on-demand test of the same name:\n${twice.join("\n")}`);
   const gone = Object.keys(left).filter((name) => !listed.includes(name));
   if (gone.length > 0) {
     throw new Error(`scripts/qa/lib/on-demand-backend-tests.mjs names on-demand tests that don't exist:\n${gone.join("\n")}`);
