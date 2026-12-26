@@ -35,6 +35,7 @@ fn publish(
 mod tests {
     use super::super::integrations::inject_command_wrapper;
     use super::*;
+    use crate::fixture_executable::{rewrite_fixture_executable, write_fixture_executable};
     use dure_app::{ProviderIdV1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1};
     use std::os::unix::fs::PermissionsExt;
 
@@ -67,6 +68,7 @@ mod tests {
             let metadata = std::fs::metadata(control.join(file)).unwrap();
             assert_eq!(metadata.permissions().mode() & 0o777, mode, "{file}");
         }
+        rewrite_fixture_executable(control.join(LAUNCHER_FILE));
 
         let document = super::super::integrations::provider_runtime_integrations_document(
             "qa-openclaude",
@@ -91,13 +93,10 @@ mod tests {
             control_dir: control.clone(),
         };
         let probe = control.join("provider probe");
-        write_owner_only_file(
-            &control,
+        write_fixture_executable(
             &probe,
             b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
-            0o700,
-        )
-        .unwrap();
+        );
         let original = [
             "--resume".to_string(),
             "exact-id".to_string(),

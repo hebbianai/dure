@@ -823,6 +823,7 @@ mod tests {
         );
 
         let payload = r#"{"type":"agent-turn-complete","turn-id":"0199cccc-dddd-7b80"}"#;
+        crate::fixture_executable::rewrite_fixture_executable(&wrapper);
         let status = std::process::Command::new(&wrapper)
             .arg(payload)
             .status()

@@ -228,18 +228,12 @@ impl Lab {
             assert_eq!(parts["connect"], command, "{parts}");
         }
         let before = std::fs::read_to_string(self.known_hosts()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let said = self.run_as_told(command);
-            if std::fs::read_to_string(self.known_hosts()).unwrap() != before {
-                return;
-            }
-            // A script just written can be briefly busy on Linux.
-            assert!(
-                Instant::now() < deadline,
-                "`{command}` enrolled nothing: {said}"
-            );
-        }
+        let said = self.run_as_told(command);
+        assert_ne!(
+            std::fs::read_to_string(self.known_hosts()).unwrap(),
+            before,
+            "`{command}` enrolled nothing: {said}"
+        );
     }
 
     /// What `command` says to a person who answers yes to all it asks. `ssh`
