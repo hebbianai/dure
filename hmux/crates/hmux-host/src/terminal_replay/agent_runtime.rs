@@ -255,7 +255,9 @@ pub enum SubmitWrite {
     /// Ordinary input whose write also carried text before its Enter.
     OrdinaryText,
     /// Input admitted for a sender: an agent prompt to a conversation (a
-    /// Work detail send, an inbox wake) or a draft-guarded write.
+    /// Work detail send, an inbox wake) or a draft-guarded write. Its Enter
+    /// may be lost as a brief's while the program still starts
+    /// (`brief_submit`).
     Admitted,
     /// A fresh agent's brief, admitted for its sender. If the program came to
     /// its prompt only after it, its Enter may never have been read

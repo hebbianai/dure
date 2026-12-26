@@ -564,20 +564,9 @@ fn a_session_here_gets_nothing_more_from_a_removed_phone() {
     assert_eq!(std::fs::read(&typed).unwrap(), before);
 }
 
-/// A program that runs `script`. Another process writes it, so that no other test's
-/// child holds it open as it is started.
+/// A program that runs `script`.
 fn program_of(path: &std::path::Path, script: &str) {
-    let written = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 700 \"$2\"",
-            "sh",
-            script,
-        ])
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(written.success());
+    crate::fixture_executable::write_fixture_executable(path, format!("#!/bin/sh\n{script}\n"));
 }
 
 /// A removed phone's terminal on this computer ends at once too, also where its gateway

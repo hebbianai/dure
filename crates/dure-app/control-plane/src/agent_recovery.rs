@@ -1603,16 +1603,8 @@ async fn continue_native(
     } else {
         None
     };
-    let session = WorkflowSessionGenerationV1 {
-        session_id: authority.binding.session_id,
-        workspace_id: authority.runtime_workspace_id,
-        provider_id: selection.provider_id,
-        runner_principal: authority.runner_principal,
-        runner_instance: authority.runner_instance,
-        channel_epoch: authority.channel_epoch,
-        host_instance_id: authority.host_instance_id,
-        terminal_epoch: authority.terminal_epoch,
-    };
+    let session =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&authority, &selection.provider_id);
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
     let claimed = state
         .store

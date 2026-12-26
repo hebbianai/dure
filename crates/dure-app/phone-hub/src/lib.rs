@@ -42,6 +42,10 @@ pub mod conversation_watch;
 pub mod devices;
 mod dispatch;
 pub mod file_diff;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 pub mod folder_browser;
 pub mod folder_questions;
 pub mod git_status;

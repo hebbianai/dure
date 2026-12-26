@@ -40,6 +40,13 @@
 //! its prompt, or a Host with no Enter of its own to write (Windows), lets
 //! the sender's write go as before.
 //!
+//! A sender's own message meets the same start when its agent was started
+//! for it, such as one that rested in its conversation (#3928): the provider
+//! reports itself ready, the message is typed, and the program drops its
+//! Enter. An Enter admitted for a sender while the program still starts
+//! (`program_still_starts`) is followed as a brief's. Other senders wait
+//! behind it only where no prompt was on the screen yet.
+//!
 //! A brief that reached the program in the moment after its line editor
 //! took keys but before it reported its rest, and that opened a picker of
 //! the program's own (a local command), would get that Enter in the picker:
@@ -49,7 +56,7 @@ use std::time::{Duration, Instant};
 use super::TerminalReplay;
 use super::agent_runtime::PendingControllerInput;
 use super::turnless_submit::{Standing, SubmitNote};
-use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
+use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle};
 
 /// How long the program must have rested without a break, from its first
 /// rest after the brief, before the Host takes the brief's Enter for one it
@@ -78,20 +85,33 @@ pub(super) struct UnreadBrief {
     rested_since: Option<Instant>,
     /// The Host's own Enter for it is on its way (`claim_brief_resubmit`).
     claimed: bool,
+    /// Whether other senders wait behind it (`brief_enter_untaken`).
+    holds_senders: bool,
 }
 
 impl UnreadBrief {
     /// A brief's Enter that reached the program `now`.
-    pub(super) fn noted(now: Instant) -> Self {
+    pub(super) fn noted(now: Instant, holds_senders: bool) -> Self {
         Self {
             moved_at: now,
             rested_since: None,
             claimed: false,
+            holds_senders,
         }
     }
 }
 
 impl TerminalReplay {
+    /// Whether the program may not read keys yet: it has reported no status
+    /// of its own, and its provider neither a turn that ended nor one at work.
+    pub(super) fn program_still_starts(&self) -> bool {
+        self.program_state().is_none()
+            && self.program_status.busy_reports() == 0
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.turn_completed_count == 0 && state.activity != AgentRuntimeActivity::Working
+            })
+    }
+
     /// Follows the program's changed status: work it reported means it read
     /// the brief, and its rest after the brief starts the wait, which a
     /// status other than rest ends. Any other change moves its start.
@@ -174,6 +194,7 @@ impl TerminalReplay {
                 brief_at: Some(brief_at),
                 ..
             }) => *brief_at,
+            Some(Standing::BeforeItsPrompt(brief)) if !brief.holds_senders => return false,
             Some(Standing::BeforeItsPrompt(brief)) => match brief.rested_since {
                 None => brief.moved_at,
                 Some(rested_since) if self.unread_brief().is_some() => rested_since,

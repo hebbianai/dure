@@ -97,7 +97,12 @@ function block(item: ContentBlock, copyText: CopyText): HTMLElement {
     case "list": {
       const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
       if (item.start !== undefined) list.setAttribute("start", String(item.start));
-      list.append(...item.items.map((entry) => withInlines(element("li"), entry)));
+      for (const entry of item.items) {
+        const li = element("li");
+        if (Array.isArray(entry)) withInlines(li, entry);
+        else li.append(...entry.blocks.map((child) => block(child, copyText)));
+        list.append(li);
+      }
       return list;
     }
     case "table": {

@@ -41,6 +41,7 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
 use crate::backend_log::event::WorkStep;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
@@ -76,8 +77,10 @@ pub(crate) enum AgentTurns {
     /// Nothing can be told now: it is between runtimes, being stopped or
     /// removed, or its Host did not answer or reports no state.
     Unknown,
-    /// A Chat Agent that hibernated: no turn runs, and its conversation
-    /// takes a Message and wakes it.
+    /// An Agent that hibernated: no turn runs, and a Message wakes it. A
+    /// Chat's conversation takes that Message at once; a terminal Agent is
+    /// given it once it runs. One that no Message wakes now, as at its usage
+    /// limit, is `Unknown`.
     Asleep,
     /// `finished` turns have finished in the count `epoch` names, and one
     /// runs now, or waits for its person's answer, when `working`.
@@ -130,8 +133,12 @@ async fn read_runtime(
     Ok(match child_runtime(state, agent).await? {
         ChildRuntime::Stopped { .. } | ChildRuntime::Gone => AgentTurns::Ended,
         ChildRuntime::Changing => match read_from(&state.store, agent).await {
-            Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
-                if transition.dormant_conversation().is_some() =>
+            Ok(AgentRuntimeObservedV1::Transitioning {
+                transition,
+                source_close,
+            }) if transition.dormant_conversation().is_some()
+                || (source_close.is_none()
+                    && matches!(message_wake(state, &transition).await, MessageWake::Wakes)) =>
             {
                 AgentTurns::Asleep
             }
@@ -829,6 +836,11 @@ pub(super) fn supports_automatic_reply(inbox: &AgentInbox) -> bool {
                 session.provider_id.as_str(),
             )
         }
+        AgentInbox::Resting(resting) => {
+            crate::agent_final_response::turn::native_provider_supports_auto_reply(
+                resting.provider_id.as_str(),
+            )
+        }
     }
 }
 
@@ -844,7 +856,7 @@ async fn give(
         agent_id,
         session: None,
     };
-    let Some(inbox) = AgentInbox::of(state, &recipient).await? else {
+    let Some(inbox) = AgentInbox::waking(state, &recipient).await? else {
         return Err(BackendDispatchError::from("team_route_agent_gone"));
     };
     let author = match &mention.by_agent {
@@ -853,7 +865,11 @@ async fn give(
         None => Author::Other(mention.item.sender.author.as_str().to_owned()),
     };
     // Only a Session's inbox keeps the sender for its agent to read.
-    let sender_read = matches!(inbox, AgentInbox::Session(_));
+    let sender_read = match &inbox {
+        AgentInbox::Session(_) => true,
+        AgentInbox::Resting(resting) => resting.has_inbox,
+        AgentInbox::Terminal(_) | AgentInbox::Conversation(_) => false,
+    };
     let auto_reply = supports_automatic_reply(&inbox);
     let files = received(opened, mention).await.map_err(|error| {
         BackendDispatchError::from(format!("team_route_files_not_received: {error}"))

@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 
+// The control plane's tests write their fixtures the same way.
+#[cfg(unix)]
+#[path = "../../dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 #[path = "process_tree/async_execution.rs"]
 mod async_execution;
 
@@ -158,15 +163,7 @@ fn a_named_program_is_found_on_the_commands_own_path() {
     std::fs::write(not_runnable.join(NAME), "not a program").unwrap();
     std::fs::create_dir(a_folder.join(NAME)).unwrap();
     // A script whose interpreter is gone: only starting it tells.
-    // Another process writes it, so no child of a parallel test holds it open.
-    let written = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            r##"printf '#!/nowhere/interpreter\n' >"$0" && chmod 700 "$0""##,
-        ])
-        .arg(dead.join(NAME))
-        .status();
-    assert!(written.unwrap().success());
+    fixture_executable::write_fixture_executable(dead.join(NAME), "#!/nowhere/interpreter\n");
     std::os::unix::fs::symlink("/bin/sh", runnable.join(NAME)).unwrap();
     let named = |path: &[&std::path::Path]| {
         let mut command = CommandSpec::new(NAME);

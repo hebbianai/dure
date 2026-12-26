@@ -25,6 +25,8 @@ const CLOUD_AGENT_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
 // from before #3910 knows only the earlier word and takes none of the lines.
 // The newest phone build without #3910 is 0.2.1 build 19.
 const ATTACHED_FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
+// #3700: Chat's Claude Code 2.1.353 asks before read-only commands with shell syntax.
+const CHAT_SHELL_SYNTAX_APPROVALS = "7bf815aacc78be2577aeca5456e2bf69b0b75faa";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -46,6 +48,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.contains(ATTACHED_FILE_LINE_WRITER),
     text: "On a computer with an older Dure, and in the phone app 0.2.1 (build 19) or older, a message with a file that is not a picture shows its files as text, without thumbnails.",
+  },
+  {
+    appliesTo: (source) => source.contains(CHAT_SHELL_SYNTAX_APPROVALS),
+    text: "Claude Chat now asks for approval before some read-only shell commands that use shell syntax, such as `echo $HOME`; this comes from the Claude runtime.",
   },
 ]);
 
