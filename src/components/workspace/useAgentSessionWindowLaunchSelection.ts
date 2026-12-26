@@ -8,6 +8,7 @@ import {
 	type AgentRuntimeLaunchFailure,
 	agentRuntimeLaunchFailure,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { t } from "@/lib/i18n";
 import type { AgentSessionWindowRoute } from "@/lib/workspace/window/agentSessionWindowCommand";
 import {
 	type AgentSessionLaunchSelectionMirror,
@@ -78,7 +79,18 @@ function useMirroredLaunchSelection(
 			try {
 				await mirror.run(command);
 			} catch (error) {
-				setUndelivered({ mirror, failure: agentRuntimeLaunchFailure(error) });
+				const failure = agentRuntimeLaunchFailure(error);
+				setUndelivered({
+					mirror,
+					// Only a pick leaves a choice to confirm: opening a menu made none.
+					failure:
+						command.kind === "select"
+							? failure
+							: {
+									...failure,
+									message: t("workspace.agentWindow.sourcePaneMissing"),
+								},
+				});
 			}
 		},
 	};

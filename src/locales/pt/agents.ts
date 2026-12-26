@@ -381,6 +381,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.pendingSettingsFailed": "Não foi possível aplicar as configurações. Selecione novamente ou cancele.",
 	"agents.runtime.switchFailed": "Não foi possível confirmar a mudança de ambiente. Tente novamente para recuperar o estado atual da sessão.",
 	"agents.runtime.pickFailed": "O Dure não conseguiu confirmar que o agente aplicou esta escolha. Selecione-a de novo para tentar mais uma vez.",
+	"agents.runtime.pickRefused": "Esta escolha não foi aplicada. O agente mantém as configurações atuais.",
 	"agents.runtime.busyRefused": "Inalterado: estava ocupado",
 	"agents.runtime.busyRefusedDetail": "O agente estava ocupado, então esta escolha não foi aplicada. Escolha de novo quando ele estiver livre.",
 	"agents.runtime.viewLabel": "Visualização",

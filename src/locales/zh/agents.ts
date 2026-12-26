@@ -382,6 +382,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.pendingSettingsFailed": "无法应用设置。请重新选择或取消。",
 	"agents.runtime.switchFailed": "无法确认运行时切换。请重试以恢复当前会话状态。",
 	"agents.runtime.pickFailed": "Dure 无法确认代理是否已采用此选择。请重新选择以再试一次。",
+	"agents.runtime.pickRefused": "此选择未生效。代理将保留当前设置。",
 	"agents.runtime.busyRefused": "代理当时正忙，未更改",
 	"agents.runtime.busyRefusedDetail": "代理当时正忙，因此未应用此选择。空闲后请重新选择。",
 	"agents.runtime.viewLabel": "视图",

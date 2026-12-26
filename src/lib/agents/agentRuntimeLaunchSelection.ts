@@ -23,7 +23,9 @@ export function agentRuntimeLaunchFailure(
 		message:
 			error instanceof DureAgentRuntimeSourceActiveError
 				? error.message
-				: t("agents.runtime.pickFailed"),
+				: error instanceof DureAgentRuntimeChangeRefusal
+					? t("agents.runtime.pickRefused")
+					: t("agents.runtime.pickFailed"),
 	};
 }
 

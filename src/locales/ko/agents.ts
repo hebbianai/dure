@@ -381,6 +381,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.pendingSettingsFailed": "설정을 적용하지 못했습니다. 다시 선택하거나 취소하세요.",
 	"agents.runtime.switchFailed": "런타임 전환 상태를 확인하지 못했습니다. 재시도하면 현재 세션 상태로 복구됩니다.",
 	"agents.runtime.pickFailed": "에이전트에 이 선택이 적용됐는지 확인하지 못했습니다. 다시 선택하면 한 번 더 시도합니다.",
+	"agents.runtime.pickRefused": "이 선택은 적용되지 않았습니다. 에이전트는 지금 설정을 그대로 씁니다.",
 	"agents.runtime.busyRefused": "변경 안 됨: 처리 중이었음",
 	"agents.runtime.busyRefusedDetail": "에이전트가 처리 중이었기 때문에 이 선택은 적용되지 않았습니다. 끝나면 다시 선택하세요.",
 	"agents.runtime.viewLabel": "보기",
