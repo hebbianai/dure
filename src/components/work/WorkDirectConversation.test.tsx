@@ -165,7 +165,7 @@ beforeEach(() => {
 	});
 	useWindowSidebarStore.getState().setTab("work");
 	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
-	useWorkSideStore.setState({ byRow: new Map() });
+	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
 	mocks.terminal.mockReset();
@@ -444,6 +444,59 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(document.activeElement).toBe(
 			within(aside).getByRole("textbox", { name: "terminal input" }),
 		);
+	});
+
+	it("leaves the keyboard where the person types when the first message moves the terminal", async () => {
+		const [app, solo] = useStore.getState().agents;
+		const row = directRow(app);
+		const screenWith = (direct: boolean) => (
+			<>
+				<WorkDirectConversation key={String(direct)} row={direct ? row : { ...row, direct: undefined }} />
+				<WorkDirectConversation row={directRow(solo)} />
+				<input aria-label="elsewhere" />
+			</>
+		);
+		const { rerender } = render(screenWith(false));
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		const column = document.querySelector<HTMLElement>('[data-work-agent="d"]')!;
+		fireEvent.click(within(column).getByRole("button", openTerminal));
+		const elsewhere = screen.getByRole("textbox", { name: "elsewhere" });
+		elsewhere.focus();
+		rerender(screenWith(true));
+		// Another conversation open beside it doesn't cost it its terminal.
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-d"]);
+		expect(document.activeElement).toBe(elsewhere);
+	});
+
+	it("stays while the person uses it, also once there is a conversation to read", async () => {
+		mocks.read.mockResolvedValue({ ...transcript, finalResponse: null, entries: [] });
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		const terminal = await screen.findByTestId("terminal");
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		mocks.read.mockResolvedValue(transcript);
+		act(() =>
+			useStore.setState({
+				sessionAgentRuntimeState: { "s-d": { ...idleRuntime, revision: "2", turnCompletedCount: "2" } },
+			}),
+		);
+		const conversation = { name: t("agents.nativeChat.conversation") };
+		expect(await screen.findByRole("button", conversation)).toBeTruthy();
+		expect(screen.getByTestId("terminal")).toBe(terminal);
+		expect(document.activeElement).toBe(within(terminal).getByRole("textbox"));
+		fireEvent.click(screen.getByRole("button", conversation));
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+	});
+
+	it("leaves the shell to an agent in conversation whose session has ended", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		useStore.setState({
+			sessionAgentRuntimeState: { "s-solo": { ...idleRuntime, lifecycle: "exited" } },
+			sessionAgentRuntimeObservers: { "s-solo": { watch: idleRuntime.terminalEpoch } },
+		});
+		render(<WorkDirectConversation row={directRow(app)} />);
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		expect(screen.getByRole("button", openShell)).toBeTruthy();
 	});
 
 	it("is not offered in the place of work that has ended", async () => {

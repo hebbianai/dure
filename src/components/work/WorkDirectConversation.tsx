@@ -143,7 +143,7 @@ function WorkConversationFollow({ agent }: { agent: Agent }) {
 /** The agent's conversation or first draft, and its work beside it. */
 function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 	const agent = row.agent?.app;
-	const { currentRoute: attentionRoute, routeFor: attentionRouteFor, dialog, now } =
+	const { currentRoute: attentionRoute, routeFor: attentionRouteFor, dialog, ended, now } =
 		useWorkAttentionRouting(agent);
 	const selected = useWorkConversationStore((state) => state.selected === row.key);
 	const remembered = useWorkSideStore((state) => state.byRow.get(row.key));
@@ -182,9 +182,15 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 	// The agent's first message changed the column to this conversation: the
 	// terminal the person had opened in its place goes on beside it.
 	useEffect(() => {
-		const opened = useWorkSideStore.getState().terminalInColumn;
-		useWorkSideStore.setState({ terminalInColumn: undefined });
-		if (opened === row.key) requestInSide({ kind: "terminal" });
+		const { byRow, columnTerminals, setColumnTerminal } = useWorkSideStore.getState();
+		const keyboard = columnTerminals.get(row.key);
+		if (keyboard === undefined) return;
+		setColumnTerminal(row.key, undefined);
+		// Typing elsewhere goes on there, and another tab stays in front.
+		const beside = byRow.get(row.key);
+		if (keyboard || !beside?.open || beside.tab === "work") {
+			requestInSide({ kind: "terminal", quiet: !keyboard });
+		}
 	}, [requestInSide, row.key]);
 	const closeSideAndFocusTrigger = useCallback(() => {
 		flushSync(() => {
@@ -208,7 +214,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		[requestInSide],
 	);
 	const openOwnTerminal =
-		agent && runsInTerminal(agent) ? () => requestInSide({ kind: "terminal" }) : undefined;
+		agent && runsInTerminal(agent) && !ended ? () => requestInSide({ kind: "terminal" }) : undefined;
 	const openAttention = useMemo(() => {
 		if (!agent || attentionRoute.kind === "none") return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
@@ -310,7 +316,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					showDialog={showDialog}
 					onSelectTab={(tab) => {
 						// Back on the Work tab, what was asked for is not asked again.
-						setAttentionRequest((asked) => asked && { ...asked, settled: true });
+						setAttentionRequest((asked) => asked && { ...asked, quiet: true });
 						openSideTab(row.key, tab);
 					}}
 					onShowConversation={() => setAttentionRequest(undefined)}
@@ -346,33 +352,35 @@ function AgentWork({
 	const shell = useWorkPersonalShell(row);
 	const { observed, state } = useNativeAgentResponseState(agent);
 	const ended = observed && state === "exited";
-	const [transcriptShown, setTranscriptShown] = useState(false);
-	const [terminal, setTerminal] = useState<{ shown: boolean; focusToken?: number }>({ shown: false });
-	const presses = useRef(0);
+	const terminalOpen = useWorkSideStore((state) => state.columnTerminals.has(row.key));
+	const setColumnTerminal = useWorkSideStore((state) => state.setColumnTerminal);
+	const [focusToken, setFocusToken] = useState(0);
+	const [readable, setReadable] = useState(false);
 	// A session resumed here starts on its conversation again.
 	useEffect(() => {
-		if (ended) setTerminal({ shown: false });
-	}, [ended]);
-	const onTranscriptShown = useCallback((shown: boolean) => {
-		setTranscriptShown(shown);
-		if (shown) setTerminal({ shown: false });
-	}, []);
-	// Where the column shows the terminal already, for want of anything to
-	// read, the button only puts the keyboard in it.
+		if (ended) setColumnTerminal(row.key, undefined);
+	}, [ended, row.key, setColumnTerminal]);
+	const sectionRef = useRef<HTMLElement>(null);
+	useLayoutEffect(() => {
+		const section = sectionRef.current;
+		return () => {
+			if (!useWorkSideStore.getState().columnTerminals.has(row.key)) return;
+			const terminal = section?.querySelector('[data-slot="work-terminal"]');
+			setColumnTerminal(row.key, !!terminal?.contains(document.activeElement));
+		};
+	}, [row.key, setColumnTerminal]);
 	const showTerminal =
 		runsInTerminal(agent) && !ended
 			? () => {
-					presses.current += 1;
-					const focusToken = presses.current;
-					setTerminal(({ shown }) => ({ shown: shown || transcriptShown, focusToken }));
+					setColumnTerminal(row.key, false);
+					setFocusToken((token) => token + 1);
 				}
 			: undefined;
-	const opened = terminal.shown || terminal.focusToken !== undefined;
-	useEffect(() => {
-		useWorkSideStore.setState({ terminalInColumn: opened ? row.key : undefined });
-	}, [opened, row.key]);
+	// With nothing to read yet, the terminal is what the column shows anyway.
 	const showConversation =
-		showTerminal && terminal.shown ? () => setTerminal({ shown: false }) : undefined;
+		showTerminal && terminalOpen && readable
+			? () => setColumnTerminal(row.key, undefined)
+			: undefined;
 	const headRef = useRef<HTMLElement>(null);
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
@@ -386,6 +394,7 @@ function AgentWork({
 		<WorkConversationArea>
 			<WorkConversationFollow key={agent.id} agent={agent} />
 			<section
+				ref={sectionRef}
 				data-work-agent={agent.id}
 				className="flex min-h-0 min-w-0 flex-1 flex-col"
 			>
@@ -405,10 +414,10 @@ function AgentWork({
 					paneId={pane?.panelId}
 					launchPaneId={launchPaneId}
 					onOpenLargeWindow={openLargeWindow}
-					forceTerminal={terminal.shown}
+					forceTerminal={terminalOpen}
 					onShowTerminal={showTerminal}
-					focusTerminalToken={terminal.focusToken}
-					onTranscriptShown={onTranscriptShown}
+					focusTerminalToken={focusToken || undefined}
+					onTranscriptReadable={setReadable}
 				/>
 			</section>
 			{side?.open && (

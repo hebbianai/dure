@@ -52,8 +52,8 @@ export interface WorkSideAttentionRequest {
 	readonly token: number;
 	/** Answering in the terminal also turns the agent's pane to it. */
 	readonly turnsPane?: boolean;
-	/** Shown already: the panel keeps its view, and takes no focus again. */
-	readonly settled?: boolean;
+	/** Shows it without taking the keyboard. */
+	readonly quiet?: boolean;
 }
 
 /** The right side of a Work conversation (#2651): one header aligned with the
@@ -143,20 +143,20 @@ export function WorkSide({
 	}, [agent.id]);
 
 	useEffect(() => {
-		if (!attentionRequest || attentionRequest.settled) return;
+		if (!attentionRequest) return;
 		if (attentionRequest.kind === "terminal") {
 			if (attentionRequest.turnsPane) setNativeAgentView(agent.id, "terminal");
 			setWorkNativeView("terminal");
 		} else {
 			setWorkNativeView("conversation");
 		}
-	}, [agent.id, attentionRequest]);
+	}, [agent.id, attentionRequest?.token]);
 
 	const selectView = (view: NativeAgentViewV1) => {
 		setWorkNativeView(view);
 		if (view === "conversation") onShowConversation?.();
 	};
-	const focusToken = attentionRequest?.settled ? undefined : attentionRequest?.token;
+	const focusToken = attentionRequest?.quiet ? undefined : attentionRequest?.token;
 
 	const onAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (!isUnclaimedEscape(event.nativeEvent)) return;
