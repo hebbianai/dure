@@ -51,6 +51,15 @@ describe("sessionRecoveryCopy", () => {
 		);
 	});
 
+	it("doesn't say that a session ended when only its Host process is gone", () => {
+		const connection = t("terminal.failure.connection");
+		for (const intent of ["resume", "start_fresh"] as const) {
+			expect(
+				sessionRecoveryCopy({ intent }, { ...nothingElse, endUnconfirmed: true }).pane,
+			).toBe(connection);
+		}
+	});
+
 	it("speaks of the connection, not the session, when only that is lost", () => {
 		const connection = t("terminal.failure.connection");
 		expect(sessionRecoveryCopy({ intent: "reconnect" }, nothingElse)).toEqual({

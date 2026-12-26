@@ -407,6 +407,9 @@ export async function remoteHmuxManagedStop(
 			sessionId: input.sessionId,
 			workspaceId: input.workspaceId,
 			expectedFence: input.expectedFence,
+			...(input.expectedConversation
+				? { expectedConversation: input.expectedConversation }
+				: {}),
 		},
 	});
 	if (
