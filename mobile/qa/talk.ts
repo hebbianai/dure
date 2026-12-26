@@ -57,7 +57,7 @@ import type { ComposerItem } from "../src/composerPictures";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { createApprovalGate } from "../src/approvalGate";
 import { createHomeChatRequests } from "../src/homeChatRequests";
-import { homeRows, needsYou } from "../src/homeProjection";
+import { homeRows, openRequests } from "../src/homeProjection";
 import { t } from "../src/i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
