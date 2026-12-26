@@ -172,23 +172,6 @@ pub fn collect_local_state(
                 probe_process,
             )?),
             DiscoveryGcMode::Apply => {
-                // Under AllEligible, archive age-qualified Exited generations
-                // even below the 512-entry capacity watermark so naturally
-                // exited managed sessions finalize their create-ledger entry
-                // and become reclaimable in the same GC pass.
-                if policy.discovery.selection == DiscoveryGcSelection::AllEligible
-                    && archive_exited_generations_for_capacity(
-                        discovery_root,
-                        MAX_EXITED_SESSION_RETIREMENT_TARGETS,
-                        policy.discovery.minimum_age_ms,
-                    )? > 0
-                {
-                    protected_paths = self::protected_paths(&recovery_before)?;
-                    protected_paths.extend(
-                        managed_create_ledger::pending_session_paths(discovery_root)
-                            .map_err(LocalStateGcError::ManagedCreateLedger)?,
-                    );
-                }
                 let (report, fresh) = apply_discovery_garbage(
                     &root,
                     &policy.discovery,
@@ -1130,27 +1113,6 @@ mod tests {
 
         assert_eq!(after.used, 0);
         assert_eq!(after.remaining, after.maximum);
-    }
-
-    #[test]
-    fn all_eligible_apply_archives_and_collects_naturally_exited_managed_session_below_capacity() {
-        let temp = TempDir::new().unwrap();
-        let root = DiscoveryRoot::create(temp.path().join("hmux")).unwrap();
-        let exited_path = publish_managed_exited_generation(&root, false);
-        let mut policy = aggressive_policy();
-        policy.discovery.selection = DiscoveryGcSelection::AllEligible;
-        policy.discovery.max_session_entries = 512;
-
-        let report = collect_local_state(root.path(), DiscoveryGcMode::Apply, &policy).unwrap();
-
-        assert_eq!(report.discovery.unwrap().removed_sessions, 1);
-        assert!(!exited_path.exists());
-        assert!(
-            !managed_create_ledger::pending_session_paths(root.path())
-                .unwrap()
-                .contains(exited_path.strip_prefix(root.path()).unwrap()),
-            "AllEligible apply must finalize and reclaim exited managed sessions below 512"
-        );
     }
 
     #[test]
