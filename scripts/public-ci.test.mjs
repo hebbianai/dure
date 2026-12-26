@@ -1366,7 +1366,7 @@ describe("public CI workflow wiring", () => {
     expect(partlyMacos.map(([, key]) => key)).toEqual(PARTLY_MACOS_JOBS);
   });
 
-  it("checks the phone crate on Linux with its local gate's commands and Android compile check, and compiles it for iOS on macOS", () => {
+  it("checks the phone crate on Linux with its local gate's commands and Android compile check, and links its library for iOS on macOS", () => {
     const job = workflow.jobs["mobile-rust"];
     const on = (system) => job.steps.filter((step) => step.if === undefined || evaluateExpression(step.if, { runner: { os: system, environment: "github-hosted" } }));
     const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
@@ -1390,8 +1390,10 @@ describe("public CI workflow wiring", () => {
       "node scripts/ci-prepare-pnpm.mjs",
       "pnpm mobile-rust:ios",
     ]);
+    // `cargo build`, not `cargo check`: only the link finds a function that
+    // nothing in the library defines (#4211).
     expect(packageScripts["mobile-rust:ios"]).toBe(
-      "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
+      "cargo build --locked --lib --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
     );
     expect(packageScripts["mobile-rust:android"]).toBe(
       "node scripts/mobile-rust-android.mjs",

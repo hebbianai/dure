@@ -621,10 +621,12 @@ jobs:
   # The phone's native crate, on the merged tree of every merge queue entry, so
   # two pull requests that are each green can't combine into a main whose phone
   # doesn't build (#2101). Linux runs the crate's local gate (formatting, tests
-  # and lints) and compiles it for Android (#2156). macOS compiles it for the
-  # iPhone, which needs the iOS SDK: a dependency or a cfg(target_os = "ios")
-  # change can build for the computer and still fail there. Without a turn, a
-  # pull request leaves that part to its queue entry.
+  # and lints) and compiles it for Android (#2156). macOS builds its library for
+  # the iPhone, which needs the iOS SDK: a dependency or a cfg(target_os = "ios")
+  # change can build for the computer and still fail there. It links the library
+  # too, as a release does: a function that only the app's Objective-C defines
+  # compiles, and fails at the link (#4211). Without a turn, a pull request
+  # leaves that part to its queue entry.
   mobile-rust:
     name: Phone Rust checks (${{ matrix.os }})
     needs: [plan, macos-turn]
@@ -680,7 +682,7 @@ jobs:
       - name: Compile the phone crate for Android
         if: runner.os == 'Linux'
         run: pnpm mobile-rust:android
-      - name: Compile the phone crate for iOS
+      - name: Link the phone library for iOS
         if: runner.os == 'macOS'
         run: pnpm mobile-rust:ios
 
