@@ -143,24 +143,31 @@ export function showInputOnce(rows, queued) {
 const NONE = new Set();
 
 /** The rows of `rows` that `showInputOnce` leaves out for a reader that shows
- * no queue, as `dure transcript` is. Such a reader prints a copy only where a
- * turn took it, so it reads no row of the queue: a copy counts once its own
- * row is among `rows`, under its second ID or, where a steer of it was refused
- * and it waited again, under the ID after that. A copy that still waits, or
- * left the queue unsent, leaves its message where its person sent it. */
+ * no queue, as `dure transcript` is. Such a reader prints input only where a
+ * row of its own stands, so it reads no row of the queue: a copy counts once
+ * a row of its own is among `rows`, under its second ID or, where a steer of
+ * it was refused and it waited again, under the ID after that. A copy that
+ * still waits, or left the queue unsent, leaves its input where its person
+ * sent it.
+ *
+ * A refused steer of Dure's notice has no row of its own: the store's read
+ * gives evidence in its place. A refused steer of a person's message keeps
+ * its row, so that message stands there, and again where a turn took it, as
+ * it does in every conversation whose provider refused a person's steer. */
 export function inputTakenAgain(rows) {
-	const read = rows.filter(({ item }) => item.body.type !== "queued_input");
 	// What a turn took, as the queue of a reader that shows one would name it.
 	const took = [];
-	for (const { item } of read) {
+	for (const { item } of rows) {
 		const { body, clientMessageId } = item;
 		const input =
 			(body.type === "message" && body.role === "user") ||
 			noticeGivenAgain(body);
-		if (!clientMessageId || !input) continue;
+		if (typeof clientMessageId !== "string" || !input) continue;
 		for (let id = clientMessageId; firstId(id) !== undefined; id = firstId(id))
 			took.push({ clientMessageId: id });
 	}
+	if (took.length === 0) return NONE;
+	const read = rows.filter(({ item }) => item.body.type !== "queued_input");
 	const shown = showInputOnce(read, took).rows;
 	if (shown.length === read.length) return NONE;
 	const kept = new Set(shown);

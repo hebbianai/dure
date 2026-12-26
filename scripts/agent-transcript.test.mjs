@@ -966,43 +966,68 @@ describe("a message Dure gave again after its turn was cut (#3633)", () => {
     expect(await printed(async () => page(rows))).toEqual([`user: ${notice}`, "assistant: Paris, and Rome."]);
   });
 
-  it("keeps it where its person sent it while a copy whose steer was refused waits again", async () => {
+  it("keeps Dure's notice where it stood while its copy, refused as a steer, waits again", async () => {
     const message = (markdown) => ({ type: "message", role: "user", markdown });
     const life = (sequence, turnId, clientMessageId, state, detail = null) =>
       turnRow(sequence, turnId, clientMessageId, { type: "lifecycle", state, detail });
     const queue = (sequence, clientMessageId, state) =>
       turnRow(sequence, null, clientMessageId, { type: "queued_input", state });
-    // Two messages of a cut turn were queued again. A turn took the first, and
-    // the second was steered into it, refused there and queued under a third ID.
+    // A message and a notice of Dure's, which this reader gets as a user
+    // message, were in a cut turn and were queued again. A turn took the
+    // message. The notice was steered into that turn and refused there, so it
+    // waits under a third ID, and the store's read gives the refused steer as
+    // evidence, never as a message.
     const refused = [
       life(1, "turn-1", "m1", "turn_started"),
       turnRow(2, "turn-1", "m1", message("What is the capital of France?")),
-      turnRow(3, "turn-1", "m2", message("And of Italy?")),
+      turnRow(3, "turn-1", "n1", message("The build is green.")),
       life(4, "turn-1", "m1", "turn_failed", "runtime_replaced"),
       queue(5, "m1-queued", "queued"),
-      queue(6, "m2-queued", "queued"),
+      queue(6, "n1-queued", "queued"),
       queue(7, "m1-queued", "dispatched"),
       life(8, "turn-2", "m1-queued", "turn_started"),
       turnRow(9, "turn-2", "m1-queued", message("What is the capital of France?")),
-      queue(10, "m2-queued", "dispatched"),
-      // The store's read gives the refused steer as this row, not as a message.
-      turnRow(11, "turn-2", "m2-queued", { type: "provider_evidence", namespace: "dure.delivery",
-        kind: "refused_steer", value: { queuedClientMessageId: "m2-queued-queued" } }),
-      queue(12, "m2-queued-queued", "queued"),
+      queue(10, "n1-queued", "dispatched"),
+      turnRow(11, "turn-2", "n1-queued", { type: "provider_evidence", namespace: "dure.delivery",
+        kind: "refused_steer", value: { queuedClientMessageId: "n1-queued-queued" } }),
+      queue(12, "n1-queued-queued", "queued"),
       turnRow(13, "turn-2", null, { type: "message", role: "assistant", markdown: "Paris." }),
       life(14, "turn-2", "m1-queued", "turn_completed"),
     ];
-    expect(await printed(async () => page(refused))).toEqual(["user: And of Italy?", QUESTION, "assistant: Paris."]);
+    // The queue says the notice was dispatched, and no row prints it but the first.
+    expect(await printed(async () => page(refused))).toEqual([
+      "user: The build is green.", QUESTION, "assistant: Paris.",
+    ]);
     const taken = [
       ...refused,
-      queue(15, "m2-queued-queued", "dispatched"),
-      life(16, "turn-3", "m2-queued-queued", "turn_started"),
-      turnRow(17, "turn-3", "m2-queued-queued", message("And of Italy?")),
-      turnRow(18, "turn-3", null, { type: "message", role: "assistant", markdown: "Rome." }),
+      queue(15, "n1-queued-queued", "dispatched"),
+      life(16, "turn-3", "n1-queued-queued", "turn_started"),
+      turnRow(17, "turn-3", "n1-queued-queued", message("The build is green.")),
+      turnRow(18, "turn-3", null, { type: "message", role: "assistant", markdown: "Noted." }),
     ];
     expect(await printed(async () => page(taken))).toEqual([
-      QUESTION, "assistant: Paris.", "user: And of Italy?", "assistant: Rome.",
+      QUESTION, "assistant: Paris.", "user: The build is green.", "assistant: Noted.",
     ]);
+  });
+
+  it("prints it once when the turn that took the copy was cut as well", async () => {
+    const rows = rowsOf("the turn that ran the copy was cut too, and nothing queued that one again");
+    expect(await printed(async () => page(rows))).toEqual(["session_exited", QUESTION, "session_exited"]);
+  });
+
+  it("finds the cut turn on an older page than the turn that took the copy", async () => {
+    const rows = rowsOf("a turn took the copy");
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page(rows.slice(7), { hasMore: true }))
+      .mockResolvedValueOnce(page(rows.slice(0, 7), { finalSequence: 1 }));
+    expect(await printed(readPage)).toEqual(["session_exited", QUESTION, "assistant: Paris."]);
+    expect(readPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("prints a message whose ID is not a string as it did", async () => {
+    const rows = [turnRow(1, "turn-1", 7, { type: "message", role: "user", markdown: "hello" })];
+    expect(await printed(async () => page(rows))).toEqual(["user: hello"]);
   });
 
   it("reads on for the entries asked for when the newest page holds the message twice", async () => {
