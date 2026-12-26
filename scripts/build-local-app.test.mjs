@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 import { buildLocalApp } from "./build-local-app.mjs";
@@ -70,6 +70,26 @@ test("the macOS build stages the CLI after the sidecars it carries, then the fro
   ].join(" "));
 });
 
+test("the macOS package links the Hmux programs to the one copy in its CLI payload (#4117)", () => {
+  const tauriRoot = fileURLToPath(new URL("../src-tauri/", import.meta.url));
+  const read = (name) => JSON.parse(readFileSync(join(tauriRoot, name), "utf8")).bundle;
+  const overlay = read("tauri.macos-package.conf.json");
+  // Tauri copies a sidecar over a link of its name, so the two never meet.
+  expect(overlay.externalBin).toEqual([]);
+  expect(Object.keys(overlay.macOS.files)).toEqual(["MacOS"]);
+  const [payload] = Object.keys(read("tauri.macos.conf.json").macOS.files);
+  const programs = read("tauri.conf.json").externalBin.map((program) => posix.basename(program)).sort();
+  // Read from Git, which has the links also where a checkout can't make them.
+  const links = execFileSync("git", ["ls-files", "--stage", "--", overlay.macOS.files.MacOS], { cwd: tauriRoot, encoding: "utf8" })
+    .trim().split("\n").map((line) => /^(\d+) (\S+) \d\t(.+)$/.exec(line));
+  expect(links.map(([, , , path]) => posix.basename(path)).sort()).toEqual(programs);
+  for (const [, mode, blob, path] of links) {
+    expect(mode, path).toBe("120000");
+    const target = execFileSync("git", ["cat-file", "blob", blob], { cwd: tauriRoot, encoding: "utf8" });
+    expect(posix.join("MacOS", target)).toBe(`${payload}/current/bin/${posix.basename(path)}`);
+  }
+});
+
 test.each([
   ["linux", "arm64"], ["win32", "x64"], ["darwin", "x64"],
 ])("does not start unsupported %s/%s builds", async (platform, architecture) => {
@@ -96,7 +116,10 @@ test("keeps storage admission outside Tauri and returns a failed build status", 
   expect([kind, separator, command]).toEqual(["full", "--", process.execPath]);
   expect(entrypoint).toBe(fileURLToPath(new URL("./lib/dev-tauri-cli.mjs", import.meta.url)));
   expect(args.slice(-2)).toEqual(["--", "--locked"]);
-  expect(JSON.parse(args[args.indexOf("--config") + 1])).toEqual({ bundle: { createUpdaterArtifacts: false } });
+  const configs = args.flatMap((value, index) => (value === "--config" ? [args[index + 1]] : []));
+  expect(configs).toHaveLength(2);
+  expect(configs[0]).toBe("src-tauri/tauri.macos-package.conf.json");
+  expect(JSON.parse(configs[1])).toEqual({ bundle: { createUpdaterArtifacts: false } });
   expect(args).toContain("--no-sign");
   expect(args[args.indexOf("--runner") + 1]).toBe(fileURLToPath(new URL("./native/cargo-build.sh", import.meta.url)));
 });
