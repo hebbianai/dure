@@ -28,7 +28,7 @@ import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
-import { collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
+import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
@@ -485,6 +485,8 @@ export async function collectRunsCommand({
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
+      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result);
+      if (refused) return failure(refused, owner());
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
@@ -522,11 +524,12 @@ export async function collectRunsCommand({
         ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
     if (action === "show") {
+      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, runtime: runtime.result };
+        ...launch, ...manager, ...(refused && { resumeRefusal: refused }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -756,8 +759,10 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
-      `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-      `Recover: ${runCommandLine(reference, "resume")}`,
+      ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
+        `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
+        `Recover: ${runCommandLine(reference, "resume")}`,
+      ]),
     ] : []),
   ], reference);
 }

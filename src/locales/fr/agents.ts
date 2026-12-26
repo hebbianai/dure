@@ -859,6 +859,8 @@ export const agents: Record<string, string> = {
 	"agents.restart.usageLimit": "A atteint sa limite d’utilisation. Redémarre après son prochain tour.",
 	"agents.restart.noConversation": "Il n’a pas encore de message, il n’y a donc rien à redémarrer.",
 	"agents.restart.cloud": "Il s’exécute dans le cloud, Dure ne peut donc pas le redémarrer.",
+	"agents.restart.cloudNoThread": "Aucun fil cloud n’a été enregistré pour cet agent, Dure ne peut donc pas le poursuivre. Démarrez un nouvel agent pour continuer.",
+	"agents.restart.cloudProvider": "Dure ne peut pas poursuivre un agent cloud {provider}. Démarrez un nouvel agent pour continuer.",
 	"agents.keepAwake.on": "Garder éveillé",
 	"agents.keepAwake.off": "Autoriser le repos",
 	"agents.keepAwake.failed": "Impossible de modifier si {name} reste éveillé. Réessayez.",

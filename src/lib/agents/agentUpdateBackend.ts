@@ -155,9 +155,18 @@ async function update({
 async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
 	const profileId = runtimeProfileId(agentId);
 	if (!profileId) return CANNOT_RESTART;
-	// The runtime a failed start leaves behind says why.
-	await startStoppedAgentRuntime(agentId, profileId).catch(() => {});
-	return check(agentId, null, "");
+	// The runtime a failed start leaves behind says why. A start refused before
+	// it began leaves the agent as it was, so its answer says why.
+	let refusal = "";
+	try {
+		await startStoppedAgentRuntime(agentId, profileId);
+	} catch (error) {
+		refusal = agentUpdateRefusal(agentId, error);
+	}
+	const row = await check(agentId, null, "");
+	return refusal && row.kind === "start_failed" && row.cause === "cannot_restart"
+		? { kind: "refused", message: refusal }
+		: row;
 }
 
 function host(agentId: string) {
