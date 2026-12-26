@@ -14,16 +14,19 @@ export interface AgentRuntimeLaunchFailure {
 	readonly message: string;
 }
 
-/** What a permission pick says when the agent was working: a permission
- * mode never waits for the agent's rest (#3902), so nothing applies later
- * and the person picks again. */
+/** What a permission pick says when the agent's turn was running: a
+ * permission mode never waits for the agent's rest (#3902), so nothing
+ * applies later and the person picks again once the turn ends. */
 export function permissionsBusyRefusal(): AgentRuntimeLaunchFailure {
 	const words = t("agents.runtime.permissionsBusyRefused");
 	return { detail: words, message: words };
 }
 
 /** Preserve the backend's known refusal instead of presenting it as an unknown commit.
- * `permission`: the change was a permission pick. */
+ * `permission`: the change was a permission pick. One refused for a running
+ * turn says when to pick again; busy for another reason (work the turn
+ * left, a question on screen, unsent input), no turn ends, and the
+ * refusal keeps its own words. */
 export function agentRuntimeLaunchFailure(
 	error: unknown,
 	permission = false,
@@ -31,7 +34,8 @@ export function agentRuntimeLaunchFailure(
 	if (
 		permission &&
 		error instanceof DureAgentRuntimeSourceActiveError &&
-		error.requestError.code === "agent_runtime_source_busy"
+		error.waitable &&
+		error.requestError.details?.reasonCode === "agent_working"
 	) {
 		return permissionsBusyRefusal();
 	}

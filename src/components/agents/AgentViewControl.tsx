@@ -150,9 +150,9 @@ export function AgentViewControl({
 			? t("agents.nativeChat.conversation")
 			: t("common.terminal");
 	const pendingFailed = pending?.cause !== undefined;
-	// Only the agent's scheduled prompts hold the move: there is no turn to
-	// stop, and switching now ends them.
-	const endsScheduled = pending?.scheduled === true && !pendingFailed;
+	// Only the agent's scheduled prompts are left: there is no turn to stop,
+	// and switching now ends them, also after a move that ended.
+	const endsScheduled = pending?.scheduled === true;
 	// A move that waits has the colour of the pills' clock; red says only
 	// that it failed.
 	const pendingTone = pendingFailed ? "text-destructive" : "text-amber-500";

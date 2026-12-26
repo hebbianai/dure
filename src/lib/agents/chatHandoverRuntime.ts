@@ -31,15 +31,18 @@ export function localNativeAgentViewPort(
 
 /** The move into Chat that waits for the agent's rest, or the one that ended
  * without applying and still shows why. `scheduledOnly`: its Host reports
- * nothing but prompts scheduled for later, which hold the move and only it. */
+ * nothing but prompts scheduled for later, which hold the move and only it,
+ * and which a move made now ends, also after one that ended. */
 export function waitingChatMove(
 	agent: Pick<Agent, "atRest"> | undefined,
 	scheduledOnly = false,
 ): WaitingChatMove | undefined {
 	const change = agentWaitingChange(agent);
 	if (!change?.chat) return undefined;
-	if (change.cause !== undefined) return { cause: change.cause };
-	return scheduledOnly ? { scheduled: true } : {};
+	return {
+		...(change.cause !== undefined ? { cause: change.cause } : {}),
+		...(scheduledOnly ? { scheduled: true as const } : {}),
+	};
 }
 
 /** The same for a View control, which reads the agent's Host state too. */

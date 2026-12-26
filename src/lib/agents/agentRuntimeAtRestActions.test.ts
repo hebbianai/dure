@@ -149,6 +149,20 @@ describe("applying the change that waits at once", () => {
 		expect(mocks.worded).not.toHaveBeenCalled();
 	});
 
+	// A surface catches what the request rejects with; an agent that left
+	// meanwhile must not escape that as a throw.
+	it("rejects, and never throws, when its agent is gone", async () => {
+		useStore.setState({ agents: [] });
+		let asked: Promise<void> | undefined;
+		expect(() => {
+			asked = applyWaitingChangeNow(target);
+		}).not.toThrow();
+		await expect(asked).rejects.toThrow(
+			"client_agent_runtime_transition_missing",
+		);
+		expect(mocks.atRest).not.toHaveBeenCalled();
+	});
+
 	it("applies the app's own switch through its own runtime", async () => {
 		agentWith({ pendingCredentialSwitch: own });
 		mocks.applyOwn.mockResolvedValue(undefined);

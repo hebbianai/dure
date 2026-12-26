@@ -154,6 +154,8 @@ export function useWorkSideAboutLaunch(
 	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
 	readonly onApplyKept: () => void;
 	readonly onCancelKept: () => void;
+	/** An act on the kept change runs, or the change is being applied. */
+	readonly keptBusy: boolean;
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
@@ -383,18 +385,27 @@ export function useWorkSideAboutLaunch(
 
 	const actOnKept = useCallback(
 		(act: (target: WaitingChangeTarget) => Promise<unknown>) => {
-			if (!kept) return;
-			void act({
-				agentId: agent.id,
-				...(resolvedProfileId !== undefined && {
-					backendProfileId: resolvedProfileId,
-				}),
-			}).catch((error) => {
-				const failure = agentRuntimeLaunchFailure(error);
-				setFailure({ error: failure.message, errorTitle: failure.detail });
-			});
+			// One act at a time, and none while the change is being applied:
+			// a second click asks for nothing.
+			if (!kept || switching) return;
+			setSwitching(true);
+			setFailure({});
+			void Promise.resolve()
+				.then(() =>
+					act({
+						agentId: agent.id,
+						...(resolvedProfileId !== undefined && {
+							backendProfileId: resolvedProfileId,
+						}),
+					}),
+				)
+				.catch((error) => {
+					const failure = agentRuntimeLaunchFailure(error);
+					setFailure({ error: failure.message, errorTitle: failure.detail });
+				})
+				.finally(() => setSwitching(false));
 		},
-		[agent.id, kept, resolvedProfileId],
+		[agent.id, kept, resolvedProfileId, switching],
 	);
 	const onCancelKept = useCallback(
 		() => actOnKept((target) => removeFromWaitingChange(target, "settings")),
@@ -416,6 +427,7 @@ export function useWorkSideAboutLaunch(
 		...(kept ? { kept } : {}),
 		onApplyKept,
 		onCancelKept,
+		keptBusy: switching,
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,

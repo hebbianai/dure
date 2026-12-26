@@ -1382,11 +1382,26 @@ describe("WorkSide right panel", () => {
 			}),
 		).toBeNull();
 		// Applying it now is the request that interrupts: it asks for no wait.
-		fireEvent.click(
+		// The act says what interrupting costs, as the pane's menu does.
+		const applyNow = () =>
 			within(keptLine()).getByRole("button", {
 				name: t("agents.runtime.applySettingsNow"),
-			}),
+			});
+		const keepCurrent = () =>
+			within(keptLine()).getByRole("button", {
+				name: t("agents.runtime.keepCurrentSettings"),
+			});
+		expect(applyNow().getAttribute("title")).toBe(
+			t("agents.runtime.discardSourceDescription"),
 		);
+		let finish = () => {};
+		mocks.transitionAgentRuntimeAtRest.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = () => resolve({ kind: "applied", result: {} });
+				}),
+		);
+		fireEvent.click(applyNow());
 		await waitFor(() => {
 			expect(
 				mocks.transitionAgentRuntimeAtRest,
@@ -1397,6 +1412,18 @@ describe("WorkSide right panel", () => {
 				now: true,
 			});
 		});
+		// While it runs neither act takes another click: nothing is asked twice.
+		expect(applyNow().hasAttribute("disabled")).toBe(true);
+		expect(keepCurrent().hasAttribute("disabled")).toBe(true);
+		fireEvent.click(applyNow());
+		fireEvent.click(keepCurrent());
+		expect(mocks.transitionAgentRuntimeAtRest).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			finish();
+		});
+		await waitFor(() =>
+			expect(keepCurrent().hasAttribute("disabled")).toBe(false),
+		);
 		mocks.transitionAgentRuntimeAtRest.mockClear();
 		// Keeping the current settings removes what is left of the change.
 		keep(endedChange);

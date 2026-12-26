@@ -156,6 +156,20 @@ describe("a terminal agent's move into Chat", () => {
 				),
 			}),
 		).toEqual({ cause: "deadline_passed" });
+		// Prompts the agent scheduled for later are what a move made now
+		// ends, while one waits and after one ended.
+		expect(waitingChatMove({ atRest: move }, true)).toEqual({ scheduled: true });
+		expect(
+			waitingChatMove(
+				{
+					atRest: kept(
+						{ interactionProfile: "structured_protocol" },
+						"deadline_passed",
+					),
+				},
+				true,
+			),
+		).toEqual({ cause: "deadline_passed", scheduled: true });
 	});
 
 	it("is taken out alone, leaving what else waits to its backend", async () => {

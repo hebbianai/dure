@@ -217,7 +217,9 @@ describe("AgentViewControl", () => {
 		expect(status.textContent).toBe(
 			t("agents.runtime.waitsForScheduledPrompts"),
 		);
-		// It waits: red is only for a move that failed.
+		// It waits, in the colour of the pills' clock: red is only for a move
+		// that failed.
+		expect(status.className).toContain("text-amber-500");
 		expect(status.className).not.toContain("text-destructive");
 		openMenu();
 		expect(
@@ -299,6 +301,41 @@ describe("AgentViewControl", () => {
 		);
 		await waitFor(() => expect(pending()).toBeUndefined());
 		expect(asked()).toEqual([{ agentId: AGENT_ID, edit: { chat: "drop" } }]);
+	});
+
+	// The agent's scheduled prompts held the move until its deadline: no turn
+	// runs, so the act names what switching now ends, as while it waited.
+	it("offers to end the scheduled prompts of a move that ended while they held it", async () => {
+		backend(true);
+		useStore.setState((state) => ({
+			sessionAgentRuntimeState: {
+				"session-claude": { scheduledOnly: true } as never,
+			},
+			agents: state.agents.map((agent) => ({
+				...agent,
+				atRest: { ...MOVE, cause: "deadline_passed" },
+			})),
+		}));
+		render(<Harness />);
+		expect(screen.getByRole("status").className).toContain("text-destructive");
+		openMenu();
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.endScheduledAndSwitchNow"),
+			}),
+		);
+		expect(
+			screen.queryByRole("menuitem", {
+				name: t("agents.runtime.interruptAndSwitchNow"),
+			}),
+		).toBeNull();
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText(t("agents.runtime.chatWaitsForScheduledTitle")),
+		).toBeTruthy();
+		expect(
+			within(dialog).queryByText(t("agents.runtime.discardSourceDescription")),
+		).toBeNull();
 	});
 
 	it("cancels a scheduled switch, or stops the turn only after an explicit confirmation", async () => {

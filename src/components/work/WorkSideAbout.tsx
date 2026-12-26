@@ -275,6 +275,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					{launch.kept && (
 						<KeptChange
 							failure={launch.kept.error}
+							busy={launch.keptBusy}
 							onApplyNow={launch.onApplyKept}
 							onCancel={launch.onCancelKept}
 						/>
@@ -491,10 +492,13 @@ function LaunchFactValue({
  * pane's for the same change. */
 function KeptChange({
 	failure,
+	busy,
 	onApplyNow,
 	onCancel,
 }: {
 	failure?: string;
+	/** An act on it runs: none of them takes another click. */
+	busy: boolean;
 	onApplyNow: () => void;
 	onCancel: () => void;
 }) {
@@ -510,10 +514,25 @@ function KeptChange({
 					})}
 				</ErrorText>
 				<div className="flex flex-wrap gap-1.5">
-					<Button type="button" variant="outline" size="xs" onClick={onApplyNow}>
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						disabled={busy}
+						// What interrupting costs, in the words the pane's menu
+						// has above the same act.
+						title={t("agents.runtime.discardSourceDescription")}
+						onClick={onApplyNow}
+					>
 						{t("agents.runtime.applySettingsNow")}
 					</Button>
-					<Button type="button" variant="outline" size="xs" onClick={onCancel}>
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						disabled={busy}
+						onClick={onCancel}
+					>
 						{t("agents.runtime.keepCurrentSettings")}
 					</Button>
 				</div>
@@ -540,6 +559,7 @@ function KeptChange({
 				variant="outline"
 				size="xs"
 				aria-label={t("agents.runtime.cancelPendingSettings")}
+				disabled={busy}
 				onClick={onCancel}
 			>
 				{t("common.cancel")}

@@ -156,12 +156,14 @@ function working() {
 		},
 	});
 }
-const refusal = (code: string) =>
+const refusal = (code: string, reasonCode?: string) =>
 	new DureAgentRuntimeSourceActiveError(
-		new DureBackendRequestError(code, code, {
-			kind: "operation",
-			disposition: "terminal",
-		}),
+		new DureBackendRequestError(
+			code,
+			code,
+			{ kind: "operation", disposition: "terminal" },
+			reasonCode === undefined ? undefined : { reasonCode },
+		),
 		2,
 	);
 /** The model a working agent's backend keeps for the agent's rest. */
@@ -216,18 +218,26 @@ describe("runtime setting refusal through the mounted controls", () => {
 		{
 			// Nothing waits, so it says to pick again once the turn ends.
 			code: "agent_runtime_source_busy",
+			reason: "agent_working",
 			words: "agents.runtime.permissionsBusyRefused",
 		},
 		{
+			// No turn runs: the person's own unsent text is in the way.
+			code: "agent_runtime_source_busy",
+			reason: "controller_input_pending",
+			words: "agents.runtime.sourceActive",
+		},
+		{
 			code: "agent_runtime_source_retained",
+			reason: undefined,
 			words: "agents.runtime.sourceRetained",
 		},
 	] as const)(
-		"says that a working agent's permission edit is refused ($code), and keeps nothing waiting",
-		async ({ code, words }) => {
+		"says that a busy agent's permission edit is refused ($code, $reason), and keeps nothing waiting",
+		async ({ code, reason, words }) => {
 			backendKeeps(true);
 			working();
-			mocks.transitionAtRest.mockRejectedValue(refusal(code));
+			mocks.transitionAtRest.mockRejectedValue(refusal(code, reason));
 			render(<PaneControls />);
 			openSelect(
 				screen.getByRole("combobox", {

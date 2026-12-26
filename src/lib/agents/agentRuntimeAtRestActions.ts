@@ -67,7 +67,7 @@ export async function removeFromWaitingChange(
  * work may end for it; an agent that came to rest meanwhile is not stopped.
  * The app's own switch takes nothing over it: an edit that asks for more is
  * refused, not dropped. */
-export function applyWaitingChangeNow(
+export async function applyWaitingChangeNow(
 	target: WaitingChangeTarget,
 	edit: AgentWaitingChangeEdit = {},
 ): Promise<void> {
@@ -77,9 +77,7 @@ export function applyWaitingChangeNow(
 	);
 	if (change?.owner === "app") {
 		if (waitingChangeAsks(waitingChangeRequest(undefined, edit))) {
-			return Promise.reject(
-				new Error("client_agent_runtime_transition_conflict"),
-			);
+			throw new Error("client_agent_runtime_transition_conflict");
 		}
 		return applyDeferredCredentialSwitchNow(agentId, change.id);
 	}
