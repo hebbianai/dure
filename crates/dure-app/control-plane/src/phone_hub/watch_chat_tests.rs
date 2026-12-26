@@ -129,7 +129,8 @@ impl Chat {
                 turn_id: turn(),
                 client_message_id: message(),
                 payload: json!({}),
-                created_at_ms: at,
+                // As every provider but Codex leaves it.
+                created_at_ms: 0,
             },
         };
         let mutations = did
