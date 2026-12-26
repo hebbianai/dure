@@ -985,8 +985,8 @@ async fn commit_in_place(
             target.effort.clone(),
         );
         // A runtime that ended meanwhile starts with the committed selection.
-        // One that runs on without the pick is given it again at its next
-        // attach, and answers with a conflict if it refuses it again.
+        // One that runs on without the pick is given it again when a control
+        // plane next attaches it.
         if !runtime
             .take_turn_settings(binding, &settings)
             .await

@@ -1039,9 +1039,14 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         settings: &'a ProviderTurnSettings,
     ) -> StructuredProviderRuntimeFuture<'a, bool> {
         Box::pin(async move {
-            ClaudeStructuredRuntimeManager::take_turn_settings(self, binding, settings)
-                .await
-                .map_err(claude_error)
+            ClaudeStructuredRuntimeManager::take_turn_settings(
+                self,
+                binding,
+                &settings.model,
+                &settings.effort,
+            )
+            .await
+            .map_err(claude_error)
         })
     }
 

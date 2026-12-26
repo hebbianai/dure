@@ -2016,16 +2016,21 @@ where
         Ok(())
     }
 
+    /// Where this manager keeps the runtime of `binding`'s conversation, once
+    /// it launched or attached one.
+    async fn slot(&self, binding: &AgentInteractionBindingV1) -> Option<ClaudeRuntimeSlot> {
+        self.slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .cloned()
+    }
+
     pub(crate) async fn live_generation(
         &self,
         binding: &AgentInteractionBindingV1,
     ) -> Option<Generation> {
-        let slot = self
-            .slots
-            .lock()
-            .await
-            .get(&binding.interaction_session_id)
-            .cloned()?;
+        let slot = self.slot(binding).await?;
         let active = slot.try_lock().ok()?;
         let runtime = active.as_ref()?;
         if !runtime.binding.same_runtime_authority(binding)
@@ -2075,28 +2080,52 @@ where
             .map(str::to_owned)
     }
 
-    /// Whether this backend's live Query for `binding` takes a pick of its
-    /// model and effort without a restart (#3902).
-    pub(crate) async fn takes_turn_settings(
+    /// Whether the live runtime this manager holds for `binding` takes a pick
+    /// of its model and effort without a restart (#3902).
+    pub async fn takes_turn_settings(
         &self,
         binding: &AgentInteractionBindingV1,
     ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
-        let identity = runtime_query_identity(&self.configuration, binding)?;
-        Ok(self.host.takes_turn_settings(&identity).await)
+        let Some(slot) = self.slot(binding).await else {
+            return Ok(false);
+        };
+        let active = slot.lock().await;
+        let Some(runtime) = active
+            .as_ref()
+            .filter(|runtime| runtime.binding.same_runtime_authority(binding))
+        else {
+            return Ok(false);
+        };
+        Ok(self.host.takes_turn_settings(&runtime.query_identity).await)
     }
 
-    /// Has this backend's live Query for `binding` run `settings`' model and
-    /// effort from Claude's next call to its model. `false` when the Query no
-    /// longer runs here or did not take them.
-    pub(crate) async fn take_turn_settings(
+    /// Has the live runtime this manager holds for `binding` run `model` and
+    /// `effort` from Claude's next call to its model. The selection that
+    /// names them is committed by now, so the runtime is held as the one that
+    /// selection launches whatever its Query answers: a later launch or attach
+    /// finds it instead of a conflict. `false` when no such runtime is held
+    /// or its Query did not take them.
+    pub async fn take_turn_settings(
         &self,
         binding: &AgentInteractionBindingV1,
-        settings: &crate::provider_turn_settings::ProviderTurnSettings,
+        model: &Option<AgentSpawnModelSelectionV1>,
+        effort: &Option<AgentSpawnEffortSelectionV1>,
     ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
-        let identity = runtime_query_identity(&self.configuration, binding)?;
+        let Some(slot) = self.slot(binding).await else {
+            return Ok(false);
+        };
+        let mut active = slot.lock().await;
+        let Some(runtime) = active
+            .as_mut()
+            .filter(|runtime| runtime.binding.same_runtime_authority(binding))
+        else {
+            return Ok(false);
+        };
+        runtime.launch_options.model = model.clone();
+        runtime.launch_options.effort = effort.clone();
         Ok(self
             .host
-            .take_turn_settings(&identity, &settings.model, &settings.effort)
+            .take_turn_settings(&runtime.query_identity, model, effort)
             .await)
     }
 
