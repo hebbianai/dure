@@ -220,6 +220,8 @@ export const ko: Record<string, string> = {
   "agentRemove.confirm.verb": "제거",
   "agentRemove.done": "에이전트를 제거했습니다",
   "agentRemove.refused.agentUnknown": "컴퓨터에 이 에이전트가 더 이상 없습니다.",
+  "agentRemove.refused.started": "에이전트가 지금 실행 중이어서 제거하지 않았습니다.",
+  "work.failedStart.cutOff": "에이전트가 실행되기 전에 시작이 중단되었습니다.",
   "agentRemove.refused.notRemovable": "이미 제거했거나 제거하고 있는 에이전트입니다.",
   "agentRemove.refused.screenSilent": "컴퓨터가 제때 답하지 않았습니다. 에이전트가 곧 제거될 수도 있습니다.",
   "agentRemove.refused.sourceRetained": "에이전트가 멈추지 않아 제거하지 못했습니다. 컴퓨터에서 확인하세요.",

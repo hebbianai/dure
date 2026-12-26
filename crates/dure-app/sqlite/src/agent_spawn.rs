@@ -15,6 +15,60 @@ use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, sto
 use crate::schema::{begin_immediate, finish_transaction};
 use crate::session_checkout::commit_or_rollback;
 
+/// Only the fields Work needs before a runtime exists. Removal and retry
+/// always read the full, validated journal under the agent lock.
+#[derive(Debug, serde::Deserialize)]
+pub struct RecentAgentStart {
+    pub backend_id: String,
+    pub state: AgentSpawnJournalStateV1,
+    pub updated_at_ms: i64,
+    pub stage: Option<dure_app::AgentSpawnStageV1>,
+    pub code: Option<String>,
+    pub launched: bool,
+}
+
+/// Start at the unique planned event. Even a missing or malformed receipt
+/// can then be distinguished from an agent which has no Run.
+pub(crate) const RECENT_AGENT_START: &str = r#"
+    SELECT CASE WHEN json_valid(r.receipt_json) AND r.plan_token = e.plan_token
+        AND r.planned_agent_id = e.agent_id
+        AND r.state = json_extract(r.receipt_json, '$.state')
+        AND r.updated_at_ms = json_extract(r.receipt_json, '$.updatedAtMs')
+        AND r.last_sequence = json_extract(r.receipt_json, '$.lastSequence')
+        AND r.operation_id = json_extract(r.receipt_json, '$.operationId')
+    THEN json_object(
+        'backend_id', json_extract(r.receipt_json, '$.plan.authority.backendId'),
+        'state', r.state, 'updated_at_ms', r.updated_at_ms,
+        'stage', json_extract(r.receipt_json, '$.recovery.stage'),
+        'code', coalesce(json_extract(r.receipt_json, '$.terminalCode'),
+                         json_extract(r.receipt_json, '$.recovery.error_code')),
+        'launched', json(CASE WHEN EXISTS (
+            SELECT 1 FROM json_each(r.receipt_json, '$.completed') AS step
+            WHERE json_extract(step.value, '$.stage') IN ('runtime_launch','structured_launch')
+        ) THEN 'true' ELSE 'false' END)
+    ) END
+    FROM agent_spawn_events e LEFT JOIN agent_spawn_receipts r ON r.operation_id = e.operation_id
+    WHERE e.agent_id = ?1"#;
+
+impl SqliteDomainStore {
+    pub async fn recent_agent_start(
+        &self,
+        agent: &AgentIdV1,
+    ) -> Result<Option<RecentAgentStart>, DomainStoreErrorV1> {
+        let row: Option<Option<String>> = sqlx::query_scalar(RECENT_AGENT_START)
+            .bind(agent.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_recent_agent_start", error))?;
+        row.map(|value| {
+            value
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .ok_or_else(|| storage("corrupt_agent_spawn_receipt", "unreadable start in Work"))
+        })
+        .transpose()
+    }
+}
+
 /// The launch features a Run's plan resolved from the provider launch
 /// defaults, as its permission mode is, on the Run's own planned event: they
 /// leave with the Run's record. They sit beside the plan rather than in it, so
@@ -177,8 +231,6 @@ pub(crate) async fn append_event(
 #[derive(Clone, Copy, Debug)]
 pub enum AgentSpawnListing<'a> {
     All,
-    /// Before launch completed, with no runtime selection.
-    FailedStarts,
     /// Runs whose operation ID, Agent ID or name equals this selector, or whose
     /// Agent somebody gave that name.
     Selected(&'a str),

@@ -220,6 +220,8 @@ export const en: Record<string, string> = {
   "agentRemove.confirm.verb": "Remove",
   "agentRemove.done": "Agent removed",
   "agentRemove.refused.agentUnknown": "The computer no longer has this agent.",
+  "agentRemove.refused.started": "The agent is running now. It wasn’t removed.",
+  "work.failedStart.cutOff": "The start was cut off before the agent ran.",
   "agentRemove.refused.notRemovable": "This agent is already removed or being removed.",
   "agentRemove.refused.screenSilent": "The computer did not answer in time. It may still remove this agent.",
   "agentRemove.refused.sourceRetained": "This agent did not stop, so it was not removed. Check it on the computer.",

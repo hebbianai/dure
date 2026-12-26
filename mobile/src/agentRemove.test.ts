@@ -111,6 +111,14 @@ describe("createAgentRemover", () => {
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 
+  it("says that a failed start is running when the desktop retry won", async () => {
+    const { port, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    sent.mockResolvedValueOnce(refused("source_retained"));
+    await remover.remove({ hubId, agentId, title, startFailedAtMs: 123 });
+    expect(port.onRefusal).toHaveBeenCalledWith(t("agentRemove.refused.started"));
+  });
+
   it("binds a lost failed-start removal to that start across retries and owner checks", async () => {
     const { confirm, remover } = setUp();
     const { hubId, agentId, title } = target;

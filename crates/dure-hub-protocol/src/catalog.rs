@@ -150,7 +150,7 @@ pub struct HubCatalogEntry {
 
 /// Ignore an unfamiliar value without losing the catalog. Match the phone's
 /// date range and reject zero, which conveys no known message time.
-pub(crate) fn settled_message_time<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u64>, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
@@ -300,7 +300,7 @@ pub struct SessionPresentation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "settled_message_time"
+        deserialize_with = "known_unix_ms"
     )]
     pub settled_at_ms: Option<u64>,
     /// The Agent's open approval or question is still its lead's to answer
@@ -1469,54 +1469,6 @@ mod tests {
             serde_json::from_value::<SessionPresentation>(written).unwrap(),
             given
         );
-    }
-
-    #[test]
-    fn failed_starts_are_optional_and_only_known_reasons_cross() {
-        use crate::agent_spawn::AgentSpawnCapability;
-        use serde_json::json;
-
-        let mut old = catalog();
-        old.agent_spawn = Some(AgentSpawnCapability::served());
-        let mut wire = serde_json::to_value(&old).unwrap();
-        assert!(wire["agent_spawn"].get("failed_starts").is_none());
-        let good = json!({"agentId":"a","name":"Notes","providerId":"codex","projectName":"Atlas",
-            "startFailedAtMs":123,"stage":"runtime_launch","reason":"agent_runtime_workspace_unavailable"});
-        let mut unknown = good.clone();
-        unknown["reason"] = json!("made up /home/private --token secret");
-        let mut bad = good.clone();
-        bad["startFailedAtMs"] = json!(0);
-        wire["agent_spawn"]["failed_starts"] = json!([null, bad, good, unknown]);
-        let read: HubCatalog = serde_json::from_value(wire.clone()).unwrap();
-        let frame = encode(&read).unwrap();
-        assert_eq!(super::read(&mut frame.as_slice()).unwrap(), read);
-        let sent: serde_json::Value = serde_json::from_slice(&frame[4..]).unwrap();
-        assert_eq!(sent["hub_catalog_version"], 5);
-        unknown.as_object_mut().unwrap().remove("reason");
-        assert_eq!(sent["agent_spawn"]["failed_starts"], json!([good, unknown]));
-        #[derive(Deserialize)]
-        struct OldSpawn {
-            version: u16,
-            capabilities: Vec<String>,
-        }
-        let older: OldSpawn = serde_json::from_value(sent["agent_spawn"].clone()).unwrap();
-        assert_eq!(older.version, 1);
-        assert_eq!(
-            older.capabilities,
-            AgentSpawnCapability::served().capabilities
-        );
-        for odd in [
-            json!(false),
-            json!({}),
-            json!([{"stage":"future"}]),
-            json!(null),
-        ] {
-            wire["agent_spawn"]["failed_starts"] = odd;
-            assert_eq!(
-                serde_json::from_value::<HubCatalog>(wire.clone()).unwrap(),
-                old
-            );
-        }
     }
 
     /// The boxes a computer read rows from cross with their accounts, and

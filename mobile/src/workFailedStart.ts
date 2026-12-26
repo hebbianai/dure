@@ -6,6 +6,7 @@ import type { FailedStart } from "./workList";
 
 export function startWords(start: FailedStart): string {
 	const state = t("agents.startFailure.general");
+	if (start.stage === "interrupted") return `${state} ${t("work.failedStart.cutOff")}`;
 	const reason = startStepSentence({
 		stage: start.stage,
 		providerId: start.providerId,

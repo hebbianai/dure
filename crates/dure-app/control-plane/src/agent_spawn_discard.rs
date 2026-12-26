@@ -83,6 +83,7 @@ pub(crate) async fn discard_locked(
     }
     finish(state, &receipt).await?;
     state.agent_manager_changes.announce(&agent_id);
+    state.phone_hub.personal_progress.invalidate();
     Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
 }
 

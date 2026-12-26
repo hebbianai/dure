@@ -68,9 +68,36 @@ impl AgentRemovals for BackendChats {
                         run.terminal_code.as_deref() == Some(agent_spawn_discard::DISCARDED);
                     if !allowed.holds()
                         || run.plan.authority.backend_id != state.descriptor.backend_id
-                        || (!discarded
-                            && (run.updated_at_ms != at
-                                || super::new_agents::failed_stage(&run).is_none()))
+                    {
+                        return Err(BackendDispatchError::terminal(NOT_REMOVABLE));
+                    }
+                    let launched = run.completed.iter().any(|step| {
+                        matches!(
+                            step.stage,
+                            dure_app::AgentSpawnStageV1::RuntimeLaunch
+                                | dure_app::AgentSpawnStageV1::StructuredLaunch
+                        )
+                    });
+                    if launched {
+                        return Err(BackendDispatchError::terminal(SOURCE_RETAINED_CODE));
+                    }
+                    let stage = match &run.recovery {
+                        dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired {
+                            stage, ..
+                        } => Some(*stage),
+                        _ => None,
+                    };
+                    if !discarded
+                        && (run.updated_at_ms != at
+                            || super::personal_direct::failed_start(
+                                run.state.clone(),
+                                stage,
+                                run.failure_code(),
+                                launched,
+                                at,
+                                crate::now_ms().unwrap_or_default(),
+                            )
+                            .is_none())
                     {
                         return Err(BackendDispatchError::terminal(NOT_REMOVABLE));
                     }

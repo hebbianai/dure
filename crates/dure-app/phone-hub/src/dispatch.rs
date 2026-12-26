@@ -119,31 +119,11 @@ pub(super) fn serve(
                 secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
             });
-            catalog.agent_spawn =
-                hub.agent_spawn
-                    .filter(|backend| backend.offered())
-                    .map(|backend| {
-                        let mut spawn =
-                            dure_hub_protocol::agent_spawn::AgentSpawnCapability::served();
-                        if hub.agent_removals.is_some() {
-                            spawn.failed_starts =
-                                backend.failed_starts(agent_remove::REMOVABLE_BUDGET);
-                        }
-                        spawn
-                    });
-            let frame = catalog::encode(&catalog).or_else(|error| {
-                // Optional rows must not crowd the existing catalog out of its frame.
-                let Some(spawn) = catalog
-                    .agent_spawn
-                    .as_mut()
-                    .filter(|s| !s.failed_starts.is_empty())
-                else {
-                    return Err(error);
-                };
-                spawn.failed_starts.clear();
-                catalog::encode(&catalog)
-            });
-            write_frame(&mut tls, frame, "session_list");
+            catalog.agent_spawn = hub
+                .agent_spawn
+                .filter(|backend| backend.offered())
+                .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            write_frame(&mut tls, catalog::encode(&catalog), "session_list");
         }
 
         // A server key that waits on the person. A hub where no desktop app

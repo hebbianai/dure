@@ -453,8 +453,16 @@ export interface TeamParty {
 	project?: string;
 }
 
+export interface RecentFailedStart {
+	startFailedAtMs: number;
+	stage: "runtime_launch" | "structured_launch" | "worktree" | "interrupted";
+	reason?: string;
+}
+
 /** A conversation as a list shows it, by its newest message. */
 export interface TeamRecentConversation {
+	/** Ephemeral, only on a recent direct message. Null when its receipt was unreadable. */
+	failedStart?: RecentFailedStart | null;
 	conversation: ConversationId;
 	kind: TeamConversation["kind"];
 	with: readonly TeamParty[];

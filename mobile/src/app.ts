@@ -917,13 +917,15 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
+  const refreshWork = (failedStartHub?: string) => failedStartHub
+    ? home.readTalks(failedStartHub) : readHubs({ fresh: true });
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
       id: hub.id, label: hubTitle(hub), server: !!hub.account, reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
       offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
     })),
-    refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
+    refresh: refreshWork, browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
     opened: async (hubId, result) => {
       const from = state.screen;
@@ -1069,7 +1071,7 @@ export function startApp(root: HTMLElement): () => void {
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if (!background && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
+    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
       setState(patch);
       return;
     }
@@ -2280,7 +2282,7 @@ export function startApp(root: HTMLElement): () => void {
   });
 
   const remover = createAgentRemover({
-    gate: homeGate, newActionId, describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
+    gate: homeGate, newActionId, describeError, report, refresh: refreshWork, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
       const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;

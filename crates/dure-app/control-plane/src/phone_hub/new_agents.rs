@@ -7,14 +7,11 @@ use super::chats::BackendChats;
 use crate::agent_start;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnRecoveryDirectiveV1,
-    AgentSpawnStageV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
+    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
     ProviderLaunchPermissionOverrideV1,
 };
 use dure_hub_protocol::HubCatalog;
-use dure_hub_protocol::agent_spawn::{
-    Ask, CAPABILITY, FailedStart, Failure, MAX_ANSWER_BYTES, MAX_CHOICES, StartStage,
-};
+use dure_hub_protocol::agent_spawn::{Ask, CAPABILITY, Failure, MAX_ANSWER_BYTES, MAX_CHOICES};
 use dure_phone_hub::agent_spawn::AgentSpawnBackend;
 use dure_phone_hub::permission::{Asks, ENDED};
 use serde_json::{Value, json};
@@ -34,15 +31,6 @@ impl AgentSpawnBackend for NewAgents {
                 .iter()
                 .any(|cap| cap == CAPABILITY)
     }
-    fn failed_starts(&self, within: Duration) -> Vec<FailedStart> {
-        let Ok(state) = self.phones.backend() else {
-            return Vec::new();
-        };
-        self.phones
-            .wait(within, failed_starts(&state))
-            .unwrap_or_default()
-    }
-
     fn request(
         &self,
         ask: Ask,
@@ -135,72 +123,6 @@ impl AgentSpawnBackend for NewAgents {
                     .unwrap_or_else(|| "retry_same".into()),
             })
     }
-}
-
-/// An explicit failure before the runtime was recorded. A slow launch,
-/// folder question, failed delivery or later resume is not a failed start.
-pub(super) fn failed_stage(run: &AgentSpawnJournalReceiptV1) -> Option<StartStage> {
-    use AgentSpawnStageV1 as Stage;
-    if crate::folder_questions::waits(run) {
-        return None;
-    }
-    let AgentSpawnRecoveryDirectiveV1::RetryRequired { stage, .. } = &run.recovery else {
-        return None;
-    };
-    match stage {
-        Stage::Worktree => Some(StartStage::Worktree),
-        Stage::RuntimeLaunch => Some(StartStage::RuntimeLaunch),
-        Stage::StructuredLaunch => Some(StartStage::StructuredLaunch),
-        _ => None,
-    }
-}
-
-async fn failed_starts(state: &ServiceState) -> Vec<FailedStart> {
-    let mut rows = Vec::new();
-    let mut after = None;
-    let mut projects = None;
-    while let Ok((runs, next)) = crate::agent_spawn_api::run_page(
-        &state.store,
-        after.as_ref(),
-        dure_app_sqlite::AgentSpawnListing::FailedStarts,
-    )
-    .await
-    {
-        if !runs.is_empty() && projects.is_none() {
-            projects = crate::projects_catalog(state).await.ok();
-        }
-        for run in runs {
-            let Some(stage) = failed_stage(&run) else {
-                continue;
-            };
-            if run.plan.authority.backend_id != state.descriptor.backend_id
-                || !(1..=8_640_000_000_000_000).contains(&run.updated_at_ms)
-            {
-                continue;
-            }
-            let request = &run.plan.request;
-            let project_name = projects
-                .as_ref()
-                .and_then(|catalog| catalog.project(request.project_id.as_str()))
-                .map(|project| project.projection().display_name.clone());
-            rows.push(FailedStart {
-                agent_id: run.plan.agent_id.to_string(),
-                name: request.agent_name.clone(),
-                provider_id: request.provider_id.as_str().to_owned(),
-                project_name,
-                start_failed_at_ms: run.updated_at_ms as u64,
-                stage,
-                reason: run
-                    .failure_code()
-                    .and_then(|code| serde_json::from_value(json!(code)).ok()),
-            });
-        }
-        if next.is_none() {
-            break;
-        }
-        after = next;
-    }
-    rows
 }
 
 async fn offer(

@@ -111,42 +111,71 @@ pub(super) async fn serve(
             let (opened, home) = opened(state, given).await?;
             let who = who(state, request.agent.as_ref()).await?;
             let personal = matches!(who, Who::Person { .. });
-            let mut asked = match opened.ask(&home, who, request.query).await {
-                Ok(asked) => asked,
-                Err(error) => return Err(personal_error(error)),
-            };
-            if let Decided::Done(answer) = &mut asked {
-                if personal {
-                    opened
-                        .project_orders(state, &home, answer, given.is_some())
-                        .await;
+            let mut query = request.query;
+            let mut kept = Vec::new();
+            let mut starts = personal_direct::Starts::new();
+            let size = match &query {
+                Query::Recent { limit, .. } if personal && given.is_some() => {
+                    Some((*limit).clamp(1, dure_team::host::MAX_PAGE_ITEMS))
                 }
-                if let Answer::Recent(page) = answer {
-                    personal_direct::name_parties(state, &opened, page).await?;
-                    // A discarded start keeps its note for history. It must
-                    // not reappear as a writable conversation on the phone.
-                    if personal && given.is_some() {
-                        for index in (0..page.items.len()).rev() {
-                            let party = page.items[index].with.first();
-                            if let Some(agent) = party
-                                .filter(|p| p.here == Some(false))
-                                .and_then(|p| p.agent_id.as_ref())
-                                && let Ok(id) = AgentIdV1::new(agent.as_str())
-                                && let Ok(Some(run)) =
-                                    state.store.agent_spawn_receipt_by_agent_id(&id).await
-                                && run.terminal_code.as_deref()
-                                    == Some(crate::agent_spawn_discard::DISCARDED)
+                _ => None,
+            };
+            let asked = loop {
+                let mut asked = opened
+                    .ask(&home, who.clone(), query)
+                    .await
+                    .map_err(personal_error)?;
+                if let Decided::Done(answer) = &mut asked {
+                    if personal {
+                        opened
+                            .project_orders(state, &home, answer, given.is_some())
+                            .await;
+                    }
+                    if let Answer::Recent(page) = answer {
+                        personal_direct::name_parties(
+                            state,
+                            &opened,
+                            page,
+                            size.map(|_| &mut starts),
+                        )
+                        .await?;
+                        if let Some(size) = size {
+                            kept.append(&mut page.items);
+                            // Follow the authorized cursor for exactly the missing rows.
+                            if kept.len() < size
+                                && let Some(after) = page.next.take()
                             {
-                                page.items.remove(index);
+                                query = Query::Recent {
+                                    kinds: page.kinds.clone(),
+                                    after: Some(after),
+                                    limit: size - kept.len(),
+                                };
+                                continue;
                             }
+                            page.items = kept;
+                        }
+                        if personal {
+                            super::personal_delivery::annotate_recent(state, &opened, page).await?;
                         }
                     }
-                    if personal {
-                        super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                }
+                break asked;
+            };
+            let mut result = query_answer(state, &opened, given, asked).await?;
+            if !starts.is_empty()
+                && let Some(items) = result
+                    .pointer_mut("/answer/with/items")
+                    .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if let Some(id) = item.pointer("/with/0/agentId").and_then(Value::as_str)
+                        && let Some(start) = starts.get(id)
+                    {
+                        item["failedStart"] = json!(start);
                     }
                 }
             }
-            query_answer(state, &opened, given, asked).await
+            Ok(result)
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;

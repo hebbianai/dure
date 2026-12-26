@@ -108,7 +108,7 @@ pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::RestingTurn;
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
-pub use agent_spawn::{AgentSpawnListing, RunParentage};
+pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_checkout::SessionCheckoutAdmission;
 pub use write_receipts::{KEPT_SOURCE_RECEIPTS, WriteReceiptTrim, WriteReceiptTrimStep};

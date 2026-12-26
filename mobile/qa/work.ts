@@ -96,12 +96,15 @@ const sheet = sheetComputers({
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...fixture,
-	...(failed ? { hubs: fixture.hubs.map((hub) => hub.hubId !== "laptop" ? hub : {
-		...hub,
-		agentSpawn: { version: 1 as const, capabilities: ["agent_spawn.start.v1"], failed_starts: [{
-			agentId: "notes", name: "release-draft", providerId: "codex", projectName: "Atlas",
-			stage: "runtime_launch" as const, startFailedAtMs: now - MINUTE, reason: "agent_runtime_workspace_unavailable",
-		}] },
+	...(failed ? { said: fixture.said?.map((source) => source.id !== "laptop" ? source : {
+		...source,
+		rows: [...source.rows, {
+			conversation: "cnv-failed", kind: "dm" as const,
+			with: [{ principal: "prn-notes", kind: "agent" as const, agentId: "notes", name: "release-draft", provider: "codex" as const, project: "Atlas" }],
+			newest: { seq: 1, atMs: now - MINUTE, author: "me", text: "Release notes", files: 0 },
+			unread: 0, lastReadSeq: 1,
+			failedStart: { stage: "runtime_launch" as const, startFailedAtMs: now - MINUTE, reason: "agent_runtime_workspace_unavailable" },
+		}],
 	}) } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),

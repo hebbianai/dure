@@ -97,7 +97,7 @@ export function createAgentRemover(port: {
   readonly report: (message: string) => void;
   /** The owner check or the computer's answer is in. */
   readonly finish: (removed: boolean) => void;
-  readonly refresh: () => Promise<void>;
+  readonly refresh: (failedStartHub?: string) => Promise<void>;
   readonly onRefusal: (message: string) => void;
 }): AgentRemover {
   /** The last press whose outcome is unknown, so pressing Remove on that agent
@@ -122,13 +122,14 @@ export function createAgentRemover(port: {
         }
         if (answer.code !== "screen_silent") open = undefined;
         if (answer.removed) port.report(t("agentRemove.done"));
-        else refusal = agentRemoveRefusalText(answer.code);
+        else refusal = startFailedAtMs !== undefined && answer.code === "source_retained"
+          ? t("agentRemove.refused.started") : agentRemoveRefusalText(answer.code);
       } catch (error) {
         refusal = port.describeError(error);
       }
       port.finish(answer?.removed === true);
       try {
-        await port.refresh();
+        await port.refresh(startFailedAtMs === undefined ? undefined : hubId);
       } finally {
         // A read clears the banner, so the refusal is shown after it.
         if (refusal !== undefined) port.onRefusal(refusal);

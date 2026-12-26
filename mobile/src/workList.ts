@@ -28,6 +28,7 @@ import {
 } from "@/lib/team/recentConversations";
 import {
 	agentKey,
+	workAgentName,
 	type ListAgent,
 	type ListDirect,
 	type WorkConversationRow,
@@ -39,13 +40,13 @@ import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, type WorkFinishFacts } from "@/lib/work/finishedAgents";
 import { leadsFirst, noChoices, organizeWorkRows, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
-import type { HubFailedStart } from "./newAgent";
+import type { RecentFailedStart } from "@/lib/team/teamModel";
 import type { CensusModel } from "./censusView";
 import { type FolderCard, folderCards } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
 import { accountId, type HeldAccounts } from "./hostAccounts";
-import { agentPlace } from "./personalPlaces";
+import { agentPlace, isServer } from "./personalPlaces";
 import {
 	type HomeRow,
 	homeRowDisplayState,
@@ -81,7 +82,11 @@ export function quietWorkRows<R extends WorkConversationRow>(
 	return { finished, nextFinish };
 }
 
-export interface FailedStart extends HubFailedStart {
+export interface FailedStart extends RecentFailedStart {
+	readonly agentId: string;
+	readonly name: string;
+	readonly providerId: string;
+	readonly projectName?: string;
 	readonly hubId: string;
 	readonly computer: string;
 	readonly reachable: boolean;
@@ -171,7 +176,6 @@ type WorkRow = WorkConversationRow<WorkAgent, ListDirect>;
 
 function workList(
 	rows: readonly HomeRow[],
-	hubs: CensusModel["hubs"],
 	said: readonly RecentSource[],
 	cards: readonly NeedsYouCard[],
 	{ first, now = Date.now() }: WorkListOptions,
@@ -223,27 +227,28 @@ function workList(
 		};
 	});
 	const talks = new Map<string, RecentListRow>();
+	const starts = new Map<string, { sinceMs: number; failed: FailedStart }>();
 	const directs = talked.map((talk): ListDirect => {
 		talks.set(talk.key, talk);
+		const { row, source } = talk;
+		const profile = accountId(source.id, held);
+		const party = recentAgent(row);
+		if (row.failedStart && party?.agentId) {
+			const key = agentKey(profile, party.agentId);
+			if (!ids.has(key)) starts.set(key, {
+				sinceMs: row.failedStart.startFailedAtMs,
+				failed: {
+					...row.failedStart, agentId: party.agentId, name: workAgentName(party),
+					providerId: party.provider ?? "", projectName: party.project,
+					hubId: source.id, computer: source.label, reachable: source.reachable && !isServer(source.id),
+				},
+			});
+		}
 		return {
-			...talk.row, key: talk.key, source: { profile: accountId(talk.source.id, held) },
+			...row, key: talk.key, source: { profile },
 			...(notSent?.has(talk.key) ? { notSent: true } : {}),
 		};
 	});
-	// Use the desktop's join for New's first note and starts without one.
-	const starts = new Map<string, { child: NonNullable<WorkRow["child"]>; sinceMs: number; failed: FailedStart }>();
-	for (const { hubId, hubLabel, reachable, agentSpawn } of hubs) {
-		const profile = accountId(hubId, held);
-		for (const start of agentSpawn?.failed_starts ?? []) {
-			const key = agentKey(profile, start.agentId);
-			if (ids.has(key) || starts.get(key)?.failed.reachable) continue;
-			starts.set(key, {
-				child: { profile, agentId: start.agentId, name: start.name },
-				sinceMs: start.startFailedAtMs,
-				failed: { ...start, hubId, computer: hubLabel, reachable },
-			});
-		}
-	}
 	const list = workConversationList(agents, directs, undefined, starts);
 	const shown = new Set<string>();
 	const keys = new Set<string>();
@@ -531,7 +536,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.hubs, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs),
+		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

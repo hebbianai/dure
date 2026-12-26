@@ -310,6 +310,99 @@ async fn create_v11_fixture(path: &Path) {
 }
 
 #[tokio::test]
+async fn recent_agent_start_reads_only_the_conversations_agent_by_index() {
+    use sqlx::Row;
+    let dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
+    let mut conversations = Vec::new();
+    for n in 0..50 {
+        let key = format!("recent-{n}");
+        let plan = spawn_plan(&key, &key, false);
+        for next in &launched_events(&plan)[..4] {
+            store.append_agent_spawn_event(next).await.unwrap();
+        }
+        let failed = AgentSpawnJournalEventBodyV1::StageFailed {
+            stage: AgentSpawnStageV1::RuntimeLaunch,
+            attempt: 1,
+            error_code: "launch_failed".into(),
+            error_detail: Some("private /path/to/command".into()),
+            may_have_written: None,
+        };
+        store
+            .append_agent_spawn_event(&event(&plan, 5, failed))
+            .await
+            .unwrap();
+        conversations.push(plan.agent_id);
+    }
+    for next in successful_events(&spawn_plan("other", "other", false)) {
+        store.append_agent_spawn_event(&next).await.unwrap();
+    }
+    sqlx::query("WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 4949)
+        INSERT INTO agent_spawn_receipts(operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+        SELECT 'other-' || n,'other-' || n,plan_token,state,last_sequence,
+          json_set(receipt_json,'$.plan.agentId','agent-other-' || n),created_at_ms,updated_at_ms
+        FROM numbers JOIN agent_spawn_receipts ON operation_id='other'").execute(&store.pool).await.unwrap();
+    sqlx::query("INSERT INTO agent_spawn_events(event_id,operation_id,sequence,plan_token,idempotency_key,agent_id,body_json,recorded_at_ms)
+        SELECT r.operation_id,r.operation_id,1,r.plan_token,r.idempotency_key,r.planned_agent_id,e.body_json,e.recorded_at_ms
+        FROM agent_spawn_receipts r JOIN agent_spawn_events e ON e.operation_id='other' AND e.sequence=1
+        WHERE r.operation_id LIKE 'other-%'").execute(&store.pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_spawn_receipts")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap(),
+        5000
+    );
+    for analyzed in [false, true] {
+        if analyzed {
+            sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+        }
+        let explain = format!(
+            "EXPLAIN QUERY PLAN {}",
+            crate::agent_spawn::RECENT_AGENT_START
+        );
+        let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(explain))
+            .bind(conversations[0].as_str())
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("detail"))
+            .collect();
+        assert!(
+            plan.iter().any(|step| step.contains("(agent_id=?)")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.contains("(operation_id=?)")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.starts_with("SCAN e ") || step.starts_with("SCAN r ")),
+            "{plan:?}"
+        );
+        let mut timings = Vec::new();
+        for _ in 0..21 {
+            let begin = std::time::Instant::now();
+            for agent in &conversations {
+                let start = store.recent_agent_start(agent).await.unwrap().unwrap();
+                assert_eq!(start.code.as_deref(), Some("launch_failed"));
+                assert_eq!(start.updated_at_ms, 105);
+                assert!(!start.launched);
+            }
+            timings.push(begin.elapsed());
+        }
+        timings.sort();
+        println!(
+            "5000 runs, 50 failed, 50 conversation lookups, analyzed {analyzed}, median {:?}, p95 {:?}, plan {plan:?}",
+            timings[10], timings[19]
+        );
+    }
+}
+
+#[tokio::test]
 async fn current_run_children_omits_old_failures_but_keeps_unanswered_folders() {
     let dir = TempDir::new().unwrap();
     let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
@@ -431,11 +524,24 @@ async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
     for next in &launched_events(&unlaunched)[..4] {
         store.append_agent_spawn_event(next).await.unwrap();
     }
-    let failed = || store.list_agent_spawn_receipts(None, AgentSpawnListing::FailedStarts);
-    assert!(
-        failed().await.unwrap().is_empty(),
-        "a slow launch and failed prompts are not failed starts"
-    );
+    let slow = store
+        .recent_agent_start(&unlaunched.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(slow.state, AgentSpawnJournalStateV1::InspectBeforeRetry);
+    assert!(!slow.launched);
+    for id in &linked {
+        let run = store.agent_spawn_receipt(id).await.unwrap().unwrap();
+        assert!(
+            store
+                .recent_agent_start(&run.plan.agent_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .launched
+        );
+    }
     let failure = AgentSpawnJournalEventBodyV1::StageFailed {
         stage: AgentSpawnStageV1::RuntimeLaunch,
         attempt: 1,
@@ -447,9 +553,14 @@ async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
         .append_agent_spawn_event(&event(&unlaunched, 5, failure))
         .await
         .unwrap();
-    let starts = failed().await.unwrap();
-    assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0].operation_id, unlaunched.operation_id);
+    let start = store
+        .recent_agent_start(&unlaunched.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(start.state, AgentSpawnJournalStateV1::RetryRequired);
+    assert_eq!(start.stage, Some(AgentSpawnStageV1::RuntimeLaunch));
+    assert!(!start.launched);
     assert_eq!(
         store
             .parent_linked_agent_spawn_operations(None, 16)
