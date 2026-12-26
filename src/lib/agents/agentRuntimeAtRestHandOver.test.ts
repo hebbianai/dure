@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type {
@@ -12,6 +14,8 @@ import {
 	savedChangeForBackend,
 } from "./agentRuntimeAtRestHandOver";
 
+const NOW = 100 * 60 * 60_000;
+const HOUR = 60 * 60_000;
 const source = {
 	model: "opus",
 	effort: "high",
@@ -27,19 +31,27 @@ const saved = (
 		sourceCredentialId: "home",
 		targetCredentialId: "work",
 		sourceSelectionRevision: 7,
+		requestedAtMs: NOW - HOUR,
 		...patch,
 	}) as DeferredCredentialSwitchIntentV1;
-const move = { requestId: "move-1" } as PendingChatHandoverV1;
-const runtime = { revision: "4" } as HmuxAgentRuntimeState;
+const move = (patch: Partial<PendingChatHandoverV1> = {}) =>
+	({
+		requestId: "move-1",
+		requestedAtMs: NOW - HOUR,
+		...patch,
+	}) as PendingChatHandoverV1;
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const current = (): Agent => useStore.getState().agents[0];
 
 describe("what this app saved for an agent's backend before the update", () => {
+	const change = (agent: Parameters<typeof savedChangeForBackend>[0]) =>
+		savedChangeForBackend(agent, NOW);
+
 	it("is nothing for an agent with nothing saved, or with the app's own switch", () => {
-		expect(savedChangeForBackend({})).toBeUndefined();
+		expect(change({})).toBeUndefined();
 		expect(
-			savedChangeForBackend({
+			change({
 				pendingCredentialSwitch: saved({ sourceSelectionRevision: undefined }),
 			}),
 		).toBeUndefined();
@@ -47,25 +59,22 @@ describe("what this app saved for an agent's backend before the update", () => {
 
 	it("is the account, with the agreement its person gave", () => {
 		expect(
-			savedChangeForBackend({
-				pendingCredentialSwitch: saved({ shareConversations: true }),
-			}),
+			change({ pendingCredentialSwitch: saved({ shareConversations: true }) }),
 		).toEqual({ edit: { account: { id: "work" } }, shareConversations: true });
 	});
 
 	it("is the model and effort alone when the account stays, over what the agent runs with", () => {
-		const change = savedChangeForBackend({
-			pendingCredentialSwitch: saved({
-				targetCredentialId: "home",
-				targetLaunchSelection: {
-					model: "sonnet",
-					effort: null,
-					permissionMode: "skip_permissions",
-				},
-			}),
-		});
-		expect(change?.edit.account).toBeUndefined();
-		const { settings } = change?.edit ?? {};
+		const { settings } =
+			change({
+				pendingCredentialSwitch: saved({
+					targetCredentialId: "home",
+					targetLaunchSelection: {
+						model: "sonnet",
+						effort: null,
+						permissionMode: "skip_permissions",
+					},
+				}),
+			})?.edit ?? {};
 		if (typeof settings !== "function") throw new Error("no settings saved");
 		// A permission mode can't wait: the agent keeps the one it runs with.
 		expect(settings(source)).toEqual({
@@ -76,24 +85,55 @@ describe("what this app saved for an agent's backend before the update", () => {
 	});
 
 	it("is the move into Chat, with whatever else was saved", () => {
-		expect(savedChangeForBackend({ pendingChatHandover: move })).toEqual({
+		expect(change({ pendingChatHandover: move() })).toEqual({
 			edit: { chat: true },
 		});
 		expect(
-			savedChangeForBackend({
+			change({
 				pendingCredentialSwitch: saved(),
-				pendingChatHandover: move,
+				pendingChatHandover: move(),
 			}),
 		).toEqual({ edit: { account: { id: "work" }, chat: true } });
+	});
+
+	// The agent would restart on it long after its person asked, unasked.
+	it.each([
+		["had ended with an error", { lastError: "provider_login_required" }],
+		["was asked for a day ago", { requestedAtMs: NOW - 24 * HOUR }],
+	])("asks for no part that %s", (_, ended) => {
+		expect(
+			change({
+				pendingCredentialSwitch: saved({ ...ended, shareConversations: true }),
+				pendingChatHandover: move(),
+			}),
+		).toEqual({ edit: { chat: true } });
+		expect(
+			change({
+				pendingCredentialSwitch: saved(),
+				pendingChatHandover: move(ended),
+			}),
+		).toEqual({ edit: { account: { id: "work" } } });
+		expect(change({ pendingChatHandover: move(ended) })).toEqual({ edit: {} });
 	});
 });
 
 describe("handing the saved changes to each agent's backend", () => {
 	let stop: (() => void) | undefined;
 	const ask = vi.fn();
-	const knowRuntime = () =>
+	/** The agent's Host reports, as it does again after each change of it. */
+	const hostReports = (revision = "4") =>
 		useStore.setState({
-			sessionAgentRuntimeState: { [current().sessionId]: runtime },
+			sessionAgentRuntimeState: {
+				[current().sessionId]: { revision } as HmuxAgentRuntimeState,
+			},
+		});
+	const install = () => {
+		stop = installSavedChangeHandOver(ask, () => NOW);
+	};
+	const refusal = (disposition: "terminal" | "retry_same") =>
+		new DureBackendRequestError("refused", "refused", {
+			kind: "operation",
+			disposition,
 		});
 
 	beforeEach(() => {
@@ -102,7 +142,7 @@ describe("handing the saved changes to each agent's backend", () => {
 			agents: [
 				managedAgentFixture({
 					pendingCredentialSwitch: saved(),
-					pendingChatHandover: move,
+					pendingChatHandover: move(),
 				}),
 			],
 			sessionAgentRuntimeState: {},
@@ -113,34 +153,130 @@ describe("handing the saved changes to each agent's backend", () => {
 		stop = undefined;
 	});
 
-	it("waits until the agent's runtime is known, then asks once and keeps nothing here", async () => {
-		stop = installSavedChangeHandOver(ask);
+	it("waits until the agent's Host reports, then asks its backend once and keeps nothing here", async () => {
+		install();
 		await flush();
 		expect(ask).not.toHaveBeenCalled();
 
-		knowRuntime();
+		hostReports();
 		await flush();
 		expect(ask).toHaveBeenCalledExactlyOnceWith({
 			agentId: current().id,
+			backendProfileId: "local",
 			edit: { account: { id: "work" }, chat: true },
 		});
 		expect(current().pendingCredentialSwitch).toBeUndefined();
 		expect(current().pendingChatHandover).toBeUndefined();
 
 		// Later changes of the store ask nothing again.
-		useStore.setState((state) => ({ agents: [...state.agents] }));
+		hostReports("5");
 		await flush();
 		expect(ask).toHaveBeenCalledOnce();
 	});
 
-	it("keeps nothing here either when the backend refuses", async () => {
-		ask.mockRejectedValue(new Error("agent_runtime_source_busy"));
-		knowRuntime();
-		stop = installSavedChangeHandOver(ask);
+	it.each([
+		["refuses it", refusal("terminal")],
+		[
+			"says that the agent is busy and keeps no change",
+			new DureAgentRuntimeSourceActiveError(refusal("retry_same"), 7),
+		],
+	])("keeps nothing here either when the backend %s", async (_, answer) => {
+		ask.mockRejectedValue(answer);
+		hostReports();
+		install();
 		await flush();
 		expect(ask).toHaveBeenCalledOnce();
 		expect(current().pendingCredentialSwitch).toBeUndefined();
 		expect(current().pendingChatHandover).toBeUndefined();
+	});
+
+	// As after the update that restarts it too.
+	it("keeps the change for a backend that gave no answer, and asks again when the agent's Host next reports", async () => {
+		ask.mockRejectedValue(new Error("backend_transport_closed"));
+		hostReports();
+		install();
+		await flush();
+		expect(ask).toHaveBeenCalledOnce();
+		expect(current().pendingCredentialSwitch).toEqual(saved());
+		expect(current().pendingChatHandover).toEqual(move());
+
+		// The same report asks nothing again: only a new one does.
+		useStore.setState((state) => ({ agents: [...state.agents] }));
+		await flush();
+		expect(ask).toHaveBeenCalledOnce();
+
+		ask.mockRejectedValue(refusal("retry_same"));
+		hostReports("5");
+		await flush();
+		expect(ask).toHaveBeenCalledTimes(2);
+		expect(current().pendingCredentialSwitch).toEqual(saved());
+
+		ask.mockResolvedValue({ kind: "waits" });
+		hostReports("6");
+		await flush();
+		expect(ask).toHaveBeenCalledTimes(3);
+		expect(current().pendingCredentialSwitch).toBeUndefined();
+		expect(current().pendingChatHandover).toBeUndefined();
+	});
+
+	it("asks a backend that gives no answer a few times a run, and leaves the change for the next start", async () => {
+		ask.mockRejectedValue(new Error("backend_transport_closed"));
+		install();
+		for (const revision of ["4", "5", "6", "7", "8"]) {
+			hostReports(revision);
+			await flush();
+		}
+		expect(ask).toHaveBeenCalledTimes(3);
+		expect(current().pendingCredentialSwitch).toEqual(saved());
+	});
+
+	it("deletes a change that asks for nothing without asking, whether or not the agent's Host reports", async () => {
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					pendingCredentialSwitch: saved({ lastError: "provider_login_required" }),
+					pendingChatHandover: move({ requestedAtMs: NOW - 30 * HOUR }),
+				}),
+			],
+		});
+		install();
+		await flush();
+		expect(ask).not.toHaveBeenCalled();
+		expect(current().pendingCredentialSwitch).toBeUndefined();
+		expect(current().pendingChatHandover).toBeUndefined();
+	});
+
+	it("names the backend of the agent it asks for, so another computer's agent with the same ID keeps what it has", async () => {
+		const local = current();
+		const remote: Agent = {
+			...managedAgentFixture({ pendingChatHandover: move() }),
+			sessionId: "session-remote",
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "ssh-dev",
+				backendProfileId: "ssh-dev",
+				sessionId: "session-remote",
+				workspaceId: "workspace-remote",
+				createIdempotencyKey: "create-remote-1",
+				commandBridgeNonce: "nonce-remote-1",
+			},
+		};
+		useStore.setState({
+			agents: [local, remote],
+			sessionAgentRuntimeState: {
+				[local.sessionId]: { revision: "4" } as HmuxAgentRuntimeState,
+			},
+		});
+		install();
+		await flush();
+		expect(ask).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ agentId: local.id, backendProfileId: "local" }),
+		);
+		const [first, second] = useStore.getState().agents;
+		expect(first.pendingChatHandover).toBeUndefined();
+		expect(second.pendingChatHandover).toEqual(move());
 	});
 
 	it("leaves the app's own switch where it is", async () => {
@@ -148,8 +284,8 @@ describe("handing the saved changes to each agent's backend", () => {
 		useStore.setState({
 			agents: [managedAgentFixture({ pendingCredentialSwitch: own })],
 		});
-		knowRuntime();
-		stop = installSavedChangeHandOver(ask);
+		hostReports();
+		install();
 		await flush();
 		expect(ask).not.toHaveBeenCalled();
 		expect(current().pendingCredentialSwitch).toEqual(own);

@@ -2,6 +2,7 @@ import { providerSupportsExplicitResume } from "@/lib/agents/providers";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { isHmuxLocalShellBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import type { HmuxSessionSummary } from "@/lib/ipc";
+import { savedForBackend } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	type NamedProviders,
@@ -163,7 +164,11 @@ export function assessManagedRebootRecovery(
 		) {
 			return skipped("runtime_generation_changed");
 		}
-		if (agent.pendingCredentialSwitch !== undefined) {
+		// A switch this app saved for the agent's backend applies nothing
+		// here any more (#3902): the agent comes back, and its backend is
+		// then asked to keep the change.
+		const switching = agent.pendingCredentialSwitch;
+		if (switching !== undefined && !savedForBackend(switching)) {
 			return skipped("transition_in_progress");
 		}
 		const conversationId = managedConversationId(agent);
