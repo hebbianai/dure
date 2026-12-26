@@ -385,6 +385,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.busyRefused": "Inchangé : il était occupé",
 	"agents.runtime.busyRefusedDetail": "L’agent était occupé, ce choix n’a donc pas été appliqué. Choisissez à nouveau quand il sera libre.",
 	"agents.runtime.viewLabel": "Vue",
+	"agents.runtime.showConversation": "Afficher la conversation",
+	"agents.runtime.showTerminal": "Afficher le terminal",
 	"agents.runtime.switchesWhenIdle": "Bascule une fois inactif",
 	"agents.runtime.chatWhenIdleTitle": "Passe au Chat à la fin du tour en cours. Rien n’est abandonné.",
 	"agents.runtime.scheduledSwitchFailed": "Impossible de passer au Chat ({error}). Choisissez Chat pour réessayer, ou annulez.",
