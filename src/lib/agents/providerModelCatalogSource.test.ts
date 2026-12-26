@@ -4,6 +4,7 @@ import {
 	agentProviderCatalogSource,
 } from "./providerModelCatalogSource";
 import { readProviderCatalog } from "@/lib/ipc/providerCatalog";
+import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
 vi.mock("@/lib/ipc/providerCatalog", () => ({
@@ -105,6 +106,46 @@ describe("provider catalog scope", () => {
 		// A remote backend's folder of that name is another login.
 		await expect(on("remote-1", "ssh")).rejects.toThrow("scope_unavailable");
 	});
+	it("matches a folderless Chat's login by folder only on the local backend", async () => {
+		const work = {
+			id: "acc-work",
+			provider: "codex" as const,
+			name: "Work",
+			dir: "/local/accounts/codex-work",
+		};
+		const on = (backendProfileId: string) =>
+			agentProviderCatalogSource(
+				agentFixture({
+					projectId: "agent-1",
+					interactionProfile: {
+						schemaVersion: 1,
+						kind: "structured_protocol",
+						backendProfileId,
+						interactionSessionId: "interaction-1",
+					},
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "codex-work",
+						credential_generation: "generation-1",
+					},
+				}),
+				undefined,
+				[work],
+			).load();
+		vi.mocked(readProviderCatalog).mockClear();
+		await expect(on("ssh-dev")).rejects.toThrow("provider_catalog_scope_unavailable");
+		expect(readProviderCatalog).not.toHaveBeenCalled();
+		await on("local");
+		expect(readProviderCatalog).toHaveBeenCalledExactlyOnceWith({
+			providerId: "codex",
+			profileId: "local",
+			credentialProfile: {
+				referenceId: work.id,
+				profileDirectoryName: "codex-work",
+			},
+		});
+	});
+
 	it("reports malformed account paths on open without crashing pane rendering", async () => {
 		const source = providerCatalogSource("codex", "local", {
 			id: "acc-bad",

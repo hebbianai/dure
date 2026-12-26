@@ -786,57 +786,6 @@ pub(crate) async fn receipt(
     receipt_on(&mut connection, idempotency_key).await
 }
 
-/// Whether a delegate-once Dispatch launched its worker in this runtime
-/// Session.
-pub(crate) async fn launched_worker_in(
-    pool: &SqlitePool,
-    session_id: &str,
-    workspace_id: &str,
-) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query_scalar(
-        r#"
-        SELECT EXISTS (
-            SELECT 1
-            FROM workflow_dispatch_launches AS launch
-            JOIN workflow_delegate_once_receipts AS receipt
-                ON receipt.dispatch_id = launch.dispatch_id
-            WHERE launch.session_id = ?1 AND launch.workspace_id = ?2
-        )
-        "#,
-    )
-    .bind(session_id)
-    .bind(workspace_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| map_sqlx("read_delegate_once_worker_session", error))
-}
-
-/// Whether a delegate-once Dispatch launched `agent_id` as its worker: in a
-/// runtime Session the Agent ran in, however often it moved since.
-pub(crate) async fn launched_worker(
-    pool: &SqlitePool,
-    agent_id: &AgentIdV1,
-) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query_scalar(
-        r#"
-        SELECT EXISTS (
-            SELECT 1
-            FROM agent_runtime_session_history AS history
-            JOIN workflow_dispatch_launches AS launch
-                ON launch.session_id = history.session_id
-                AND launch.workspace_id = history.runtime_workspace_id
-            JOIN workflow_delegate_once_receipts AS receipt
-                ON receipt.dispatch_id = launch.dispatch_id
-            WHERE history.agent_id = ?1
-        )
-        "#,
-    )
-    .bind(agent_id.as_str())
-    .fetch_one(pool)
-    .await
-    .map_err(|error| map_sqlx("read_delegate_once_worker_agent", error))
-}
-
 pub(crate) async fn receipt_for_exact_dispatch(
     pool: &SqlitePool,
     task_id: &TaskIdV1,

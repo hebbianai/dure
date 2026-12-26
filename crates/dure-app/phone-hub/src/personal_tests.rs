@@ -452,17 +452,72 @@ fn offered(hub: &TestHub) -> Option<HubPersonal> {
     catalog.unwrap().personal
 }
 
-/// The catalog says where there are messages, from the first one on: until
-/// then no phone asks for them or watches.
+/// This fixture installs the personal backend without the control plane's
+/// screen link. Its catalog should make the same offer from the start.
 #[test]
-fn the_messages_are_offered_once_there_are_any() {
+fn messages_are_offered_before_and_after_the_first_conversation() {
     let backend = Backend::saying(Ok(Value::Null));
     let hub = serving(&backend);
     backend.has_any.store(false, Ordering::SeqCst);
-    assert_eq!(offered(&hub), None);
+    assert_eq!(offered(&hub), Some(HubPersonal::SERVED));
+    assert!(!backend.has_any());
     backend.has_any.store(true, Ordering::SeqCst);
     assert_eq!(offered(&hub), Some(HubPersonal::SERVED));
     assert_eq!(backend.asked(), [], "a catalog asks for no message");
+}
+
+#[test]
+fn only_open_can_start_the_first_conversation() {
+    let opened = json!({ "schemaVersion": 1, "conversation": "cnv-0b", "principal": "prn-1" });
+    let backend = Backend::saying(Ok(opened.clone()));
+    backend.has_any.store(false, Ordering::SeqCst);
+    let hub = serving(&backend);
+    for document in vector()["commands"].as_array().unwrap() {
+        if document["do"] != "open" {
+            assert_eq!(
+                answered(&hub, command(BOX_ID), document),
+                HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported),
+                "{document}"
+            );
+        }
+    }
+    assert_eq!(backend.asked(), []);
+    let open = json!({ "do": "open", "agentId": "agent-login" });
+    assert_eq!(
+        answered(&hub, command("elsewhere"), &open),
+        HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported)
+    );
+    assert_eq!(
+        answered(&hub, command(BOX_ID), &open),
+        HubPersonalAnswer::result(opened)
+    );
+    assert_eq!(
+        backend.asked(),
+        [(
+            "team.personal_open".into(),
+            json!({ "schemaVersion": 1, "agentId": "agent-login" }),
+            true
+        )]
+    );
+}
+
+#[test]
+fn a_bad_open_stops_at_the_hub_and_an_unknown_agent_is_refused_by_the_backend() {
+    let backend = Backend::saying(Err(failure("team_agent_unknown")));
+    backend.has_any.store(false, Ordering::SeqCst);
+    let hub = serving(&backend);
+    let bad = json!({ "do": "open", "agentId": "agent-login", "managers": [] });
+    assert!(matches!(
+        answered(&hub, command(BOX_ID), &bad).outcome,
+        PersonalOutcome::Failed(_)
+    ));
+    assert_eq!(backend.asked(), []);
+    let unknown = json!({ "do": "open", "agentId": "unknown" });
+    assert_eq!(
+        answered(&hub, command(BOX_ID), &unknown).outcome,
+        PersonalOutcome::Failed(PersonalFailure::AgentUnknown)
+    );
+    assert!(!backend.has_any());
 }
 
 /// A question would make the backend a place to keep messages in, so one that
@@ -472,9 +527,18 @@ fn a_backend_that_keeps_nothing_yet_is_not_asked() {
     let backend = Backend::saying(Ok(Value::Null));
     let hub = serving(&backend);
     backend.has_any.store(false, Ordering::SeqCst);
-    let answer = answered(&hub, query(BOX_ID), &vector()["queries"][0]);
     let none = PersonalFailure::RemoteUnsupported;
-    assert_eq!(answer, HubPersonalAnswer::failed(none));
+    for document in vector()["queries"].as_array().unwrap() {
+        let answer = answered(&hub, query(BOX_ID), document);
+        assert_eq!(answer, HubPersonalAnswer::failed(none));
+    }
+    let mut phone = hub.ask(watch());
+    assert_eq!(
+        read_watch_event(&mut phone),
+        Ok(HubPersonalWatchEvent::refused(none))
+    );
+    assert!(read_watch_event(&mut phone).is_err());
+    assert!(!backend.has_any());
     assert_eq!(backend.asked(), []);
 }
 

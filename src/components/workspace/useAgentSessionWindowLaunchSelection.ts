@@ -8,10 +8,10 @@ import {
 	type AgentRuntimeLaunchFailure,
 	agentRuntimeLaunchFailure,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { t } from "@/lib/i18n";
 import type { AgentSessionWindowRoute } from "@/lib/workspace/window/agentSessionWindowCommand";
 import {
 	type AgentSessionLaunchSelectionMirror,
-	agentPaneLaunchSelection,
 	publishAgentSessionLaunchSelection,
 } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { agentSessionWindowLaunchSelection } from "@/lib/workspace/window/agentSessionWindowPaneMirrors";
@@ -43,19 +43,6 @@ export function useAgentSessionWindowLaunchSelection(
 				...(sourcePaneOwnerId ? { sourcePaneOwnerId } : {}),
 			}),
 		[agentId, sourceWindowLabel, sourcePaneOwnerId],
-	);
-	return useMirroredLaunchSelection(mirror);
-}
-
-/** Elsewhere in the pane's own window, such as the Work view: the launch
- * pills `paneId` publishes, and every command run on its handlers. None while
- * this window has no such pane or the pane offers none. */
-export function useAgentPaneLaunchSelection(
-	paneId: string | undefined,
-): AgentLaunchSelectionSurface | undefined {
-	const mirror = useMemo(
-		() => (paneId ? agentPaneLaunchSelection(paneId) : undefined),
-		[paneId],
 	);
 	return useMirroredLaunchSelection(mirror);
 }
@@ -92,7 +79,18 @@ function useMirroredLaunchSelection(
 			try {
 				await mirror.run(command);
 			} catch (error) {
-				setUndelivered({ mirror, failure: agentRuntimeLaunchFailure(error) });
+				const failure = agentRuntimeLaunchFailure(error);
+				setUndelivered({
+					mirror,
+					// Only a pick leaves a choice to confirm: opening a menu made none.
+					failure:
+						command.kind === "select"
+							? failure
+							: {
+									...failure,
+									message: t("workspace.agentWindow.sourcePaneMissing"),
+								},
+				});
 			}
 		},
 	};

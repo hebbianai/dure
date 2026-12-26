@@ -7,7 +7,6 @@ import {
 	type AgentSessionLaunchSelectionBackend,
 	type AgentSessionLaunchSelectionCommand,
 	type AgentSessionLaunchSelectionPublication,
-	agentPaneLaunchSelection,
 	agentSessionLaunchSelectionMirror,
 	executeAgentSessionLaunchSelectionStep,
 	publishAgentSessionLaunchSelection,
@@ -245,47 +244,5 @@ describe("large window launch pills", () => {
 		await expect(mirror.run({ kind: "cancel_pending" })).rejects.toThrow(
 			"The launch selection receipt is invalid; the outcome is uncertain.",
 		);
-	});
-});
-
-describe("a pane's launch pills seen elsewhere in its window (#2718)", () => {
-	it("follow the pane's newest presentation and run their commands on it", async () => {
-		const { backend } = windows();
-		const pane = agentPaneLaunchSelection(PANE);
-		const onPresentation = vi.fn();
-		const stop = pane.watch(onPresentation);
-		// No pane publishes yet.
-		expect(onPresentation).toHaveBeenLastCalledWith(null);
-		await expect(pane.run({ kind: "cancel_pending" })).rejects.toThrow(
-			"client_launch_selection_unavailable",
-		);
-
-		const first = surface("gpt-5.5");
-		const publication = track(
-			publishAgentSessionLaunchSelection(PANE, first, backend),
-		);
-		expect(onPresentation).toHaveBeenLastCalledWith(presentation("gpt-5.5"));
-		const next = surface("gpt-5.5-mini");
-		publication.update(next);
-		expect(onPresentation).toHaveBeenLastCalledWith(
-			presentation("gpt-5.5-mini"),
-		);
-		const command = { kind: "select", field: "model", value: "gpt-5.5" } as const;
-		await pane.run(command);
-		expect(next.run).toHaveBeenCalledWith(command);
-		expect(first.run).not.toHaveBeenCalled();
-		// An unchanged presentation is not sent again.
-		const calls = onPresentation.mock.calls.length;
-		publication.update(surface("gpt-5.5-mini"));
-		expect(onPresentation).toHaveBeenCalledTimes(calls);
-		// Within the window nothing goes over the bridge.
-		expect(backend.emitPresentation).not.toHaveBeenCalled();
-
-		publication.dispose();
-		expect(onPresentation).toHaveBeenLastCalledWith(null);
-		stop();
-		const afterStop = onPresentation.mock.calls.length;
-		track(publishAgentSessionLaunchSelection(PANE, first, backend));
-		expect(onPresentation).toHaveBeenCalledTimes(afterStop);
 	});
 });
