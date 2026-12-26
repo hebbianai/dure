@@ -17,6 +17,7 @@ import {
 	rememberedServers,
 	rememberServer,
 } from "@/lib/team/direct/directMemory";
+import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { supportsSecretUntil } from "@/lib/team/teamModel";
 import { secretWorkspaceOpened } from "@/lib/team/direct/secretEnds";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -37,6 +38,7 @@ export function directConversations(): DirectConversations {
 		openWith: openBackendConversation,
 		kept: keptPostsOf,
 		onKept: onKeptPosts,
+		followSources: () => followSources(directConversations()),
 		personName: t("team.personal.you"),
 		shown: rememberServer,
 	});
@@ -77,8 +79,18 @@ function followSources(list: DirectConversations): () => void {
 	const unfollow = list.subscribe(() => {
 		if (none || list.getState().sources.some(({ state }) => state === "unreachable")) void tell();
 	});
+	// A read in another window can arrive before the next watch page, or
+	// while this window is hidden. Conversation ids are workspace-local.
+	const stopMarks = shareReadMarks({
+		heardReadMark({ organization, conversation, seq }) {
+			for (const { profile } of list.getState().sources) {
+				if (list.workspaceOf(profile)?.organization === organization) list.heardReadMark(profile, conversation, seq);
+			}
+		},
+	});
 	void tell();
 	return () => {
+		stopMarks();
 		turn += 1;
 		unfollow();
 		unsubscribe();
@@ -89,16 +101,10 @@ const sameProfiles = (one: ReadonlySet<string>, other: ReadonlySet<string>) =>
 	one.size === other.size && [...one].every((profile) => other.has(profile));
 
 /** Keeps this window's list on the app's backends and current, while the
- * window is seen, until the returned function is called. The Work screen and
- * the menu bar item (#3098) each hold it while they show the list. */
+ * window is seen. Work, the rail, the badge, the menu and quick message
+ * share both the backend catalog and the single watch per backend. */
 export function watchDirectConversations(): () => void {
-	const list = directConversations();
-	const unfollow = followSources(list);
-	const stop = list.watch();
-	return () => {
-		stop();
-		unfollow();
-	};
+	return directConversations().watch();
 }
 
 /** The list, kept current while whoever calls this is on the screen. */

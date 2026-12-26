@@ -180,7 +180,9 @@ fn ssh_write_file(
 ) -> Result<u64, String> {
     let opts = opts.ok_or_else(|| "SSH connection options are required".to_string())?;
     crate::remote_save::write_remote(
-        |command| crate::ssh::exec_once(&opts, command).map(|result| result.stdout),
+        |command, input| {
+            crate::ssh::exec_with_input(&opts, command, input).map(|result| result.stdout)
+        },
         &path,
         &content,
     )

@@ -26,6 +26,18 @@ fn database_path(temp_dir: &TempDir) -> PathBuf {
     temp_dir.path().join("domain.sqlite")
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_store_file_is_its_owners_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    store.close().await;
+}
+
 fn project() -> ProjectRecordV1 {
     ProjectRecordV1 {
         project_id: ProjectIdV1::new("project-1").unwrap(),

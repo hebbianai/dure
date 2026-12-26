@@ -181,6 +181,7 @@ export const work: Record<string, string> = {
 	"work.review.pickLine": "选择要引用的行",
 	"work.review.quote": "将第 {n} 行添加到消息",
 	"work.side.tab.about": "关于",
+	"work.side.more": "更多",
 	"work.side.files.empty": "还没有文件。",
 	"work.side.files.links": "链接",
 	"work.side.files.goToMessage": "转到消息",
