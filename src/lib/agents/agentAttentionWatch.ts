@@ -242,7 +242,10 @@ export function deriveAttentionResolution(
     // 시작을 지키고, 새 blocked 에피소드만 다시 잰다(아래 bump 지점).
     if (!PERSON_WAIT_EPISODES.has(episode) && episode !== "working" && episode !== "unknown") {
       approvalSignatures.delete(source.agentId);
-      waitingSince.delete(source.agentId);
+      // An Agent whose last turn failed keeps its time while it rests: its
+      // person is needed since then (#3928). A wait after it begins anew.
+      const failedBefore = prev === "error" || prev === "exited";
+      if (episode !== "exited" || !failedBefore) waitingSince.delete(source.agentId);
     }
     const leadRequest = leadRequestSighting(
       source,

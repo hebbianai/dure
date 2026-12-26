@@ -35,13 +35,14 @@ use std::task::Poll;
 use std::time::Duration;
 
 use dure_app::{
-    CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
-    CLIENT_OUTBOX_CHILD_RESULT_KIND_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
-    CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1,
-    CLIENT_OUTBOX_MAX_SETTLEMENTS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1,
-    CLIENT_OUTBOX_RELAY_FEATURE_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1,
-    ClientLinkDestinationV1, ClientLinkScopeV1, ClientOutboxClientV1, ClientOutboxContentV1,
-    ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
+    AgentIdV1, CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
+    CLIENT_OUTBOX_CHILD_RESULT_KIND_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
+    CLIENT_OUTBOX_MAX_PAGE_BYTES_V1, CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1,
+    CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1, CLIENT_OUTBOX_MAX_SETTLEMENTS_V1,
+    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_RELAY_FEATURE_V1,
+    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1, ClientLinkDestinationV1,
+    ClientLinkScopeV1, ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1,
+    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
     ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
@@ -157,6 +158,75 @@ pub(crate) enum LinkPhase {
     Parked,
 }
 
+/// What a link holds for one agent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WaitingFor {
+    /// The agent's ID, once this computer found it or when the sender named
+    /// it by one; otherwise `name` is what the sender named it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_id: Option<AgentIdV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    /// The profile of the backend the agent is on, for relays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) on: Option<String>,
+    pub(crate) count: u32,
+    /// When the oldest was sent, as its backend says, within the week a
+    /// backend keeps one.
+    pub(crate) oldest_sent_at_ms: i64,
+}
+
+/// Whom `held` waits for, the one that waits longest first.
+fn waiting_for(held: &VecDeque<Held>) -> Vec<WaitingFor> {
+    let mut agents: HashMap<(Option<String>, String), WaitingFor> = HashMap::new();
+    for held in held {
+        let Some(entry) = held.entry.as_deref() else {
+            continue;
+        };
+        let (agent_id, name) = match (&held.recipient, &entry.recipient) {
+            (Some(agent_id), _) | (None, ClientOutboxRecipientV1::AgentId(agent_id)) => {
+                (Some(agent_id.clone()), None)
+            }
+            (None, ClientOutboxRecipientV1::Relay(relay)) => (Some(relay.agent_id.clone()), None),
+            (None, ClientOutboxRecipientV1::Name(name)) => (None, Some(name.clone())),
+        };
+        let sent_at_ms = entry
+            .created_at_ms
+            .max(
+                held.read_at_ms
+                    .saturating_sub(CLIENT_OUTBOX_ENTRY_TTL_MS_V1),
+            )
+            .min(held.read_at_ms);
+        let on = held.relayed_to().map(str::to_owned);
+        let key = agent_id.as_ref().map_or_else(
+            || format!("name:{}", name.as_deref().unwrap_or_default()),
+            |agent_id| format!("agent:{}", agent_id.as_str()),
+        );
+        let agent = agents
+            .entry((on.clone(), key))
+            .or_insert_with(|| WaitingFor {
+                agent_id,
+                name,
+                on,
+                count: 0,
+                oldest_sent_at_ms: sent_at_ms,
+            });
+        agent.count = agent.count.saturating_add(1);
+        agent.oldest_sent_at_ms = agent.oldest_sent_at_ms.min(sent_at_ms);
+    }
+    let mut waiting: Vec<WaitingFor> = agents.into_values().collect();
+    waiting.sort_by(|a, b| {
+        (a.oldest_sent_at_ms, &a.on, &a.agent_id, &a.name).cmp(&(
+            b.oldest_sent_at_ms,
+            &b.on,
+            &b.agent_id,
+            &b.name,
+        ))
+    });
+    waiting
+}
+
 /// What one profile's link is doing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,6 +242,9 @@ pub(crate) struct LinkState {
     pub(crate) not_delivered: u64,
     /// Entries held now: they wait for a budget, or for their recipient.
     pub(crate) held: u32,
+    /// Whom those wait for, the one that waits longest first. Said on this
+    /// computer only, never to the backend that sent them.
+    pub(crate) waiting: Vec<WaitingFor>,
     pub(crate) failures_in_a_row: u32,
     pub(crate) last_failure: Option<LinkFailure>,
 }
@@ -385,6 +458,7 @@ impl Links {
                 delivered: 0,
                 not_delivered: 0,
                 held: 0,
+                waiting: Vec::new(),
                 failures_in_a_row: 0,
                 last_failure: None,
             });
@@ -934,9 +1008,11 @@ async fn serve(
         }
         let now_ms = clock().ok();
         let held = u32::try_from(slot.held.len()).unwrap_or(u32::MAX);
+        let waiting = waiting_for(&slot.held);
         links.update(profile_id, |link| {
             link.last_read_at_ms = now_ms;
             link.held = held;
+            link.waiting = waiting;
             if proved {
                 link.failures_in_a_row = 0;
                 link.last_failure = None;
@@ -1016,6 +1092,9 @@ async fn drain(
     let mut waiting: HashMap<Lane, Instant> = HashMap::new();
     // The lanes whose backend was asked in this pass and couldn't take one.
     let mut untaken: HashSet<Lane> = HashSet::new();
+    // The lanes of agents that start or leave, by what a message named them
+    // by: one lookup a pass, however many messages wait for them.
+    let mut unsettled: HashMap<String, Lane> = HashMap::new();
     let held_too_long = |held: &Held, since: Instant| {
         now.saturating_duration_since(since) >= relay_held_at_most
             && now_ms.is_some_and(|now_ms| {
@@ -1043,8 +1122,18 @@ async fn drain(
                     .get(&lane)
                     .is_some_and(|since| held_too_long(&held, *since))
         });
+        let named = held.named_message();
+        let behind = named.as_ref().and_then(|named| {
+            let lane = unsettled.get(named)?;
+            Some((lane.clone(), *waiting.get(lane)?))
+        });
         let mut decision = if superseded || given_up {
             refuse(state, consent, &held).await
+        } else if let Some((lane, until)) = behind {
+            Decision::Wait {
+                recipient: Some(lane),
+                until,
+            }
         } else {
             decide(
                 state, consent, generation, &mut held, budgets, &waiting, now,
@@ -1083,6 +1172,9 @@ async fn drain(
             Decision::Wait { recipient, until } | Decision::Untaken { recipient, until } => {
                 next = Some(next.map_or(until, |next| next.min(until)));
                 if let Some(recipient) = recipient {
+                    if let Some(named) = held.named_message() {
+                        unsettled.insert(named, recipient.clone());
+                    }
                     waiting.entry(recipient).or_insert(until);
                 }
                 kept.push_back(held);
@@ -1099,10 +1191,12 @@ async fn drain(
         slot.untaken_since.retain(|lane, _| lanes.contains(lane));
     }
     let held = u32::try_from(slot.held.len()).unwrap_or(u32::MAX);
+    let waiting_now = waiting_for(&slot.held);
     state.client_links.update(&consent.profile_id, |link| {
         link.delivered = link.delivered.saturating_add(delivered);
         link.not_delivered = link.not_delivered.saturating_add(not_delivered);
         link.held = held;
+        link.waiting = waiting_now;
     });
     (next, changed)
 }
@@ -1400,6 +1494,7 @@ mod tests {
             delivered: 0,
             not_delivered: 0,
             held: 0,
+            waiting: Vec::new(),
             failures_in_a_row: 1,
             last_failure: Some(unreachable(stopped)),
         };
