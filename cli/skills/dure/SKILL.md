@@ -17,9 +17,12 @@ account. On a server without the app, link the file in your answer instead:
 `[/path/report.csv](/path/report.csv)` opens from Chat. The guide covers it.
 When the person has to act or would want to know
 now (a decision, a blocker, the end of long work), tell them with
-`dure notify "..."`; a command they should paste goes in a fenced code
-block, which gets a copy button. The guide says when not to. It also covers
-`dispatch.deadline.set` / `dispatch.deadline.get` for durable coordinator attention.
+`dure notify "..."`. The guide says when to stay quiet.
+For commands the person should run, explain why first. Use one fenced code
+block per independent action. Exact command only, no prompt or comments.
+Each block gets a copy button. Keep ordinary references inline.
+The guide also covers `dispatch.deadline.set` / `dispatch.deadline.get`
+for durable coordinator attention.
 When a new agent takes over another's work, end the old one with
 `dure stop OLD --keep`: it stays for reading and starts again only when someone asks.
 To work on another server, add it yourself with `dure client host add`: it puts

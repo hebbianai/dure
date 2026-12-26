@@ -10,6 +10,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
 import { TEAM_CAPABILITY } from "./channel-command.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { COMMAND_GUIDANCE } from "./contracts/prompt-attachments.mjs";
 import { ASK_HELP, askFromValues, withdrawQuestion } from "./notify-ask.mjs";
 import { DECISIONS_HELP, decisionsOffered, decisionsReadFrom, heldWords, sendAnywayCommand } from "./notify-decisions.mjs";
 import { describeNotifyReceipt } from "./notify-receipt-words.mjs";
@@ -89,11 +90,13 @@ the person's computer's limits). A message from anywhere else is shown and not
 kept.
 
 The conversation shows an agent's message as Markdown, as Chat does:
-headings, lists, tables, **bold**, \`code\` and links. Put a command the person
-should paste in a fenced code block (\`\`\`sh on its own line, the command,
-then \`\`\`), which gets a copy button, and begin with a plain sentence: the
-notification shows the beginning as written. Pass several lines as one
-argument, for example "$(cat file.md)".
+headings, lists, tables, **bold**, \`code\` and links. Begin with a plain
+sentence because the notification shows the beginning as written.
+
+${COMMAND_GUIDANCE.replaceAll(". ", ".\n")}
+Put \`\`\`sh on its own line, the command,
+then \`\`\`. Each block gets a copy button. Keep ordinary references inline.
+Pass several lines as one argument, for example "$(cat file.md)".
 
 --file PATH sends a file with an agent's message, up to 10 files of at most
 32 MiB each. This command reads each one and sends it to this host's Dure

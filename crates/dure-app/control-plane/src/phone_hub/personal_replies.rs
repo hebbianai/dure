@@ -18,23 +18,24 @@ use crate::{ServiceState, caller_agent_claim::CallerAgentClaimV1};
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
 
-/// How the person's words are answered, as the agent that received them or
-/// is reminded of them is told. Being kept is not being notified: an agent
-/// that takes one for the other reports it wrongly, or sends it again.
-pub(super) const HOW_TO_ANSWER: &str = "Your final response returns to this conversation \
-    automatically unless you already wrote to the person after their latest message. You can \
-    write directly with `dure notify -- <text>`. If you do after their latest message, send your \
-    final answer with it too. An answer kept in this conversation is there for the person to \
-    read, even when no app or phone could be notified: the command's receipt says both, and a \
-    kept answer is never sent again.";
-
-/// How a native provider whose transcript Dure cannot read answers the
-/// person's words. Keeps the same kept-vs-notified distinction as
-/// [`HOW_TO_ANSWER`].
-pub(super) const HOW_TO_ANSWER_MANUALLY: &str = "Your terminal response is not sent to this \
-    conversation automatically. To answer the user, run `dure notify -- <text>`. An answer kept in \
-    this conversation is there for the person to read, even when no app or phone could be \
-    notified: the command's receipt says both, and a kept answer is never sent again.";
+/// How to answer a direct message or a reminder about it. A kept answer
+/// can still be read when the notification did not reach the person.
+pub(super) fn how_to_answer(auto_reply: bool) -> String {
+    let delivery = if auto_reply {
+        "Your final response returns to this conversation automatically unless you already wrote \
+         to the person after their latest message. You can write directly with `dure notify -- \
+         <text>`. If you do after their latest message, send your final answer with it too."
+    } else {
+        "Your terminal response is not sent to this conversation automatically. To answer the \
+         user, run `dure notify -- <text>`."
+    };
+    format!(
+        "{delivery} The person can read a kept answer even when no app or phone could be \
+         notified. The receipt says both, and a kept answer is never sent again. For commands \
+         the person should run, explain why first. Use one fenced code block per independent \
+         action. Exact command only, no prompt or comments."
+    )
+}
 
 /// Recovery discovery runs only at route startup or a workspace wake.
 /// These queries never mark a message read or write as the person.

@@ -38,6 +38,8 @@ export function writeWorkMessage(
   message: Pick<WorkMessageParts, "instructions" | "words" | "missing"> & { readonly paths: readonly string[] },
 ): string;
 
+export declare const COMMAND_GUIDANCE: string;
+
 /** Every form of the instructions Dure has written around a message the person
  * wrote in Work. */
 export declare const WORK_MESSAGE_FORMS: readonly string[];

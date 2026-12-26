@@ -52,7 +52,7 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
+use super::personal_replies::how_to_answer;
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -1008,11 +1008,7 @@ fn message(
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
         (None, Author::Person) => {
-            let how = if auto_reply {
-                HOW_TO_ANSWER
-            } else {
-                HOW_TO_ANSWER_MANUALLY
-            };
+            let how = how_to_answer(auto_reply);
             format!(
                 "The person is waiting for your answer. {how} If the answer takes longer \
                  than about a minute, first say in one line what you are going to check."
