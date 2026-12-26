@@ -261,13 +261,8 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				answerInTerminal();
 				return;
 			}
-			if (route.kind === "show_work") {
-				openSideTab(row.key, "work");
-				return;
-			}
-			if (route.kind === "reveal_pane") {
-				revealAgent(agent.id);
-			}
+			if (route.kind === "show_work") openSideTab(row.key, "work");
+			if (route.kind === "reveal_pane") revealAgent(agent.id);
 		};
 	}, [
 		agent,
