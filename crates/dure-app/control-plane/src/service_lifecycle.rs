@@ -1,7 +1,7 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,8 +27,8 @@ use super::{
     agent_runtime_recovery, assert_owner_directory, assert_owner_regular_file,
     candidate_descriptor_path, control_plane_build_id, descriptor_hmux_identity,
     descriptor_socket_path_is_valid, ensure_backend_root, handle_connection, now_ms, owner_file,
-    provider_credential_profile, provider_extension, random_generation, read_descriptor,
-    read_replacement_intent, resolve_control_plane_executable_identity,
+    owner_store_file, provider_credential_profile, provider_extension, random_generation,
+    read_descriptor, read_replacement_intent, resolve_control_plane_executable_identity,
     resolve_hmux_toolchain_identity, runtime_extension, schedule_runtime,
     structured_provider_composition, structured_provider_runtime, valid_generation,
     valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
@@ -517,6 +517,27 @@ impl PreparedControlPlane {
     }
 }
 
+/// The CLI that starts a backend reads why it could not start from its stderr,
+/// a file it has already unlinked (`local-backend-service-wait.mjs`). Nobody
+/// reads that file once the backend has started, so nothing more may go there.
+/// Any other stderr stays.
+fn let_go_of_start_report() {
+    use std::os::fd::{AsFd, AsRawFd};
+    let stderr = std::io::stderr();
+    let unlinked = stderr
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|report| File::from(report).metadata())
+        .is_ok_and(|report| report.is_file() && report.nlink() == 0);
+    if !unlinked {
+        return;
+    }
+    if let Ok(nowhere) = OpenOptions::new().write(true).open("/dev/null") {
+        // SAFETY: both descriptors are open; `dup2` replaces stderr's alone.
+        unsafe { libc::dup2(nowhere.as_raw_fd(), stderr.as_raw_fd()) };
+    }
+}
+
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
@@ -549,6 +570,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     if !has_folder {
         let _ = crate::backend_log::install(&backend_root);
     }
+    let_go_of_start_report();
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
@@ -727,7 +749,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         }
         None => None,
     };
-    drop(owner_file(&database_path)?);
+    drop(owner_store_file(&database_path)?);
     let store = Arc::new(
         SqliteDomainStore::open(database_path.clone())
             .await
@@ -1377,6 +1399,37 @@ mod tests {
         activate_staged(options).unwrap();
         assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
         assert!(generation_lock::released(&root, source_generation));
+    }
+
+    // The app's helper made the file with the umask's mode on a host whose
+    // backend came later (#4085).
+    #[test]
+    fn a_store_file_of_this_account_becomes_owner_only_and_others_are_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let store = home.path().join("application-state.sqlite3");
+        fs::write(&store, b"kept").unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o644)).unwrap();
+        owner_store_file(&store).unwrap();
+        assert_eq!(mode(&store), 0o600);
+        assert_eq!(fs::read(&store).unwrap(), b"kept");
+
+        let created = home.path().join("created");
+        owner_store_file(&created).unwrap();
+        assert_eq!(mode(&created), 0o600);
+
+        let target = home.path().join("target");
+        fs::write(&target, b"").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        let link = home.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let refused = owner_store_file(&link).unwrap_err().to_string();
+        assert!(refused.contains("is a link"), "{refused}");
+        assert_eq!(mode(&target), 0o644);
+
+        let socket = home.path().join("socket");
+        let _socket = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        owner_store_file(&socket).unwrap_err();
     }
 
     // A second start of a staged backend is still on its way when the first

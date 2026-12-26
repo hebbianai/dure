@@ -68,6 +68,7 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 import {
   ALREADY_RUNNING,
   SERVICE_ANSWER_MS,
+  openStartReport,
   startedProcess,
   untilServiceReady,
 } from "./local-backend-service-wait.mjs";
@@ -750,12 +751,13 @@ function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
+  const report = openStartReport();
   const child = spawn(executable, argv, {
     cwd: localBackendServiceWorkingDirectory(environment), detached: true,
-    env: serviceEnvironment, stdio: "ignore", windowsHide: true,
+    env: serviceEnvironment, stdio: ["ignore", "ignore", report ?? "ignore"], windowsHide: true,
   });
   child.unref();
-  return startedProcess(child);
+  return startedProcess(child, report);
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -832,6 +834,7 @@ async function recoverRecordedService(descriptor, root, options) {
   if (!restarted) {
     fail("recovering", {
       ownerRunning: readDescriptor(root)?.generation === descriptor.generation && holdsItsLock(),
+      startFailure: started.startFailure(),
     });
   }
   return restarted;
@@ -1101,7 +1104,7 @@ async function ensureService(options) {
       replacementIntent.target.controlPlaneIdentity,
       replacementIntent.target.hmuxIdentity,
     );
-    if (!staged) fail("recovering");
+    if (!staged) fail("recovering", { startFailure: started.startFailure() });
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
     const profile = profileForDescriptor(activated);
@@ -1125,7 +1128,7 @@ async function ensureService(options) {
     hmuxIdentity,
   );
   if (descriptor) return profileForDescriptor(descriptor);
-  fail("recovering");
+  fail("recovering", { startFailure: started.startFailure() });
 }
 
 function isCanonicalManagedLocalProfile(profile, environment = process.env) {

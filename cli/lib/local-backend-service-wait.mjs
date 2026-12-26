@@ -8,7 +8,10 @@
  * generation-running status (#2119) lost to a live owner that may still be
  * migrating, so it waits the full 15 s, as it would for a running process.
  */
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readFileSync, readSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export const SERVICE_POLL_MS = 40;
 /** How long a backend has to answer before it counts as silent. One that hung
@@ -29,23 +32,63 @@ export function wait(durationMs) {
 }
 
 /** The `startedProcess` of a service that ran before this CLI came. */
-export const ALREADY_RUNNING = Object.freeze({ exitStatus: () => null, running: () => true });
+export const ALREADY_RUNNING = Object.freeze({
+  exitStatus: () => null, running: () => true, startFailure: () => null,
+});
 
-/** `{ running, exitStatus }` for a spawned `child`: whether its process still
- * runs, and the status it exited with (null while it runs or if it never
- * started). */
-export function startedProcess(child) {
+const START_REPORT_BYTES = 4_096;
+const START_FAILURE = /^dure-control-plane: (.+)$/mu;
+
+/** A file to give a new service as its stderr, which says there why it could
+ * not start. It has no name any more, so nothing is left of it, and a service
+ * that did start lets go of it. Null when it can't be made. */
+export function openStartReport(directory = tmpdir()) {
+  const path = join(directory, `dure-backend-start-${randomUUID()}`);
+  try {
+    const descriptor = openSync(path, "wx+", 0o600);
+    unlinkSync(path);
+    return descriptor;
+  } catch {
+    return null;
+  }
+}
+
+function takeStartFailure(report) {
+  try {
+    const bytes = Buffer.alloc(START_REPORT_BYTES);
+    const text = bytes.toString("utf8", 0, readSync(report, bytes, 0, bytes.length, 0));
+    return START_FAILURE.exec(text)?.[1].replace(/\p{C}+/gu, " ").trim().slice(0, 300) || null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(report);
+  }
+}
+
+/** `{ running, exitStatus, startFailure }` for a spawned `child`: whether its
+ * process still runs, the status it exited with (null while it runs or if it
+ * never started), and why it says in its `report` (from `openStartReport`)
+ * that it could not start. One that left the start to another process has no
+ * failure. */
+export function startedProcess(child, report = null) {
   let running = true;
   let exitStatus = null;
+  let startFailure = null;
   const stopped = () => {
     running = false;
+    if (report !== null) startFailure = takeStartFailure(report);
+    report = null;
   };
   child.on("error", stopped);
   child.on("exit", (code) => {
     stopped();
     exitStatus = code;
   });
-  return { exitStatus: () => exitStatus, running: () => running };
+  return {
+    exitStatus: () => exitStatus,
+    running: () => running,
+    startFailure: () => (exitStatus === GENERATION_RUNNING_STATUS ? null : startFailure),
+  };
 }
 
 /** What `observe` returns once it returns a service, or null when the one
