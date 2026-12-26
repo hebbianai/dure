@@ -282,7 +282,12 @@ pub(crate) enum ChatRuntime {
     /// A change of runtime from or to chat is in progress.
     Changing(AgentInteractionBindingV1),
     /// The chat runtime hibernated while idle and waits for input to wake it.
-    Dormant(AgentInteractionBindingV1),
+    Dormant {
+        binding: AgentInteractionBindingV1,
+        /// Since when the Agent rests (#3928). `None` for one that ended at
+        /// its account's limit and waits for the next one.
+        resting_since_ms: Option<i64>,
+    },
     /// A change of runtime stopped the source and parked for repair; nothing
     /// runs until a person resumes or repairs it (#2439).
     RepairRequired(AgentInteractionBindingV1),
@@ -297,7 +302,9 @@ pub(crate) async fn chat_runtime(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<ChatRuntime>, String> {
-    Ok(match read_from(store, agent_id).await? {
+    let observed = read_from(store, agent_id).await?;
+    let resting_since_ms = observed.resting_since_ms();
+    Ok(match observed {
         AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
                 Some(ChatRuntime::Running(binding))
@@ -335,7 +342,10 @@ pub(crate) async fn chat_runtime(
                 if transition.state == AgentRuntimeTransitionStateV1::RepairRequired {
                     ChatRuntime::RepairRequired(binding)
                 } else if transition.is_dormant() {
-                    ChatRuntime::Dormant(binding)
+                    ChatRuntime::Dormant {
+                        binding,
+                        resting_since_ms,
+                    }
                 } else {
                     ChatRuntime::Changing(binding)
                 }
@@ -356,7 +366,7 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     let binding = match observed {
         Ok(Some(ChatRuntime::Running(binding))) => binding,
         Ok(Some(
-            ChatRuntime::Stopped(_) | ChatRuntime::RepairRequired(_) | ChatRuntime::Dormant(_),
+            ChatRuntime::Stopped(_) | ChatRuntime::RepairRequired(_) | ChatRuntime::Dormant { .. },
         )) => {
             return Some(json!({ "state": "stopped" }));
         }

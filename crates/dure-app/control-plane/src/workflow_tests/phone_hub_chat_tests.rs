@@ -746,6 +746,7 @@ impl dure_phone_hub::host::ChatAgents for Interleaved {
             backend_profile_id: dure_phone_hub::host::LOCAL_PROFILE.into(),
             provider_id: "codex".into(),
             name: None,
+            resting_since_ms: None,
             runs_on: None,
         }))
     }
@@ -1008,11 +1009,11 @@ async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
     state.phone_hub.shutdown().await;
 }
 
-/// A hibernated (dormant) scheduled Chat agent is excluded from the phone's
-/// active `chat_sessions` catalog so sleeping runs never flood the mobile
-/// Work list as `connecting`, while direct chat timeline reads still reach it.
+/// A Chat agent that rests is listed as one that ended, with since when it
+/// rests (#3928). One that a schedule started is left out, so sleeping runs
+/// never flood the mobile Work list (#3595). The phone reads both.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dormant_chat_agent_is_omitted_from_the_phone_catalog_but_still_reachable() {
+async fn a_resting_chat_agent_is_listed_unless_a_schedule_started_it() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (conversation, _provider) = chat_coordinator(&state).await;
     let agent_id = conversation.binding.agent_id.clone();
@@ -1063,7 +1064,33 @@ async fn a_dormant_chat_agent_is_omitted_from_the_phone_catalog_but_still_reacha
         .unwrap();
     assert!(dormant.is_dormant());
 
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(state.store.database_path())
+        .foreign_keys(false);
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
     let (state, phone) = hosted(state).await;
+    let listed = phone.catalog().await.chat_sessions;
+    assert_eq!(listed.len(), 1);
+    let shown = listed[0].presentation.as_ref().unwrap();
+    assert_eq!(shown.display_state.as_deref(), Some("exited"));
+    assert_eq!(
+        shown.resting_since_ms,
+        u64::try_from(dormant.updated_at_ms).ok()
+    );
+
+    for sql in [
+        "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+         VALUES ('scheduled-run', 'scheduled-key', 'plan', 'succeeded', 1, json_object('plan', json_object('agentId', ?1)), 1, 1)",
+        "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, schema_version, schedule_revision, run_template_json, state, operation_id, created_at_ms, updated_at_ms) \
+         SELECT 'scheduled-key', 'schedule-1', 2, 1, '{}', 'started', 'scheduled-run', 1, 1 WHERE ?1 <> ''",
+    ] {
+        sqlx::query(sql)
+            .bind(agent_id.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    pool.close().await;
     assert_eq!(phone.catalog().await.chat_sessions, []);
     let read = timeline(&phone).await;
     assert!(

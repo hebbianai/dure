@@ -1394,6 +1394,17 @@ async fn read_inbox_events(mentioned: &Mentioned) -> Value {
         .clone()
 }
 
+fn assert_command_guidance(body: &str) {
+    assert_eq!(body.matches("fenced code block").count(), 1, "{body}");
+    assert!(
+        body.contains(
+            "Give a command the person should run in a fenced code block of its own: the exact \
+             text to paste, without `$`. Say why first."
+        ),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_transcript_turn() {
     let mentioned = mentioned_with_provider("antigravity").await;
@@ -1414,6 +1425,7 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
         body.contains("Your final response returns to this conversation automatically"),
         "{body}"
     );
+    assert_command_guidance(body);
 
     // Antigravity holds wakes until its first provider hook report; derive the
     // exact wake prompt from the committed delivery receipt as interaction_wake does.
@@ -1555,6 +1567,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         "{body}"
     );
     assert!(body.contains("`dure notify -- <text>`"), "{body}");
+    assert_command_guidance(body);
     assert!(
         !body.contains("returns to this conversation automatically"),
         "{body}"
@@ -1623,6 +1636,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         !remind_body.contains("returns to the conversation automatically"),
         "{remind_body}"
     );
+    assert_command_guidance(remind_body);
 
     // After the single nudge is recorded, finish() stops keeping the agent in the reply loop.
     let after_nudge = crate::phone_hub::personal_replies::finish(

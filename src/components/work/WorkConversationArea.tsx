@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, type RefObject, useRef } from "react";
-import { OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
+import { OpenAgentTerminalProvider, OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** A failed start has a conversation but no agent to own a Work side tab. */
@@ -11,20 +11,25 @@ export const WorkSignInSide = createContext<RefObject<HTMLDivElement | null> | n
  * live terminal view in place (#2967, #2651). */
 export function WorkConversationArea({
 	openWork,
+	openTerminal,
 	children,
 }: {
 	openWork?: (display: AgentDisplayState) => void;
+	/** Shows the agent's own terminal, which a message that waits offers. */
+	openTerminal?: () => void;
 	children: ReactNode;
 }) {
 	const side = useRef<HTMLDivElement>(null);
 	return (
 		<OpenAgentWorkProvider value={openWork}>
-			<WorkSignInSide.Provider value={side}>
-				<div className="flex min-h-0 min-w-0 flex-1">
-					{children}
-					<div className="contents" ref={side} />
-				</div>
-			</WorkSignInSide.Provider>
+			<OpenAgentTerminalProvider value={openTerminal}>
+				<WorkSignInSide.Provider value={side}>
+					<div className="flex min-h-0 min-w-0 flex-1">
+						{children}
+						<div className="contents" ref={side} />
+					</div>
+				</WorkSignInSide.Provider>
+			</OpenAgentTerminalProvider>
 		</OpenAgentWorkProvider>
 	);
 }
