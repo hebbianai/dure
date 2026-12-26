@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { CLIENT_OUTBOX_CAPABILITY, extractToClient, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, sendToClient } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 
@@ -150,6 +151,23 @@ describe("sendToClient", () => {
       { clientId: "711e9f4d".repeat(4), label: "desk", lastSeenAtMs: 2 },
     ]))).rejects.toThrow("4cce086b (\"work laptop\"), 711e9f4d (\"desk\"). Name one with --client ID");
     await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
+    // An older backend doesn't say which limit it was.
+    await expect(send(refusedWith("client_outbox_full"))).rejects.toThrow(/for that agent, for that computer, or from this agent/);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    for (const [limit, whose] of [["recipient", "already wait for that agent"], ["computer", "already wait for that computer"],
+      ["sender", "from this agent already wait, whoever they are for"]]) {
+      // As the transport reads the backend's answer.
+      const details = remoteRefusalDetails({}, { code: "client_outbox_full", message: "full", details: { outboxFull: {
+        limit, count: 64, oldestCreatedAtMs: now - 32 * 60_000, computerLastReadAtMs: now - 5_000 } } });
+      const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details }); });
+      await expect(send(request), limit).rejects.toMatchObject({ code: "client_outbox_full",
+        message: `64 ${limit === "computer" ? "messages and results" : "messages"} ${whose}, as many as may. The oldest has waited 32m. That computer last read this backend ` +
+          "5s ago. Send this one again once some have gone. Nothing was sent." });
+    }
+    clock.mockRestore();
+    expect(remoteRefusalDetails({}, { code: "client_outbox_full", message: "full",
+      details: { outboxFull: { limit: "\u001b[2J", count: 1, oldestCreatedAtMs: 1 } } })).toEqual({ code: "client_outbox_full" });
     // Without --client, the computer was the one whose agent started this one.
     await expect(send(refusedWith("client_outbox_client_unknown"))).rejects.toThrow(/whose agent started this one doesn't read messages/);
     await expect(sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId: "computer-0123456789", backend: backend(),
@@ -265,7 +283,7 @@ describe("dure send --to-client", () => {
     expect(output.mock.calls[0][0]).toBe(
       `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry 00000000, queued. ` +
       "That computer passes it on only if it relays messages from this backend to that one; for one that doesn't, " +
-      "this backend settles it unsupported.\n");
+      `this backend settles it unsupported.\n`);
   });
 
   it("leaves it for the agent that started this one with --parent", async () => {
@@ -277,7 +295,80 @@ describe("dure send --to-client", () => {
       backend: hostBackend });
     expect(output.mock.calls[0][0]).toBe(
       `Left for the agent that started this one on computer ${receipt.clientId}: entry 00000000, queued. ` +
-      "That computer delivers it to its agent's inbox when it next reads this backend.\n");
+      `That computer delivers it to its agent's inbox when it next reads this backend.\n`);
+  });
+
+  it("says how many messages wait here for that agent and how old the oldest is (#4288)", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(Date, "now").mockReturnValue(10_000_000);
+    const c = collaborators();
+    c.sendToClient = vi.fn(async () => ({ ...receipt, waiting: { count: 17, oldestCreatedAtMs: 10_000_000 - 12 * 60_000 } }));
+    await runSendCommand(["--to-client", "claude-1", "hi"], c);
+    expect(output.mock.calls[0][0]).toContain("17 messages wait here for claude-1, the oldest for 12m. See what became of it with dure send --to-client --status 00000000.");
+    c.sendToClient = vi.fn(async () => ({ ...receipt, waiting: { count: 1, oldestCreatedAtMs: 10_000_000 } }));
+    await runSendCommand(["--to-client", "claude-1", "hi"], c);
+    expect(output.mock.calls[1][0]).not.toContain("wait here");
+  });
+
+  it("looks up what became of a message, without a reason, and sends nothing (#4288)", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(Date, "now").mockReturnValue(10_000_000);
+    const entryId = "a".repeat(32);
+    const c = collaborators();
+    c.targetBackend = vi.fn(async () => backend());
+    const status = { schemaVersion: 1, entryId, clientId: receipt.clientId, createdAtMs: 10_000_000 - 3 * 3_600_000,
+      expiresAtMs: 1e12 };
+    const cases = [
+      [{ state: "queued", waiting: { count: 2, oldestCreatedAtMs: 0 } },
+        "is waiting, sent 3h ago. 2 messages wait here for the agent it names, the oldest for 2h.\n"],
+      [{ state: "delivered", settledAtMs: 10_000_000 - 30_000 }, "was delivered 30s ago, sent 3h ago.\n"],
+      ...["not_delivered", "expired", "unsupported"].map((state) =>
+        [{ state, settledAtMs: 10_000_000 - 30_000 }, "was not delivered 30s ago, sent 3h ago.\n"]),
+    ];
+    for (const [answer, said] of cases) {
+      const request = vi.fn(async () => ({ result: { ...status, ...answer } }));
+      c.readStatus = (asked) => messageStatus({ ...asked, environment: insideChatAgent, request });
+      await runSendCommand(["--to-client", "--status", entryId], c);
+      expect(output.mock.calls.at(-1)[0]).toBe(`Message aaaaaaaa for computer ${receipt.clientId} ${said}`);
+      expect(request.mock.calls[0][1]).toMatchObject({ operation: "client_outbox.status", body: { schemaVersion: 1, entryId } });
+      await runSendCommand(["--to-client", "--status", entryId, "--json"], c);
+      const { message } = JSON.parse(output.mock.calls.at(-1)[0]);
+      expect(["waiting", "delivered", "not_delivered"]).toContain(message.state);
+    }
+    expect(c.failures).toEqual([]);
+    expect(c.sendToClient).not.toHaveBeenCalled();
+    c.readStatus = (asked) => messageStatus({ ...asked, request: vi.fn(async () => { throw remote("client_outbox_entry_not_found"); }) });
+    await runSendCommand(["--to-client", "--status", entryId], c);
+    expect(c.failures.at(-1)).toMatch(/keeps no message with that ID/);
+    // Its failure never reads as a send that can be repeated.
+    await runSendCommand(["--to-client", "--status", entryId, "--json"], c);
+    const failed = JSON.parse(output.mock.calls.at(-1)[0]);
+    expect(failed).toMatchObject({ kind: "dure.send.to_client.status", error: { code: "client_outbox_entry_not_found" } });
+    expect(JSON.stringify(failed)).not.toMatch(/not_sent|Nothing was sent/);
+    await runSendCommand(["--to-client", "--status", "aaaa"], c);
+    expect(c.failures.at(-1)).toMatch(/6 or more characters/);
+    for (const args of [[], [entryId, "hello"]]) {
+      await runSendCommand(["--to-client", "--status", ...args], c);
+      expect(c.failures.at(-1)).toMatch(/takes one entry ID/);
+    }
+  });
+
+  it("finds a message by the beginning of its ID among those this agent sent (#4288)", async () => {
+    const entryId = `e1e1e1e1${"0".repeat(24)}`;
+    const request = vi.fn(async () => ({ result: { schemaVersion: 1, entryId, clientId: receipt.clientId, state: "delivered",
+      createdAtMs: 1, expiresAtMs: 2, settledAtMs: 2 } }));
+    const look = (options) => messageStatus({ entryId: "e1e1e1e1", backend: backend(), environment: insideChatAgent, request, ...options });
+    await expect(look()).resolves.toMatchObject({ entryId, state: "delivered" });
+    expect(request.mock.calls[0][1].body).toEqual({ schemaVersion: 1, entryId: "e1e1e1e1", sender: { agentId: "agent-work" } });
+    // A whole ID names no sender, so an older backend takes it too.
+    await look({ entryId });
+    expect(request.mock.calls[1][1].body).toEqual({ schemaVersion: 1, entryId });
+    await expect(look({ environment: {} })).rejects.toThrow(/Outside the agent that sent the message/);
+    for (const [code, said] of [["client_outbox_request_invalid", /only by its whole entry ID/],
+      ["client_outbox_entry_not_found", /No message this agent left, or more than one,/],
+      ["client_outbox_sender_unknown", /doesn't know the agent/]]) {
+      await expect(look({ request: vi.fn(async () => { throw remote(code); }) }), code).rejects.toThrow(said);
+    }
   });
 
   it("refuses options that only an ordinary send has", async () => {

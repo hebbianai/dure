@@ -219,15 +219,16 @@ older backends refuse the opt-in before a schedule is changed. Git-specific
 An agent hibernates after one day of confirmed idle, or after 30 minutes if a schedule
 started it. `dure runtime idle set` changes the day, and `dure runtime idle` counts the
 rests and wakes of the last seven days. A person's agent stays awake while a command
-still runs in its terminal, while its last turn stopped on an error, or as an
-Antigravity or Cursor terminal. A
+still runs in its terminal, while account recovery is going to continue its failed turn,
+or as a
+Cursor terminal. A
 hibernated agent keeps its conversation, and `dure runtime wake` resumes it. `dure ls` and
 `dure runs list` show it as `resting`, and for how long. A `dure send` wakes a
 hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
 backend, as where no app runs. While the account of a hibernated terminal agent is at
 its usage limit, `dure send` sends nothing and says until when. A message no program
 waits on, such as a mention or a child's result, is kept and wakes the agent after
-the reset. No message wakes an ended agent, or a hibernated Antigravity or Cursor
+the reset. No message wakes an ended agent, or a hibernated Cursor
 terminal. `dure runtime idle disable`
 covers agents a person started, not scheduled ones; `dure runs keep-awake NAME on`
 keeps one agent of either kind awake. Once a scheduled agent has
@@ -250,7 +251,7 @@ stopped at a usage limit or its sign-in, the occurrence waits, and a later one o
 the same schedule is merged into it. A prompt that still waits when its schedule
 is turned off or deleted, or comes to send another prompt or to another agent, is
 not sent. A hibernated agent wakes
-for it, except an Antigravity or Cursor terminal, whose prompt waits until it runs
+for it, except a Cursor terminal, whose prompt waits until it runs
 again. Once the agent was ended or removed, the schedule turns
 itself off, and `dure schedule runs` says why.
 It needs `schedule.agent_target_v1` on the backend.

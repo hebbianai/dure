@@ -117,6 +117,15 @@ impl Held {
         }
     }
 
+    /// What a message names its recipient here by, until that is found.
+    pub(crate) fn named_message(&self) -> Option<String> {
+        let entry = self.entry.as_deref()?;
+        (self.recipient.is_none()
+            && self.relayed_to().is_none()
+            && matches!(entry.content, ClientOutboxContentV1::Message { .. }))
+        .then(|| entry.recipient.key())
+    }
+
     /// The lane it waits in, once its recipient is found.
     pub(crate) fn lane(&self) -> Option<Lane> {
         self.recipient.as_ref().map(|agent| Lane {
@@ -159,6 +168,12 @@ pub(crate) enum Decision {
     /// Held until `until`. `recipient` names the lane it waits in, whose
     /// later entries wait behind it.
     Wait {
+        recipient: Option<Lane>,
+        until: Instant,
+    },
+    /// Held as `Wait` is, because the backend its lane is on couldn't take
+    /// it: a link holds a relay only so long for that.
+    Untaken {
         recipient: Option<Lane>,
         until: Instant,
     },
@@ -416,8 +431,8 @@ async fn decided_before(
     None
 }
 
-/// Reports `held` as not delivered without trying it: its lane already has
-/// as many held as one may, or a newer result of the same Run is held.
+/// Reports `held` as not delivered: the backend its lane is on couldn't take
+/// it for too long, or a newer result of the same Run is held.
 pub(crate) async fn refuse(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,

@@ -21,12 +21,14 @@
  * files, reads its key file, or replaces its keychain item.
  */
 import { createInterface } from "node:readline/promises";
+import { ageText } from "./age-text.mjs";
 import { appBackendContext } from "./backend-query-context.mjs";
 import { loadBackendProfiles } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { formatSubcommandHelp } from "./command-help.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
+import { nameOrShortId, shortId } from "./short-id.mjs";
 
 export const CLIENT_LINK_CAPABILITY = "client_link.v1";
 
@@ -213,7 +215,20 @@ function describeLink(link) {
   }
   return `Linked: last read ${new Date(link.lastReadAtMs).toISOString()}; since the link began, ` +
     `${count(link.delivered, "message")} delivered, ${count(link.notDelivered, "message")} not ` +
-    `(no agent it names here that this consent opens up), ${count(link.held, "waiting")}.`;
+    `(no agent it names here that this consent opens up), ${count(link.held, "waiting")}.${describeWaiting(link.waiting)}`;
+}
+
+/** The most agents one link's line names. */
+const MAX_NAMED = 10;
+
+/** Whom what a link holds is for and how long the oldest waits, the longest
+ * wait first; nothing from a backend that doesn't say. */
+function describeWaiting(waiting) {
+  if (!Array.isArray(waiting) || waiting.length === 0) return "";
+  const named = waiting.slice(0, MAX_NAMED).map(({ agentId, name, on, count: held, oldestSentAtMs }) =>
+    `${agentId ? nameOrShortId(name ?? agentId, agentId) : shortId(name)}${on ? ` on ${on}` : ""} (${held}, the oldest sent ${ageText(oldestSentAtMs)} ago)`);
+  const more = waiting.length - named.length;
+  return ` Waiting for ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
 }
 
 function count(n, noun) {

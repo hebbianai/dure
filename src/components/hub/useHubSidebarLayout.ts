@@ -62,7 +62,7 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -87,6 +87,8 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { createSettledWorkTimes, settledWorkVerdicts, subscribeSettledWork } from "@/lib/work/workTurnReads";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -138,6 +140,9 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
+	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
+	// The agents whose open request is still their lead's to answer (#4149).
+	const waitsForLead = useAgentAttention((state) => state.waitsForLead);
 	// The agents recovery is moving to another account, read as connecting:
 	// the phone's rows say so, as the desktop's do.
 	const switchingAccount = useAgentAttention((state) => state.switchingAccount);
@@ -154,6 +159,15 @@ export function useHubSidebarLayoutForSpaces(
 	// The Host's runtime state, for the approval a row waits on, which the
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
+	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const verdicts = useSyncExternalStore(subscribeSettledWork, settledWorkVerdicts);
+	// Subscribe only to messages already read by the app. No new watch.
+	const list = directConversations();
+	const directs = useSyncExternalStore(list.subscribe, () => list.getState().rows);
+	const settledWorkTimes = useMemo(createSettledWorkTimes, []);
+	const settled = useMemo(() => settledWorkTimes(verdicts, agents, directs, {
+		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
+	}, { restingSince, turns }), [settledWorkTimes, verdicts, agents, directs, runtimeStates, tiers, restingSince, turns]);
 	// The same history the Spaces pane reads for its unopened rows, and the
 	// same live-title revision counter `useSpaces` subscribes to.
 	const history = useRecentSessionHistory(sshHosts);
@@ -205,6 +219,17 @@ export function useHubSidebarLayoutForSpaces(
 		[projectIndex],
 	);
 
+	/** What its session does, and that its last turn failed where it rests
+	 * after that: the phone shows and counts such an agent as one in error. */
+	const displayStateOf = useMemo(
+		() => (agent: Agent) =>
+			shownAgentState(
+				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+				restingAfterFailure[agent.id],
+			),
+		[displayStates, activity, restingAfterFailure],
+	);
+
 	/** What the agent's backend recovery does and keeps for it, as the
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
@@ -212,12 +237,13 @@ export function useHubSidebarLayoutForSpaces(
 			continuesAtMs: recoveryWaits[agent.id],
 			limitResetsAtMs: recoveryLimits[agent.id],
 			restingSinceMs: restingSince[agent.id],
+			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
@@ -232,11 +258,12 @@ export function useHubSidebarLayoutForSpaces(
 	const readOf = useMemo(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
-			return readMarksKnown[agent.id] && counted
-				? { read: agentResultRead(counted, readMarks[agent.id]) }
-				: {};
+			return {
+				settledAtMs: settled.get(agent),
+				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
+			};
 		},
-		[turns, readMarks, readMarksKnown],
+		[turns, readMarks, readMarksKnown, settled],
 	);
 
 	/** The repository a project's rows are listed under, named as this
@@ -289,7 +316,7 @@ export function useHubSidebarLayoutForSpaces(
 					...repository,
 					cwd: agent.worktreePath, hostId: project?.sshHostId,
 					hostLabel: project?.sshHostId ? sshHostNameById.get(project.sshHostId) : undefined,
-					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+					displayState: displayStateOf(agent),
 					activityAt: agentRowActivityAt(sessionActivity[agent.sessionId], conversationActivityAt(agent.id, managedConversationId(agent))),
 					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
 					detailSource: "activity",
@@ -306,7 +333,7 @@ export function useHubSidebarLayoutForSpaces(
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, displayStateOf, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -326,7 +353,7 @@ export function useHubSidebarLayoutForSpaces(
 					// What its session does: the row's own state marks a resting
 					// agent idle, which the phone can't tell from a live one.
 					...(agent && {
-						displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+						displayState: displayStateOf(agent),
 					}),
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
@@ -339,7 +366,7 @@ export function useHubSidebarLayoutForSpaces(
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		});
-	}, [spaces, agents, displayStates, activity, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [spaces, agents, displayStateOf, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	useEffect(() => {
 		// Only the main window sends. A popout desktop window renders App too,

@@ -315,6 +315,27 @@ async fn a_later_message_after_an_earlier_agent_post_still_gets_its_automatic_re
     assert_eq!(list[3]["body"], "The final answer");
 }
 
+/// Another agent's `dure send` that joined the person's turn changes neither
+/// where its answer goes nor how often (#4189).
+#[tokio::test]
+async fn a_turn_an_agents_send_joined_still_answers_the_person_once() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "first", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
+    turn.inputs.push(Input {
+        taken: true,
+        client_message_id: Some("dure-send-1".into()),
+        origin: InputOrigin::Unattributed,
+    });
+    assert!(reply(&mentioned, &turn).await);
+    assert!(!reply(&mentioned, &turn).await);
+    let posted = messages(&mentioned, &conversation).await;
+    let posted = posted.as_array().unwrap();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[1]["body"], "The final answer");
+}
+
 #[tokio::test]
 async fn an_empty_final_response_posts_nothing() {
     let mentioned = Mentioned::start().await;
@@ -607,6 +628,202 @@ async fn an_agents_conversation_read_mark_counts_as_read_but_the_persons_does_no
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
     command(&mentioned.state, Some(AGENT), &mark).await.unwrap();
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+}
+
+#[tokio::test]
+async fn personal_chat_recovers_two_delayed_answers_from_accepted_turns() {
+    delayed_chat_answers(ChatCase::Delayed).await;
+}
+
+#[tokio::test]
+async fn personal_chat_recovers_answers_after_the_same_conversation_resumes() {
+    delayed_chat_answers(ChatCase::Resume).await;
+}
+
+#[tokio::test]
+async fn personal_chat_ignores_an_interleaved_late_row() {
+    delayed_chat_answers(ChatCase::LateRow).await;
+}
+
+#[tokio::test]
+async fn personal_chat_working_is_quiet() {
+    delayed_chat_answers(ChatCase::Working).await;
+}
+
+#[tokio::test]
+async fn personal_chat_working_after_a_long_history_is_quiet() {
+    delayed_chat_answers(ChatCase::LongWorking).await;
+}
+
+#[tokio::test]
+async fn personal_chat_keeps_a_complete_turn_at_the_page_limit() {
+    delayed_chat_answers(ChatCase::Limit).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ChatCase {
+    Delayed,
+    Resume,
+    LateRow,
+    Working,
+    LongWorking,
+    Limit,
+}
+
+async fn delayed_chat_answers(case: ChatCase) {
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, provider) = chat_coordinator(&mentioned.state).await;
+    let agent = chat.binding.agent_id.clone();
+    mentioned.agent = add(&mentioned.state, agent.as_str(), &mentioned.notes).await;
+    let dm = direct(&mentioned).await;
+    let opened = mentioned.opened().await;
+    for (key, text) in [("one", "First answer"), ("two", "Second answer")] {
+        if key == "two" && matches!(case, ChatCase::Working | ChatCase::LongWorking) {
+            crate::phone_hub::personal_replies::finish(
+                &mentioned.state,
+                &opened,
+                &mentioned.home(),
+                &agent,
+                true,
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let seq = post(&mentioned, &dm, None, key, "Question").await;
+        let delivery = opened
+            .message_deliveries(dm.clone(), vec![seq])
+            .await
+            .unwrap()
+            .remove(0);
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        mentioned
+            .keep(Vec::new(), vec![(delivery.id, Settlement::Taken)])
+            .await;
+        let intent = dure_app::AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: chat.binding.interaction_session_id.clone(),
+            runtime: chat.binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new(key).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(ids.input_id).unwrap(),
+            input: "Question".into(),
+            requested_at_ms: chat.at_ms(),
+        };
+        let effect = mentioned
+            .state
+            .agent_conversations
+            .service()
+            .start_turn(provider.as_ref(), &intent, None)
+            .await
+            .unwrap();
+        assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+        if key == "two" && matches!(case, ChatCase::Working | ChatCase::LongWorking) {
+            let _ = crate::backend_log::take_recorded();
+            mentioned
+                .pass(&mut Route::default(), &Turns::new(counted(1, true)))
+                .await;
+            let events = crate::backend_log::take_recorded();
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| event.name() == "work_step_failed"),
+                "{events:?}"
+            );
+            return;
+        }
+        if key == "one" && matches!(case, ChatCase::LongWorking | ChatCase::Limit) {
+            let batches = if case == ChatCase::Limit { 65 } else { 2 };
+            let filler = if case == ChatCase::Limit {
+                "a".into()
+            } else {
+                "a".repeat(1024)
+            };
+            for batch in 0..batches {
+                let mut rows = Vec::new();
+                for line in 0..64 {
+                    let mut row = chat.message(
+                        &format!("earlier-{batch}-{line}"),
+                        AgentTimelineMessageRoleV1::Assistant,
+                        &filler,
+                    );
+                    if let AgentTimelineMutationV1::Append { item } = &mut row {
+                        item.turn_id = Some(intent.turn_id.clone());
+                    }
+                    rows.push(row);
+                }
+                chat.commit(&mentioned.state, rows).await;
+            }
+        }
+        let mut rows = vec![
+            chat.message(
+                &format!("answer-{key}"),
+                AgentTimelineMessageRoleV1::Assistant,
+                text,
+            ),
+            chat.lifecycle(
+                &format!("done-{key}"),
+                AgentTimelineLifecycleStateV1::TurnCompleted,
+            ),
+        ];
+        for row in &mut rows {
+            if let AgentTimelineMutationV1::Append { item } = row {
+                item.created_at_ms = crate::now_ms().unwrap();
+                item.turn_id = Some(intent.turn_id.clone());
+                item.client_message_id = Some(intent.client_message_id.clone());
+            }
+        }
+        if key == "two" && case == ChatCase::LateRow {
+            let mut late = chat.message("late", AgentTimelineMessageRoleV1::Assistant, "Late row");
+            if let AgentTimelineMutationV1::Append { item } = &mut late {
+                item.turn_id = Some(AgentTurnIdV1::new("one").unwrap());
+            }
+            rows.insert(1, late);
+        }
+        chat.commit(&mentioned.state, rows).await;
+    }
+    if case == ChatCase::Resume {
+        let source = &chat.binding;
+        let resumed = mentioned
+            .state
+            .store
+            .replace_agent_interaction_runtime(&dure_app::AgentRuntimeReplacementV1 {
+                schema_version: 1,
+                interaction_session_id: source.interaction_session_id.clone(),
+                expected_binding_revision: source.binding_revision,
+                source: source.runtime.clone(),
+                source_execution_profile: source.execution_profile.clone(),
+                target: dure_app::AgentProviderRuntimeFenceV1 {
+                    runtime_generation: "resumed-runtime".into(),
+                    provider_epoch: "resumed-provider".into(),
+                },
+                target_execution_profile: source.execution_profile.clone(),
+                provider_conversation_ref: source.provider_conversation_ref.clone(),
+                replaced_at_ms: crate::now_ms().unwrap(),
+                target_provider_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(source.timeline_epoch, resumed.timeline_epoch);
+    }
+    for _ in 0..3 {
+        crate::phone_hub::personal_replies::finish(
+            &mentioned.state,
+            &opened,
+            &mentioned.home(),
+            &agent,
+            true,
+        )
+        .await
+        .unwrap();
+    }
+    let page = messages(&mentioned, &dm).await;
+    if case == ChatCase::Limit {
+        assert_eq!(page[2]["body"], "Second answer");
+        return;
+    }
+    assert_eq!(page.as_array().unwrap().len(), 4, "{page}");
+    assert_eq!(page[2]["body"], "First answer");
+    assert_eq!(page[3]["body"], "Second answer");
 }
 
 #[tokio::test]
@@ -1390,6 +1607,7 @@ async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() 
             &mentioned.home(),
             &AgentIdV1::new(AGENT).unwrap(),
             turn,
+            None,
         )
         .await
         .unwrap()

@@ -3,7 +3,7 @@ import { recoveryText } from "./agentRowText";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph } from "./dom";
-import { type HomeRow, type HubComputer, homeRowDisplayState } from "./homeProjection";
+import { type HomeRow, type HubComputer, homeRowDisplayState, restsAfterFailure } from "./homeProjection";
 import { t } from "./i18n";
 
 /** Reachable computer, session that cannot be attached. */
@@ -79,7 +79,7 @@ export function rowStateWords(
 	// it is why the row does not open, so a long line never cuts it off. An
 	// ended one needs no word: its hollow mark says it.
 	// One that rests says that instead (`recoveryText`, #3928).
-	const rests = view.agent?.restingSinceMs !== undefined;
+	const rests = view.agent?.restingSinceMs !== undefined || restsAfterFailure(view);
 	const lifecycleWord = !current && isUnattachable(view) && state !== "exited" && !rests;
 	if (lifecycleWord)
 		fields.push(infoText(view.row.source.session.lifecycle, false, "session-row__field"));
@@ -90,10 +90,12 @@ export function rowStateWords(
 	const namesState = !lifecycleWord && state === "unknown" && !view.computerSilent;
 	if (namesState)
 		fields.push(infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"));
+	// Its lead may still answer what it asks (#4149).
+	if (view.asksLead) fields.push(infoText(t("work.row.waitsForLead"), false, "session-row__field"));
 	const agent = messageWaits && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
 	const recovery = agent && recoveryText(agent, now);
 	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
-	return { fields, namesState };
+	return { fields, namesState: namesState || view.asksLead !== undefined };
 }
 
 /**

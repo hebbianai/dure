@@ -147,7 +147,7 @@ function alertedAgent(
 }
 
 /**
- * The Needs you card an alert's action answers: that agent, waiting on that
+ * The request an alert's action answers: that agent, waiting on that
  * very approval of that very process. None once it was answered or replaced,
  * so a late press never answers a newer request.
  */

@@ -5,6 +5,7 @@
 // that this window can't reach it.
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
+import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { WaitBar } from "@/components/team/WaitBar";
@@ -23,15 +24,18 @@ import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { t } from "@/lib/i18n";
+import { resolveText, t } from "@/lib/i18n";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
 const OpenAgentWork = createContext<
@@ -63,26 +67,76 @@ const Dot = () => (
 	</span>
 );
 
-/** Also shown when a program asks its first question before the first message. */
-export function AgentWaitBar({ display, reported }: { display: AgentDisplayState; reported?: string }) {
+/** Over the box: the agent's last turn failed. It says why and offers what the
+ * agent's Chat pane does, where the reason is known (`failure`), and always
+ * the way to its work, where the screen has one (#4284). */
+export function FailedTurnBar({
+	failure,
+	reported,
+	children,
+}: {
+	failure?: TurnFailurePresentation;
+	reported?: string;
+	/** What came of the last way on, under the reason. */
+	children?: ReactNode;
+}) {
 	const openWork = useContext(OpenAgentWork);
-	const isDanger = AGENT_STATUS_MARK[display].tone === "danger";
-	const accent = isDanger ? "text-status-error" : "text-status-warn";
-	const canOpenWork = Boolean(openWork && isWorkAttentionState(display));
+	const terminal = useContext(OpenAgentTerminal);
+	return (
+		<WaitBar slot="team-agent-now" tone="danger" stacked>
+			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
+				<span role="status" className="min-w-0 font-semibold text-status-error">
+					{t(failure?.copy ?? "agents.chat.lifecycle.turn_failed")}
+				</span>
+				<Quote message={reported} emphasis />
+				{failure?.detail && (
+					<span data-selectable className="mt-0.5 basis-full break-words text-muted-foreground">
+						{resolveText(failure.detail)}
+					</span>
+				)}
+				{children}
+				<ChatTurnFailureActions failure={failure}>
+					{openWork && (
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							wrap
+							className={CHAT_QUIET_ACTION}
+							onClick={() => openWork("error")}
+						>
+							{t(terminal ? "agents.nativeChat.answer.openTerminal" : "work.conversation.showWork")}
+						</Button>
+					)}
+				</ChatTurnFailureActions>
+			</div>
+		</WaitBar>
+	);
+}
+
+/** Also shown when a program asks its first question before the first message. */
+export function AgentWaitBar({ display, reported, onAct }: {
+	display: AgentDisplayState;
+	reported?: string;
+	/** Answers it itself, instead of opening the agent's work. */
+	onAct?: () => void;
+}) {
+	const openWork = useContext(OpenAgentWork);
+	if (display === "error") return <FailedTurnBar reported={reported} />;
+	const run = onAct ?? (openWork && isWorkAttentionState(display) ? () => openWork(display) : undefined);
 	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
 		<WaitBar
 			slot="team-agent-now"
-			tone={isDanger ? "danger" : "attention"}
-			action={canOpenWork && openWork ? { label: act, run: () => openWork(display) } : undefined}
+			action={run && { label: act, run }}
 		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-				<span className={cn("shrink-0 font-semibold", accent)}>
+				<span className="shrink-0 font-semibold text-status-warn">
 					{t(AGENT_STATUS_MARK[display].labelKey)}
 				</span>
 				<Quote message={reported} emphasis />
 			</span>
-			{canOpenWork && (
+			{run && (
 				<span
 					aria-hidden="true"
 					className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
@@ -92,6 +146,18 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 				</span>
 			)}
 		</WaitBar>
+	);
+}
+
+/** A signed-out agent's line. A Chat has no terminal to sign in at, so its
+ * line opens the sign-in itself. */
+function SignedOutBar({ agent }: { agent: Agent }) {
+	const signIn = useWorkAgentSignIn(agent);
+	return (
+		<AgentWaitBar
+			display="signedOut"
+			onAct={signIn && agentSessionWindowTarget(agent)?.kind === "chat" ? () => void signIn.open() : undefined}
+		/>
 	);
 }
 
@@ -158,10 +224,12 @@ export function TeamAgentNow({
 	// One of this app's agents whose session ended: Resume, right above the
 	// box (#3407).
 	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
-	const app = useIndexedAgent(ended ?? "");
+	const signedOut = now?.kind === "waits" && now.display === "signedOut" && partner?.kind === "agent" ? partner.agentId : undefined;
+	const app = useIndexedAgent(ended ?? signedOut ?? "");
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
+	if (signedOut && app) return <SignedOutBar agent={app} />;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} />;
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));

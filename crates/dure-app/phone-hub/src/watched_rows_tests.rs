@@ -926,6 +926,44 @@ fn blocked() -> Reading {
     reading(EPOCH, "waiting", "approval_required", 0)
 }
 
+/// A row says that its agent waits for its lead only beside a request a lead
+/// can answer: the reading may be newer than what was decided of it (#4149).
+#[test]
+fn a_wait_for_a_lead_is_served_beside_the_request_alone() {
+    let rows = Rows::new();
+    let waits = Recovery {
+        wait_for_leads: [agent("a"), "chat-a".to_owned()].into(),
+        ..Recovery::default()
+    };
+    rows.read("a", 1, blocked(), T0);
+    rows.read("b", 1, blocked(), T0);
+    let asked = rows.rows.asking();
+    let mut asked: Vec<_> = asked.iter().map(|(key, id, _)| (key, id)).collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            (&"a".to_owned(), &agent("a")),
+            (&"b".to_owned(), &agent("b"))
+        ]
+    );
+    let said = |key| rows.served_with(key, T0, &waits).unwrap().waits_for_lead;
+    assert_eq!((said("a"), said("b")), (Some(true), None));
+    rows.read("a", 2, idle(0), T0 + 1_000);
+    assert_eq!(said("a"), None, "it was answered since");
+
+    rows.rows.chat_joins(Writer::Rows);
+    let chat = |attention: &str| {
+        rows.rows
+            .chat_read("chat-a", &chat_activity("waiting", attention), Some(T0));
+        rows.chat_served("chat-a", true, &waits)
+            .unwrap()
+            .waits_for_lead
+    };
+    assert_eq!(chat("input_required"), Some(true));
+    assert_eq!(chat("error"), None);
+}
+
 /// A build that does not list `live_states.v1` serves a row only the
 /// approval its reading holds: no state, no time, and a row whose reading
 /// holds none is left as it is. A stale one is not served.
@@ -1464,19 +1502,26 @@ impl Rows {
 #[test]
 fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
     let rows = Rows::new();
-    let resting = Recovery {
+    let resting = |after_failure| Recovery {
         resting_sessions: [(
             crate::seats::SessionKey {
                 session_id: "a".into(),
                 workspace_id: WORKSPACE.into(),
             },
-            T0,
+            Rest {
+                since_ms: T0,
+                after_failure,
+            },
         )]
         .into(),
         ..Recovery::default()
     };
     let terminal = |recovery: &Recovery, states| {
         let mut rows_served = vec![row("a")];
+        rows_served[0].presentation = Some(SessionPresentation {
+            settled_at_ms: Some(T0 - 1),
+            ..SessionPresentation::default()
+        });
         rows.rows.serve(
             &mut rows_served,
             &rows.layout.get_with_screen().1,
@@ -1485,14 +1530,41 @@ fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
             recovery,
             None,
         );
-        rows_served.remove(0).presentation?.resting_since_ms
+        let shown = rows_served.remove(0).presentation?;
+        let state = shown.display_state?;
+        assert_eq!(shown.settled_at_ms, (state != "error").then_some(T0 - 1));
+        Some((state, shown.resting_since_ms?))
     };
-    assert_eq!(terminal(&resting, true), Some(T0));
-    assert_eq!(terminal(&resting, false), None);
+    let shows = |state: &str| Some((state.to_owned(), T0));
+    assert_eq!(terminal(&resting(false), true), shows("exited"));
+    // Its last turn had failed, and the row still says so.
+    assert_eq!(terminal(&resting(true), true), shows("error"));
+    assert_eq!(terminal(&resting(true), false), None);
     assert_eq!(terminal(&Recovery::default(), true), None);
 
     rows.layout.publish(seating(&["a"]));
-    assert_eq!(terminal(&resting, true), None);
+    assert_eq!(terminal(&resting(true), true), None);
+}
+
+/// A resting chat agent's feed says that it exited; its listing knows more.
+#[test]
+fn a_chat_that_rests_after_a_failure_still_shows_it() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let exited = chat_activity("waiting", "none");
+    rows.rows.chat_read("chat-a", &exited, Some(T0));
+    let mut listed = vec![chat_session("chat-a")];
+    listed[0].presentation = Some(SessionPresentation {
+        display_state: Some("error".into()),
+        resting_since_ms: Some(T0),
+        ..SessionPresentation::default()
+    });
+    let screen = rows.layout.get_with_screen().1;
+    rows.rows
+        .serve_chats(&mut listed, &screen, true, &Recovery::default(), None);
+    let shown = listed.remove(0).presentation.unwrap();
+    assert_eq!(shown.display_state.as_deref(), Some("error"));
+    assert_eq!(shown.activity_at, Some(T0));
 }
 
 /// A chat agent's row shows what its feed told: the state by the rule a

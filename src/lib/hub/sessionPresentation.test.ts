@@ -62,6 +62,12 @@ it("offers the phone the settings it may change on an Agent row and none on othe
 	expect(sessionPresentation({ kind: "term" })).not.toHaveProperty("agentSettings");
 });
 
+it("says that a request is still the lead's only while it is", () => {
+	const row = { kind: "agent" as const, displayState: "blocked" as const };
+	expect(sessionPresentation({ ...row, waitsForLead: true })).toMatchObject({ displayState: "blocked", waitsForLead: true });
+	expect(sessionPresentation({ ...row, waitsForLead: undefined })).not.toHaveProperty("waitsForLead");
+});
+
 it("offers the pin only where the Agent's backend listed it, and carries it when on", () => {
 	const agent = { agentId: "agent-1" };
 	const unpinned = sessionPresentation(
@@ -126,4 +132,11 @@ it("carries a reached usage limit only while one is known", () => {
 	expect(JSON.stringify(sessionPresentation({ kind: "agent", displayState: "error" }))).not.toContain(
 		"limitResetsAtMs",
 	);
+});
+
+it("carries the exact settled message time independently of activity and omits unknown results", () => {
+	const time = 1_700_000_000_123;
+	expect(sessionPresentation({ kind: "agent", activityAt: time + 456, settledAtMs: time }))
+		.toMatchObject({ settledAtMs: time, activityAt: time + 456 });
+	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
 });

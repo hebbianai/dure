@@ -189,16 +189,20 @@ describe("TeamAgentNow", () => {
 		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
-	it("stays a non-clickable bar where there is no work to open, and uses danger tone for errors", () => {
+	it("stays a non-clickable bar where there is no work to open", () => {
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows();
 		expect(showWork()).toBeNull();
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
-		cleanup();
+	});
+
+	it("says that the turn failed and leads to the agent's work, never the bare word Error (#4284)", () => {
+		const openWork = vi.fn();
 		runsHere("error");
-		shows(undefined, vi.fn());
-		expect(line()).toBe(t("agents.status.error"));
-		expect(showWork()).toBeNull();
+		shows(undefined, openWork);
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${t("work.conversation.showWork")}`);
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
 		expect(errorBar?.className).toContain("border-status-error");
@@ -318,5 +322,27 @@ describe("TeamAgentNow", () => {
 		view.rerender(<TeamAgentNow listed={listed} />);
 		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.row.signInExit") })).toBeNull();
+	});
+
+	it("opens a signed-out Chat agent's sign-in itself, and a terminal agent's own terminal (#4173)", () => {
+		const openWork = vi.fn();
+		runsHere("signedOut");
+		const act = () => fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
+		signIn.open.mockClear();
+		shows(undefined, openWork);
+		act();
+		expect(openWork).toHaveBeenCalledExactlyOnceWith("signedOut");
+		expect(signIn.open).not.toHaveBeenCalled();
+		cleanup();
+		useStore.setState({
+			agents: [agentFixture({
+				id: "agent-helper", sessionId: "session-helper",
+				interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" },
+			})],
+		});
+		shows(undefined, openWork);
+		act();
+		expect(signIn.open).toHaveBeenCalledOnce();
+		expect(openWork).toHaveBeenCalledOnce();
 	});
 });

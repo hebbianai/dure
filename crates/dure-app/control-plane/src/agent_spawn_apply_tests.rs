@@ -619,6 +619,56 @@ async fn native_preflight_rejection_names_the_failed_provider_check() {
     ));
 }
 
+#[tokio::test]
+async fn a_start_whose_cli_is_missing_records_nothing_and_goes_through_once_it_is_there() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let mut native = request();
+    native.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+    native.provider_id = ProviderIdV1::new("claude").unwrap();
+    let start = |executable: String| {
+        let (store, native) = (store.clone(), native.clone());
+        async move {
+            let providers = crate::provider_extension::test_installed_provider_registry(
+                "claude",
+                &executable,
+                dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+                    path: "/fixture/managed-claude-settings.json".into(),
+                },
+            );
+            agent_spawn_api::preview(
+                &store,
+                &providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                native,
+                1,
+            )
+            .await
+        }
+    };
+    let recorded = || async {
+        store
+            .list_agent_spawn_receipts(None, dure_app_sqlite::AgentSpawnListing::All)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        start("dure-missing-provider-fixture".into())
+            .await
+            .unwrap_err(),
+        "agent_spawn_provider_preflight_failed:provider_executable_unavailable"
+    );
+    assert_eq!(recorded().await, 0);
+    let installed = std::env::current_exe().unwrap();
+    start(installed.to_str().unwrap().into()).await.unwrap();
+    assert_eq!(recorded().await, 1);
+}
+
 #[test]
 fn unattended_launches_unpin_the_terminal_only_without_the_native_integration() {
     let codex = ProviderIdV1::new("codex").unwrap();

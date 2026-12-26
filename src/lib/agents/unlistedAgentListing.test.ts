@@ -4,7 +4,10 @@ import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
-import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import {
+	projectAgentRuntimeAtRest,
+	projectAgentRuntimeTransition,
+} from "@/lib/agents/agentRuntimeStoreProjector";
 import type { DureAgentRuntimeChangeEventV1 } from "@/lib/ipc/dureAgentRuntimeChanges";
 import { createDureAgentRuntimeClient, type DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { agentKey } from "@/lib/work/conversationList";
@@ -133,6 +136,7 @@ describe("listUnlistedAgent", () => {
 			snapshot: useStore.getState,
 			inspect,
 			project: projectAgentRuntimeTransition,
+			projectAtRest: projectAgentRuntimeAtRest,
 			convergeUnmanaged: vi.fn(),
 			warn,
 		});
@@ -242,7 +246,7 @@ describe("listUnlistedAgent", () => {
 				expect(child.absent).not.toHaveBeenCalled();
 				expect(useStore.getState().agentActivity[agentId]).toBe("exited");
 				useAgentAttention.setState({ displayStates: { [agentId]: "exited" } });
-				const lists = { waits: [], signedOutSwitches: [], restingSince: { [agentId]: 5 } };
+				const lists = { waits: [], signedOutSwitches: [], resting: { since: { [agentId]: 5 }, afterFailure: {} } };
 				const reports = new Map([["local", { lists, covers: new Set([agentId]), failures: 0 }]]);
 				useAgentAttention.getState().setRecoveryFacts(mergeRecoveryWaits(useStore.getState(), reports));
 				expect(useAgentAttention.getState().restingSince[agentId]).toBe(5);

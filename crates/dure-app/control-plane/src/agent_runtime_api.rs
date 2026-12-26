@@ -146,6 +146,12 @@ pub(super) async fn dispatch(
                 })?;
             Ok(boxed_operation(|| agent_runtime_session_lookup::resolve(state, body)).await?)
         }
+        agent_runtime_session_lookup::LIST_OPERATION => {
+            Ok(
+                boxed_operation(|| agent_runtime_session_lookup::list(state, &request.body))
+                    .await?,
+            )
+        }
         agent_runtime_stake::OPERATION => {
             boxed_operation(|| agent_runtime_stake::inspect(state, &request.body)).await
         }

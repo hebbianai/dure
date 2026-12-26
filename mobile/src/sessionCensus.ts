@@ -114,6 +114,8 @@ export function createSessionCensus(options: {
   refresh: () => Promise<void>;
   /** The Hubs only; `fresh` after this phone changed something there. */
   hubs: (read?: { fresh?: boolean }) => Promise<void>;
+  /** Redraw the list at its next quiet deadline without reading a Hub. */
+  finishAt: (deadline: number | undefined) => void;
   sync: () => void;
   dispose: () => void;
 } {
@@ -140,7 +142,24 @@ export function createSessionCensus(options: {
   };
   const serverFlight = createFlight({ epoch: options.epoch, live, run: readServers });
 
+  let deadline: number | undefined;
+  let finishTimer: ReturnType<typeof setTimeout> | undefined;
+  function finishAt(next: number | undefined): void {
+    if (next !== deadline || !active()) {
+      clearTimeout(finishTimer);
+      finishTimer = undefined;
+      deadline = next;
+    }
+    if (deadline === undefined || finishTimer !== undefined || !active()) return;
+    finishTimer = setTimeout(() => {
+      finishTimer = undefined;
+      deadline = undefined;
+      if (active()) options.publish({}, true, true);
+    }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
+  }
+
   function sync(): void {
+    finishAt(deadline);
     if (!active()) {
       clearTimer();
       unseenSince ??= Date.now();
@@ -344,6 +363,8 @@ export function createSessionCensus(options: {
 
   const hide = () => { suspended = true; sync(); };
   const visible = () => {
+    // The foreground redraw projects all elapsed deadlines in one pass.
+    finishAt(undefined);
     if (active()) options.publish({}, true, true);
     sync();
   };
@@ -357,11 +378,12 @@ export function createSessionCensus(options: {
   if (options.root.parentNode) observer.observe(options.root.parentNode, { childList: true });
   function dispose(): void {
     disposed = true;
+    finishAt(undefined);
     clearTimer();
     observer.disconnect();
     page.removeEventListener("visibilitychange", visible);
     viewport.removeEventListener("pagehide", hide);
     viewport.removeEventListener("pageshow", show);
   }
-  return { refresh: () => read(true), hubs: (hubs) => read(false, hubs?.fresh), sync, dispose };
+  return { refresh: () => read(true), hubs: (hubs) => read(false, hubs?.fresh), finishAt, sync, dispose };
 }

@@ -8,13 +8,23 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { inspectAgentRuntime, listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { bindingProjection } from "./session-naming.mjs";
 import { accountReference, projectedGeneration, sameGeneration } from "./session-runtime-projection.mjs";
+import { boundedText, record } from "./contracts/wire-validation.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+
+const LIST_OPERATION = "agent_runtime.native_session.list";
+/** A backend with this answers for all the rows of a listing at once (#4264). */
+export const NATIVE_SESSION_LIST_CAPABILITY = "agent_runtime.native_session.list.v1";
+/** The most Sessions a backend takes in one request. */
+const MAX_LISTED_SESSIONS = 256;
+/** What a full request can answer; the default is for one Agent's facts. */
+const MAX_LIST_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 /** Whether `backend` is asked for this row's Agents: a live Session the app's
  * Agent list names none for and no Chat runtime runs in, on a backend this
- * machine reaches without a network. The lookup costs requests per row, and
- * over SSH each request starts its own ssh process, so a remote listing keeps
- * its single request and `dure runs show <session-id>` names a row's Agent
- * there. */
+ * machine reaches without a network. A backend that predates the list costs
+ * requests per row, and over SSH each request starts its own ssh process, so
+ * a remote listing keeps its single request and `dure runs show <session-id>`
+ * names a row's Agent there. */
 export function asksBackendForAgents(backend, session) {
   return backend?.profile?.transport?.kind === "local" && !backend.error &&
     session.liveness.state === "alive" &&
@@ -54,6 +64,65 @@ async function boundAgent(scope, session, agentId) {
   };
 }
 
+/** The Agents bound to `session`, as `{agent, generation}`, projected onto its row. */
+function projectBound(session, bound) {
+  const runtimeGeneration = projectedGeneration(session.runtime?.generation);
+  return bindingProjection(bound, {
+    exactRuntimeGeneration: session.liveness.exactGeneration && runtimeGeneration !== null,
+    exact: (entry) => entry.generation !== null && sameGeneration(entry.generation, runtimeGeneration),
+    project: (entry) => entry.agent,
+  });
+}
+
+/** One listed Session's Agents, or null when an entry does not say whose it is. */
+function parseListedAgents(entry) {
+  if (!Array.isArray(entry.agents) || !entry.agents.every((agent) => isDureDomainIdV1(agent?.agentId))) return null;
+  return entry.agents.map((agent) => ({
+    workspaceId: agent.workspaceId,
+    agent: {
+      id: agent.agentId,
+      name: boundedText(agent.name, 1024) ? agent.name : null,
+      accountReference: accountReference(agent.executionProfile, agent.credentialReferenceId),
+    },
+    generation: projectedGeneration(agent.generation),
+  }));
+}
+
+/** The backend's projection of each of `sessions`, in their order, each as
+ * readBackendProjection gives it, from one request for up to
+ * MAX_LISTED_SESSIONS of them. Undefined for a backend that predates the list. */
+export async function listBackendProjections(backend, sessions, {
+  requestBackend = performBackendProfileRequest,
+  deadlineMs,
+  signal,
+} = {}) {
+  if (!backend.profile.expected?.capabilities?.includes(NATIVE_SESSION_LIST_CAPABILITY)) return undefined;
+  const sessionIds = [...new Set(sessions.map((session) => session.sessionId))];
+  const listed = new Map();
+  for (let start = 0; start < sessionIds.length; start += MAX_LISTED_SESSIONS) {
+    try {
+      const response = await requestBackend(backend.profile, {
+        operation: LIST_OPERATION, requiredCapabilities: [NATIVE_SESSION_LIST_CAPABILITY],
+        body: { schemaVersion: 1, sessionIds: sessionIds.slice(start, start + MAX_LISTED_SESSIONS) },
+      }, {
+        ...backend.transportOptions,
+        maxResponseBytes: MAX_LIST_RESPONSE_BYTES,
+        ...(deadlineMs === undefined ? {} : { deadlineMs }),
+        ...(signal ? { signal } : {}),
+      });
+      for (const entry of response.result.sessions) {
+        if (record(entry)) listed.set(entry.sessionId, parseListedAgents(entry));
+      }
+    } catch {
+      // The rows it was asked for stay unnamed; the others are still asked for.
+    }
+  }
+  return sessions.map((session) => {
+    const agents = listed.get(session.sessionId);
+    return agents ? projectBound(session, agents.filter(({ workspaceId }) => workspaceId === session.workspaceId)) : null;
+  });
+}
+
 /** The backend's projection of one Session's Agents, shaped like the app's,
  * or null when the backend cannot say. */
 export async function readBackendProjection(backend, session, {
@@ -78,10 +147,5 @@ export async function readBackendProjection(backend, session, {
   if (agentIds === null) return null;
   const bound = await Promise.all(agentIds.map((agentId) => boundAgent(scope, session, agentId)));
   if (bound.includes(undefined)) return null;
-  const runtimeGeneration = projectedGeneration(session.runtime?.generation);
-  return bindingProjection(bound.filter(Boolean), {
-    exactRuntimeGeneration: session.liveness.exactGeneration && runtimeGeneration !== null,
-    exact: (entry) => entry.generation !== null && sameGeneration(entry.generation, runtimeGeneration),
-    project: (entry) => entry.agent,
-  });
+  return projectBound(session, bound.filter(Boolean));
 }

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { createDockview } from "dockview-react";
 import type { ComponentProps, ReactNode } from "react";
+import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
 import type { ManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
@@ -38,6 +39,7 @@ import { publishConversationTitle } from "@/lib/agents/chat/conversationPresenta
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 
 const mocks = vi.hoisted(() => ({
+	moveToChat: vi.fn(async () => ({ kind: "waits" as const })),
 	inspectExact: vi.fn(),
 	splitHandler: undefined as ((direction: "right" | "below") => void) | undefined,
 	startTerminal: vi.fn(),
@@ -209,6 +211,14 @@ vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
 vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => ({
 	resumeExactManagedAgentPane: mocks.resumeExactConversation,
 }));
+// The View control's move into Chat is the request the agent's backend may
+// keep for its rest (#3902).
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/agents/agentRuntimeTransitionAction")
+	>()),
+	transitionAgentRuntimeAtRest: mocks.moveToChat,
+}));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	homeDir: () => new Promise<string>(() => {}),
@@ -363,7 +373,7 @@ function launchSelection(): AgentRuntimeLaunchSelectionView {
 
 const historyActionLease = {
 	busy: false,
-	async run(action: () => Promise<void>) {
+	async run(_target: AgentConversationTarget, action: () => Promise<void>) {
 		await action();
 		return true;
 	},
@@ -901,7 +911,8 @@ describe("NativeAgentPanel mount", () => {
 		expect(mocks.terminalAttachRecovery?.startSession).toBeUndefined();
 	});
 
-	it("direct-attaches 32 local and SSH panes without runtime preflight", () => {
+	// Counts calls, not time: 32 panes take seconds on a busy machine.
+	it("direct-attaches 32 local and SSH panes without runtime preflight", { timeout: 30_000 }, () => {
 		const agents = Array.from({ length: 32 }, (_, index) =>
 			mountedAgent(index),
 		);
@@ -1163,7 +1174,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it("projects the committed runtime credential after the global account changes", () => {
+	it("projects the committed runtime credential after the global account changes", async () => {
 		const accountA = {
 			id: "account-a",
 			provider: "codex" as const,
@@ -1187,8 +1198,6 @@ describe("NativeAgentPanel mount", () => {
 				credential_generation: "generation-a",
 			},
 		};
-		const switchToStructuredChat = vi.fn().mockResolvedValue(undefined);
-
 		render(
 			<NativeAgentPanel
 				agent={agent}
@@ -1196,18 +1205,68 @@ describe("NativeAgentPanel mount", () => {
 				panelProps={panelProps(agent.id)}
 				launchSelection={launchSelection()}
 				switchCredential={vi.fn()}
-				switchToStructuredChat={switchToStructuredChat}
+				switchToStructuredChat={vi.fn()}
 			/>,
 		);
 
 		expect(mocks.credentialSwitcherProps?.currentAccount).toBe(accountA);
 		expect(mocks.credentialSwitcherProps?.followsGlobal).toBe(false);
+		// The move names no account: the agent's backend keeps the login the
+		// agent runs on.
 		fireEvent.click(screen.getByRole("button", { name: "profile switch" }));
-		expect(switchToStructuredChat).toHaveBeenCalledWith(
-			agent.id,
-			accountA.id,
-			"preserve",
-			undefined,
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: { chat: true },
+			}),
+		);
+	});
+
+	// A change the agent's backend keeps is no intent of this app: the pane's
+	// account control asks that backend, as every other surface does (#3902).
+	it("applies and cancels a waiting account change by asking the agent's backend", async () => {
+		const agent = {
+			...mountedAgent(0),
+			atRest: {
+				changeId: "change-1",
+				askedRevision: 2,
+				choice: { account: { id: "account-b" } },
+				askedAtMs: 1_000,
+				deadlineMs: 2_000,
+			},
+		};
+		useStore.setState({ agents: [agent] });
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		const control = mocks.credentialSwitcherProps as {
+			pending?: { targetCredentialId: string | null };
+			onApplyNow(): void;
+			onCancel(): void;
+		};
+		expect(control.pending?.targetCredentialId).toBe("account-b");
+
+		control.onCancel();
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: { account: "drop" },
+			}),
+		);
+		control.onApplyNow();
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: {},
+				now: true,
+			}),
 		);
 	});
 
@@ -1587,9 +1646,8 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it("exposes and completes the Chat action while cached project routing is absent", () => {
+	it("exposes and completes the Chat action while cached project routing is absent", async () => {
 		const agent = mountedAgent(0);
-		const switchToStructuredChat = vi.fn().mockResolvedValue(undefined);
 		mocks.projectOverride = undefined;
 
 		render(
@@ -1599,17 +1657,17 @@ describe("NativeAgentPanel mount", () => {
 				panelProps={panelProps(agent.id)}
 				launchSelection={launchSelection()}
 				switchCredential={vi.fn()}
-				switchToStructuredChat={switchToStructuredChat}
+				switchToStructuredChat={vi.fn()}
 			/>,
 		);
 
 		fireEvent.click(screen.getByRole("button", { name: "profile switch" }));
 
-		expect(switchToStructuredChat).toHaveBeenCalledWith(
-			agent.id,
-			null,
-			"preserve",
-			undefined,
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: { chat: true },
+			}),
 		);
 	});
 

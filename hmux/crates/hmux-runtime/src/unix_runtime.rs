@@ -2889,8 +2889,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         record_exit(&completed.tombstone);
         recorded = true;
         let broadcasts = completed
-            .final_snapshot
-            .agent_runtime_state
+            .changed_agent_runtime_state
             .map(FrameBody::AgentRuntimeState)
             .into_iter()
             .collect();

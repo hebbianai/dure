@@ -6,8 +6,8 @@
  *
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
- * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. `needsYou` makes a card from the needs-person authority
+ * forward carries its card (`openRequests`), whose approval the row
+ * answers in place. `openRequests` makes a card from the needs-person authority
  * (`needsPersonOf`) for an agent on a computer that answers, and the row
  * waits on it as the desktop's does (`needsPersonOnWork`, #3407): an exit
  * its Host recorded for the process only while the person's message is the
@@ -34,8 +34,10 @@ import {
 	workConversationList,
 } from "@/lib/work/conversationList";
 import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
+import { moment } from "@/lib/team/client/wireReaders";
 import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
-import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/workSections";
+import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, type WorkFinishFacts } from "@/lib/work/finishedAgents";
+import { leadsFirst, noChoices, organizeWorkRows, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { type FolderCard, folderCards } from "./homeFolderQuestion";
@@ -49,8 +51,34 @@ import {
 	homeRows,
 	markedAgentId,
 	type NeedsYouCard,
-	needsYou,
+	openRequests,
 } from "./homeProjection";
+
+export const FINISHED_GROUP = "finished";
+
+/** The phone only moves live (including resting) rows with a confirmed
+ * turn. Ended and unlisted agents keep their existing places. A worker's
+ * deadline will also reconsider its lead, even through nested teams. */
+export function quietWorkRows<R extends WorkConversationRow>(
+	rows: readonly R[],
+	choices: WorkListChoices,
+	states: Readonly<Record<string, AgentDisplayState | undefined>>,
+	facts: WorkFinishFacts,
+) {
+	const finished: R[] = [];
+	let nextFinish: number | undefined;
+	const active = collectActiveLeadKeys(rows, choices, states, facts);
+	const afterDeadlines = { ...facts, nowMs: Infinity };
+	for (const row of rows) {
+		const at = quietAt(row);
+		if (!Number.isFinite(at) || facts.turns.get(row.key) !== true) continue;
+		// Check all the same exclusions before arming a future deadline.
+		if (!isFinishedWorkRow(row, choices, states, active, afterDeadlines)) continue;
+		if (at <= facts.nowMs) finished.push(row);
+		else if (nextFinish === undefined || at < nextFinish) nextFinish = at;
+	}
+	return { finished, nextFinish };
+}
 
 /** One row of the list. */
 export interface WorkItem {
@@ -63,6 +91,9 @@ export interface WorkItem {
 	/** What its agent asks the person, or why it stopped, when its computer
 	 * says. */
 	readonly card?: NeedsYouCard;
+	/** What its agent asks while its lead may still answer: shown where the
+	 * person opens the agent, not on the row. */
+	readonly asksLead?: NeedsYouCard;
 	/** Something waits for the person: words not read, a question with no
 	 * answer, or a wait only they can end. */
 	readonly waits: boolean;
@@ -98,6 +129,8 @@ export interface WorkList {
 	/** The agents that list leaves out, newest activity first: reached by
 	 * Search only. */
 	readonly others: readonly WorkItem[];
+	/** The next time any group can change without news from a computer. */
+	readonly nextFinish?: number;
 	/** How many rows wait for the person. */
 	readonly waiting: number;
 }
@@ -119,6 +152,7 @@ function sessionOf(view: HomeRow): ListAgent["session"] {
 const rowKey = (view: HomeRow): string => `row\n${view.row.key}`;
 
 export interface WorkListOptions {
+	readonly now?: number;
 	/** A conversation to put on top of all but the pinned ones, by its key
 	 * (`recentKey`): one the person just started (#3125), for as long as it
 	 * leads (`leadingTalk` in `homeListing.ts`). */
@@ -131,7 +165,8 @@ function workList(
 	rows: readonly HomeRow[],
 	said: readonly RecentSource[],
 	cards: readonly NeedsYouCard[],
-	{ first }: WorkListOptions = {},
+	{ first, now = Date.now() }: WorkListOptions,
+	notSent: CensusModel["notSent"],
 	held?: HeldAccounts["hubs"],
 ): WorkList {
 	const cardOf = new Map(cards.map((card) => [card.view.row.key, card]));
@@ -172,7 +207,7 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === agentKey(profile, id) ? {} : { lead }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: card !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
+			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			view,
@@ -181,14 +216,31 @@ function workList(
 	const talks = new Map<string, RecentListRow>();
 	const directs = talked.map((talk): ListDirect => {
 		talks.set(talk.key, talk);
-		return { ...talk.row, key: talk.key, source: { profile: accountId(talk.source.id, held) } };
+		return {
+			...talk.row, key: talk.key, source: { profile: accountId(talk.source.id, held) },
+			...(notSent?.has(talk.key) ? { notSent: true } : {}),
+		};
 	});
 	const list = workConversationList(agents, directs);
 	const shown = new Set<string>();
 	const keys = new Set<string>();
 	const itemOf = new Map<WorkRow, WorkItem>();
+	const settled = new Map<string, boolean>();
+	const states: Record<string, AgentDisplayState> = Object.create(null);
 	for (const row of list.rows) {
-		const view = row.agent?.view;
+		const { agent, direct } = row;
+		const view = agent?.view;
+		const talk = direct && talks.get(direct.key);
+		// A lifecycle alone can look idle. A request for a lead and a
+		// recovering error also wear a waiting mark on the phone.
+		const at = view?.settledAtMs;
+		if (agent?.session === "live" && view && talk?.source.reachable && talk.key !== first &&
+			moment(at) && at > 0 && at === talk.row.newest.atMs &&
+			!view.need && !view.asksLead && !view.switchingAccount && !view.heldPrompts && !view.terminalDialog &&
+			(view.displayState === "waiting" || view.restingSinceMs !== undefined) && workRowState(view) === "waiting") {
+			states[agent.id] = "waiting";
+			settled.set(row.key, true);
+		}
 		if (view) shown.add(view.row.key);
 		// Two conversations with one agent, from two computers, keep a row
 		// each.
@@ -196,7 +248,7 @@ function workList(
 		keys.add(key);
 		itemOf.set(
 			row,
-			item(key, view, row.direct && talks.get(row.direct.key), view && cardOf.get(view.row.key), row.waits, row.atMs),
+			item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs),
 		);
 	}
 	const items = (group: readonly WorkRow[]) => group.flatMap((row) => itemOf.get(row) ?? []);
@@ -207,7 +259,15 @@ function workList(
 		const name = row.agent?.view.projectName ?? (talkedTo === undefined ? undefined : projectOfAgent.get(talkedTo));
 		return name ? { id: name, name } : undefined;
 	};
-	const organized = organizeWorkRows(list, noChoices, projectOf);
+	const { finished, nextFinish } = settled.size
+		? quietWorkRows(list.rows, noChoices, states, { nowMs: now, turns: settled })
+		: { finished: [], nextFinish: undefined };
+	const quiet = new Set(finished);
+	const organized = organizeWorkRows(quiet.size ? {
+		rows: list.rows.filter((row) => !quiet.has(row)),
+		every: list.every.filter((row) => !quiet.has(row)),
+	} : list, noChoices, projectOf);
+	if (finished.length) organized.groups.push({ key: FINISHED_GROUP, section: false, ...leadsFirst(finished) });
 	let top = items(organized.urgent);
 	let groups = organized.groups.map(
 		(group): WorkItemGroup => ({
@@ -233,7 +293,7 @@ function workList(
 		.filter((view) => !shown.has(view.row.key))
 		.map((view) => item(rowKey(view), view, undefined, cardOf.get(view.row.key), false, undefined))
 		.sort((a, b) => (b.atMs ?? 0) - (a.atMs ?? 0));
-	return { top, groups, others, waiting: [...itemOf.values()].filter((each) => each.waits).length };
+	return { top, groups, others, nextFinish, waiting: [...itemOf.values()].filter((each) => each.waits).length };
 }
 
 function item(
@@ -249,7 +309,7 @@ function item(
 		key,
 		...(view ? { view } : {}),
 		...(talk ? { talk } : {}),
-		...(card ? { card } : {}),
+		...(card ? (card.view.need ? { card } : { asksLead: card }) : {}),
 		waits,
 		...(at === undefined ? {} : { atMs: at }),
 		pinned: view?.pinned === true,
@@ -430,7 +490,7 @@ export function workScopes(list: WorkList): {
  * whatever Space a computer seats it in, the agents that wait on the person,
  * and the server keys and the folders that do. */
 export function projectWork(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending" | "chatFailures" | "notSent">,
 	options: WorkListOptions = {},
 ): {
 	readonly rows: readonly HomeRow[];
@@ -441,7 +501,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options, model.held?.hubs),
+		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

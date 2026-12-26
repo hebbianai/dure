@@ -7,6 +7,7 @@ import type { WorkConversationRow } from "@/lib/work/conversationList";
 import {
 	collectActiveLeadKeys,
 	isFinishedWorkRow,
+	type WorkFinishFacts,
 } from "@/lib/work/finishedAgents";
 import {
 	leadsFirst,
@@ -297,7 +298,9 @@ export function projectWorkListView<R extends WorkConversationRow>({
 	connectionOf,
 	nameOf = (row) => row.key,
 	displayStates = {},
+	finish,
 }: {
+	readonly finish?: WorkFinishFacts;
 	readonly list: { readonly rows: readonly R[]; readonly every: readonly R[] };
 	readonly choices: WorkListChoices;
 	readonly view: WorkListViewOptions;
@@ -345,6 +348,7 @@ export function projectWorkListView<R extends WorkConversationRow>({
 		list.every,
 		choices,
 		displayStates,
+		finish,
 	);
 
 	let totalBeforeFilter = 0;
@@ -371,6 +375,7 @@ export function projectWorkListView<R extends WorkConversationRow>({
 			choices,
 			displayStates,
 			activeLeadKeys,
+			finish,
 		);
 		const included =
 			isUrgent ||

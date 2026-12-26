@@ -10,7 +10,9 @@ import {
 	within,
 } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
+import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
@@ -292,7 +294,7 @@ const panelProps = {
 
 const historyActionLease = {
 	busy: false,
-	async run(action: () => Promise<void>) {
+	async run(_target: AgentConversationTarget, action: () => Promise<void>) {
 		await action();
 		return true;
 	},
@@ -1572,7 +1574,7 @@ describe("StructuredAgentPanel mount", () => {
 					kind: "ssh",
 					hostId: "host-1",
 					hostName: "devbox",
-					commandLine: "env -u CODEX_HOME codex login --device-auth",
+					commandLine: providerDefaultRemoteLoginCmd("codex"),
 					title: label,
 				},
 			);

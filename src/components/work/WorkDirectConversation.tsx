@@ -247,8 +247,10 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		requestInSide({ kind: "work_card", quiet: true });
 		openSideTab(row.key, tab);
 	};
+	const workShown = !!side?.open && side.tab === "work";
 	const openAttention = useMemo(() => {
 		if (!agent || attentionRoute.kind === "none" || (attentionRoute.kind === "terminal" && terminalShown)) return undefined;
+		if (attentionRoute.kind === "show_work" && workShown) return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
@@ -259,14 +261,14 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				answerInTerminal();
 				return;
 			}
-			if (route.kind === "reveal_pane") {
-				revealAgent(agent.id);
-			}
+			if (route.kind === "show_work") openSideTab(row.key, "work");
+			if (route.kind === "reveal_pane") revealAgent(agent.id);
 		};
 	}, [
 		agent,
-		attentionRoute.kind, terminalShown,
+		attentionRoute.kind, terminalShown, workShown,
 		attentionRouteFor,
+		openSideTab, row.key,
 		requestInSide,
 		answerInTerminal,
 	]);
@@ -316,7 +318,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									name={name}
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
-									sideOpen={Boolean(side?.open)}
+									sideOpen={Boolean(side?.open)} workShown={workShown}
 									onOpenTerminal={terminalShown ? null : answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
@@ -746,7 +748,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
-	sideOpen,
+	sideOpen, workShown,
 	onOpenTerminal,
 	reviewAction,
 	fileContext,
@@ -757,6 +759,7 @@ function DirectTimeline({
 	name: string;
 	asking?: Agent;
 	sideOpen: boolean;
+	workShown: boolean;
 	onOpenTerminal?: (() => void) | null;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
@@ -840,6 +843,7 @@ function DirectTimeline({
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks
 				agent={asking}
+				workBeside={workShown}
 				title={name}
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
