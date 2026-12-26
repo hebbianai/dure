@@ -119,9 +119,10 @@ A Chat Agent uses the same backend recover as the app: it relaunches a provider
 that ended and leaves a running one as it is, so repeating it is safe. An Agent
 whose runtime change, such as an account switch, did not start its provider
 (repair_required) restarts as it was before that change through the app's repair.
-All preserve the conversation without an open app. On an SSH backend, wake,
-restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
-Agent removed with dure remove cannot restart in place; resume
+All preserve the conversation without an open app, and a Claude or Codex terminal
+Agent goes on with the model and effort of its latest recorded turn. On an SSH
+backend, wake, restart, repair and Chat recover run from here; a native rehost
+runs on the backend's host. An Agent removed with dure remove cannot restart in place; resume
 names its conversation for resume --conversation, which continues it in a new Agent.
 Resuming an Agent retains its original project and working folder, and refuses
 --project, --path and --cwd. Use runs move for an idle or stopped Claude or Codex
