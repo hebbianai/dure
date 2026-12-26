@@ -121,6 +121,7 @@ export const work: Record<string, string> = {
 	"work.cloud.update": "{name}에서 실행하려면 {provider} CLI를 {version} 이상으로 업데이트하세요.",
 	"work.cloud.signIn": "{name}에 접근할 수 있는 ChatGPT 계정으로 {provider}에 로그인하세요.",
 	"work.cloud.publish": "환경 ID를 확인하고 {provider}에서 환경을 게시하세요.",
+	"work.cloud.turnFailed": "{name}에서 작업을 마치지 못했어요. 다시 시도하기 전에 {provider}에서 스레드를 확인하세요.",
 	"work.cloud.on": "{name}에서 실행",
 	"work.cloud.runsOn": "{name}에서 실행 중",
 	"work.cloud.environment": "환경",

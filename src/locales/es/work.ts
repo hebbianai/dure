@@ -121,6 +121,7 @@ export const work: Record<string, string> = {
 	"work.cloud.update": "Actualiza {provider} CLI a la versión {version} o posterior para usar {name}.",
 	"work.cloud.signIn": "Inicia sesión en {provider} con una cuenta de ChatGPT que tenga acceso a {name}.",
 	"work.cloud.publish": "Comprueba el ID del entorno y publícalo en {provider}.",
+	"work.cloud.turnFailed": "{name} no pudo finalizar el turno. Revisa el hilo en {provider} antes de volver a intentarlo.",
 	"work.cloud.on": "En {name}",
 	"work.cloud.runsOn": "Se ejecuta en {name}",
 	"work.cloud.environment": "Entorno",

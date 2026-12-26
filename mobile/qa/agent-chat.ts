@@ -5,6 +5,8 @@
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
  * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
+ * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
+ *   `cloud_not_resumable`: Dure's detail for a Codex Cloud failure;
  * - `withheld`: words the computer keeps, as they could carry a credential
  *   or a path, so only Dure's sentence and the status cross;
  * - `older`: a computer that does not say why, as today;
@@ -43,6 +45,7 @@
  *   ended on, so the computer ended the turn as stopped and queued nothing.
  */
 import "../src/styles.css";
+import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
 import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
@@ -58,6 +61,7 @@ applyQaLanguage(query);
 watchTextSize();
 
 interface Failure {
+  readonly code?: string;
   readonly reason?: string;
   readonly cause?: { error?: string; status?: number; required_runtime_version?: string };
   readonly words?: string;
@@ -116,7 +120,7 @@ function turn(prompt: string, text: string, failure?: Failure, answer?: string):
       kind: "error",
       sequence: ++sequence,
       message: failure.words,
-      ...(named ? { code: "provider_assistant_error", client_message_id: prompt } : {}),
+      ...(named ? { code: failure.code ?? "provider_assistant_error", client_message_id: prompt } : {}),
     });
   }
   items.push({
@@ -254,6 +258,7 @@ const RECONNECT: AgentChatPending = {
 };
 
 const shown = query.get("case") ?? "overloaded";
+const cloud = cloudTurnFailures.find(({ code }) => code === shown);
 const items: AgentChatItem[] = shown === "notices" ? notices() : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
     "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
@@ -299,7 +304,7 @@ if (shown === "notices") {
 } else if (shown === "none" || shown === "queued" || shown === "files" || shown === "hooks" || shown === "reconnect") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {
-  items.push(...turn("prompt-2", "Run the login suite now.", FAILURES[shown] ?? FAILURES.overloaded));
+  items.push(...turn("prompt-2", "Run the login suite now.", cloud ?? FAILURES[shown] ?? FAILURES.overloaded));
 }
 if (shown === "hooks") {
   const hooks = [
@@ -312,7 +317,7 @@ if (shown === "hooks") {
 const last = [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
-  provider_id: "claude",
+  provider_id: cloud ? "codex" : "claude",
   items,
   older: null,
   history_complete: true,

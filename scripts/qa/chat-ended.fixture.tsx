@@ -8,7 +8,7 @@
 // lost, once it ran Dure's notice of the cut, which holds the message,
 // `both` a Chat that ran two messages its provider ended on in one turn, and
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
-// `-narrow` draws it in a narrow pane.
+// A cloud error code shows that failed turn. `-narrow` draws a narrow pane.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,17 +16,20 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
-import { setLang, t } from "@/lib/i18n";
+import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
+import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { useStore } from "@/store";
 import "@/index.css";
 
-const [scene, narrow] = (
-	new URLSearchParams(location.search).get("scene") ?? "ended"
-).split("-");
-setLang("en");
+const params = new URLSearchParams(location.search);
+const [scene, narrow] = (params.get("scene") ?? "ended").split("-");
+const lang = resolveLang(langSettingFrom(params.get("lang") ?? "en"));
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const identity = {
@@ -191,17 +194,26 @@ const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	both,
 	stopped,
 };
-const givenAgain = Object.hasOwn(SCENES, scene);
+const cloud = cloudTurnFailures.find(({ code }) => code === scene);
+if (cloud) {
+	SCENES[scene] = [
+		...unread.slice(0, 2),
+		row(6, { type: "error", code: cloud.code, message: cloud.words }, "qa-message"),
+		row(7, { type: "lifecycle", state: "turn_failed", detail: cloud.reason }, "qa-message"),
+	];
+}
+const hasTranscript = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
 	identity,
 	rows:
 		scene === "waits"
 			? talk
-			: givenAgain
+			: hasTranscript
 				? [...talk, ...SCENES[scene]]
 				: [...talk, exit],
 });
+if (cloud && base.page) base.page.binding.providerId = "codex";
 
 function EndedChat() {
 	const [queued, setQueued] = useState(
@@ -247,7 +259,7 @@ function EndedChat() {
 	);
 }
 
-if (!givenAgain) {
+if (!hasTranscript) {
 	useStore
 		.getState()
 		.updateChatDraft(identity, () => ({ text: DRAFT, attachments: [] }));

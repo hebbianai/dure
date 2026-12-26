@@ -121,6 +121,7 @@ export const work: Record<string, string> = {
 	"work.cloud.update": "请将 {provider} CLI 更新至 {version} 或更高版本以在 {name} 上运行。",
 	"work.cloud.signIn": "请使用有权访问 {name} 的 ChatGPT 账号登录 {provider}。",
 	"work.cloud.publish": "请检查环境 ID 并在 {provider} 中发布环境。",
+	"work.cloud.turnFailed": "{name} 未能完成此轮对话。重试前，请在 {provider} 中检查该会话。",
 	"work.cloud.on": "在 {name} 上运行",
 	"work.cloud.runsOn": "在 {name} 上运行",
 	"work.cloud.environment": "环境",

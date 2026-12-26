@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { currentLang, setLang } from "@/lib/i18n";
 import * as backend from "@/lib/ipc/dureBackend";
+import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	cloudProblem,
@@ -7,6 +9,16 @@ import {
 	cloudWriter,
 	readCloudEnvironments,
 } from "./cloudPlace";
+
+it.each(cloudTurnFailures)("uses the same Codex Cloud guidance for $code at launch", ({ code, words }) => {
+	const language = currentLang();
+	setLang("en");
+	try {
+		expect(cloudProvider("codex")?.failure(code)).toBe(words);
+	} finally {
+		setLang(language);
+	}
+});
 
 it("keeps the remote writer hidden while existing remote runs remain readable", () => {
 	expect(cloudWriter("antigravity")).toBeUndefined();

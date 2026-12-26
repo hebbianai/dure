@@ -303,16 +303,36 @@ echo '{end}'
 }
 
 #[tokio::test]
-async fn failed_cloud_turns_propagate_limit_reasons() {
-    for (message, reason, words) in [
+async fn failed_cloud_turns_keep_their_reason_and_identify_the_detail() {
+    for (message, reason, expected_code, words) in [
+        (
+            "Unauthorized",
+            "authentication_failed",
+            "cloud_sign_in",
+            "Sign in to Codex",
+        ),
+        (
+            "Unpublished environment",
+            "provider_error",
+            "cloud_environment_unavailable",
+            "environment ID",
+        ),
+        (
+            "Unknown failure",
+            "provider_error",
+            "cloud_turn_failed",
+            "Check the thread",
+        ),
         (
             "Usage limit reached",
             "usage_limit",
+            "cloud_usage_limit",
             "reached its Codex usage limit",
         ),
         (
             "Rate limit exceeded",
             "rate_limit",
+            "cloud_rate_limit",
             "is rate limiting this account",
         ),
     ] {
@@ -334,10 +354,42 @@ echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
             turn_boundaries(&page),
             ["TurnStarted", &format!("TurnFailed {reason}")]
         );
-        assert!(page.rows.iter().any(|row| matches!(&row.item.body,
-            AgentTimelineItemBodyV1::Error { code, message }
-                if code == AGENT_PROVIDER_ERROR_CODE_V1 && message.contains(words)
-        )));
+        assert_cloud_detail(&page, expected_code, words);
+    }
+}
+
+fn assert_cloud_detail(page: &AgentTimelinePageV1, expected_code: &str, words: &str) {
+    let [.., error, failed] = page.rows.as_slice() else {
+        panic!("missing failure")
+    };
+    assert!(
+        matches!(&error.item.body, AgentTimelineItemBodyV1::Error { code, message }
+        if code == expected_code && message.contains(words)),
+        "{:?}",
+        error.item.body
+    );
+    assert!(failed_turn_holds_only_its_message(
+        &page.rows,
+        &[],
+        &failed.item.item_id
+    ));
+}
+
+#[tokio::test]
+async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_on_resume() {
+    let (_temp, provider, binding) = cloud(r#"echo '{"type":"turn.started"}'"#).await;
+    for id in ["first", "again"] {
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, id), None)
+            .await
+            .unwrap_err();
+        let page = finished(&provider, &binding).await;
+        assert_eq!(
+            page.latest_failure.as_ref().unwrap().reason,
+            AgentTurnFailureReasonV1::ProviderError
+        );
+        assert_cloud_detail(&page, "cloud_not_resumable", "cloud thread ID");
     }
 }
 

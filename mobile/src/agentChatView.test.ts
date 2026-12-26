@@ -1357,6 +1357,52 @@ describe("the chat of a chat-owned agent", () => {
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["cloud_sign_in", "authentication_failed", "signIn"],
+    ["cloud_environment_unavailable", "provider_error", "publish"],
+    ["cloud_turn_failed", "provider_error", "turnFailed"],
+    ["cloud_not_resumable", "provider_error", "notResumable"],
+    ["cloud_future", "provider_error", null],
+    ["provider_assistant_error", "provider_error", null],
+    ["cloud_usage_limit", "usage_limit", null],
+    ["cloud_rate_limit", "rate_limit", null],
+  ] as const)("shows %s once in the failed turn, in the phone's language when known", async (code, reason, key) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    try {
+      const message = "Check the environment ID and publish the environment in Codex.";
+      const page = timeline({
+        provider_id: "codex",
+        items: [
+          { kind: "error", sequence: 1, code, message, client_message_id: "prompt" },
+          { kind: "status", sequence: 2, state: "turn_failed", reason, client_message_id: "prompt" },
+        ],
+      });
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      const limit = reason === "usage_limit" || reason === "rate_limit";
+      const detail = key ? t(`work.cloud.${key}`, { name: "Codex Cloud", provider: "Codex" }) : message;
+      if (key) expect(detail).toMatch(/[가-힣]/);
+      expect(container.querySelector(".agent-chat__failure-detail")?.textContent).toBe(limit ? undefined : detail);
+      expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+      expect(container.querySelectorAll(".agent-chat__failure")).toHaveLength(1);
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
+  });
+
+  it("translates a cloud error alone and keeps a provider's own words", async () => {
+    const page = timeline({
+      items: [
+        { kind: "error", sequence: 1, code: "cloud_sign_in", message: "Fallback" },
+        { kind: "error", sequence: 2, code: "usage_limit", message: "Out of credits" },
+      ],
+    });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+    await flush();
+    expect([...container.querySelectorAll(".agent-chat__error-row")].map((row) => row.textContent))
+      .toEqual([t("work.cloud.signIn", { name: "Codex Cloud", provider: "Codex" }), "Out of credits"]);
+  });
+
   it("says a failure in the phone's language", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     try {

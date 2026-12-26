@@ -1,4 +1,5 @@
-import { t } from "@/lib/i18n";
+import { cloudTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { resolveText, t } from "@/lib/i18n";
 import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
 import {
 	CLOUD_ENVIRONMENTS,
@@ -100,13 +101,9 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 					return t("work.cloud.update", vars);
 				case "cloud_cli_missing":
 					return t("work.cloud.install", vars);
-				case "cloud_sign_in":
-					return t("work.cloud.signIn", vars);
-				case "cloud_environment_unavailable":
-					return t("work.cloud.publish", vars);
-				case "cloud_not_resumable":
-					return t("work.cloud.notResumable", vars);
 			}
+			const failure = cloudTurnFailure(code);
+			if (failure) return resolveText(failure);
 		},
 		environments: {
 			setup: "https://chatgpt.com/cloud-environments/new",
