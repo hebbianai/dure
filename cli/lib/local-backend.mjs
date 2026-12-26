@@ -1,4 +1,4 @@
-import { programCandidates, spawn, spawnSync } from "./program-launch.mjs";
+import { programCandidates, spawnSync } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -68,8 +68,8 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 import {
   ALREADY_RUNNING,
   SERVICE_ANSWER_MS,
-  openStartReport,
-  startedProcess,
+  spawnService,
+  startFailure,
   untilServiceReady,
 } from "./local-backend-service-wait.mjs";
 import {
@@ -751,20 +751,9 @@ function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
-  const report = openStartReport();
-  const child = spawn(executable, argv, {
-    cwd: localBackendServiceWorkingDirectory(environment), detached: true,
-    env: serviceEnvironment, stdio: ["ignore", "ignore", report ?? "ignore"], windowsHide: true,
+  return spawnService(executable, argv, {
+    cwd: localBackendServiceWorkingDirectory(environment), env: serviceEnvironment,
   });
-  child.unref();
-  return startedProcess(child, report);
-}
-
-// Why the service that `started` could not start. Nothing is said to have
-// failed once another start changed the `found` descriptor this one set out
-// from: that one is what runs, and the next command joins it.
-function startFailure(started, root, found) {
-  return isDeepStrictEqual(readDescriptor(root), found) ? started.startFailure() : null;
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -841,7 +830,7 @@ async function recoverRecordedService(descriptor, root, options) {
   if (!restarted) {
     fail("recovering", {
       ownerRunning: readDescriptor(root)?.generation === descriptor.generation && holdsItsLock(),
-      startFailure: startFailure(started, root, descriptor),
+      startFailure: startFailure(started, descriptor, readDescriptor(root)),
     });
   }
   return restarted;
@@ -1111,7 +1100,7 @@ async function ensureService(options) {
       replacementIntent.target.controlPlaneIdentity,
       replacementIntent.target.hmuxIdentity,
     );
-    if (!staged) fail("recovering", { startFailure: startFailure(started, root, existingDescriptor) });
+    if (!staged) fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
     const profile = profileForDescriptor(activated);
@@ -1135,7 +1124,7 @@ async function ensureService(options) {
     hmuxIdentity,
   );
   if (descriptor) return profileForDescriptor(descriptor);
-  fail("recovering", { startFailure: startFailure(started, root, existingDescriptor) });
+  fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
 }
 
 function isCanonicalManagedLocalProfile(profile, environment = process.env) {

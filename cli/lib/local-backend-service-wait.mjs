@@ -12,6 +12,8 @@ import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { spawn } from "./program-launch.mjs";
 
 export const SERVICE_POLL_MS = 40;
 /** How long a backend has to answer before it counts as silent. One that hung
@@ -89,6 +91,23 @@ export function startedProcess(child, report = null) {
     running: () => running,
     startFailure: () => (exitStatus === GENERATION_RUNNING_STATUS ? null : startFailure),
   };
+}
+
+/** Starts a service that outlives this CLI; its `startedProcess`. */
+export function spawnService(executable, argv, options) {
+  const report = openStartReport();
+  const child = spawn(executable, argv, {
+    ...options, detached: true, stdio: ["ignore", "ignore", report ?? "ignore"], windowsHide: true,
+  });
+  child.unref();
+  return startedProcess(child, report);
+}
+
+/** Why the service that `started` could not start. Nothing is said to have
+ * failed once another start changed the descriptor this one set out from:
+ * that one is what runs, and the next command joins it. */
+export function startFailure(started, descriptorBefore, descriptorNow) {
+  return isDeepStrictEqual(descriptorBefore, descriptorNow) ? started.startFailure() : null;
 }
 
 /** What `observe` returns once it returns a service, or null when the one
