@@ -1323,7 +1323,7 @@ describe("Run account switching", () => {
     expect(formatRunsCommand(busy)).toContain("--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.");
     expect(formatRunsCommand(busy)).not.toContain("Or wait and switch as soon as it is idle");
     // Canceling the switch that holds the Agent is the person's: the preview that does it is named.
-    expect(formatRunsCommand(busy)).toMatch(/To have this one wait, cancel that one first: dure runs switch-account \S+ --account default --backend \S+/);
+    expect(formatRunsCommand(busy)).toMatch(/To have this one wait, cancel that one first\. Its preview: dure runs switch-account \S+ --account default --backend \S+/);
     f.requestBackend.mockImplementation(answer);
     f.requestBackend.mockClear();
     expect((await confirm()).accountSwitch).toMatchObject({ state: "completed", account: "work" });
@@ -1337,32 +1337,57 @@ describe("Run account switching", () => {
     const { f } = pendingSwitchFixture("native_cli");
     f.backend.profile.expected.capabilities.push(AT_REST);
     const held = f.requestBackend.getMockImplementation();
+    const clock = fakeClock();
     let ended = false;
-    // The stop of the switch that held the Agent finds the session at work:
-    // that switch ends there, and the Agent runs as before.
+    // The session looked idle, so this switch replaced the one that held the
+    // Agent, and its stop then found the session at work: both ended there,
+    // seven seconds on, and the Agent runs as before.
     f.requestBackend.mockImplementation(async (profile, r) => {
       if (ended && r.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
       if (ended || r.operation !== "agent_runtime.transition") return held(profile, r);
       ended = true;
+      await clock.sleep(7_000);
       throw new BackendTransportError("backend_transport_remote_error", { details: {
         code: "agent_runtime_source_retained", disposition: "terminal", reasonCode: "agent_working" } });
     });
     const kept = keepsForRest(f);
-    const clock = fakeClock();
     const pause = async (ms) => { await clock.sleep(ms); kept.rests(); };
     const report = await collectRunsCommand({ ...f, now: clock.now, pause, errorOutput: () => {}, environment: {},
       opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    // Both asks and all the time count, and the command to run again keeps the whole timeout.
     expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", account: "work",
-      waited: { outcome: "answered", tries: 1 } } });
+      waited: { outcome: "answered", tries: 2, waitedMs: 7_000 + 2_000 } } });
+    expect(report.accountSwitch.continuation.start).toEqual(expect.arrayContaining(["--timeout", "60"]));
     expect(report.accountSwitch).not.toHaveProperty("asksOnce");
     expect(runsCommandExitCode(report)).toBe(0);
-    // Asked once without a wait, then once for the backend to keep, within the time that is left.
+    // Asked once without a wait, then once for the backend to keep, for the time that is left.
     const changes = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition")
       .map(([, r]) => r.body);
     expect(changes).toHaveLength(2);
     expect(changes[0]).not.toHaveProperty("atRest");
-    expect(changes[1].atRest.withinMs).toBeGreaterThan(0);
-    expect(changes[1].atRest.withinMs).toBeLessThanOrEqual(60_000);
+    expect(changes[1].atRest.withinMs).toBe(60_000 - 7_000);
+  });
+
+  it("--when-idle names no switch to cancel once a kept source's answer ended the one that held the Agent (#3902)", async () => {
+    const { f } = pendingSwitchFixture("native_cli");
+    f.backend.profile.expected.capabilities.push(AT_REST);
+    const held = f.requestBackend.getMockImplementation();
+    const stop = new AbortController();
+    // Ctrl-C lands while the one ask is on its way, so the command does not start over.
+    f.requestBackend.mockImplementation(async (profile, r) => {
+      if (r.operation !== "agent_runtime.transition") return held(profile, r);
+      stop.abort();
+      throw new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_runtime_source_retained", disposition: "terminal", reasonCode: "agent_working" } });
+    });
+    const report = await collectRunsCommand({ ...f, errorOutput: () => {}, environment: {}, signal: stop.signal,
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { remoteCode: "agent_runtime_source_retained" } });
+    expect(report.accountSwitch).not.toHaveProperty("asksOnce");
+    expect(f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition")).toHaveLength(1);
+    const text = formatRunsCommand(report);
+    expect(text).not.toContain("cancel that one first");
+    expect(text).toContain("Or wait and switch as soon as it is idle");
   });
 
   it("tells a Terminal switch to an account no agent has run on to read the new session before sending", async () => {
