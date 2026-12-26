@@ -12,7 +12,7 @@ export const platformEnglishTranslations: Record<string, string> = {
 	"platform.updater.installRestart": "Install and restart",
 	"platform.updater.restart": "Restart Dure",
 	"platform.updater.readyToRestart": "Ready to restart",
-	"platform.updater.installImpact": "Downloads the update, then restarts Dure. If you are typing or have unsaved or unsent text, it waits for you.",
+	"platform.updater.installImpact": "Downloads the update, then restarts Dure. If you are typing or have unsaved or unsent text, it waits.",
 	"platform.updater.preparing": "Preparing to restart…",
 	"platform.updater.cancelRestart": "Press Esc to cancel the restart and continue working.",
 	"platform.updater.downloading": "Downloading…",
