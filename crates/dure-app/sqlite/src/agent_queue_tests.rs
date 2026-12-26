@@ -65,7 +65,7 @@ async fn a_queued_notice_that_gives_a_message_again_is_previewed_by_the_message(
         .enumerate()
     {
         let mut input = queued_input(index);
-        input.input = dure_app::cut_notice_with_message(message);
+        input.input = dure_app::cut_notice_with_messages(&[message]);
         store.enqueue_agent_turn(&input, None).await.unwrap();
         let shown: String = message.chars().take(512).collect();
         assert_eq!(tail(&store).await.queued_inputs.inputs[0].preview, shown);
@@ -75,6 +75,15 @@ async fn a_queued_notice_that_gives_a_message_again_is_previewed_by_the_message(
             .unwrap();
         assert_eq!(canceled.intent.input, input.input);
     }
+    // The messages of a turn that held more than one, a blank line between
+    // two.
+    let mut input = queued_input(2);
+    input.input = dure_app::cut_notice_with_messages(&["Run the tests.", "Then push."]);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    assert_eq!(
+        tail(&store).await.queued_inputs.inputs[0].preview,
+        "Run the tests.\n\nThen push."
+    );
 }
 
 #[tokio::test]
