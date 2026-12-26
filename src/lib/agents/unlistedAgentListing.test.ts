@@ -242,7 +242,7 @@ describe("listUnlistedAgent", () => {
 				expect(child.absent).not.toHaveBeenCalled();
 				expect(useStore.getState().agentActivity[agentId]).toBe("exited");
 				useAgentAttention.setState({ displayStates: { [agentId]: "exited" } });
-				const lists = { waits: [], signedOutSwitches: [], restingSince: { [agentId]: 5 } };
+				const lists = { waits: [], signedOutSwitches: [], resting: { since: { [agentId]: 5 }, afterFailure: {} } };
 				const reports = new Map([["local", { lists, covers: new Set([agentId]), failures: 0 }]]);
 				useAgentAttention.getState().setRecoveryFacts(mergeRecoveryWaits(useStore.getState(), reports));
 				expect(useAgentAttention.getState().restingSince[agentId]).toBe(5);

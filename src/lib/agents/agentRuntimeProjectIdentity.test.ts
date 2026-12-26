@@ -434,9 +434,9 @@ describe("committed project moves through the shared pane projector", () => {
 		expect(snapshot.agents[0]).toMatchObject({
 			projectId: agent.id, worktreePath: destination.path, branch: "", sessionId: target.sessionId,
 		});
-		const lists = { waits: [], signedOutSwitches: [], restingSince: { [agent.id]: 5 } };
+		const lists = { waits: [], signedOutSwitches: [], resting: { since: { [agent.id]: 5 }, afterFailure: {} } };
 		const reports = new Map([["local", { lists, covers: new Set([agent.id]), failures: 0 }]]);
-		expect(mergeRecoveryWaits(snapshot, reports).restingSince).toEqual(lists.restingSince);
+		expect(mergeRecoveryWaits(snapshot, reports).restingSince).toEqual(lists.resting.since);
 		expect(reconciledAgentBackendProfile(snapshot, snapshot.agents[0])).toBe("local");
 		projectAgentRuntimeTransition(agent.id, {
 			...move, selectionRevision: move.selectionRevision + 1, sessionId: "woken",
