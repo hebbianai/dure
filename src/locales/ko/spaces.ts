@@ -46,6 +46,8 @@ export const spaces: Record<string, string> = {
 	"spaces.actions.terminalWarning": "실행 중인 프로그램이 종료되며 되돌릴 수 없습니다.",
 	"spaces.actions.agentsContinue": "에이전트는 계속 실행됩니다.",
 	"spaces.actions.closeFailed": "pane {n}개를 닫지 못했습니다. 각 pane의 X로 닫을 수 있습니다.",
+	"spaces.actions.endFailed.one": "터미널을 종료하지 못했습니다. 아직 열려 있습니다.",
+	"spaces.actions.endFailed.other": "터미널 {n}개를 종료하지 못했습니다. 아직 열려 있습니다.",
 	"spaces.session.shell": "쉘",
 	"spaces.pane.pinned": "고정",
 	"spaces.pane.branch": "브랜치",

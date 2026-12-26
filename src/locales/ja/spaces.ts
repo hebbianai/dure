@@ -46,6 +46,8 @@ export const spaces: Record<string, string> = {
 	"spaces.actions.terminalWarning": "実行中のプログラムは停止し、元に戻せません。",
 	"spaces.actions.agentsContinue": "エージェントは引き続き実行されます。",
 	"spaces.actions.closeFailed": "ペイン{n}件を閉じられませんでした。各ペインの X で閉じることができます。",
+	"spaces.actions.endFailed.one": "ターミナルを終了できませんでした。まだ開いています。",
+	"spaces.actions.endFailed.other": "ターミナル{n}件を終了できませんでした。まだ開いています。",
 	"spaces.session.shell": "シェル",
 	"spaces.pane.pinned": "ピン留め",
 	"spaces.pane.branch": "ブランチ",

@@ -46,6 +46,8 @@ export const spacesEnglishTranslations: Record<string, string> = {
 	"spaces.actions.terminalWarning": "Running programs will stop. This can’t be undone.",
 	"spaces.actions.agentsContinue": "Agents keep running.",
 	"spaces.actions.closeFailed": "Could not close {n} panes. You can still close each one with its X.",
+	"spaces.actions.endFailed.one": "The terminal could not be ended and is still open.",
+	"spaces.actions.endFailed.other": "{n} terminals could not be ended and are still open.",
 	"spaces.session.shell": "shell",
 	"spaces.pane.pinned": "Pinned",
 	"spaces.pane.branch": "Branch",

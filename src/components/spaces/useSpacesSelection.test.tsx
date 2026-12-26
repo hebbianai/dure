@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MouseEvent } from "react";
 import { useSpacesSelection } from "@/components/spaces/useSpacesSelection";
 import type { SpaceRow } from "@/components/spaces/useSpaces";
+import { showErrorToast } from "@/lib/toast";
 import { standaloneDiffKey } from "@/lib/scm/review/diffReviewCapability";
 import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
 import type { Agent } from "@/types";
@@ -46,6 +47,7 @@ vi.mock("@/lib/workspace/dock", () => ({
   movePanelsToDesktop: mocks.movePanelsToDesktop,
   openAgentPanel: vi.fn(),
 }));
+vi.mock("@/lib/toast", () => ({ showErrorToast: vi.fn() }));
 vi.mock("@/lib/spaces/closeSpacePanes", () => ({closeSpacePanes: mocks.closeSpacePanes}));
 vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace/dock/panelFocusHandoff")>()),
@@ -115,6 +117,27 @@ describe("useSpacesSelection agent removal", () => {
     mocks.state.uiPrefs = { confirmClosePinnedTab: false };
     await act(async () => { result.current.menuHandlers.onClose("one"); });
     expect(mocks.closeSpacePanes).toHaveBeenCalledOnce();
+  });
+
+  it("never sends a terminal that could not be ended to its X", async () => {
+    const spaces = [
+      { key: "one", panelId: "one", desktopId: "d1", kind: "term", localShellRuntime: "hmux_standalone_v1" as const },
+    ] as unknown as SpaceRow[];
+    const { result } = renderHook(() => useSpacesSelection({
+      spaces, selectionOrder: ["one"], diffCapabilities: new Map(), probeDiffCapability: vi.fn(),
+    }));
+    mocks.closeSpacePanes.mockImplementation(async (items) => ({ failed: items }));
+    act(() => result.current.menuHandlers.onClose("one"));
+    await act(() => result.current.confirmClose());
+    expect(showErrorToast).toHaveBeenCalledExactlyOnceWith("터미널을 종료하지 못했습니다. 아직 열려 있습니다.");
+    mocks.closeSpacePanes.mockImplementation(async (items) => ({
+      failed: [...items, { panelId: "file", desktopId: "d1", kind: "editor" }],
+    }));
+    act(() => result.current.menuHandlers.onClose("one"));
+    await act(() => result.current.confirmClose());
+    expect(showErrorToast).toHaveBeenLastCalledWith(
+      "터미널을 종료하지 못했습니다. 아직 열려 있습니다. pane 1개를 닫지 못했습니다. 각 pane의 X로 닫을 수 있습니다.",
+    );
   });
 
   it("moves the whole selection to a specific desktop, skipping rows already there", async () => {

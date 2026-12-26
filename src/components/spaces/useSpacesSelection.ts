@@ -217,11 +217,18 @@ export function useSpacesSelection({
 
   const runClose = useCallback(async (items: readonly PaneCloseTarget[]) => {
     const receipt = await closeSpacePanes(items);
-    if (receipt.failed.length > 0) {
-      showErrorToast(
-        t("spaces.actions.closeFailed", { n: receipt.failed.length }),
-      );
-    }
+    // Closing the pane would hide a program that may still run, so a
+    // terminal that could not be ended is never sent to its X.
+    const terminals = receipt.failed.filter(
+      (item) => item.localShellRuntime,
+    ).length;
+    const panes = receipt.failed.length - terminals;
+    const failures = [
+      terminals === 1 && t("spaces.actions.endFailed.one"),
+      terminals > 1 && t("spaces.actions.endFailed.other", { n: terminals }),
+      panes > 0 && t("spaces.actions.closeFailed", { n: panes }),
+    ].filter(Boolean);
+    if (failures.length > 0) showErrorToast(failures.join(" "));
     setSelected(new Set());
   }, []);
 
