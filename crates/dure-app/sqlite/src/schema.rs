@@ -18,6 +18,9 @@ use crate::error::{io, map_sqlx, storage};
 use crate::schedule_schema::*;
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most all tries of the schema inspection take together: the CLI waits
+/// 15 s for a starting backend, which has to say within that why it failed.
+const INSPECTION_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const MAX_CONNECTIONS: u32 = 4;
 
 pub(crate) const CREATE_METADATA: &str = r#"
@@ -2178,6 +2181,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_CLIENT_VIEW_WRITE_RECEIPTS,
     CREATE_AGENT_SPAWN_EVENTS,
     CREATE_AGENT_SPAWN_RECEIPTS,
+    crate::agent_spawn::ADD_PLANNED_AGENT_ID,
+    crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX,
     CREATE_AGENT_DISPATCH_STOPS,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_AGENT_INDEX,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_SPAWN_INDEX,
@@ -2391,6 +2398,21 @@ pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
 }
 
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
+    // Another process may still be closing the last WAL connection. Only
+    // repeat the read-only inspection, before any initialization or migration.
+    let inspection = retry_busy_start(BEGIN_IMMEDIATE_RETRY_DELAYS, || {
+        inspect_existing_database_once(path)
+    });
+    tokio::time::timeout(INSPECTION_BUDGET, inspection)
+        .await
+        .unwrap_or(Err(DomainStoreErrorV1::Busy {
+            operation: "inspect_schema",
+        }))
+}
+
+async fn inspect_existing_database_once(
+    path: &Path,
+) -> Result<Option<Metadata>, DomainStoreErrorV1> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.len() > 0 => metadata,
         Ok(_) => return Ok(None),
@@ -4066,6 +4088,35 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             99 => {
+                // A Run is looked up by its Agent or name through an index,
+                // where every Run's JSON was read (#4218). A column a store
+                // already has is not added twice.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("planned_agent_id", crate::agent_spawn::ADD_PLANNED_AGENT_ID),
+                    (
+                        "planned_agent_name",
+                        crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "agent_spawn_receipts", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX);
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    99,
+                    100,
+                    &statements,
+                    "migrate_v99_to_v100",
+                )
+                .await?;
+            }
+            100 => {
                 // A rest keeps the failure its Agent's last turn stopped on
                 // (#3928). An older host would reject that transition on load:
                 // it refuses this store.
@@ -4073,10 +4124,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    99,
                     100,
+                    101,
                     &[],
-                    "migrate_v99_to_v100",
+                    "migrate_v100_to_v101",
                 )
                 .await?;
             }
@@ -4373,8 +4424,8 @@ pub(crate) async fn begin_immediate(
     Ok(())
 }
 
-/// Delays between write-transaction start attempts once the pool's busy
-/// timeout has already expired. A checkpoint cleanup, a bulk close or a busy
+/// Delays between attempts at a write-transaction start, or at the schema
+/// inspection of an open, once the busy timeout has already expired. A checkpoint cleanup, a bulk close or a busy
 /// background loop that holds the write lock for a few seconds then delays a
 /// write instead of failing it; a lock held past the last delay still
 /// surfaces as `Busy`.
@@ -4384,10 +4435,9 @@ pub(crate) const BEGIN_IMMEDIATE_RETRY_DELAYS: &[Duration] = &[
     Duration::from_millis(900),
 ];
 
-/// Runs `begin`, a write-transaction start, again after each of `delays`
-/// while it reports `Busy`. Any other error, and a `Busy` after the last
-/// delay, is returned unchanged. Only the start is repeated: no work inside
-/// the transaction has run, so a retried write still applies at most once.
+/// Retry a read-only inspection or write-transaction start after each of
+/// `delays` while it reports `Busy`. Return any other error or the final
+/// `Busy` unchanged. Never include work inside a write transaction.
 pub(crate) async fn retry_busy_start<T, F, Fut>(
     delays: &[Duration],
     mut begin: F,

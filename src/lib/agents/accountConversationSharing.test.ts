@@ -108,6 +108,62 @@ describe("which accounts a switch changes (#2046)", () => {
 		expect(await read(agent, "antigravity-home")).toEqual([]);
 	});
 
+	it("keeps a projectless SSH Run's logins distinct from a matching local folder", async () => {
+		const agent = agentFixture({
+			...started, projectId: started.id,
+			canonicalSpawn: { schemaVersion: 1, operationId: "spawn", backendProfileId: "server" },
+			runtimeBinding: {
+				...managedBindingFixture(), source: "ssh", hostId: "host-1", backendProfileId: "server",
+				commandBridgeNonce: "bridge", createIdempotencyKey: "create", credentialId: "home",
+			},
+		});
+		useStore.setState({
+			projects: [], agents: [agent],
+			accounts: [{ id: "home", name: "Home", provider: "antigravity", dir: "/local/work" }],
+		});
+		get.mockResolvedValue(registry([own("work")]));
+		expect(await read(agent, "work")).toEqual(["work"]);
+		expect(client).toHaveBeenCalledWith("server");
+	});
+
+	it("keeps a folderless Chat's SSH logins distinct despite a local folder alias", async () => {
+		const chat = agentFixture({
+			provider: "antigravity",
+			projectId: "agent-1",
+			conversationId: "conversation-1",
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "ssh-dev",
+				interactionSessionId: "interaction-1",
+			},
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "antigravity-work",
+				credential_generation: "generation-one",
+			},
+		});
+		useStore.setState({
+			projects: [],
+			accounts: [
+				{
+					id: "acc-work",
+					provider: "antigravity",
+					name: "Work",
+					dir: "/home/me/.dure/accounts/antigravity-work",
+				},
+			],
+		});
+		get.mockResolvedValue(
+			registry([own("acc-work", 0, "two"), own("antigravity-work", 2, "one")]),
+		);
+		expect(await read(chat, "acc-work")).toEqual([
+			"antigravity-work",
+			"acc-work",
+		]);
+		expect(client).toHaveBeenCalledExactlyOnceWith("ssh-dev");
+	});
+
 	it("asks the agent's own backend, and only for a provider that needs it", async () => {
 		expect(await read()).toEqual(["home", "work"]);
 		expect(client).toHaveBeenCalledWith("local");

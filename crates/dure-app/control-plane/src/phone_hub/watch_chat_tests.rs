@@ -129,7 +129,8 @@ impl Chat {
                 turn_id: turn(),
                 client_message_id: message(),
                 payload: json!({}),
-                created_at_ms: at,
+                // As every provider but Codex leaves it.
+                created_at_ms: 0,
             },
         };
         let mutations = did
@@ -301,6 +302,53 @@ async fn each_episode_of_a_chat_agent_is_told_once() {
     watched.later(MINUTE);
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.pass().await, []);
+}
+
+/// A chat agent's request is its lead's for a minute from when the
+/// conversation got it, also where the watch learns of it later. The lead may
+/// be in Chat or in a terminal (#4149).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_workers_request_waits_a_minute_for_its_lead() {
+    let mut watched = Watched::with_chats().await;
+    let mut lead = Chat::join(&watched, "lead").await;
+    let mut worker = Chat::join(&watched, "worker").await;
+    started_by(&watched, "worker", "lead").await;
+    let begun = watched.clock.load(Ordering::SeqCst);
+    watched.later(Duration::from_secs(40));
+    worker
+        .did_at(&watched, &[Did::Asks("permission-1")], begun)
+        .await;
+    let owner = watched.alerting().owner;
+    // Another agent's news after it: the watch looked at the worker by then.
+    let mut plain = Chat::join(&watched, "plain").await;
+    plain.does(&watched, &[Did::Asks("permission-9")]).await;
+    assert_eq!(
+        watched.told().await,
+        [plain.alert("approval", "attention:permission-9")]
+    );
+    assert_eq!(watched.pass().await, []);
+    watched.later(Duration::from_secs(19));
+    assert_eq!(watched.pass().await, []);
+    assert!(!owner.was_sent(&worker.event_id("attention:permission-1")));
+    watched.later(Duration::from_secs(1));
+    assert_eq!(
+        watched.pass().await,
+        [worker.alert("approval", "attention:permission-1")]
+    );
+
+    // A lead that failed answers nothing.
+    lead.does(&watched, &[Did::Started("s-1"), Did::Failed("f-1")])
+        .await;
+    assert_eq!(
+        watched.told().await,
+        [lead.alert("failure", "attention:f-1")]
+    );
+    let next = [Did::Answered("permission-1"), Did::Wonders("question-2")];
+    worker.does(&watched, &next).await;
+    assert_eq!(
+        watched.told().await,
+        [worker.alert("input", "attention:question-2")]
+    );
 }
 
 /// The first start with a record the terminal agents alone are in, as the
@@ -495,6 +543,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         activity: "waiting",
         attention: failure.map_or("none", |_| "error"),
         attention_id: failure.map(str::to_owned),
+        attention_since_ms: None,
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
         background_work: None,

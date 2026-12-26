@@ -26,19 +26,31 @@ use crate::hmux_session_inspection::AgentRuntimeAttention;
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
 
+/// Which attempt an Agent idle for `elapsed` is at, or `None` before the first
+/// is due. A refused attempt is not repeated, so with a long `after` a Host
+/// that missed one question would hold the Agent for that long again; the next
+/// attempt comes after [`LONGEST_PAUSE`] at the latest.
+pub(crate) fn attempt_interval(after: Duration, elapsed: Duration) -> Option<u128> {
+    if elapsed < after {
+        return None;
+    }
+    elapsed
+        .as_millis()
+        .checked_div(after.min(LONGEST_PAUSE).as_millis())
+}
+
 pub(crate) fn native_idle_attempt(
     body: &HibernateBodyV1,
     policy_revision: Option<u64>,
     after: Duration,
     elapsed: Duration,
 ) -> Result<Option<String>, String> {
-    let interval = elapsed
-        .as_millis()
-        .checked_div(after.as_millis())
-        .ok_or_else(|| "runtime_idle_policy_unavailable".to_owned())?;
-    if interval == 0 {
-        return Ok(None);
+    if after.is_zero() {
+        return Err("runtime_idle_policy_unavailable".into());
     }
+    let Some(interval) = attempt_interval(after, elapsed) else {
+        return Ok(None);
+    };
     let revision = policy_revision.ok_or_else(|| "runtime_idle_policy_unavailable".to_owned())?;
     body.expected_idle
         .as_ref()
@@ -1218,6 +1230,17 @@ mod tests {
 
         idle.clear_scheduled_refusal(&agent);
         assert!(idle.scheduled_try_due(&agent, "epoch:5", at + 1));
+    }
+
+    #[test]
+    fn a_refused_rest_is_tried_again_after_half_an_hour_at_the_latest() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let day = minutes(24 * 60);
+        assert_eq!(attempt_interval(day, day - Duration::from_millis(1)), None);
+        let first = attempt_interval(day, day).unwrap();
+        assert_eq!(attempt_interval(day, day + minutes(29)), Some(first));
+        assert_eq!(attempt_interval(day, day + minutes(30)), Some(first + 1));
+        assert_eq!(attempt_interval(minutes(1), minutes(2)), Some(2));
     }
 
     #[test]

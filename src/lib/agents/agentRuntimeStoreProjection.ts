@@ -102,11 +102,12 @@ export function agentRuntimeTransitionStatePatch(
 					...state.agentRuntimeLaunchPresentation,
 					[current.id]: launchPresentation,
 				};
-	// A committed runtime replaces any change that was parked for repair.
-	const agentRuntimeRepair = omitRecord(
-		state.agentRuntimeRepair,
-		current.id,
-	);
+	// A committed runtime replaces any change that was parked for repair,
+	// which is kept for the Agent that this ID finds first.
+	const agentRuntimeRepair =
+		state.agents.find((agent) => agent.id === current.id) === current
+			? omitRecord(state.agentRuntimeRepair, current.id)
+			: state.agentRuntimeRepair;
 	const currentProfile = current.interactionProfile?.kind ?? "native_cli";
 	const retiredSessionId =
 		currentProfile !== transition.interactionProfile ||

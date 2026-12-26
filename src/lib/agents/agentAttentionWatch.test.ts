@@ -1056,7 +1056,7 @@ describe("a request of an agent that another agent started goes to its lead firs
   it("gives a held start its lead's time: only what the person alone resolves goes past it", () => {
     const { read } = watcher();
     read(working, T0, true);
-    const held = { ...hmux({ attention: "input_required", attentionId: "i" }), inputReason: "start_held" as never };
+    const held = hmux({ attention: "input_required", attentionId: "i", inputReason: "start_held" });
     expect(read(held, T0).waitsForLead).toEqual({ a: true });
     expect(read(held, T0 + 60_000).bumps).toHaveLength(1);
   });

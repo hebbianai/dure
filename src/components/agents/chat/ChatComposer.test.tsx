@@ -35,7 +35,7 @@ import {
 	type ChatAttachmentTarget,
 } from "@/lib/agents/chat/chatAttachmentTarget";
 import { chatInputLatency } from "@/lib/agents/chat/chatInputLatency";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import type { AgentConversationInvalidationV1 } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -1005,9 +1005,11 @@ function exitedSession(detail: string | null) {
 function ControlledComposer({
 	controller,
 	base,
+	rows,
 }: {
 	controller: AgentChatSessionController;
 	base: AgentChatSessionView;
+	rows?: AgentTimelineRowV1[];
 }) {
 	const snapshot = useSyncExternalStore(
 		controller.subscribe,
@@ -1019,6 +1021,7 @@ function ControlledComposer({
 			session={{
 				...base,
 				...snapshot,
+				...(rows && { page: { ...snapshot.page!, rows } }),
 				send: (input, restore) => controller.send(input, restore),
 				retryTurn: () => controller.retryTurn(),
 				editRetryableTurn: (restore) => controller.editRetryableTurn(restore),
@@ -1029,10 +1032,100 @@ function ControlledComposer({
 	);
 }
 
+describe("a refused Codex Cloud follow-up", () => {
+	afterEach(() => {
+		cleanup();
+		useStore.setState({ chatDrafts: {} });
+	});
+
+	it.each([
+		["cloud_sign_in", "work.cloud.signIn"],
+		["usage_limit", "agents.chat.turnFailure.usageLimit"],
+	] as const)("keeps the text and explains %s only until its own row arrives", async (providerCode, key) => {
+		const language = currentLang();
+		await ensureLangLoaded("ko");
+		setLang("ko");
+		onTestFinished(() => setLang(language));
+		const base = session("codex");
+		const page: AgentTimelinePageV1 = { ...base.page!, liveText: [], place: { kind: "cloud" } };
+		const code = providerCode === "usage_limit" ? "cloud_usage_limit" : providerCode;
+		const row = (clientMessageId: string, sequence: number): AgentTimelineRowV1 => {
+			const entry = sessionLifecycleRow(sequence, "session_ready", null);
+			entry.item.clientMessageId = clientMessageId;
+			entry.item.body = { type: "error", code, message: "English fallback" };
+			return entry;
+		};
+		page.rows = [row("earlier", 1)];
+		let id = "";
+		const client = conversationClientFixture(() => page, {
+			deliverInput: async ({ clientMessageId }) => {
+				id = clientMessageId;
+				throw new DureBackendRequestError(
+					"agent_conversation_provider_failed",
+					`${providerCode}: English fallback`,
+					{ kind: "operation", disposition: "terminal" },
+					{ state: "failed", providerCode, clientMessageId },
+				);
+			},
+		});
+		const { store, stored } = memorySubmissionStore();
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client, submissionStore: store,
+		});
+		controller.start();
+		onTestFinished(() => controller.stop());
+		await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe("ready"));
+		const view = render(<ControlledComposer controller={controller} base={base} />);
+		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+		fireEvent.change(composer, { target: { value: "Run the tests again." } });
+		await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
+		const words = t(key, { name: "Codex Cloud", provider: "Codex" });
+		expect.soft(view.container.textContent).toContain(words);
+		expect.soft(view.container.textContent).not.toContain(providerCode);
+		expect.soft(composer.value).toBe("Run the tests again.");
+		expect.soft(stored.size).toBe(0);
+
+		// The timeline may catch up after the refusal.
+		view.rerender(
+			<ControlledComposer controller={controller} base={base} rows={[...page.rows, row(id, 2)]} />,
+		);
+		expect(view.container.textContent).not.toContain(words);
+		expect(view.container.textContent).not.toContain("English fallback");
+		expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Run the tests again.");
+	});
+});
+
 describe("ChatComposer after its provider exited", () => {
 	afterEach(() => {
 		cleanup();
 		useStore.setState({ chatDrafts: {} });
+	});
+
+	it.each([
+		["antigravity", "thread-1", () => t("agents.restart.cloudProvider", { provider: "Antigravity" })],
+		["codex", null, () => t("agents.restart.cloudNoThread")],
+	] as const)("says why a %s cloud Chat can't go on, and leaves its draft to copy", async (provider, thread, text) => {
+		const value = exitedSession(null);
+		value.page!.place = { kind: "cloud" };
+		value.page!.binding.providerId = provider;
+		value.page!.binding.providerConversationRef = thread;
+		useStore.getState().updateChatDraft(value.draftIdentity!, () => ({
+			text: "still here",
+			attachments: [],
+		}));
+		render(<ChatComposer session={value} disabled={false} />);
+		expect(screen.getByText(text())).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
+		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+		expect(composer.value).toBe("still here");
+		expect(composer.disabled).toBe(false);
+		expect(composer.readOnly).toBe(true);
+		composer.select();
+		expect(composer.value.slice(composer.selectionStart, composer.selectionEnd)).toBe("still here");
+		await act(async () => {
+			fireEvent.keyDown(composer, { key: "Enter" });
+		});
+		expect(value.send).not.toHaveBeenCalled();
 	});
 
 	it("says the session ended and sends what is typed, for the backend to start it", async () => {

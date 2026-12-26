@@ -55,6 +55,7 @@ mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
+mod agent_turn_model;
 mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
@@ -892,10 +893,12 @@ struct ServiceState {
     native_recovery_watches: Arc<agent_recovery::TargetWatches>,
     /// The native terminal Agents whose Host generation the Host pass read
     /// gone, which the pass leaves unprobed for a day.
-    host_absences: host_pass::HostAbsences,
+    host_absences: Arc<host_pass::HostAbsences>,
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    /// What each Agent's latest turn ran on, for the listings.
+    turn_models: agent_turn_model::TurnModels,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
@@ -2741,6 +2744,13 @@ async fn apply_agent_spawn_once(
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
+    } else if has_note
+        && applied.state == dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && let Ok(wake) = state.phone_hub.personal_route_wake().await
+    {
+        // Discovery may have run before launch. If hosting already stopped,
+        // the next host discovers the note on startup.
+        wake.notify_one();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }
@@ -4749,6 +4759,7 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_turn_model::OPERATION
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"

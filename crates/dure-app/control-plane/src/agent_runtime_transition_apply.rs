@@ -742,21 +742,6 @@ fn structured_stop_failure(
     }
 }
 
-async fn start_target(
-    state: &ServiceState,
-    transition: &AgentRuntimeTransitionRecordV1,
-    prepared_profile: PreparedProviderCredentialLaunchV1,
-) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
-    match transition.intent.target_interaction_profile {
-        AgentInteractionProfileV1::NativeCli => {
-            native::start_target(state, transition, prepared_profile).await
-        }
-        AgentInteractionProfileV1::StructuredProtocol => {
-            start_structured_target(state, transition, prepared_profile).await
-        }
-    }
-}
-
 async fn start_structured_target(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
@@ -839,6 +824,15 @@ async fn start_structured_target(
         }
         (opened.map_err(structured_target_failure)?, None)
     };
+    record_structured_target(state, transition, opened, workspace).await
+}
+
+async fn record_structured_target(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    opened: dure_app::AgentInteractionBindingV1,
+    workspace: Option<dure_app::WorkspaceRecordV1>,
+) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     advance(
         state,
         transition,

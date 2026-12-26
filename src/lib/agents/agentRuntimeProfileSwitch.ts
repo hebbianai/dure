@@ -1,4 +1,7 @@
-import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import {
+	agentManagerBackendProfileId,
+	managedBackendProfileId,
+} from "@/lib/agents/agentBackendProfile";
 import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	exactGenerationConversationIdentity,
@@ -109,6 +112,44 @@ function matchesCommittedWorkspaceMove(
 	);
 }
 
+/** The action-local project of an agent its backend first learned of by
+ * adoption, while this window has no project of it (#4225). The backend made
+ * that context's project up from the runtime workspace, and its folder is the
+ * first adopted pane's, so neither is taken: the agent keeps its own record's
+ * project ID and folder. A Terminal's binding also names its Host, which the
+ * context assertion compares with the route's, and its runtime workspace. A
+ * Chat records neither; it is on the Host its backend is linked to.
+ * Undefined, which refuses, when the record is another backend's, or lacks
+ * what it must agree on. */
+function recordedBootstrapProject(
+	agent: Agent,
+	runtimeWorkspaceId: string,
+	routeAuthority: DureBackendRouteAuthorityV1,
+	sshHosts: readonly SshHostConfig[],
+): AgentRuntimeProjectionProjectV1 | undefined {
+	const binding = agent.runtimeBinding;
+	if (
+		!agent.projectId ||
+		!agent.worktreePath ||
+		agentManagerBackendProfileId(agent) !== routeAuthority.profileId ||
+		(binding && binding.workspaceId !== runtimeWorkspaceId)
+	) {
+		return undefined;
+	}
+	const project = { id: agent.projectId, path: agent.worktreePath };
+	if ((binding ?? routeAuthority.target).source === "local")
+		return { ...project, kind: "local" };
+	return {
+		...project,
+		kind: "ssh",
+		sshHostId:
+			binding?.hostId ??
+			resolveDureBackendSshHost(routeAuthority, sshHosts, () => {
+				throw new Error("client_agent_runtime_transition_conflict");
+			}).id,
+	};
+}
+
 export function resolveAgentRuntimeProjectionProject(
 	agent: Agent,
 	projects: readonly Project[],
@@ -117,7 +158,15 @@ export function resolveAgentRuntimeProjectionProject(
 	sshHosts: readonly SshHostConfig[] = [],
 ): AgentRuntimeProjectionProjectV1 | undefined {
 	if (context.identity.kind === "checkpoint_bootstrap") {
-		return projects.find((candidate) => candidate.id === agent.projectId);
+		return (
+			projects.find((candidate) => candidate.id === agent.projectId) ??
+			recordedBootstrapProject(
+				agent,
+				context.identity.runtimeWorkspaceId,
+				routeAuthority,
+				sshHosts,
+			)
+		);
 	}
 	// IDE membership and registered backend project IDs are separate namespaces.
 	// Keep the pane's existing project; the context assertion binds it to the
@@ -125,16 +174,31 @@ export function resolveAgentRuntimeProjectionProject(
 	const assigned = projects.find(
 		(candidate) => candidate.id === agent.projectId,
 	);
+	// Work kept the Run's location without adding an IDE project. Preserve
+	// that identity across a wake, even when the backend project has another ID.
+	const projectless = !assigned && agentRuntimeTransitionRoute(agent, undefined);
+	const moving = matchesCommittedWorkspaceMove(agent, context);
+	if (projectless && !moving) {
+		if (agent.worktreePath !== context.workspace.rootPath) return undefined;
+		const path = context.project.rootPath;
+		if ((agent.runtimeBinding?.source ?? routeAuthority.target.source) === "local")
+			return { id: agent.id, path, kind: "local" };
+		const sshHostId = agent.runtimeBinding?.hostId ??
+			resolveDureBackendSshHost(routeAuthority, sshHosts, () => {
+				throw new Error("client_agent_runtime_transition_conflict");
+			}).id;
+		return { id: agent.id, path, kind: "ssh", sshHostId };
+	}
 	if (
 		assigned &&
 		assigned.id !== context.project.projectId &&
-		!matchesCommittedWorkspaceMove(agent, context)
+		!moving
 	)
 		return assigned;
 	const current = projects.find(
 		(candidate) =>
 			candidate.id === context.project.projectId ||
-			(matchesCommittedWorkspaceMove(agent, context) &&
+			(moving &&
 				candidate.path === context.project.rootPath &&
 				(routeAuthority.target.source === "local"
 					? candidate.kind === "local"
@@ -145,14 +209,17 @@ export function resolveAgentRuntimeProjectionProject(
 							}).id)),
 	);
 	if (current) return { ...current, path: context.project.rootPath };
+	// A move between two unlisted folders changes the path, but neither
+	// backend project ID names a project in this window.
+	const id = projectless ? agent.id : context.project.projectId;
 	return routeAuthority.target.source === "local"
 		? {
-				id: context.project.projectId,
+				id,
 				path: context.project.rootPath,
 				kind: "local",
 			}
 		: {
-				id: context.project.projectId,
+				id,
 				path: context.project.rootPath,
 				kind: "ssh",
 				sshHostId: resolveDureBackendSshHost(routeAuthority, sshHosts, () => {
@@ -236,13 +303,23 @@ export function agentRuntimeTransitionRoute(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): AgentRuntimeTransitionRouteV1 | undefined {
-	if (
-		!supportsBackendRuntime(agent.provider) ||
-		!project ||
-		project.id !== agent.projectId
-	) {
-		return undefined;
+	if (!supportsBackendRuntime(agent.provider)) return undefined;
+	if (!project) {
+		// Work uses the Agent ID for a folder outside the project list.
+		// Only the Run and its runtime together can identify that route.
+		const backendProfileId = agentManagerBackendProfileId(agent);
+		if (
+			agent.projectId !== agent.id ||
+			!backendProfileId ||
+			agent.canonicalSpawn?.backendProfileId !== backendProfileId ||
+			(agent.interactionProfile && agent.runtimeBinding)
+		) return undefined;
+		return {
+			backendProfileId,
+			key: [agent.id, agent.provider, agent.worktreePath, agent.runtimeBinding?.hostId, backendProfileId].join("\u0000"),
+		};
 	}
+	if (project.id !== agent.projectId) return undefined;
 	const hostId = project.kind === "local" ? "local" : project.sshHostId;
 	if (!hostId) return undefined;
 	const profile = agent.interactionProfile;
@@ -274,13 +351,21 @@ export function agentRuntimeTransitionRoute(
 	};
 }
 
-/** Returns the one control-plane profile that owns a valid Chat/runtime
- * transition. Local legacy bindings converge on the built-in `local` profile;
- * SSH never guesses a backend profile from a host id. */
+/** An Agent names its backend even without a project in this window: a Chat
+ * in its profile, a Terminal in its managed binding (#4225). Its backend
+ * supplies the workspace and host in the projection. Legacy local bindings
+ * stay on the built-in `local` profile, and no SSH profile is guessed from a
+ * host ID. */
 export function agentRuntimeTransitionBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
+	if (!project && supportsBackendRuntime(agent.provider)) {
+		if (agent.runtimeBinding === undefined)
+			return agent.interactionProfile?.backendProfileId;
+		if (agent.interactionProfile === undefined)
+			return managedBackendProfileId(agent);
+	}
 	return agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 }
 
@@ -502,7 +587,7 @@ export function projectRuntimeTransition(
 	}
 
 	const moving =
-		agent.projectId !== project.id &&
+		(agent.projectId !== project.id || agent.worktreePath !== projectionContext.workspace.rootPath) &&
 		matchesCommittedWorkspaceMove(agent, projectionContext);
 	if (
 		moving &&

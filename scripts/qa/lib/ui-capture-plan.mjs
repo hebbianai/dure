@@ -7,6 +7,11 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const restingTerminal = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
+};
+
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
   scenes: ["account-switched", "account-picked", "account-full",
@@ -66,11 +71,17 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["ended", "starting", "refused", "refused-narrow", "waits"],
     about: "A Chat that ended with a message written: before Send, starting for the message, refused by the backend, and with a queued message that waits on a Resume",
   },
+  "chat-cloud": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup"],
+    about: "Codex Cloud turn failures with Dure's explanation below the reason",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["unread", "given", "told", "both", "stopped"],
-    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, and a Chat whose person had pressed Stop in that turn",
+    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
   },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
@@ -82,6 +93,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/iphone-mirroring.fixture.html",
     viewport: { width: 440, height: 900 },
     about: "The iPhone panel beside a sample phone screen",
+  },
+  "work-resting": {
+    ...restingTerminal,
+    viewport: { width: 1100, height: 760 },
+    about: "A resting terminal's transcript and first message box in Work, in English and Korean",
+  },
+  "work-resting-narrow": {
+    ...restingTerminal,
+    viewport: { width: 440, height: 760 },
+    about: "The same resting terminal in a narrow Work window",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",

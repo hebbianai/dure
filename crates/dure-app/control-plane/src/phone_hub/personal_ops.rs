@@ -110,14 +110,22 @@ pub(super) async fn serve(
             let request: QueryRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
             let who = who(state, request.agent.as_ref()).await?;
+            let personal = matches!(who, Who::Person { .. });
             let mut asked = match opened.ask(&home, who, request.query).await {
                 Ok(asked) => asked,
                 Err(error) => return Err(personal_error(error)),
             };
-            if let Decided::Done(Answer::Recent(page)) = &mut asked {
-                personal_direct::name_parties(state, &opened, page).await?;
-                if request.agent.is_none() {
-                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
+            if let Decided::Done(answer) = &mut asked {
+                if personal {
+                    opened
+                        .project_orders(state, &home, answer, given.is_some())
+                        .await;
+                }
+                if let Answer::Recent(page) = answer {
+                    personal_direct::name_parties(state, &opened, page).await?;
+                    if personal {
+                        super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                    }
                 }
             }
             query_answer(state, &opened, given, asked).await
@@ -189,7 +197,13 @@ pub(super) async fn serve(
                     asked
                 }
             };
-            query_answer(state, &opened, given, watched.map_err(personal_error)?).await
+            let mut watched = watched.map_err(personal_error)?;
+            if let Decided::Done(answer) = &mut watched {
+                opened
+                    .project_orders(state, &home, answer, given.is_some())
+                    .await;
+            }
+            query_answer(state, &opened, given, watched).await
         }
         AGENTS => {
             let request: AgentsRequest = parse(body)?;
@@ -300,6 +314,12 @@ async fn check_alert_reply(
 }
 
 impl PhoneHubService {
+    pub(crate) async fn personal_route_wake(
+        &self,
+    ) -> Result<Arc<tokio::sync::Notify>, BackendDispatchError> {
+        Ok(self.personal().await?.0.route_wake())
+    }
+
     /// The personal workspace of this hosting, and whether turning it off
     /// is still to be kept.
     async fn personal(&self) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {

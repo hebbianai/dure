@@ -263,6 +263,58 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(usage).not.toHaveBeenCalled();
 	});
 
+	it("uses only the SSH backend's logins and usage for a folderless Chat", async () => {
+		const usage = vi.fn(async () => {
+			throw new Error("not this computer's");
+		});
+		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
+		const chat: Agent = {
+			...agent(),
+			projectId: "agent-1",
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "ssh-dev",
+				interactionSessionId: "interaction-1",
+			},
+		};
+		const { answer, replies } = harness({
+			usage,
+			registry,
+			agentForSession: () => chat,
+		});
+		await answer(read);
+		expect(usage).not.toHaveBeenCalled();
+		expect(registry).toHaveBeenCalledExactlyOnceWith("ssh-dev", "claude", true);
+		expect(replies[0].accounts?.map(({ accountId }) => accountId)).toEqual([
+			null,
+			"claude-work",
+		]);
+	});
+
+	it("uses only the SSH backend's logins and usage for a folderless Terminal", async () => {
+		const usage = vi.fn(async () => {
+			throw new Error("not this computer's");
+		});
+		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
+		const { answer, replies } = harness({
+			usage,
+			registry,
+			agentForSession: () => ({
+				...remoteAgent("ssh-dev"),
+				projectId: "agent-remote",
+			}),
+		});
+		await answer(read);
+		expect(usage).not.toHaveBeenCalled();
+		expect(registry).toHaveBeenCalledExactlyOnceWith("ssh-dev", "claude", true);
+		expect(replies[0].accounts?.map(({ accountId }) => accountId)).toEqual([
+			null,
+			"claude-work",
+		]);
+	});
+
 	it("switches a remote backend's session only to a login that backend registered", async () => {
 		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
 		const switchAccount = vi.fn(

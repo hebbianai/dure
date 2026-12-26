@@ -34,6 +34,19 @@ function openCommandInActiveSpace(
 	return true;
 }
 
+/** After a sign-in to one login worked: its identity and usage are read anew. */
+export function noteProviderSignedIn(
+	provider: Provider,
+	account?: AccountProfile,
+): void {
+	clearLoginIdentityCache(provider, account?.dir);
+	if (isCheckedProvider(provider)) {
+		void refreshProviderUsage(provider, useStore.getState().accounts).catch(
+			() => {},
+		);
+	}
+}
+
 /**
  * Opens the provider's own sign-in for one login in the active Space: an
  * account profile, or the provider's default login without `account`. The
@@ -53,14 +66,7 @@ export function openProviderSignIn(
 		command: providerLoginCmd(provider, account),
 		closeOnSuccess: true,
 		onExit: (receipt) => {
-			if (receipt.exitCode !== 0) return;
-			clearLoginIdentityCache(provider, account?.dir);
-			if (isCheckedProvider(provider)) {
-				void refreshProviderUsage(
-					provider,
-					useStore.getState().accounts,
-				).catch(() => {});
-			}
+			if (receipt.exitCode === 0) noteProviderSignedIn(provider, account);
 		},
 	});
 }

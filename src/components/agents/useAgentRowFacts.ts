@@ -30,7 +30,7 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { programStatusNotice } from "@/lib/agents/programStatus";
-import { programStatusAppLabel } from "@/lib/agents/providerCatalog";
+import { PROVIDERS, programStatusAppLabel } from "@/lib/agents/providerCatalog";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
@@ -357,6 +357,7 @@ export function useAgentRowFacts(
 		...(path.length > 0 ? { path } : {}),
 		...(managed ? { managed } : {}),
 		...(programNotice ? { programNotice } : {}),
+		providerName: PROVIDERS[agent.provider].label,
 		...(hostWait ? { hostWait } : {}),
 		...(approval
 			? {

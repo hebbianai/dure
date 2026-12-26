@@ -226,7 +226,9 @@ describe("explicit close and structured attachment lifetime", () => {
 		const { paneApi } = mountedPane();
 		const records = installAttachMock((ordinal, request) => {
 			if (ordinal > 1)
-				request.onRecord(viewportFrameRecord({ texts: ["recovered seed"] }));
+				request.onRecord(
+					viewportFrameRecord({ texts: ["recovered seed"] }).buffer,
+				);
 			return undefined;
 		});
 		const view = renderTerminalView({ paneApi });
@@ -251,7 +253,9 @@ describe("explicit close and structured attachment lifetime", () => {
 		const { panel, paneApi } = mountedPane();
 		const records = installAttachMock((ordinal, request) => {
 			if (ordinal > 1)
-				request.onRecord(viewportFrameRecord({ texts: ["recovered seed"] }));
+				request.onRecord(
+					viewportFrameRecord({ texts: ["recovered seed"] }).buffer,
+				);
 			return undefined;
 		});
 		const first = renderTerminalView({ paneApi });
@@ -287,7 +291,9 @@ describe("explicit close and structured attachment lifetime", () => {
 		const { panel, paneApi } = mountedPane();
 		const records = installAttachMock((ordinal, request) => {
 			if (ordinal > 1)
-				request.onRecord(viewportFrameRecord({ texts: ["recovered seed"] }));
+				request.onRecord(
+					viewportFrameRecord({ texts: ["recovered seed"] }).buffer,
+				);
 			return undefined;
 		});
 		const view = renderTerminalView({ paneApi });
@@ -325,7 +331,9 @@ describe("explicit close and structured attachment lifetime", () => {
 		const { panel, paneApi } = mountedPane();
 		const records = installAttachMock((ordinal, request) => {
 			if (ordinal > 1)
-				request.onRecord(viewportFrameRecord({ texts: ["recovered seed"] }));
+				request.onRecord(
+					viewportFrameRecord({ texts: ["recovered seed"] }).buffer,
+				);
 			return undefined;
 		});
 		const view = renderTerminalView({ paneApi });

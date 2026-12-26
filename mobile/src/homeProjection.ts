@@ -33,7 +33,7 @@ import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { homeRelations } from "./homeRelations";
-import { hostGroupId } from "./hostAccounts";
+import { type HeldAccounts, hostGroupId } from "./hostAccounts";
 import { type Arrangement, type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing } from "./hostListing";
 import type { RemoteSession } from "./sessions";
@@ -41,6 +41,8 @@ import { lifecycleDisplayState } from "./sessionRows";
 
 export interface HomeRow extends SpacesFacetSource {
 	readonly row: UnifiedRow;
+	/** The listing's shared lookup for matching a Host row to any of its pairings. */
+	readonly pairings?: HeldAccounts["hubs"];
 	readonly pinned?: boolean;
 	readonly pinOrder?: number;
 	readonly account?: SessionPresentation["account"];
@@ -508,6 +510,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 			branch: row.branch,
 			...(need ? { need, needsPerson: need.reason } : {}),
 			...(listings.has(row.key) ? { listedBy: listings.get(row.key) } : {}),
+			...(source.kind === "hub" && source.account ? { pairings: model.held?.hubs } : {}),
 			row,
 		};
 	});

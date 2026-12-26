@@ -13,8 +13,8 @@ use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_runtime_transition_apply::deferred::HibernateBodyV1;
 use crate::agent_runtime_transition_apply::deferred::idle::{
-    FOLDER_GONE, IdleRule, Look, WAITS_FOR_ANSWER, conversation_position, lock_restable_source,
-    refuse_what_recovery_continues, rest,
+    FOLDER_GONE, IdleRule, Look, WAITS_FOR_ANSWER, attempt_interval, conversation_position,
+    lock_restable_source, refuse_what_recovery_continues, rest,
 };
 use crate::agent_runtime_transition_apply::source_background_work::{
     pending_scheduled_prompts, refuse_busy_structured_source,
@@ -41,7 +41,7 @@ pub(crate) async fn read(
 /// has been quiescent for as long as that says. The attempt is bound to the
 /// exact source, conversation position and idle interval, so a lost response
 /// never authorizes a second stop, and a refused stop is retried once per
-/// interval like a native one.
+/// interval like a native one ([`attempt_interval`]).
 pub(crate) async fn look(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -254,10 +254,8 @@ fn idle_attempt(
     let after_ms = i64::try_from(idle_after.as_millis())
         .ok()
         .filter(|ms| *ms > 0)?;
-    let interval = elapsed_ms / after_ms;
-    if interval < 1 {
-        return None;
-    }
+    let elapsed = Duration::from_millis(u64::try_from(elapsed_ms).unwrap_or_default());
+    let interval = attempt_interval(idle_after, elapsed)?;
     let mut digest = Sha256::new();
     for field in [
         b"dure-schedule-conversation-idle/v1".as_slice(),

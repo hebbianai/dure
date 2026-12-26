@@ -305,10 +305,10 @@ fn a_sign_out_recovery_took_reads_switching_until_it_stops() {
 fn a_sign_outs_first_sight_stands_while_its_episode_does() {
     let rows = Rows::new();
     let first = signed_out("attention-1");
-    assert_eq!(rows.rows.sign_out_age("a", &first, T0), 0, "never read");
+    assert_eq!(rows.rows.wait_age("a", &first, T0), 0, "never read");
     rows.read("a", 1, first.clone(), T0);
     rows.read("a", 2, first.clone(), T0 + 30_000);
-    assert_eq!(rows.rows.sign_out_age("a", &first, T0 + 45_000), 45_000);
+    assert_eq!(rows.rows.wait_age("a", &first, T0 + 45_000), 45_000);
     assert_eq!(
         signing(rows.served_with("a", T0 + 45_000, &moves("a", None, None))),
         signed_out_waits()
@@ -316,18 +316,34 @@ fn a_sign_outs_first_sight_stands_while_its_episode_does() {
 
     let second = signed_out("attention-2");
     assert_eq!(
-        rows.rows.sign_out_age("a", &second, T0 + 50_000),
+        rows.rows.wait_age("a", &second, T0 + 50_000),
         0,
         "the store holds another episode"
     );
     rows.read("a", 3, second.clone(), T0 + 50_000);
-    assert_eq!(rows.rows.sign_out_age("a", &second, T0 + 60_000), 10_000);
-    assert_eq!(rows.rows.sign_out_age("a", &first, T0 + 60_000), 0);
+    assert_eq!(rows.rows.wait_age("a", &second, T0 + 60_000), 10_000);
+    assert_eq!(rows.rows.wait_age("a", &first, T0 + 60_000), 0);
 
     rows.read("a", 4, idle(0), T0 + 65_000);
     rows.read("a", 5, second.clone(), T0 + 70_000);
-    assert_eq!(rows.rows.sign_out_age("a", &second, T0 + 75_000), 5_000);
-    assert_eq!(rows.rows.sign_out_age("a", &idle(0), T0 + 75_000), 0);
+    assert_eq!(rows.rows.wait_age("a", &second, T0 + 75_000), 5_000);
+    assert_eq!(rows.rows.wait_age("a", &idle(0), T0 + 75_000), 0);
+}
+
+/// A wait began when its Host says, and at the latest when it was first read:
+/// a Host that says nothing, or whose clock is ahead, counts from there.
+#[test]
+fn a_wait_began_when_its_host_says_and_no_later_than_it_was_read() {
+    let rows = Rows::new();
+    let wait = |since: Option<u64>| Reading {
+        attention_since_unix_ms: since,
+        ..blocked()
+    };
+    rows.read("a", 1, wait(None), T0);
+    let began = |since| rows.rows.wait_began_ms("a", &wait(since), T0 + 30_000);
+    assert_eq!(began(None), T0);
+    assert_eq!(began(Some(T0 - 40_000)), T0 - 40_000);
+    assert_eq!(began(Some(T0 + 3_600_000)), T0);
 }
 
 /// A row let go keeps its sign-out's first sight, so the grace still ends:
@@ -344,7 +360,7 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
     }
     assert_eq!(rows.served("a", T0 + 1_000), None, "let go for newer rows");
     rows.read("a", 1, sign_out.clone(), T0 + 30_000);
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 45_000), 45_000);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 45_000), 45_000);
     assert_eq!(
         signing(rows.served_with("a", T0 + 45_000, &moves("a", None, None))),
         signed_out_waits()
@@ -357,16 +373,16 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
         "let go of what it read"
     );
     rows.read("a", 2, sign_out.clone(), T0 + 50_000);
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 50_000), 50_000);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 50_000), 50_000);
 
     rows.rows.joins(Writer::Rows);
     rows.rows.leaves(Writer::Rows);
     assert_eq!(rows.served("a", T0 + 50_000), None, "nobody writes");
     rows.read("a", 3, sign_out.clone(), T0 + 55_000);
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 55_000);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 55_000), 55_000);
 
     rows.rows.keep_only(&BTreeSet::new());
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 0);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 55_000), 0);
 }
 
 /// When recovery continues the agent after its usage limit resets is served
@@ -1411,6 +1427,7 @@ fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession
 /// A chat agent's activity as the backend's feed tells it.
 fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
     row_state::ChatActivity {
+        attention_since_ms: None,
         interaction_session_id: "conversation-1".into(),
         timeline_epoch: "epoch-1".into(),
         lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,

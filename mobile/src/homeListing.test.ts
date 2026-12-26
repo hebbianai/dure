@@ -1,8 +1,61 @@
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { describe, expect, it, vi } from "vitest";
-import { agentWay, leadingTalk, type StartedTalk, startedTalk } from "./homeListing";
+import { agentWay, createHomeListing, leadingTalk, type StartedTalk, startedTalk } from "./homeListing";
 import type { HomeRow } from "./homeProjection";
+import { personalCommands } from "./personalCommands";
+import { placeId } from "./personalPlaces";
+import { watchCommands } from "./watchCommands";
+
+it.each(["same", "other"])("reads a server again after open while the %s server has a read in flight", async (pending) => {
+	vi.useFakeTimers();
+	const id = "hub-1";
+	const target = placeId(id, "build");
+	const other = placeId(id, "test");
+	const boxes = ["build", "test"].map((box_id) => ({ box_id, user: "me", host_key_fingerprints: [] }));
+	const hub = { hubId: id, hubLabel: "Laptop", personal: true as const, reachable: true, sessions: [], boxes };
+	const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+	const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockResolvedValueOnce({ failed: "remote_unsupported" });
+	const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue({
+		result: { conversation: "cnv-new", principal: "prn-agent" },
+	});
+	const home = createHomeListing(() => ({
+		hubs: [{ id, box_label: "Laptop", endpoint: "", relay_offered: true }],
+		hubSessions: { [id]: hub }, hubErrors: {}, hubLayouts: {}, serverListings: {}, servers: [],
+	}), vi.fn());
+	try {
+		home.landed();
+		const notice = (place: string) => watch.mock.calls.find(([at]) => at === place)![1];
+		notice(target)("ended");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(home.reach().some((place) => place.id === target)).toBe(false);
+
+		let finish!: () => void;
+		query.mockImplementationOnce(() => new Promise((resolve) => {
+			finish = () => resolve({ failed: "unavailable" });
+		})).mockResolvedValue({ result: { answer: { answer: "recent", with: { organizationId: "org", items: [] } } } });
+		if (pending === "same") {
+			await vi.advanceTimersByTimeAsync(60_000);
+			home.landed();
+		} else {
+			notice(other)("changed");
+		}
+		const talk = await home.openWith(target, "agent-1", { name: "Build", label: "Server" });
+		expect(talk).toMatchObject({ source: { id: target }, row: { conversation: "cnv-new" } });
+		expect(command).toHaveBeenCalledWith(target, { do: "open", agentId: "agent-1" });
+		const reads = () => query.mock.calls.map(([place]) => place);
+		const before = [target, pending === "same" ? target : other];
+		expect(reads()).toEqual(before);
+		finish();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(reads()).toEqual([...before, target]);
+		expect(home.reach()).toContainEqual(expect.objectContaining({ id: target, reachable: true }));
+	} finally {
+		home.dispose();
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	}
+});
 
 /** An agent as home lists it. */
 const listed = (name: string, ready = true, displayState = "working") =>

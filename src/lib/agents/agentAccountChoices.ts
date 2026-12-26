@@ -16,6 +16,7 @@ import {
 	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Agent, Provider } from "@/types";
@@ -37,9 +38,12 @@ export function agentLoginBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
-	return project?.kind === "ssh"
-		? agentRuntimeTransitionBackendProfileId(agent, project)
-		: undefined;
+	// Without a project in this window, a Terminal's binding says whether it
+	// runs on this computer; it and a Chat both name their backend.
+	const source = project?.kind ?? agent.runtimeBinding?.source;
+	if (source === "local") return undefined;
+	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	return profileId === LOCAL_BACKEND_PROFILE ? undefined : profileId;
 }
 
 /** Whether an agent's logins are a remote backend's own

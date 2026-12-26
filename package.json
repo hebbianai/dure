@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.68",
+  "version": "0.3.71",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -24,7 +24,7 @@
     "design:coverage:check": "node design/engine/cli.ts --check",
     "design:coverage:test": "vitest run --config design/engine/vitest.config.ts",
     "verify:push:design-coverage": "corepack pnpm design:coverage:check && corepack pnpm design:coverage:test && corepack pnpm exec vitest run scripts/push-gate-scope.test.mjs",
-    "typecheck": "node scripts/build-heap.mjs typecheck",
+    "typecheck": "tsc --noEmit",
     "verify:dependencies": "node scripts/node-dependency-preflight.mjs",
     "lint": "biome lint src vite.config.ts vite.frontend.config.ts vitest.config.ts",
     "test": "pnpm test:src && pnpm test:scripts",
@@ -368,7 +368,7 @@
     "shadcn": "^4.24.1",
     "smol-toml": "1.9.1",
     "typebox": "1.4.8",
-    "typescript": "~5.8.3",
+    "typescript": "7.1.2",
     "vite": "^7.3.8",
     "vitest": "^4.1.12",
     "ws": "8.23.1",

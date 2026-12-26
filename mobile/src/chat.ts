@@ -39,6 +39,7 @@ import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
 import type { PromptAttachmentReference, WorkMessageReplyQuote } from "../../cli/lib/contracts/prompt-attachments.mjs";
 import type { RemoteSession } from "./sessions";
+import { sessionRestingSince } from "./sessionRows";
 
 export type SessionView = "chat" | "terminal";
 
@@ -130,6 +131,13 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
+/** A resting terminal has no prompt. Only its computer's agent ID can open
+ * the person's conversation, whether or not it also serves a transcript. */
+export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {
+  if (!personal || session.ready || session.agent_chat || sessionRestingSince(session) === undefined) return undefined;
+  return session.presentation?.agentId?.trim() || undefined;
+}
+
 /** How often an open chat asks again while nothing else has told it to. */
 export const CHAT_POLL_INTERVAL_MS = 15_000;
 
@@ -190,12 +198,13 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
  * (`error`); unsent text in its terminal holding the messages sent to it,
  * which the person sends or clears there (`held_prompts`); a dialog open in
  * its terminal, which the person may have opened themselves (`dialog`);
- * Claude's one-time question whether to turn on Code Mode (`code_mode`); or
+ * Claude's one-time question whether to turn on Code Mode (`code_mode`); an
+ * agent something in its terminal keeps from starting (`start_held`); or
  * something else it asks there, which holds the message on the phone
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "dialog" | "code_mode" | "error" }
+  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
@@ -210,6 +219,8 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
       return { kind: "dialog" };
     case "first_run_prompt":
       return { kind: "code_mode" };
+    case "start_held":
+      return { kind: "start_held" };
     default:
       return { kind: "asking" };
   }

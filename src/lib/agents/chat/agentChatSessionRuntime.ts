@@ -93,6 +93,7 @@ const registry = createAgentChatSessionRegistry({
 			publishConversationPlace(
 				agent.id,
 				page.place?.kind === "cloud" ? "cloud" : undefined,
+				page.place?.kind === "cloud" && !page.binding.providerConversationRef,
 			);
 			const activity = observedConversationActivity(page);
 			state.setSessionActivity(

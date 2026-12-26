@@ -2,6 +2,8 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "cloud_resume_tests.rs"]
+mod cloud_resume;
 #[path = "folder_question_tests.rs"]
 mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
@@ -445,6 +447,31 @@ async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() 
     let child = start(&state, child_note("away", &root)).await.unwrap();
     assert_eq!(child.get("conversation"), Some(&Value::Null));
     assert_manager_snapshot(state, child["receipt"]["plan"]["agentId"].clone()).await;
+}
+
+#[tokio::test]
+async fn opening_the_manager_feed_names_a_resting_child_until_stopped_or_removed() {
+    let (root, state, _, _) = backend().await;
+    let child = start(&state, child_note("asleep", &root)).await.unwrap();
+    assert_eq!(child.get("conversation"), Some(&Value::Null));
+    let agent = recorded(&state, "asleep").await.plan.agent_id;
+    let rest = put_to_rest(&state, &agent, "child-rest").await;
+    assert!(rest.is_resting());
+    let (reopened, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    assert_manager_snapshot(reopened, json!(agent)).await;
+
+    let body = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent,
+    };
+    agent_runtime_close_apply::apply(&state, "stop-kept", body.clone())
+        .await
+        .unwrap();
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
+    crate::agent_runtime_remove_apply::apply(&state, "remove-kept", body)
+        .await
+        .unwrap();
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
 }
 
 #[tokio::test]
