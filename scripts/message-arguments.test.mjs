@@ -2,8 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { RUN_FLAGS, SPAWN_FLAGS } from "../cli/lib/agent-run-help.mjs";
-import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { RUN_HELP, SPAWN_USAGE } from "../cli/lib/agent-run-help.mjs";
+import { parseLaunchArgs, parseOpts, RUN_OPTIONS, SPAWN_OPTIONS, SPAWN_ACTION_OPTIONS } from "../cli/lib/cli-options.mjs";
 import { classifyMessageArgs, flagTakenAsMessage } from "../cli/lib/message-arguments.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
 
@@ -24,7 +24,7 @@ describe("message options at the CLI boundary", () => {
   it.each([
     ["notify"], ["send", "worker"], ["send", "--to-client", "worker"],
     ["send", "--to-client", "--parent"], ["send", "--to-client", "--via", "remote", "worker"],
-    ["feedback"], ["channel", "post", "notes"],
+    ["feedback"], ["channel", "post", "notes"], ["run"], ["spawn"],
     ["schedule", "create"], ["schedule", "put"], ["schedules", "create"],
   ])("refuses an option after the message in %j with exit 2", (...command) => {
     const root = mkdtempSync(join(tmpdir(), "dure-message-options-"));
@@ -37,10 +37,40 @@ describe("message options at the CLI boundary", () => {
     }
   });
 
-  it("keeps launch suggestions within the options the parser consumes or handles as help", () => {
-    for (const flag of new Set([...RUN_FLAGS, ...SPAWN_FLAGS])) {
-      if (flag === "--help") continue;
-      expect(parseOpts([flag], { run: true }).rest, flag).toEqual([]);
+  it("accepts every option in the help for its launch form", () => {
+    const usage = RUN_HELP.split("Usage:\n")[1].split("\n\n")[0];
+    for (const form of [usage, SPAWN_USAGE].join("\n").split(/\n\s*(?=dure (?:run|spawn)\b)/)) {
+      const [, command, action] = form.match(/dure (run|spawn)(?: (preview|apply|status))?/);
+      for (const flag of form.match(/--[a-z][a-z-]*/g) ?? []) {
+        const args = [...(action ? [action] : []), flag, "value"];
+        const result = parseLaunchArgs(command, args);
+        expect(result.opts?.rest, `${command} ${args.join(" ")}`).toBeDefined();
+        expect(result.opts.rest).not.toContain(flag);
+      }
+    }
+  });
+
+  it.each([
+    ["run", [], RUN_OPTIONS],
+    ["spawn", [], SPAWN_OPTIONS],
+    ...Object.entries(SPAWN_ACTION_OPTIONS).map(([action, options]) => ["spawn", [action], options]),
+  ])("accepts or refuses every shared parser option for %s %j", (command, prefix, options) => {
+    // Include new parseOpts branches even when no launch table lists the flag.
+    const shared = [...parseOpts.toString().matchAll(/["'](--?[a-z][\w-]*)["']/g)].map((match) => match[1]);
+    expect(shared).toContain("--permission-mode");
+    for (const flag of new Set([...shared, ...Object.keys(options)])) {
+      const result = parseLaunchArgs(command, [...prefix, flag, "value", "tail"]);
+      if (flag === "--help" || flag === "-h") {
+        expect(result.help, flag).toBe(true);
+      } else if (Object.hasOwn(options, flag)) {
+        const values = options[flag];
+        expect(result.opts?.rest, flag).toEqual([...prefix, ...["value", "tail"].slice(values)]);
+        if (values) {
+          expect(parseLaunchArgs(command, [...prefix, flag, "--foreign"]).opts?.rest, flag).toEqual(prefix);
+        }
+      } else {
+        expect(result.error, flag).toContain(`Unknown flag ${flag}.`);
+      }
     }
   });
 

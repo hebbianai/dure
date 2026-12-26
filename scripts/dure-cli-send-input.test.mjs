@@ -254,6 +254,14 @@ describe("scriptable dure send input", () => {
     expect(requests).toEqual([]);
   });
 
+  it("refuses a mistyped option before the recipient without looking it up", async () => {
+    const { run, requests } = await fixture();
+    const result = await run(["--trak", "worker", "hi", "--json"]);
+    expect(result.code).toBe(2);
+    expect(failedReport(result, "not_sent").message).toContain("Unknown flag --trak. Did you mean --track?");
+    expect(requests).toEqual([]);
+  });
+
   it("refuses unknown flags anywhere in the message unless they follow --", async () => {
     const { run, requests } = await fixture();
     const refused = await run(["worker", "--json", "--version"]);
@@ -261,7 +269,7 @@ describe("scriptable dure send input", () => {
     expect(failedReport(refused, "not_sent").message).toContain("--version reads as an option, not a message");
     expect(requests).toEqual([]);
 
-    for (const args of [["--version", "fails"], ["fix it", "--trak"]]) {
+    for (const args of [["--version", "fails"], ["fix it", "--trak"], ["--name=Fix phone", "hi"], ["hi", "-w=Fix phone"]]) {
       const result = await run(["worker", "--json", ...args]);
       expect(result.code).toBe(2);
       const error = failedReport(result, "not_sent");

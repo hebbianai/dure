@@ -1,6 +1,9 @@
 /** A word a command line reads as an option: a dash or two, then a letter. */
 const FLAG_SHAPED = /^--?[A-Za-z]\S*$/;
 
+// For unknown options, only the name must be one word. An inline value may contain spaces.
+const hasFlagName = (token) => FLAG_SHAPED.test(token.split("=", 1)[0]);
+
 /** The shared argv message boundary. Options the command still parses may
  * follow text; feedback keeps its existing closed, options-before-text grammar.
  * Option values and leading selectors are not message words. In literal text, only
@@ -10,7 +13,7 @@ const FLAG_SHAPED = /^--?[A-Za-z]\S*$/;
  */
 export function classifyMessageArgs(args, {
   options, leadingPositionals = 0, closed = false, help = false, inlineValues = false,
-  literal = false, parseOptsImpl,
+  literal = false, rejectUnknown = false, parseOptsImpl,
 }) {
   let sawMessage = false;
   const text = [];
@@ -40,6 +43,7 @@ export function classifyMessageArgs(args, {
       const equals = token.indexOf("=");
       if (inlineValues && equals > 0 && options[token.slice(0, equals)] === 1) continue;
       if (closed && FLAG_SHAPED.test(token)) return { outcome: "error", token };
+      if (rejectUnknown && hasFlagName(token)) return { outcome: "unknown", token };
     }
     if (leadingPositionals > 0) leadingPositionals--;
     else sawMessage = true;
@@ -61,7 +65,7 @@ export const isHelpFlag = (token) => token === "--help" || token === "-h";
 /** Only inspect words the parser left as text, before --. This skips all
  * recognized options and their values, even values that look like flags. */
 export function flagTakenAsMessage({ rest, literalStart = rest.length }, leadingPositionals = 0) {
-  return rest.slice(leadingPositionals, literalStart).find((word) => FLAG_SHAPED.test(word));
+  return rest.slice(leadingPositionals, literalStart).find(hasFlagName);
 }
 
 function editDistance(left, right) {
@@ -92,7 +96,8 @@ export function unknownMessageFlag(token, flags, subject = "prompt") {
     }
   }
   const hint = suggestion ? ` Did you mean ${suggestion}?` : "";
-  return `Unknown flag ${token}.${hint} To use it as text, put it after -- or quote it inside the ${subject}.`;
+  const advice = subject ? ` To use it as text, put it after -- or quote it inside the ${subject}.` : "";
+  return `Unknown flag ${token}.${hint}${advice}`;
 }
 
 export const misplacedMessageOption = (token) =>

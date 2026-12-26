@@ -297,8 +297,6 @@ describe("dure run --lead", () => {
     [["run", "--lead", "--merge-policy", "manual", "--json", "close the open issues"]],
     [["run", "--lead", "--merge-policy", "", "--json", "close the open issues"]],
     [["run", "--lead", "--json", "--merge-policy"]],
-    [["spawn", "--lead", "--merge-policy", "review", "close the open issues"]],
-    [["spawn", "--reuse", "--project", "p", "--name", "a", "--merge-policy", "review"]],
   ])("refuses a misplaced or unknown --merge-policy before selecting a backend: %j", (args) => {
     const result = isolatedCli(args);
     expect(result.status).toBe(1);
@@ -308,13 +306,15 @@ describe("dure run --lead", () => {
   });
 
   it.each([
-    ["spawn", "--lead", "close the open issues"],
-    ["spawn", "--lead", "--prompt", "close the open issues"],
-  ])("refuses --lead on the legacy spawn entry point: %s %s %s", (...args) => {
+    [["spawn", "--lead", "close the open issues"], "--lead"],
+    [["spawn", "--lead", "--prompt", "close the open issues"], "--lead"],
+    [["spawn", "--lead", "--merge-policy", "review", "close the open issues"], "--lead"],
+    [["spawn", "--reuse", "--project", "p", "--name", "a", "--merge-policy", "review"], "--merge-policy"],
+  ])("refuses lead options on the legacy spawn entry point: %j", (args, flag) => {
     const result = isolatedCli(args);
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("dure run");
+    expect(result.stderr).toContain(`Unknown flag ${flag}.`);
     expect(existsSync(join(result.env.DURE_HOME, "backend-profiles.json"))).toBe(false);
   });
 });

@@ -17,9 +17,8 @@ For messages and prompts (`notify`, `send`, `feedback`, `channel post`, `run`,
 Options that the command parses still work after text, before `--` (feedback
 keeps its stricter options-before-text rule). For `run`, `spawn`, `send` and
 `schedule create`/`put`, put unknown flags after `--` or quote them inside the
-text, as in `dure run "explain --dry-run"`. For `run` and `spawn`, everything
-after `--` is prompt text. The other commands still refuse a separate option
-of their own after message text, even after `--`. Quote it inside the message,
+text, as in `dure run "explain --dry-run"`. After `--`, a separate option
+of the command is still refused once the message has begun. Quote it inside the message,
 as in `dure notify --json -- "use --json here"`.
 `dure send NAME --help` prints the usage and sends nothing. To send a flag as
 text, use `dure send NAME -- --version`.

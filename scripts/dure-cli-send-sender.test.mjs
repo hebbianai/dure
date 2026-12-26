@@ -420,6 +420,15 @@ describe("dure send header from an Agent the app's list does not name", () => {
 
 
 describe("send message option placement", () => {
+  it("rejects an unknown flag before looking up the recipient", async () => {
+    const c = { ...collaborators(), loadRegistry: vi.fn(), resolveAgent: vi.fn(), fail: vi.fn() };
+    await runSendCommand(["--trak", "worker", "hi"], c);
+    expect(c.fail).toHaveBeenCalledWith(expect.stringContaining("Unknown flag --trak. Did you mean --track?"), 2);
+    expect(c.loadRegistry).not.toHaveBeenCalled();
+    expect(c.resolveAgent).not.toHaveBeenCalled();
+    expect(c.send).not.toHaveBeenCalled();
+  });
+
   it.each(["--help", "-h", "--client", "--to-client", "--via"])(
     "refuses %s if the send parser leaves it in the message", async (flag) => {
       quiet();

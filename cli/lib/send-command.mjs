@@ -563,13 +563,14 @@ function checkMessageArgs(args, settings) {
  * being a message. Words that can't be sent as one are refused. */
 function asksForUsage(opts, source, leadingPositionals) {
   checkMessageArgs(opts.rest, { literal: true, leadingPositionals });
-  const flag = flagTakenAsMessage(opts, leadingPositionals);
+  const flag = flagTakenAsMessage(opts);
   if (isHelpFlag(flag)) return true;
-  if (source !== undefined && opts.rest.length > leadingPositionals) {
+  const flagAsRecipient = leadingPositionals > 0 && flag !== undefined && opts.rest[0] === flag;
+  if (!flagAsRecipient && source !== undefined && opts.rest.length > leadingPositionals) {
     throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
   if (flag !== undefined) {
-    if (opts.rest.length > leadingPositionals + 1) {
+    if (flagAsRecipient || opts.rest.length > leadingPositionals + 1) {
       throw misusedOption(unknownMessageFlag(flag, Object.keys(SEND_OPTIONS), "message"));
     }
     throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);

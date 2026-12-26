@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { RUN_HELP, RUN_FLAGS, SPAWN_FLAGS } from "./lib/agent-run-help.mjs";
+import { RUN_HELP, SPAWN_USAGE } from "./lib/agent-run-help.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -21,8 +21,8 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { parseOpts } from "./lib/cli-options.mjs";
-import { flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./lib/message-arguments.mjs";
+import { parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
@@ -1665,46 +1665,11 @@ async function cmdAgentSpawn(sub, opts) {
         )) ||
       invalidRunParentOptions(opts) ||
       invalidLaunchSelection(opts) ||
-      operationId !== undefined ||
       (opts.worktree === false &&
         (opts.baseCommit !== undefined || opts.branch !== undefined)));
-  // Options that shape a new plan; status and apply act on a planned one.
-  const planOptions =
-    opts.project !== "" ||
-    opts.pathSpecified === true ||
-    opts.provider !== undefined ||
-    opts.name !== "" ||
-    opts.worktreeSpecified === true ||
-    opts.baseCommit !== undefined ||
-    opts.branch !== undefined ||
-    opts.setupCommand !== undefined ||
-    opts.skipPermissions === true ||
-    opts.permissionOverride !== undefined ||
-    opts.account !== undefined ||
-    hasLaunchSelection(opts) ||
-    hasRunParentOptions(opts);
-  const invalidStatus =
-    action === "status" &&
-    ((operationId === undefined) === (idempotencyKey === undefined) || opts.prompt !== "" || planOptions);
-  const invalidApply =
-    action === "apply" &&
-    (!operationId || !opts.planToken || !opts.expectedSequence || idempotencyKey !== undefined || planOptions);
-  if (
-    !["preview", "apply", "status"].includes(action) ||
-    opts.rest.length !== 1 ||
-    // A send delivery pins a terminal session, which only dure run chooses.
-    opts.sendDelivery !== undefined ||
-    invalidPreview ||
-    invalidApply ||
-    invalidStatus
-  ) {
-    fail(
-      "Usage: dure spawn preview (--project PROJECT | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
-        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT | --prompt-file PATH] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
-        "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT | --prompt-file PATH] [--backend ID] [--json] [--verbose]\n" +
-        "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
-    );
-  }
+  const invalidStatus = action === "status" && (operationId === undefined) === (idempotencyKey === undefined);
+  const invalidApply = action === "apply" && (!operationId || !opts.planToken || !opts.expectedSequence);
+  if (opts.rest.length !== 1 || invalidPreview || invalidApply || invalidStatus) fail(SPAWN_USAGE);
   const { agentSpawnErrorReport, agentSpawnQueryExitCode, collectAgentSpawnQuery } = await import("./lib/agent-spawn-query.mjs");
   const { formatAgentSpawnQuery } = await import("./lib/spawn-receipt-text.mjs");
   const backend = await backendProfileQueryContext(opts);
@@ -1860,19 +1825,14 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
     opts.pathSpecified === true ||
     opts.worktreeSpecified === true ||
     opts.spaceSpecified === true ||
-    opts.spaceId !== undefined ||
-    opts.desktopId !== undefined ||
     opts.baseCommit !== undefined ||
     opts.branch !== undefined ||
-    opts.operationId !== undefined ||
-    opts.planToken !== undefined ||
-    opts.expectedSequence !== undefined ||
     opts.skipPermissions === true ||
     opts.permissionOverride !== undefined ||
     opts.setupCommand !== undefined ||
     opts.runtime !== undefined || opts.sendDelivery !== undefined ||
     opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true || opts.ephemeral === true ||
-    opts.mergePolicy !== undefined || hasLaunchSelection(opts) ||
+    hasLaunchSelection(opts) ||
     hasRunParentOptions(opts)
   ) {
     fail(RUN_HELP);
@@ -1943,17 +1903,14 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   if (
     (opts.account !== undefined && !opts.account) ||
     (opts.listEnvironments ? Boolean(prompt || opts.environmentId !== undefined || opts.lead) : !legacySpawn && !prompt) ||
-    (legacySpawn && opts.lead === true) ||
     (opts.mergePolicy !== undefined &&
       (opts.lead !== true ||
         !leadRun.LEAD_MERGE_POLICIES.includes(opts.mergePolicy))) ||
-    (!legacySpawn && opts.reuse === true) ||
     (legacySpawn && Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
     (legacySpawn &&
       Boolean(opts.agent) &&
       Boolean(opts.provider) &&
       opts.agent !== opts.provider) ||
-    (!legacySpawn && (Boolean(opts.prompt) || Boolean(opts.agent))) ||
     (opts.projectSpecified && !opts.project) ||
     (opts.pathSpecified && !opts.path) ||
     (opts.projectSpecified && opts.pathSpecified) ||
@@ -1970,12 +1927,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       (!AGENT_SPAWN_SEND_DELIVERIES.includes(opts.sendDelivery) || opts.runtime === "chat")) ||
     (opts.baseCommit !== undefined && !opts.baseCommit) ||
     (opts.branch !== undefined && !opts.branch) ||
-    opts.spaceId !== undefined ||
-    opts.desktopId !== undefined ||
     opts.windowLabel !== undefined ||
-    opts.operationId !== undefined ||
-    opts.planToken !== undefined ||
-    opts.expectedSequence !== undefined ||
     invalidRunParentOptions(opts) || invalidLaunchSelection(opts) ||
     (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
     (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
@@ -3981,15 +3933,12 @@ async function main() {
       return;
     }
   }
-  const runOptions = cmd === "run" || cmd === "spawn" ? parseOpts(rest, { run: true }) : undefined;
-  const plannedSpawn = cmd === "spawn" && runOptions.literalStart !== 0 && ["preview", "apply", "status"].includes(runOptions.rest[0]);
-  if (runOptions) {
-    const flag = flagTakenAsMessage(runOptions);
-    if (isHelpFlag(flag) && !plannedSpawn) {
-      process.stdout.write(`${RUN_HELP}\n`);
-      return;
-    }
-    if (flag && !isHelpFlag(flag)) fail(unknownMessageFlag(flag, cmd === "run" ? RUN_FLAGS : SPAWN_FLAGS), 2);
+  const launch = cmd === "run" || cmd === "spawn" ? parseLaunchArgs(cmd, rest) : {};
+  const { opts: runOptions, plannedSpawn } = launch;
+  if (launch.error) fail(launch.error, 2);
+  if (launch.help) {
+    process.stdout.write(`${plannedSpawn ? SPAWN_USAGE : RUN_HELP}\n`);
+    return;
   }
   if (
     (cmd === "checkpoint" || cmd === "comment") &&
@@ -4013,9 +3962,6 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
-  if (cmd === "spawn" && (opts.cloud || opts.listEnvironments || opts.environmentId !== undefined)) {
-    fail("Use dure run --cloud to start a Cloud agent.", 2);
-  }
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
@@ -4053,7 +3999,6 @@ async function main() {
     opts.rest = [];
   }
   if (runOptions?.promptFile !== undefined) {
-    if (plannedSpawn && opts.rest[0] === "status") fail("spawn status takes no --prompt-file.", 2);
     if (opts.promptSpecified || opts.rest.length !== (plannedSpawn ? 1 : 0)) {
       fail("Use --prompt-file without a positional prompt or --prompt.", 2);
     }

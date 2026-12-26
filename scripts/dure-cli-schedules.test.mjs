@@ -982,6 +982,12 @@ describe("schedule argv prompt option placement", () => {
     expect(typo.status).toBe(2);
     expect(typo.stderr).toContain("Unknown flag --timezon. Did you mean --timezone?");
     expect(existsSync(fixture.requestLog)).toBe(false);
+    for (const flag of ["--name=Fix phone", "-w=Fix phone"]) {
+      const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", flag, "fix it"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`Unknown flag ${flag}.`);
+      expect(existsSync(fixture.requestLog)).toBe(false);
+    }
     for (const message of [["--", "hello"], ["hello", "--"]]) {
       const result = run([...message, "--json"]);
       expect(result.status).toBe(2);
@@ -999,6 +1005,7 @@ describe("schedule argv prompt option placement", () => {
       [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
       [["--", "--timezon", "UTC"], "--timezon UTC"],
+      [["--dry-run is a flag"], "--dry-run is a flag"],
       [["--", "run", "ls", "-a"], "run ls -a"],
     ]) {
       const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", "--json", ...args]);

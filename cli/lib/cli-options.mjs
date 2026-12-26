@@ -1,3 +1,57 @@
+import { classifyMessageArgs, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+
+// Each spelling maps to the number of argv values it consumes. Only a new
+// plan takes launch settings. Apply and status address an existing plan.
+const outputOptions = {
+  "--backend": 1, "--deadline-ms": 1, "--verbose": 0, "--json": 0, "--help": 0, "-h": 0,
+};
+const planOptions = {
+  ...outputOptions,
+  "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1,
+  "--worktree": 1, "--no-worktree": 0, "--base-commit": 1, "--branch": 1,
+  "--setup-command": 1, "--account": 1, "--model": 1, "--effort": 1,
+  "--permission-override": 1, "--skip-permissions": 0, "--parent": 1,
+  "--parent-workspace": 1, "--no-parent": 0, "--idempotency-key": 1, "--prompt-file": 1,
+};
+const launchOptions = {
+  ...planOptions,
+  "--no-recovery": 0, "--ephemeral": 0, "--runtime": 1, "--send-delivery": 1, "--space": 1, "--notify": 1,
+};
+export const RUN_OPTIONS = {
+  ...launchOptions,
+  "--cloud": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
+};
+export const SPAWN_OPTIONS = {
+  ...launchOptions,
+  "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1,
+};
+export const SPAWN_ACTION_OPTIONS = {
+  preview: { ...planOptions, "--prompt": 1 },
+  apply: {
+    ...outputOptions, "--operation-id": 1, "--plan-token": 1, "--expected-sequence": 1,
+    "--prompt": 1, "--prompt-file": 1,
+  },
+  status: { ...outputOptions, "--operation-id": 1, "--idempotency-key": 1 },
+};
+
+export function parseLaunchArgs(command, args) {
+  const opts = parseOpts(args, { run: true });
+  const action = opts.rest[0];
+  const plannedSpawn = command === "spawn" && opts.literalStart !== 0 && Object.hasOwn(SPAWN_ACTION_OPTIONS, action);
+  const options = plannedSpawn ? SPAWN_ACTION_OPTIONS[action] : command === "run" ? RUN_OPTIONS : SPAWN_OPTIONS;
+  // parseOpts leaves help in rest, even after an option expecting a value.
+  if (opts.rest.slice(0, opts.literalStart).some(isHelpFlag)) return { help: true, plannedSpawn };
+  // Check the original argv, including options parseOpts consumes for other commands.
+  const { outcome, token } = classifyMessageArgs(args, {
+    options, leadingPositionals: plannedSpawn ? 1 : 0, rejectUnknown: true,
+  });
+  if (outcome === "error") return { error: misplacedMessageOption(token) };
+  if (outcome === "unknown") {
+    return { error: unknownMessageFlag(token, Object.keys(options), plannedSpawn ? null : "prompt") };
+  }
+  return { opts, plannedSpawn };
+}
+
 /** Shared CLI options preserve all positional arguments after --. */
 export function parseOpts(args, { run = false } = {}) {
   const opts = {

@@ -3,16 +3,9 @@ import { RUN_HEADLESS_HELP } from "./run-headless-help.mjs";
 import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
 import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
-// Suggestions only. parseOpts decides which options and values to consume.
-const launchFlags = [
-  "--project", "--path", "--provider", "--name", "--worktree", "--no-worktree",
-  "--base-commit", "--branch", "--setup-command", "--account", "--no-recovery", "--ephemeral",
-  "--model", "--effort", "--runtime", "--send-delivery", "--permission-override", "--skip-permissions",
-  "--space", "--idempotency-key", "--backend", "--json", "--verbose", "--parent", "--parent-workspace",
-  "--no-parent", "--notify", "--deadline-ms", "--prompt-file", "--help",
-];
-export const RUN_FLAGS = [...launchFlags, "--cloud", "--env", "--list-environments", "--lead", "--merge-policy"];
-export const SPAWN_FLAGS = [...launchFlags, "--reuse", "--reuse-session", "--agent", "--prompt", "--window-label"];
+export const SPAWN_USAGE = `Usage: dure spawn preview (--project PROJECT | --path PATH) --provider ID --name NAME --idempotency-key KEY (--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT | --prompt-file PATH] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]
+        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT | --prompt-file PATH] [--backend ID] [--json] [--verbose]
+        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]`;
 
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
@@ -35,8 +28,8 @@ Usage:
              [--prompt TEXT | --prompt-file PATH] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
-Options may follow the prompt before --. Unknown flags are refused before -- unless
-quoted inside the prompt, and everything after -- is prompt text.
+Options may follow the prompt before --. Unknown flags must go after -- or inside
+a quoted prompt, and a separate command option after -- cannot follow prompt text.
 
 --project selects a registered backend project by name or ID, or by 6+ characters of an ID
 dure projects list shows short. --path selects the registered project containing the
