@@ -11,6 +11,7 @@ import {
 import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { cloudProblem, sameCloudPlace, type CloudPlace } from "./cloudPlace";
+import { validCheckouts, withCheckout } from "./newAgentCheckout";
 import { t } from "@/lib/i18n";
 import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
 import {
@@ -119,8 +120,7 @@ export function readNewAgentAttempt(
 			].includes(String(request.permission)) ||
 			(request.folderPath !== undefined &&
 				typeof request.folderPath !== "string") ||
-			(request.useWorktree !== undefined &&
-				typeof request.useWorktree !== "boolean") ||
+			!validCheckouts(request.checkouts) ||
 			!Array.isArray(request.files) ||
 			!request.files.every((file) => {
 				const item = asRecord(file);
@@ -162,6 +162,9 @@ export function readNewAgentAttempt(
 			)
 		)
 			throw new Error();
+		// Kept by a version that only knew the worktree on or off. It goes in 0.4.0.
+		if (request.useWorktree === false)
+			Object.assign(request, withCheckout(request as unknown as StartNewAgentRequest, { kind: "own" }));
 		return {
 			...value,
 			prepared: { route, body, accountNotice: prepared?.accountNotice },

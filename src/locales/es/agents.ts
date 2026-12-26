@@ -805,7 +805,6 @@ export const agents: Record<string, string> = {
 	"agents.status.unknown": "Estado no disponible",
 	"agents.status.awaitingResponse": "Esperando respuesta",
 	"agents.status.error": "Error",
-	"agents.worktree.isolateDedicated": "Aislar en un worktree dedicado",
 	"agents.worktree.notGitRepo": "No es un repositorio Git — no se puede crear un worktree",
 	"agents.worktree.repositoryChecking": "Comprobando el repositorio Git…",
 	"agents.worktree.repositoryUnknown": "No se pudo verificar el repositorio Git. Comprueba la carpeta y la instalación de Git e inténtalo de nuevo.",

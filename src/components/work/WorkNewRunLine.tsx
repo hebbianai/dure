@@ -6,7 +6,6 @@ import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
 import { Cpu, Gauge } from "lucide-react";
 import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
-import { WorktreeIsolationToggle } from "@/components/agents/WorktreeIsolationToggle";
 import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
 import { ChevronDown } from "lucide-react";
 import {
@@ -32,7 +31,9 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
+import { withCheckout } from "@/lib/work/newAgentCheckout";
 import type { useWorkNew } from "./useWorkNew";
+import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
 
@@ -76,8 +77,10 @@ export function WorkNewRunLine({
 		efforts.find((option) => option.value === choices.effort)?.label ??
 		choices.effort ??
 		t("agents.quickDispatch.autoEffort");
+	const place = choices.cloud || !state.isRepo ? undefined : checkoutLine(state.checkout);
 	const parts = [
 		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
+		...(place ? [place] : []),
 		...(environment ? [environment.name] : []),
 		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
 		...(choices.cloud
@@ -113,7 +116,10 @@ export function WorkNewRunLine({
 							</span>
 						) : (
 							parts.map((part, index) => (
-								<span key={`${index}:${part}`} className="max-w-full truncate">
+								<span
+									key={`${index}:${part}`}
+									className="max-w-full text-right [overflow-wrap:anywhere]"
+								>
 									{index > 0 && <span aria-hidden="true">· </span>}
 									{part}
 								</span>
@@ -154,7 +160,6 @@ export function WorkNewRunLine({
 										model: null,
 										effort: null,
 										permission: "inherit",
-										useWorktree: undefined,
 									})
 								: change({
 										cloud: undefined,
@@ -298,20 +303,17 @@ export function WorkNewRunLine({
 								}
 							/>
 							<DropdownMenuSeparator />
-							{state.project && (
-								<div className="px-2 py-1.5">
+							{state.folder && (
+								<div className="px-2 empty:hidden">
 									<ProjectRepositoryNotice {...state.repository} />
-									<WorktreeIsolationToggle
-										checked={
-											choices.useWorktree !== false && state.project.isRepo
-										}
-										disabled={
-											!state.project.isRepo ||
-											state.repository.state?.status === "checking"
-										}
-										onCheckedChange={(useWorktree) => change({ useWorktree })}
-									/>
 								</div>
+							)}
+							{state.folder && state.isRepo && (
+								<WorkNewPlaceMenu
+									folder={state.folder}
+									checkout={state.checkout}
+									onChange={(checkout) => change(withCheckout(choices, checkout))}
+								/>
 							)}
 							<DropdownMenuItem onSelect={onFolder}>
 								{t("work.new.folder")}

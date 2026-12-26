@@ -2,6 +2,7 @@ import type { AccountChoice } from "../../../cli/lib/contracts/launch-account.mj
 import type { LaunchAccountNotice } from "./launchAccountNotice";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { CloudPlace } from "./cloudPlace";
+import type { NewAgentCheckouts } from "./newAgentCheckout";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import type { ComposerDraft } from "@/lib/team/composerDrafts";
@@ -50,7 +51,7 @@ export function accountAtLimit(
 export interface NewAgentChoices {
 	projectId: string | null;
 	folderPath?: string;
-	useWorktree?: boolean;
+	checkouts?: NewAgentCheckouts;
 	hostId: string | null;
 	cloud?: CloudPlace;
 	provider: Provider;
@@ -79,7 +80,6 @@ export function changeNewAgentChoices(
 					projectId: null,
 					folderPath: undefined,
 					reportsTo: null,
-					useWorktree: undefined,
 				}
 			: {}),
 		...(moved || providerChanged
