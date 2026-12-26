@@ -50,6 +50,11 @@ import "@/index.css";
 // also in the Work view (`work-background`); in `scheduled` only a prompt it
 // scheduled for later is left. The Host still reports both as working, and
 // the agent reads as the attention watch resolves that.
+// A `chat` scene has a move into Chat that the agent's backend keeps for the
+// agent's rest: it waits for the turn (`chat-waits`) or for the agent's
+// scheduled prompts (`chat-scheduled`), or it ended without applying
+// (`chat-ended`), as a model or effort pick can (`pending-ended`). A scene
+// named `-menu` opens the menu that says so.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
@@ -58,7 +63,9 @@ const conversationId = "fixture-conversation";
 const working = scene.includes("pending");
 const refused = scene.includes("refused");
 const busy = scene.includes("busy");
-const scheduled = scene === "scheduled";
+const chatMove = scene.startsWith("chat-");
+const ended = scene.includes("ended");
+const scheduled = scene === "scheduled" || scene.startsWith("chat-scheduled");
 const background = scene.endsWith("background") || scheduled;
 const workView = scene.startsWith("work");
 const paneId = "agent:fixture-agent";
@@ -103,25 +110,18 @@ const agent: Agent = managedAgentFixture({
 	sessionId,
 	runtimeBinding: binding,
 	nativeView: scene.startsWith("terminal") ? "terminal" : "conversation",
-	...(working
+	// What the agent's backend keeps for the agent's rest.
+	...(working || chatMove
 		? {
-				pendingCredentialSwitch: {
-					schemaVersion: 1,
-					requestId: "fixture-pending",
-					targetCredentialId: null,
-					targetCredentialDirectory: null,
-					sourceSessionId: sessionId,
-					sourceWorkspaceId: workspaceId,
-					sourceConversationId: conversationId,
-					sourceCredentialId: null,
-					sourceCreateIdempotencyKey: null,
-					sourceCredentialGeneration: null,
-					targetLaunchSelection: waiting,
-					sourceTerminalEpoch: terminalEpoch,
-					baselineRuntimeRevision: "1",
-					baselineTurnCompletedCount: "2",
-					panelId: "agent:fixture-agent",
-					requestedAtMs: Date.now(),
+				atRest: {
+					changeId: "fixture-pending",
+					askedRevision: 1,
+					choice: chatMove
+						? { interactionProfile: "structured_protocol" as const }
+						: { effort: { id: waiting.effort } },
+					askedAtMs: Date.now(),
+					deadlineMs: Date.now() + 24 * 60 * 60 * 1000,
+					...(ended ? { cause: "deadline_passed" } : {}),
 				},
 			}
 		: {}),
@@ -200,7 +200,10 @@ const hostState = {
 	observedThroughOutputSeq: "1",
 	source: "provider_event" as const,
 	lifecycle: "running" as const,
-	activity: working || background ? ("working" as const) : ("waiting" as const),
+	activity:
+		working || background || scene.startsWith("chat-waits")
+			? ("working" as const)
+			: ("waiting" as const),
 	attention: "none" as const,
 	turnCompletedCount: "2",
 	...(background ? { backgroundWork: true as const } : {}),
@@ -259,8 +262,12 @@ const launch: AgentRuntimeLaunchSelectionView = {
 	error: null,
 	...(working
 		? {
-				pending: { requestId: "fixture-pending", selection: waiting },
-				cancelPending: () => true,
+				pending: {
+					requestId: "fixture-pending",
+					selection: waiting,
+					...(ended ? { error: "deadline_passed" } : {}),
+				},
+				cancelPending: async () => true,
 				applyPendingNow: async () => {},
 			}
 		: {}),
@@ -374,6 +381,21 @@ if (workView) {
 createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : <Pane />,
 );
+if (scene.endsWith("-menu")) {
+	const label = chatMove
+		? t("agents.runtime.viewLabel")
+		: t("agents.runtime.settingsPending");
+	window.setTimeout(() => {
+		const trigger = [...document.querySelectorAll<HTMLElement>("button")].find(
+			(button) =>
+				button.getAttribute("aria-label") === label || button.title === label,
+		);
+		trigger?.focus();
+		trigger?.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+		);
+	}, 300);
+}
 if (scene === "menu") {
 	window.setTimeout(() => {
 		const trigger = document.querySelector<HTMLElement>(

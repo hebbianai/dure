@@ -25,10 +25,11 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { conversationKey } from "@/lib/team/teamModel";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import { withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
-import type { Agent, DeferredCredentialSwitchIntentV1, Project } from "@/types";
+import type { Agent, Project } from "@/types";
 import { teamAcrossComputers } from "./work-side.fixture-servers";
 import "@/index.css";
 
@@ -84,38 +85,25 @@ const tokenMigration = childOfLead("agent-token-migration", "token-migration", "
 const isAbout = scene.startsWith("about");
 const keptAll = scene.startsWith("about-kept-all");
 /** The change About keeps for the working agent, in the `about-kept` scenes. */
-const keptChange: DeferredCredentialSwitchIntentV1 | undefined = scene.startsWith("about-kept")
+const keptChange: AgentRuntimeAtRestV1 | undefined = scene.startsWith("about-kept")
 	? {
-			schemaVersion: 1,
-			requestId: "kept-login-fix-1",
-			sourceSessionId: "session-agent-login-fix",
-			sourceWorkspaceId: "workspace-dure",
-			sourceConversationId: PROVIDER_CONVERSATION_ID,
-			sourceCredentialId: "acc-work",
-			sourceCreateIdempotencyKey: "create-login-fix-1",
-			sourceCredentialGeneration: null,
-			sourceTerminalEpoch: TERMINAL_EPOCH,
-			sourceSelectionRevision: 1,
-			baselineRuntimeRevision: "2",
-			baselineTurnCompletedCount: "1",
-			panelId: "agent:agent-login-fix",
-			requestedAtMs: NOW - 30_000,
-			targetCredentialId: keptAll ? "acc-personal" : "acc-work",
-			targetCredentialDirectory: keptAll
-				? "/Users/dev/.dure/accounts/claude-personal"
-				: "/Users/dev/.dure/accounts/claude-work",
-			targetLaunchSelection: {
-				model: "claude-sonnet-4-6",
-				effort: keptAll ? "medium" : "high",
-				permissionMode: "default",
+			changeId: "kept-login-fix-1",
+			askedRevision: 1,
+			choice: {
+				model: { id: "claude-sonnet-4-6" },
+				...(keptAll
+					? { effort: { id: "medium" }, account: { id: "acc-personal" } }
+					: {}),
 			},
-			...(scene.endsWith("-failed") ? { lastError: "source_terminal_epoch_changed" } : {}),
+			askedAtMs: NOW - 30_000,
+			deadlineMs: NOW - 30_000 + 24 * 60 * 60 * 1000,
+			...(scene.endsWith("-failed") ? { cause: "deadline_passed" } : {}),
 		}
 	: undefined;
 const loginFix: Agent = {
 	...childOfLead("agent-login-fix", "login-fix", "claude", "login-fix"),
 	...(scene === "work-terminal" ? { nativeView: "terminal" as const } : {}),
-	...(keptChange ? { pendingCredentialSwitch: keptChange } : {}),
+	...(keptChange ? { atRest: keptChange } : {}),
 	conversationId: PROVIDER_CONVERSATION_ID,
 	runtimeBinding: {
 		schemaVersion: 1,
