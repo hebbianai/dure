@@ -57,6 +57,7 @@ export const PROVIDERS = {
     short: "CX",
     skipPermFlag: "--dangerously-bypass-approvals-and-sandbox",
     loginCmd: "codex login",
+    localLoginCmd: "dure accounts login codex",
     remoteLoginCmd: "codex login --device-auth",
     backendSignIn: true,
     accountUrl: "https://chatgpt.com/#settings/Account",

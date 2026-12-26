@@ -149,7 +149,7 @@
     "src/lib/agents/agentRegistryStoreSlice.test.ts": 2,
     "src/lib/agents/agentStateModel.test.ts": 2,
     "src/lib/agents/agentWorktreeProvision.test.ts": 6,
-    "src/lib/agents/providers.test.ts": 32,
+    "src/lib/agents/providers.test.ts": 31,
     "src/lib/agents/repoBranchLoad.test.ts": 5,
     "src/lib/agents/setupRun.test.ts": 17,
     "src/lib/cli/cliInputError.test.ts": 4,
