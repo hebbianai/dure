@@ -93,7 +93,7 @@ fn write_hmux_rehost_evidence(
     .unwrap();
 }
 
-fn ready_hmux_session_json(
+pub(super) fn ready_hmux_session_json(
     session: &WorkflowSessionGenerationV1,
     conversation_id: &str,
     created_unix_ms: Option<u64>,
