@@ -244,7 +244,8 @@ export function deriveAttentionResolution(
       approvalSignatures.delete(source.agentId);
       // An Agent whose last turn failed keeps its time while it rests: its
       // person is needed since then (#3928). A wait after it begins anew.
-      if (episode !== "exited") waitingSince.delete(source.agentId);
+      const failedBefore = prev === "error" || prev === "exited";
+      if (episode !== "exited" || !failedBefore) waitingSince.delete(source.agentId);
     }
     const leadRequest = leadRequestSighting(
       source,
