@@ -173,11 +173,17 @@ export function createPersonalInbox(options: {
 		const settle = (answer: unknown, none: boolean) => {
 			if (!current()) return;
 			entry.reading = false;
-			if (none) return setAside(id, entry);
-			const rows = readRows(answer);
-			// One set aside shows again once it answers, and not as out of reach.
-			if (!rows && entry.none !== undefined) return void entry.landed?.();
+			const rows = none ? undefined : readRows(answer);
 			const aside = entry.none !== undefined;
+			if (none || (aside && !rows)) {
+				// Keep a read requested after open, but discard notices from the old watch.
+				const refresh = entry.again && entry.landed;
+				entry.again = false;
+				if (none) setAside(id, entry);
+				if (refresh) read(id, entry);
+				else entry.landed?.();
+				return;
+			}
 			entry.none = undefined;
 			if (aside) hold(id, entry);
 			entry.failures = rows ? 0 : entry.failures + 1;
@@ -213,10 +219,8 @@ export function createPersonalInbox(options: {
 		entry.none = now();
 		entry.failures = 0;
 		entry.away = false;
-		entry.again = false;
 		hold(id, entry);
 		options.changed(id);
-		entry.landed?.();
 	}
 
 	function enter(id: string, label: string): Entry {

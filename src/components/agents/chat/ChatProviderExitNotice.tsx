@@ -2,6 +2,7 @@ import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useChatRestingSince } from "@/components/agents/chat/useChatRestingSince";
+import { cloudChatIsFinal, finalCloudChatText } from "@/lib/agents/chat/finalCloudChat";
 import { Button } from "@/components/ui/button";
 import {
 	type ChatProviderExit,
@@ -52,6 +53,14 @@ export function ChatProviderExitNotice({
 		const timer = setTimeout(held, Math.max(0, heldUntilMs - Date.now()));
 		return () => clearTimeout(timer);
 	}, [heldUntilMs]);
+	const { page } = session;
+	if (page && cloudChatIsFinal(page)) {
+		return (
+			<ChatAlert tone="warn" surface="strip" role="status">
+				{finalCloudChatText(page.binding.providerId)}
+			</ChatAlert>
+		);
+	}
 	return (
 		<ChatAlert
 			tone={notice.resting ? "neutral" : "warn"}

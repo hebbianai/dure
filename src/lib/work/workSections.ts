@@ -95,19 +95,32 @@ export function sectionName(value: unknown): string | undefined {
 	return name;
 }
 
-function latest({ direct }: WorkConversationRow): string {
-	return direct ? JSON.stringify([direct.conversation, direct.newest.seq]) : "no-message";
+type LatestMessage = readonly [conversation: string, seq: number] | undefined;
+
+function latest({ direct }: WorkConversationRow): LatestMessage {
+	return direct && [direct.conversation, direct.newest.seq];
+}
+
+function stamp(message: LatestMessage): string {
+	return message ? JSON.stringify(message) : "no-message";
+}
+
+/** The team store can check a saved hide even before Work loads the row. */
+export function hiddenAt(mark: string | ReadonlySet<string> | undefined, attention: boolean, message: LatestMessage): boolean {
+	if (attention || mark === undefined) return false;
+	const current = stamp(message);
+	return typeof mark === "string" ? mark === current : mark.has(current);
 }
 
 export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 	const { key, agent, direct } = row;
-	const stamp = latest(row);
+	const message = latest(row);
 	const attention = agent?.needsPerson || row.startWaits || direct?.notSent || (direct?.asking ?? 0) > 0;
 	return {
 		section: choices.sections[key],
-		hidden: !attention && choices.hidden[key] === stamp,
+		hidden: hiddenAt(choices.hidden[key], attention, message),
 		canHide: !attention,
-		markedUnread: choices.unread[key] === stamp,
+		markedUnread: choices.unread[key] === stamp(message),
 	};
 }
 
@@ -246,7 +259,7 @@ export function changeRow(choices: WorkListChoices, row: WorkConversationRow, ch
 	const field = operation === "move" || operation === "ungroup" ? "sections"
 		: operation === "hide" || operation === "restore" ? "hidden" : "unread";
 	const value = operation === "move" ? sectionName(change.section)
-		: operation === "hide" || operation === "unread" ? latest(row) : undefined;
+		: operation === "hide" || operation === "unread" ? stamp(latest(row)) : undefined;
 	if (operation === "move" && !value) throw new Error("Enter a section name of 1 to 80 characters.");
 	if (choices[field][key] === value) return choices;
 	const next = { ...choices[field] };

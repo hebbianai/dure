@@ -60,7 +60,8 @@ pub enum AgentRuntimeAttention {
 /// A prompt the provider is stopped at that only a person can answer, and
 /// until then it runs no turn: at its start, before any conversation, or
 /// when its sign-in expires in the middle of one. The provider adapter reads
-/// it from the provider's own state; it is never inferred from terminal
+/// it from the provider's own state, or the Host raises it over a silent start
+/// whose account was never signed in; it is never inferred from terminal
 /// output.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +112,12 @@ pub enum AgentInputReason {
     /// starts. Its program's status at rest or at work ends it (on Windows,
     /// also its first report). The person answers it in the terminal.
     FirstRunPrompt,
+    /// The provider reports its own start, started, and has said nothing
+    /// since: something in its terminal stands in the way that neither it nor
+    /// the Host can name. Its first report or its program's status at rest or
+    /// at work ends it. The person looks in the terminal. A start that waits
+    /// for a sign-in says so with `startup_gate` instead.
+    StartHeld,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]
     Unknown,
@@ -123,6 +130,7 @@ impl AgentInputReason {
             Self::TerminalDialog => "terminal_dialog",
             Self::HeldPrompts => "held_prompts",
             Self::FirstRunPrompt => "first_run_prompt",
+            Self::StartHeld => "start_held",
             Self::Unknown => "unknown",
         }
     }
@@ -885,8 +893,9 @@ impl AgentRuntimeStateProjection {
                 .is_some_and(AgentTurnFailure::is_provider_limit)
     }
 
-    /// The provider is stopped at a gate its adapter reported, such as an
-    /// expired sign-in: nothing runs until a person answers it, and agent
+    /// The provider is stopped at a gate, such as an expired sign-in its
+    /// adapter reported, or a missing one the Host raised over a start that
+    /// said nothing: nothing runs until a person answers it, and agent
     /// prompts stay refused. Like a settled failure it is never idle; it only
     /// admits a fenced managed stop, which ends nothing that was running.
     #[must_use]
@@ -896,7 +905,10 @@ impl AgentRuntimeStateProjection {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.is_some()
             && !self.background_work
-            && self.source == AgentRuntimeStateSource::ProviderEvent
+            && matches!(
+                self.source,
+                AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::ProcessLifecycle
+            )
     }
 }
 

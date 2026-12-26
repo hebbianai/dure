@@ -268,6 +268,7 @@ export function createHubSessionAccountAnswerer(
 	): Promise<SessionAccountChoiceReply[] | null> {
 		if (!agent) return [];
 		const [usage, registry] = await Promise.all([
+			remoteBackendOf(agent) === undefined &&
 			sessionAccountUsageObservable(agent, ports.projects())
 				? ports.usage(agent.provider).catch(() => null)
 				: null,

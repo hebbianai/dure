@@ -4,14 +4,17 @@
 use super::team_personal_files_tests::{PLAN, direct_with, upload};
 use super::team_personal_tests::{add, command, latest, notes, post, query, switch};
 use super::*;
-use crate::phone_hub::test_support::{held, offers_personal, personal_phones};
+use crate::phone_hub::test_support::{Phone, held, offers_personal, personal_phones};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{
-    PersonalAnswerValue, PersonalAnswers, PersonalCommand, PersonalOutcome, PersonalQuery,
+    self, HubPersonalWatchEvent, PersonalAnswerValue, PersonalAnswers, PersonalCommand,
+    PersonalFailure, PersonalOutcome, PersonalQuery,
 };
 use dure_hub_protocol::watch::{Change, Changes as _};
 use dure_phone_hub::agent_chat::BackendFailure;
+use dure_phone_hub::host::THIS_BOX_ID;
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
 use dure_team::ask::{AskField, AskOption, AskResponse, Question};
@@ -252,8 +255,136 @@ async fn a_phone_reads_and_answers_as_the_person() {
     assert_eq!(offers_personal(), kept, "{features:?}");
 }
 
-/// A phone is offered the messages from the first one on. Looking whether there
-/// are any makes no place for them.
+/// The phone's second frame, after its greeting on the real relay.
+pub(super) async fn personal_request(phone: &Phone, document: Value) -> PersonalOutcome {
+    use std::io::Write as _;
+
+    let phone = phone.clone();
+    tokio::task::spawn_blocking(move || {
+        let box_id = THIS_BOX_ID.into();
+        let request = if document.get("read").is_some() {
+            HubRequest::PersonalQueryV1 { box_id }
+        } else {
+            HubRequest::PersonalCommandV1 { box_id }
+        };
+        let mut stream = phone.connect(request);
+        let frame =
+            dure_hub_protocol::frame::encode(&document, personal::MAX_PERSONAL_ANSWER_BYTES)
+                .unwrap();
+        stream.write_all(&frame).unwrap();
+        stream.flush().unwrap();
+        personal::read_answer(&mut stream).unwrap().outcome
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_phones_open_one_first_conversation_and_send_the_first_message() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let other = Phone::pair_named(&state.phone_hub, "other").await;
+    known_agent(&state, AGENT, "project-one").await;
+    let phones = personal_phones(&state).await;
+    let empty = || {
+        assert!(!phones.has_any());
+        assert!(!state.home.join("team").join("personal").exists());
+    };
+    let recent = json!({ "read": "recent", "kinds": ["dm"], "limit": 50 });
+    let none = PersonalFailure::RemoteUnsupported;
+    for _ in 0..2 {
+        assert!(phone.catalog().await.personal.is_some());
+        assert_eq!(
+            personal_request(&phone, recent.clone()).await,
+            PersonalOutcome::Failed(none)
+        );
+        let watch = HubRequest::PersonalWatchV1 {
+            box_id: THIS_BOX_ID.into(),
+        };
+        assert_eq!(
+            phone.ask::<HubPersonalWatchEvent>(watch).await,
+            HubPersonalWatchEvent::refused(none)
+        );
+        empty();
+    }
+    let open = json!({ "do": "open", "agentId": AGENT });
+    state.phone_hub.permit_nothing(true).await;
+    assert_eq!(
+        personal_request(&phone, open.clone()).await,
+        PersonalOutcome::Failed(PersonalFailure::Unavailable)
+    );
+    state.phone_hub.permit_nothing(false).await;
+    empty();
+    let bad = personal_request(&phone, json!({ "do": "open" })).await;
+    assert!(matches!(bad, PersonalOutcome::Failed(_)));
+    let unknown = personal_request(&phone, json!({ "do": "open", "agentId": "unknown" })).await;
+    assert_eq!(
+        unknown,
+        PersonalOutcome::Failed(PersonalFailure::AgentUnknown)
+    );
+    empty();
+
+    let (first, second) = tokio::join!(
+        personal_request(&phone, open.clone()),
+        personal_request(&other, open.clone())
+    );
+    let result = |outcome| match outcome {
+        PersonalOutcome::Result(value) => value,
+        why => panic!("{why:?}"),
+    };
+    let opened = result(first);
+    assert_eq!(result(second), opened);
+    assert_eq!(result(personal_request(&phone, open).await), opened);
+    assert!(phones.has_any());
+    assert_eq!(
+        crate::team::TeamHome::personal_in(&state.home)
+            .kept()
+            .unwrap()
+            .len(),
+        1
+    );
+    let conversation = opened["conversation"].as_str().unwrap();
+    let all = query(
+        &state,
+        None,
+        &Query::Conversations {
+            after: None,
+            limit: 10,
+        },
+    )
+    .await
+    .unwrap();
+    let items = all["answer"]["with"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["conversation"]["id"], conversation);
+    // The phone has to open the composer before this conversation is listed.
+    let before = result(personal_request(&phone, recent.clone()).await);
+    assert_eq!(before["answer"]["with"]["items"], json!([]));
+
+    let send = async |command| result(personal_request(&phone, command).await);
+    let begun = send(json!({
+        "do": "upload_begin", "conversation": conversation, "name": "plan.png",
+        "clientId": "c-first-f0", "bytes": PLAN.len(), "sha256": format!("{:x}", Sha256::digest(PLAN)),
+    })).await;
+    let upload = &begun["upload"];
+    let part = send(json!({ "do": "upload_part", "upload": upload, "offset": 0, "data": STANDARD.encode(PLAN) })).await;
+    assert_eq!(part["received"], PLAN.len());
+    let end = send(json!({ "do": "upload_end", "upload": upload })).await;
+    let file = end["reply"]["attachment"].as_str().unwrap();
+    let posted = send(json!({
+        "do": "post", "conversation": conversation, "body": "Read this.", "clientId": "c-first", "attachments": [file],
+    })).await;
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let after = result(personal_request(&other, recent).await);
+    let items = after["answer"]["with"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["conversation"], conversation);
+    assert_eq!(items[0]["newest"]["text"], "Read this.");
+    assert_eq!(items[0]["newest"]["files"], 1);
+    state.phone_hub.shutdown().await;
+}
+
+/// Looking for messages makes no place for them.
 #[tokio::test(flavor = "multi_thread")]
 async fn looking_for_messages_makes_no_place_for_them() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;

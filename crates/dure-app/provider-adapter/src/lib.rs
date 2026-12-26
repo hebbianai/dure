@@ -14,8 +14,10 @@ mod fixture_executable;
 mod launch_features;
 pub mod managed_environment;
 mod managed_input;
+mod recorded_resume;
 
 pub use managed_input::ManagedInput;
+pub use recorded_resume::native_provider_resume_command_with_selection;
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
 use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};
@@ -846,37 +848,17 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     if adapter.provider_id == "codex" {
         arguments.extend(["-c".to_string(), CODEX_MANAGED_STARTUP_CONFIG.to_string()]);
     }
-    if let Some(model) = model {
-        let flag = adapter
-            .model_argument
-            .and_then(|flag| flag.resolve(conversation.as_option()))
-            .ok_or_else(|| failure("model_selection_unsupported"))?;
-        arguments.extend([flag.to_string(), model.as_str().to_string()]);
-        if adapter.provider_id == "codex"
-            && let Some(acknowledgement) = codex_model_migration_acknowledgement(model.as_str())
-        {
-            arguments.extend(["-c".to_string(), acknowledgement]);
-        }
-    }
-    if let Some(effort) = effort {
-        match adapter
-            .effort_argument
-            .ok_or_else(|| failure("effort_selection_unsupported"))?
-        {
-            EffortArgument::Flag(flag, _) => {
-                arguments.extend([
-                    flag.to_string(),
-                    native_provider_effort_level(provider_id, effort).to_string(),
-                ]);
-            }
-            EffortArgument::CodexConfig => {
-                arguments.extend([
-                    "-c".to_string(),
-                    format!("model_reasoning_effort={}", effort.as_str()),
-                ]);
-            }
-        }
-    }
+    arguments.extend(
+        selection_options(
+            provider_id,
+            adapter,
+            conversation.as_option(),
+            model,
+            effort,
+        )?
+        .into_iter()
+        .flatten(),
+    );
     if let Some((reference, exact)) = match conversation {
         NativeProviderConversationReference::Fresh => None,
         NativeProviderConversationReference::Exact(reference) => Some((reference, true)),
@@ -925,6 +907,47 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         plan.arguments = command.collect();
     }
     Ok(Some(plan))
+}
+
+/// The options that launch `adapter`'s provider on a model and effort.
+fn selection_options(
+    provider_id: &ProviderIdV1,
+    adapter: &NativeProviderAdapter,
+    conversation: Option<&str>,
+    model: Option<&AgentSpawnModelSelectionV1>,
+    effort: Option<&AgentSpawnEffortSelectionV1>,
+) -> Result<Vec<[String; 2]>, ExtensionFailureCodeV1> {
+    let mut options = Vec::new();
+    if let Some(model) = model {
+        let flag = adapter
+            .model_argument
+            .and_then(|flag| flag.resolve(conversation))
+            .ok_or_else(|| failure("model_selection_unsupported"))?;
+        options.push([flag.to_string(), model.as_str().to_string()]);
+        if adapter.provider_id == "codex"
+            && let Some(acknowledgement) = codex_model_migration_acknowledgement(model.as_str())
+        {
+            options.push(["-c".to_string(), acknowledgement]);
+        }
+    }
+    if let Some(effort) = effort {
+        options.push(
+            match adapter
+                .effort_argument
+                .ok_or_else(|| failure("effort_selection_unsupported"))?
+            {
+                EffortArgument::Flag(flag, _) => [
+                    flag.to_string(),
+                    native_provider_effort_level(provider_id, effort).to_string(),
+                ],
+                EffortArgument::CodexConfig => [
+                    "-c".to_string(),
+                    format!("model_reasoning_effort={}", effort.as_str()),
+                ],
+            },
+        );
+    }
+    Ok(options)
 }
 
 /// The reviewed ways to start a new conversation with another one's history,

@@ -49,8 +49,13 @@ function downloaded({ bytes, downloadMs }) {
 }
 
 const PROGRESS = Object.freeze({
-  download: ({ name, bytes }) =>
-    `Downloading and verifying ${name}${Number.isSafeInteger(bytes) ? ` (${megabytes(bytes)} MB)` : ""}…`,
+  download: ({ name, bytes, onHost, hostSaid }) => {
+    const named = `${name}${Number.isSafeInteger(bytes) ? ` (${megabytes(bytes)} MB)` : ""}`;
+    if (onHost) return `Downloading ${named} on the host…`;
+    return hostSaid === undefined
+      ? `Downloading and verifying ${named}…`
+      : `The host can't download it itself (${hostSaid}). Downloading and verifying ${named} here…`;
+  },
   install: (event) => `${downloaded(event)}Installing it on the host and starting its backend…`,
   connect: () => "Connecting to the new backend…",
   check: () =>
@@ -95,14 +100,17 @@ export function backendSetupProgressText(event) {
 
 /** The JSON line a stage prints: `stage`; the package name and size (`bytes`)
  * while it downloads and once it installs; and then how long the download and
- * its check took (`downloadMs`). */
-export function backendSetupProgress({ stage, name, bytes, downloadMs }) {
+ * its check took (`downloadMs`). A download says whether the host makes it
+ * (`onHost`), or why the host could not and it is made here (`hostSaid`). */
+export function backendSetupProgress({ stage, name, bytes, onHost, hostSaid, downloadMs }) {
   return {
     schemaVersion: 1,
     kind: "dure.backend.install.progress",
     stage,
     ...(name === undefined ? {} : { name }),
     ...(bytes === undefined ? {} : { bytes }),
+    ...(onHost === undefined ? {} : { onHost }),
+    ...(hostSaid === undefined ? {} : { hostSaid }),
     ...(downloadMs === undefined ? {} : { downloadMs }),
   };
 }
