@@ -60,6 +60,63 @@ describe("managed Agent checkpoint binding", () => {
 		expect(commit).toHaveBeenCalledWith(routeAuthority, agent.id, binding);
 	});
 
+	describe("of an SSH Terminal without a project here (#4225)", () => {
+		const authority = testDureBackendRouteAuthority("server", "one", "ssh-dev");
+		const adopt = (backendProfileId?: string, hostId = "ssh-dev") => {
+			const binding = {
+				schemaVersion: 1 as const,
+				runtime: "hmux_managed_v1" as const,
+				source: "ssh" as const,
+				hostId,
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				createIdempotencyKey: "create-1",
+				commandBridgeNonce: "bridge-1",
+				stopFence: stopFenceFixture(),
+				...(backendProfileId ? { backendProfileId } : {}),
+			};
+			const agent = managedAgentFixture({
+				projectId: "agent-1",
+				runtimeBinding: binding,
+			});
+			useStore.setState({
+				agents: [agent],
+				sshHosts: [
+					{
+						id: "ssh-dev",
+						name: "Dev",
+						host: "backend.example.test",
+						port: 22,
+						user: "dure",
+						auth: "auto",
+					},
+				],
+			});
+			const commit = vi.fn().mockResolvedValue(agent);
+			return {
+				binding,
+				commit,
+				adopted: adoptCurrentManagedAgentCheckpoint(agent.id, authority, commit),
+			};
+		};
+
+		it("adopts it on the backend its binding records", async () => {
+			const { adopted, binding, commit } = adopt("ssh-dev");
+			await expect(adopted).resolves.toBeUndefined();
+			expect(commit).toHaveBeenCalledWith(authority, "agent-1", binding);
+		});
+
+		it.each([
+			["another backend", "ssh-other", "ssh-dev", "transition_conflict"],
+			["no backend", undefined, "ssh-dev", "transition_conflict"],
+			["another host", "ssh-dev", "ssh-other", "client_backend_host_mismatch"],
+		])("refuses a binding that names %s", async (_, profile, host, code) => {
+			const { adopted, commit } = adopt(profile, host);
+			await expect(adopted).rejects.toThrow(code);
+			expect(commit).not.toHaveBeenCalled();
+		});
+	});
+
 	it("does not submit a checkpoint without an exact stop fence", async () => {
 		const agent = managedAgentFixture({
 			id: "agent-local",
