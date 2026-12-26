@@ -18,6 +18,7 @@ import {
 	useRestingText,
 	useWorkedFor,
 } from "@/components/team/useAgentNow";
+import { useNativeAgentSendNow } from "@/components/team/useNativeAgentSendNow";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
@@ -99,10 +100,15 @@ export function TeamAgentNow({
 	 * keeps its compact status line instead of duplicating interim findings. */
 	sideOpen?: boolean;
 }) {
-	const { snapshot } = useTeamChannels();
+	const { snapshot, actions } = useTeamChannels();
 	const partner = dmPartner(snapshot, listed.conversation);
 	const messages = snapshot.messages.get(listed.key);
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
+	const sendNow = useNativeAgentSendNow(
+		partner,
+		stretchSinceMs !== undefined,
+		actions.refreshMessages ? () => void actions.refreshMessages?.(listed.key) : undefined,
+	);
 	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
 	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
@@ -210,6 +216,28 @@ export function TeamAgentNow({
 										<Quote message={now.reported} />
 									</>
 								)
+							)}
+							{sendNow.available && (
+								<>
+									<Dot />
+									<Button
+										type="button"
+										variant="link"
+										size="xs"
+										data-slot="work-send-now"
+										title={t("work.conversation.sendNowTitle")}
+										disabled={sendNow.sending}
+										aria-busy={sendNow.sending || undefined}
+										className="h-auto shrink-0 px-0 text-[inherit] leading-[inherit]"
+										onClick={() => void sendNow.sendNow()}
+									>
+										{t(
+											sendNow.sent
+												? "work.conversation.sendNowSent"
+												: "work.conversation.sendNow",
+										)}
+									</Button>
+								</>
 							)}
 						</div>
 					) : (

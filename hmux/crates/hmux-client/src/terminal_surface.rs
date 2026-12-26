@@ -866,6 +866,58 @@ impl TerminalSurfaceAttachment {
         Self::from_connection(connection)
     }
 
+    /// Sends one named key (protocol modifier bits: shift=1, alt=2, control=4)
+    /// to one exact local managed generation as a draft-guarded Host
+    /// transaction. `admit` inspects the attach seed's runtime state before
+    /// anything is written; the Host then rechecks under its PTY writer that no
+    /// draft, approval, question or program dialog holds the terminal. Refuses
+    /// without writing when `admit` declines or when the Host predates guarded
+    /// keys.
+    #[cfg(feature = "local-runtime")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_local_managed_guarded_key(
+        catalog: &LocalSessionCatalog,
+        expected: &SessionFence,
+        key: &str,
+        code: &str,
+        modifiers: u32,
+        draft_wait: Duration,
+        timeout: Duration,
+        admit: impl FnOnce(Option<&crate::AgentRuntimeStateDescriptor>) -> bool,
+    ) -> Result<InputReceipt, ClientError> {
+        let session = open_exact_local_managed(
+            catalog,
+            expected,
+            "hmux_managed_key_requires_managed",
+            "guarded key input requires a managed session",
+        )?;
+        let options = Self::connection_options(TerminalSurfaceAccess::Writer, None);
+        let connection = session.connect_with_options(options)?;
+        let mut surface = Self::from_connection(connection)?;
+        let keys = vec![KeyInputIntent {
+            key: key.to_owned(),
+            code: code.to_owned(),
+            modifiers,
+            repeat: false,
+        }];
+        let result = if !admit(surface.initial_agent_runtime_state()) {
+            Err(ClientError::transport(
+                "hmux_managed_key_not_admitted",
+                "managed key input was not admitted for the current runtime state",
+            ))
+        } else if !surface.supports_draft_guarded_keys(&keys) {
+            Err(ClientError::MissingCapability {
+                capability: "draft_guarded_key_input_v1",
+            })
+        } else {
+            surface
+                .send_draft_guarded_keys_confirmed(keys, draft_wait, timeout)
+                .map_err(|error| error.source)
+        };
+        let _ = surface.detach();
+        result
+    }
+
     /// Installs the complete viewport frame consumed during the real attach
     /// handshake. Dialing and relay identity remain outside this leaf.
     pub fn from_connection(connection: LocalConnection) -> Result<Self, ClientError> {

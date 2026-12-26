@@ -2,7 +2,8 @@ use dure_app::{
     AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, ProviderIdV1, ProviderPermissionModeV1,
 };
 use dure_provider_adapter::{
-    NativeProviderConversationReference, native_provider_launch_plan_with_initial_prompt,
+    NativeProviderConversationReference, native_provider_accepts_input_while_working,
+    native_provider_launch_plan_with_initial_prompt,
 };
 
 fn plan(
@@ -79,4 +80,11 @@ fn antigravity_resumes_the_exact_conversation_with_its_selection() {
             "Review 'quoted'\n한글",
         ]
     );
+}
+
+#[test]
+fn antigravity_accepts_input_while_working() {
+    assert!(native_provider_accepts_input_while_working(
+        &ProviderIdV1::new("antigravity").unwrap()
+    ));
 }

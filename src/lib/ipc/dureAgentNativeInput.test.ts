@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	answerNativeAgentApproval,
+	flushNativeAgentQueuedInput,
 	sendNativeAgentPrompt,
 } from "@/lib/ipc/dureAgentNativeInput";
 import {
@@ -292,4 +293,30 @@ it("sends only the offered schedule revision on the same route and selection", a
 		});
 		expect(invokeCommand).toHaveBeenCalledTimes(1);
 	}
+});
+
+it("sends flushQueuedInput on the exact native runtime epoch without text", async () => {
+	const native = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
+	const invokeCommand = vi.fn()
+		.mockResolvedValueOnce(projection(native))
+		.mockResolvedValueOnce(
+			inputResponse({
+				terminalEpoch: "terminal-1",
+				state: "written_to_pty",
+				recordId: "12",
+			}),
+		);
+	const receipt = await flushNativeAgentQueuedInput(target, { invokeCommand });
+	expect(receipt).toEqual({ terminalEpoch: "terminal-1", recordId: "12" });
+	expect(invokeCommand.mock.calls[1][1]).toEqual({
+		operation: "agent_runtime.native.input",
+		route: { kind: "exact", authority: envelope().routeAuthority },
+		body: {
+			schemaVersion: 1,
+			agentId: target.agentId,
+			expectedSelectionRevision: 4,
+			expectedTerminalEpoch: "terminal-1",
+			flushQueuedInput: true,
+		},
+	});
 });
