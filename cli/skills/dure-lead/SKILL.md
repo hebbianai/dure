@@ -249,6 +249,7 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `runtime.agentRuntimeState.progress` | may say `progress_unconfirmed` after five quiet minutes of thinking: attention, not failure |
 | `idleSinceMs` | when a waiting worker went quiet (Unix ms); null while it works, needs input, or the Host cannot say |
 | `processLoad` | `{cpuPercent, processCount, windowMs}`: what the worker's process tree used over the Host's last few seconds (`CPU`, `PROCS` in the table); 100 is one busy core. Null until measured |
+| `chatRuntime.queuedInputs` | `{count, sinceMs}` while messages wait in a chat agent's queue until a turn can take them, and since when the oldest does (also `HELD` in the table). Absent when none waits. Do not send them again. |
 | `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table). With `openedByEnter: true`, what a person's Enter opened there (such as a `/status` panel) holds them until it is closed |
 | `failure` | a Host-reported failure code, when there is one |
 | `hostBuild` | `{version, state, installedVersion}`: the Dure release the worker's Host runs (`HOST` in the table). `older` means it started before the last update and keeps the bugs fixed since until it moves to a new Host |

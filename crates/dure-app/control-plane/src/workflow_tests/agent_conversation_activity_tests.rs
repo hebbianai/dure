@@ -1038,12 +1038,13 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
             .inputs
             .len()
     };
-    // What it read before: a prompt that waits is work.
+    // What it read before: a prompt that waits is work. The row says how many
+    // wait, and since when (#4189).
     assert_eq!(read().await.activity, "working");
-    assert_eq!(
-        listed_chat_runtime(&state, &relay).await,
-        chat_runtime_row(&binding, "working")
-    );
+    let queued_inputs = json!({ "count": 1, "sinceMs": binding.updated_at_ms + 1 });
+    let mut listed = chat_runtime_row(&binding, "working");
+    listed["queuedInputs"] = queued_inputs.clone();
+    assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
 
     assert!(state.agent_conversation_runtimes.keep_login_failure(
         &binding,
@@ -1074,6 +1075,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     listed["attention"] = json!("error");
     listed["attentionId"] = json!(login);
     listed["reasonCode"] = json!("codex_app_server_credential_stale");
+    listed["queuedInputs"] = queued_inputs.clone();
     assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
     assert_eq!(queued_on(&binding).await, 1);
 
@@ -1157,6 +1159,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         crate::runtime_login_failures::WaitsFor::Resume,
     ));
     let mut listed = chat_runtime_row(&moved, "waiting");
+    listed["queuedInputs"] = queued_inputs;
     listed["attention"] = json!("error");
     listed["attentionId"] = json!("resume:managed_provider_stop_failed:message-queued");
     assert_eq!(listed_chat_runtime(&state, &relay).await, listed);

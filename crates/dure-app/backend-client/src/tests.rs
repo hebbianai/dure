@@ -963,6 +963,98 @@ fn profile_catalog_is_read_up_to_the_accepted_size() {
     assert_eq!(error.code, "backend_transport_profile_untrusted");
 }
 
+/// What puts something unreadable where the file at the path is, by name.
+type Unreadable = (&'static str, fn(&Path));
+
+/// What can stand where a catalog is expected and not be read. Root reads a file without any permission too, so
+/// only another account's run tries that one.
+fn unreadable_files() -> Vec<Unreadable> {
+    let mut cases: Vec<Unreadable> = vec![
+        ("a symlink to a catalog", |path| {
+            let target = path.with_extension("elsewhere");
+            std::fs::rename(path, &target).unwrap();
+            std::os::unix::fs::symlink(target, path).unwrap();
+        }),
+        ("a symlink to nothing", |path| {
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink(path.with_extension("nowhere"), path).unwrap();
+        }),
+    ];
+    if unsafe { libc::geteuid() } != 0 {
+        cases.push(("a file without permission", |path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }));
+    }
+    cases
+}
+
+/// What stands at `path`, to tell that a read left it alone.
+fn standing(path: &Path) -> (u64, u32, u64, i64) {
+    let found = std::fs::symlink_metadata(path).unwrap();
+    (found.ino(), found.mode(), found.len(), found.mtime_nsec())
+}
+
+/// Only a computer that has no catalog is one without backends (#4302).
+#[test]
+fn a_catalog_that_is_there_and_cannot_be_read_is_not_a_missing_one() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let code = || {
+        let listed = read_catalog(root).unwrap_err().code;
+        let selected = selected_profile(root, &RuntimeConfig::default(), Some("local"));
+        assert_eq!(selected.unwrap_err().code, listed);
+        listed
+    };
+    assert_eq!(code(), "backend_transport_profile_unavailable");
+    assert!(has_no_catalog(root));
+
+    let path = root.join("backend-profiles.json");
+    for (name, put) in unreadable_files() {
+        write_catalog(root, local_profile(&root.join("backend.sock")));
+        put(&path);
+        let before = standing(&path);
+        assert_eq!(code(), "backend_transport_profile_unreadable", "{name}");
+        assert!(!has_no_catalog(root), "{name}");
+        assert_eq!(standing(&path), before, "{name}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+/// A listing goes by the links a missing file has, none, and says when it
+/// goes by none because the file can't be read (#4302).
+#[test]
+fn links_that_cannot_be_read_are_told_from_none_for_the_profiles_that_need_them() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let mut folded = remote_profile("remote-folded", false);
+    folded["ssh"] = json!({"knownHostsFile": root.join("pins"), "identityFile": root.join("key")});
+    let local = local_profile(&root.join("backend.sock"));
+    write_catalog_profiles(root, vec![local, remote_profile("remote-a", false), folded]);
+    let profiles = read_catalog(root).unwrap().profiles;
+    let by_file: Vec<bool> = profiles.iter().map(host_links::linked_by_file).collect();
+    assert_eq!(by_file, [false, true, false]);
+
+    let (links, unread) = host_links::profile_links(root, &profiles);
+    assert_eq!((links, unread), (vec![], None));
+
+    let path = root.join(host_links::HOST_LINKS_FILE);
+    for (name, put) in unreadable_files() {
+        write_owner_file(
+            &path,
+            br#"{"schemaVersion":1,"kind":"dure.backend_hosts","links":[]}"#,
+            false,
+        );
+        assert_eq!(host_links::profile_links(root, &profiles).1, None);
+        put(&path);
+        let before = standing(&path);
+        let (links, unread) = host_links::profile_links(root, &profiles);
+        assert_eq!(links, [], "{name}");
+        assert!(unread.is_some(), "{name}");
+        assert_eq!(standing(&path), before, "{name}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
 #[test]
 fn canonical_profile_maximum_deadline_is_accepted() {
     let temporary = tempfile::Builder::new()

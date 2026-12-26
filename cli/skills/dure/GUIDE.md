@@ -553,7 +553,9 @@ agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
-you. Put what it needs in your answer too: a child result quotes its first
+you. When others wait there too, the receipt says how many messages wait for
+that agent, as you named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
+waiting, was delivered or was not. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
 `dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
 relay the message to the agent with that Agent ID on another of its backends,
@@ -959,8 +961,8 @@ before anything is saved.
 An agent hibernates after one day of confirmed idle, or after 30 minutes if a
 schedule started it (`dure runtime idle` shows the setting and counts the rests and
 wakes of the last seven days; `dure runtime idle set` changes the day). A person's
-agent stays awake while a command still runs in its terminal, while its last turn
-stopped on an error, or as an Antigravity or Cursor terminal. A hibernated agent
+agent stays awake while a command still runs in its terminal, while account recovery
+is going to continue its failed turn, or as an Antigravity or Cursor terminal. A hibernated agent
 keeps its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
 show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
 `dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which

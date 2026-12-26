@@ -259,7 +259,8 @@ describe("dure send --to-client names computers, entries and agents by their beg
         { details: { code, disposition: "terminal" } });
       if (body.clientId === undefined) throw refused("client_outbox_client_ambiguous");
       if (!CLIENTS.some(({ clientId }) => clientId === body.clientId)) throw refused("client_outbox_client_unknown");
-      return { schemaVersion: 1, entryId: ENTRY, clientId: body.clientId, state: "queued" };
+      return { schemaVersion: 1, entryId: ENTRY, clientId: body.clientId, state: "queued",
+        waiting: { count: 2, oldestCreatedAtMs: 1 } };
     },
   }, commands);
 
@@ -272,6 +273,8 @@ describe("dure send --to-client names computers, entries and agents by their beg
     ]);
     for (const { args, text } of printed) expect(longRuns(text), `dure ${args.join(" ")}`).toEqual([]);
     expect(printed[0].text).toMatch(/^Left for 970661a0 on computer 711e9f4d: entry e1e1e1e1, queued\./u);
+    expect(printed[0].text).toContain("messages wait here for 970661a0");
+    expect(printed[0].text).toContain("dure send --to-client --status e1e1e1e1.");
     expect(printed[1].text).toMatch(/^Left for 970661a0 on gpu-box, through computer 711e9f4d: entry e1e1e1e1, queued\./u);
     expect(printed[2].text).toContain('4cce086b ("desk"), 4cce08ff ("laptop"), 711e9f4d ("tower"). Name one with --client ID.');
     expect(printed[3].text).toContain("2 computers that take messages from this backend have IDs that begin with 4cce08: " +
@@ -283,7 +286,8 @@ describe("dure send --to-client names computers, entries and agents by their beg
 
   it("says the same in --json with the whole IDs", async () => {
     const { printed: [report] } = await sent([["send", "--to-client", "lead", "--client", "711e9f", "--json", "hi"]]);
-    expect(JSON.parse(report.text).receipt).toEqual({ schemaVersion: 1, entryId: ENTRY, clientId: TOWER, state: "queued" });
+    expect(JSON.parse(report.text).receipt).toEqual({ schemaVersion: 1, entryId: ENTRY, clientId: TOWER, state: "queued",
+      waiting: { count: 2, oldestCreatedAtMs: 1 } });
   });
 });
 

@@ -93,6 +93,7 @@ describe("what a person reads about a start that failed", () => {
 		const failed = (code: string, details = {}) => Object.assign(new Error("in English"), { code, details });
 		for (const none of [
 			failed("backend_transport_profile_unavailable"),
+			failed("backend_transport_profile_unreadable"),
 			failed("backend_reconcile_failed"),
 			failed("agent_run_outcome_unknown", {
 				applyCode: "backend_transport_unavailable",

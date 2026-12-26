@@ -20,10 +20,11 @@ export function activityColumn(session) {
   return state.backgroundWork ? "waiting+background" : state.activity;
 }
 
-// Messages the person's input holds back, and for how long, measured against the
-// same observation as IDLE. An agent with held messages is not idle.
+// Messages that wait, and for how long the oldest has, measured against the
+// same observation as IDLE: those the person's input holds back in a terminal,
+// or those in a Chat's queue. An agent with such messages is not idle.
 export function heldColumn(session) {
-  const held = session.heldPrompts;
+  const held = session.heldPrompts ?? session.chatRuntime?.queuedInputs;
   return held
     ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
     : "-";

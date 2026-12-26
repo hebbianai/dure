@@ -11,6 +11,7 @@ import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStora
 import { subscribeDurableStoreLayoutProjection } from "@/lib/persistence/durableStoreRehydration";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import { t } from "@/lib/i18n";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -36,10 +37,16 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
 }));
 
-const catalog = vi.hoisted(() => ({ profiles: [] as unknown[] }));
+const catalog = vi.hoisted(() => ({
+	profiles: [] as unknown[],
+	failure: undefined as unknown,
+}));
 vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
-	listDureBackendProfilesIfAny: async () => catalog.profiles,
+	listDureBackendProfilesIfAny: async () => {
+		if (catalog.failure) throw catalog.failure;
+		return catalog.profiles;
+	},
 }));
 
 vi.mock("@/lib/ipc/fileDrafts", () => ({
@@ -1748,6 +1755,91 @@ describe("durable Project and SSH-host removal", () => {
 			});
 			expect(useStore.getState().sshHosts).toEqual([targetHost, survivorHost]);
 			expect(useStore.getState().agents).toContainEqual(late);
+		});
+	});
+
+	describe("by what this computer's backend profiles say (#4302)", () => {
+		const targetHost = host("host-remove", "remove.example.test");
+		const inProject = structuredAgent(
+			"agent-in-project",
+			"project-remote",
+			"session-in-project",
+			"build",
+		);
+		const install = () =>
+			installBaseline(
+				persistedState({
+					sshHosts: [targetHost],
+					projects: [remoteProject("project-remote", "/repo", targetHost.id)],
+					agents: [{ ...inProject, sessionKind: "ssh" as const }],
+				}),
+				{},
+			);
+
+		beforeEach(() => {
+			mocks.inspectRuntime.mockResolvedValue({
+				state: "stable",
+				routeAuthority: {
+					...testDureBackendRouteAuthority("dure-build", "generation-1", "build"),
+					target: {
+						source: "ssh",
+						hostId: "build",
+						remote: {
+							host: targetHost.host,
+							port: targetHost.port,
+							user: targetHost.user,
+						},
+					},
+				},
+			});
+		});
+
+		afterEach(() => {
+			catalog.profiles = [];
+			catalog.failure = undefined;
+		});
+
+		it("removes a Host where there is no profile file", async () => {
+			await install();
+			await executeSshHostRemoval(await readSshHostRemovalPlan(targetHost.id));
+			await durableAppStorage.flush();
+			expect(readDurableState().sshHosts).toEqual([]);
+			expect(readDurableState().agents).toEqual([]);
+		});
+
+		it.each([
+			[
+				"the profile file",
+				() => {
+					catalog.failure = {
+						code: "backend_transport_profile_unreadable",
+						message: "the backend profile catalog could not be read",
+					};
+				},
+				t("ssh.removeHost.profilesUnread"),
+			],
+			[
+				"the links file",
+				() => {
+					catalog.profiles = [
+						testDureBackendProfile("build", "ssh", { hostLinkUnread: true }),
+					];
+				},
+				t("ssh.removeHost.linksUnread"),
+			],
+		])("removes and stops nothing while %s is there and can't be read", async (_file, arrange, said) => {
+			await install();
+			const plan = await readSshHostRemovalPlan(targetHost.id);
+			arrange();
+
+			await expect(executeSshHostRemoval(plan)).rejects.toThrow(said);
+			await durableAppStorage.flush();
+
+			expect(mocks.stopRuntime).not.toHaveBeenCalled();
+			expect(mocks.takeBackSshHostKeys).not.toHaveBeenCalled();
+			expect(readDurableState().sshHosts).toEqual([targetHost]);
+			expect(readDurableState().projects).toHaveLength(1);
+			expect(readDurableState().agents).toHaveLength(1);
 		});
 	});
 
