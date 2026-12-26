@@ -1973,9 +1973,9 @@ describe("SpacesPane unopened agents by repository", () => {
         agent.id, { deleteWorktree: false, expectedIdentity: agentRemovalRegistrationIdentity(agent) },
       ]),
     );
-    expect((clear as HTMLButtonElement).disabled).toBe(true);
+    expect(clear.getAttribute("aria-disabled")).toBe("true");
     await act(async () => finish());
-    expect((clear as HTMLButtonElement).disabled).toBe(false);
+    expect(clear.getAttribute("aria-disabled")).toBeNull();
   });
 
   it("skips an agent whose pane opens while removal is being prepared", async () => {

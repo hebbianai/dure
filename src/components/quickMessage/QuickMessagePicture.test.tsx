@@ -294,14 +294,14 @@ describe("the quick message box's picture (#3098)", () => {
 		await show();
 		const answer = slowTake();
 		await press();
-		expect(button()).toHaveProperty("disabled", true);
+		expect(button().getAttribute("aria-disabled")).toBe("true");
 		fireEvent.keyDown(field(), { key: "Tab" });
 		fireEvent.click(screen.getByRole("option", { name: /fixer/ }));
 		await answerQuickWindow(state({ chosen: fixer.id, applied: { from: quickBoxRun(), seq: 1 } }));
 		await answer(taken);
 		expect(quickWindow.picture.take).toHaveBeenCalledTimes(1);
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: fixer.id }]);
-		expect(button()).toHaveProperty("disabled", false);
+		expect(button().getAttribute("aria-disabled")).toBeNull();
 	});
 
 	it("holds a Send pressed while the picture is taken, and sends it with the picture", async () => {

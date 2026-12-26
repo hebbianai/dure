@@ -199,8 +199,8 @@ describe("the quick message box's window (#3098)", () => {
 		// What it showed when it was hidden, the person's to type on at once.
 		expect(field()).toHaveProperty("value", "old words");
 		expect(field()).toHaveProperty("readOnly", false);
-		expect(screen.getByRole("button", { name: t("agents.chat.send") })).toHaveProperty("disabled", false);
-		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toHaveProperty("disabled", false);
+		expect(screen.getByRole("button", { name: t("agents.chat.send") }).getAttribute("aria-disabled")).toBeNull();
+		expect(screen.getByRole("button", { name: t("team.composer.attach") }).getAttribute("aria-disabled")).toBeNull();
 		fireEvent.change(field(), { target: { value: "old words, and" } });
 		fireEvent.change(field(), { target: { value: "old words, and more" } });
 		expect(field()).toHaveProperty("value", "old words, and more");

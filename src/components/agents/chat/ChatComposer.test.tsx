@@ -1973,7 +1973,7 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(input.disabled).toBe(false);
 		fireEvent.change(input, { target: { value: "next" } });
 		const send = () =>
-			(screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled;
+			screen.getByRole("button", { name: t("agents.chat.send") }).getAttribute("aria-disabled") === "true";
 		expect(send()).toBe(true);
 		rerender(idle(mocks.launch));
 		expect(send()).toBe(false);
