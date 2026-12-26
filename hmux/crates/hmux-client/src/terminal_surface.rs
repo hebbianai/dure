@@ -790,7 +790,7 @@ impl TerminalSurfaceAttachment {
     /// prompt goes in as one draft-guarded write, which the Host keeps out
     /// while the person has unsent text or a question, an approval or a dialog
     /// is open. Everything else keeps `refused`, with nothing written. Only
-    /// for Hosts of 0.3.67 and older: a newer one takes such a prompt itself.
+    /// for Hosts of 0.3.68 and older: a newer one takes such a prompt itself.
     #[cfg(feature = "local-runtime")]
     pub fn send_local_agent_prompt_before_first_report(
         catalog: &LocalSessionCatalog,
@@ -2949,6 +2949,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::ApprovalRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
@@ -3042,6 +3043,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),

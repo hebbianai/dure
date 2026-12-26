@@ -22,6 +22,7 @@ fn change(request: &str) -> AgentRuntimeAtRestChangeV1 {
             }),
             // The provider's own default, chosen: not the same as no choice.
             effort: Some(AgentRuntimeAtRestPickV1 { id: None }),
+            interaction_profile: None,
         },
         shares_conversations: true,
         asked_at_ms: 1_000,
@@ -202,6 +203,94 @@ async fn schema_ninety_six_gains_the_changes_kept_for_rest() {
     assert_eq!(held(&migrated).await, Some(change("first")));
 }
 
+/// A store from the step before gains the column, and the change it kept
+/// stays what it was: no move.
+#[tokio::test]
+async fn schema_ninety_eight_gains_the_move_into_chat() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    for statement in [
+        "ALTER TABLE agent_runtime_at_rest_changes DROP COLUMN interaction_profile",
+        "UPDATE store_metadata SET schema_version = 98, min_reader_version = 98, \
+         min_writer_version = 98",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(held(&migrated).await, Some(change("first")));
+    let mut moves = put("second", Some(&change("first")));
+    moves.change.choice.interaction_profile = Some(AgentInteractionProfileV1::StructuredProtocol);
+    migrated
+        .put_agent_runtime_at_rest_change(&moves)
+        .await
+        .unwrap();
+    assert_eq!(held(&migrated).await, Some(moves.change));
+}
+
+/// The move into Chat is kept beside what else its person chose, or alone.
+/// A profile this build doesn't know makes the row one it can't read, never
+/// a change without the move, and no row keeps the way back.
+#[tokio::test]
+async fn a_change_keeps_the_move_into_chat_beside_what_else_was_chosen() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let mut both = put("second", Some(&change("first")));
+    both.change.choice.interaction_profile = Some(StructuredProtocol);
+    let answered = store.put_agent_runtime_at_rest_change(&both).await.unwrap();
+    assert_eq!(answered, both.change);
+    assert_eq!(held(&store).await, Some(both.change.clone()));
+
+    let mut alone = put("third", Some(&both.change));
+    alone.change.choice = AgentRuntimeAtRestChoiceV1 {
+        interaction_profile: Some(StructuredProtocol),
+        ..AgentRuntimeAtRestChoiceV1::default()
+    };
+    store
+        .put_agent_runtime_at_rest_change(&alone)
+        .await
+        .unwrap();
+    assert_eq!(held(&store).await, Some(alone.change.clone()));
+    let stored: (bool, bool, bool, Option<String>) = sqlx::query_as(
+        "SELECT changes_account, changes_model, changes_effort, interaction_profile \
+         FROM agent_runtime_at_rest_changes",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (false, false, false, Some("structured_protocol".into()))
+    );
+
+    let mut back = put("fourth", Some(&alone.change));
+    back.change.choice.interaction_profile = Some(NativeCli);
+    assert!(matches!(
+        store.put_agent_runtime_at_rest_change(&back).await,
+        Err(DomainStoreErrorV1::InvalidRecord { .. })
+    ));
+    assert_eq!(held(&store).await, Some(alone.change.clone()));
+
+    sqlx::query("UPDATE agent_runtime_at_rest_changes SET interaction_profile = 'somewhere_else'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let row = store
+        .agent_runtime_at_rest_row(&alone.change.agent_id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&row, Some(AgentRuntimeAtRestRowV1::Unread { change_id, .. }) if *change_id == alone.change.change_id),
+        "{row:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_newer_request_replaces_the_change_only_when_it_was_built_on_it() {
     let root = TempDir::new().unwrap();
@@ -284,6 +373,143 @@ async fn the_commit_that_names_the_change_removes_it_in_its_own_transaction() {
     }
 }
 
+/// Drives `plan`, already admitted for a terminal session, through its stop
+/// and that session's start to its commit.
+async fn commit_in_a_terminal(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+    let operation = &plan.operation_id;
+    store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    let AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority: mut target,
+    } = native_authority()
+    else {
+        unreachable!()
+    };
+    target.binding.session_id = "session-b".into();
+    target.binding.credential_reference_id = Some("account-b".into());
+    target.binding.binding_generation = 2;
+    target.binding.bound_at_ms = 130;
+    target.runner_principal = "runner-principal-b".into();
+    target.runner_instance = "runner-instance-b".into();
+    target.channel_epoch = "2".into();
+    target.host_instance_id = "host-instance-b".into();
+    target.terminal_epoch = "terminal-epoch-b".into();
+    target.updated_at_ms = 130;
+    store
+        .upsert_agent_checkpoint_binding_authority(&target)
+        .await
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            2,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                launch_idempotency_key: Some("runtime-native-successor-key".into()),
+                authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: target,
+                }),
+            },
+            130,
+        ))
+        .await
+        .unwrap();
+    let committed = store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            3,
+            AgentRuntimeTransitionAdvanceV1::Committed,
+            140,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(committed.state, AgentRuntimeTransitionStateV1::Committed);
+}
+
+/// Prompts an Agent scheduled for later hold its move into Chat, and only
+/// the move: the change applies what else it chose in the terminal, and
+/// that commit leaves the row for the move alone. What the Agent runs on
+/// since no longer waits, so a change the backend makes later is not undone
+/// at the next rest. A successor that took the Agent elsewhere under the
+/// same mark takes from the row only what the Agent then runs on. The
+/// commit that makes the move removes the row. So does a person's change,
+/// wherever it takes the Agent.
+#[tokio::test]
+async fn a_commit_in_the_terminal_keeps_the_row_for_the_move_into_chat_it_did_not_make() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    use AgentRuntimeAtRestEndKindV1::{Applies, Asked, Immediate};
+    for (kind, target, takes_what_it_chose, kept) in [
+        (Applies, NativeCli, true, true),
+        (Applies, NativeCli, false, true),
+        (Applies, StructuredProtocol, true, false),
+        (Asked, NativeCli, true, false),
+        (Immediate, NativeCli, true, false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let mut moves = put("moves", Some(&change("first")));
+        moves.change.choice.interaction_profile = Some(StructuredProtocol);
+        if takes_what_it_chose {
+            moves.change.choice.account = Some(AgentRuntimeAtRestPickV1 {
+                id: Some("account-b".into()),
+            });
+        }
+        store
+            .put_agent_runtime_at_rest_change(&moves)
+            .await
+            .unwrap();
+
+        let mut plan = intent("transition-1", "apply-agent-1");
+        if target == NativeCli {
+            plan.target_interaction_profile = NativeCli;
+            plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+                reference_id: "account-b".into(),
+                credential_generation: Some("credential-b-1".into()),
+            };
+            if takes_what_it_chose {
+                plan.target_launch_selection = Some(moves.change.choice.launch_over(&plan.source));
+            }
+        }
+        store
+            .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("moves", kind))
+            .await
+            .unwrap();
+        if target == NativeCli {
+            commit_in_a_terminal(&store, &plan).await;
+        } else {
+            commit(&store, &plan).await;
+        }
+        let left = kept.then(|| AgentRuntimeAtRestChangeV1 {
+            choice: if takes_what_it_chose {
+                AgentRuntimeAtRestChoiceV1 {
+                    interaction_profile: Some(StructuredProtocol),
+                    ..Default::default()
+                }
+            } else {
+                // On another account and no model of its choice: only the
+                // default effort it chose is what the Agent runs on.
+                AgentRuntimeAtRestChoiceV1 {
+                    effort: None,
+                    ..moves.change.choice.clone()
+                }
+            },
+            ..moves.change.clone()
+        });
+        assert_eq!(
+            held(&store).await,
+            left,
+            "{kind:?} into {target:?}, takes what it chose: {takes_what_it_chose}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_commit_that_names_no_change_or_another_one_keeps_it() {
     let root = TempDir::new().unwrap();
@@ -348,7 +574,12 @@ async fn an_ended_change_outlives_its_own_way_back_but_not_a_persons_change() {
             .await
             .unwrap();
         commit(&store, &plan).await;
-        assert_eq!(held(&store).await.is_some(), stays, "{kind:?}");
+        // It keeps what it chose, to be read with its cause.
+        assert_eq!(
+            held(&store).await.map(|ended| (ended.choice, ended.cause)),
+            stays.then(|| (first.choice.clone(), Some("launch_failed".into()))),
+            "{kind:?}"
+        );
     }
 }
 
@@ -652,19 +883,28 @@ async fn keeping_the_login_a_try_was_moving_from_ends_its_change() {
     }
 }
 
+/// Each sample of the answer of a request that waits, as store-rows.sql
+/// holds it: one from before a change could hold the move into Chat, and one
+/// that holds it.
 #[test]
-fn the_sample_stored_answer_is_one_this_build_reads() {
-    let sample = include_str!("../../store-rows.sql")
+fn the_sample_stored_answers_are_ones_this_build_reads() {
+    let moves = include_str!("../../store-rows.sql")
         .lines()
-        .find_map(|line| {
+        .filter_map(|line| {
             line.split('\'')
                 .find(|part| part.starts_with(r#"{"kind":"at_rest""#))
         })
-        .expect("store-rows.sql holds the answer of a request that waits");
-    assert!(matches!(
-        serde_json::from_str(sample).unwrap(),
-        AgentRuntimeRequestOutcomeV1::AtRest { .. }
-    ));
+        .map(|sample| {
+            let AgentRuntimeRequestOutcomeV1::AtRest { change, .. } =
+                serde_json::from_str(sample).unwrap()
+            else {
+                panic!("not the answer of a request that waits: {sample}");
+            };
+            change.validate().unwrap();
+            change.choice.interaction_profile.is_some()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(moves, [false, true]);
 }
 
 /// A row this build can't read, as a newer build writes one that changes

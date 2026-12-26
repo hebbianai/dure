@@ -171,7 +171,11 @@ describe("always allow", () => {
 describe("a send the terminal didn't take (#4106)", () => {
 	afterEach(() => cleanup());
 
-	const failed = (code: string, onContinueInTerminal?: () => void) => {
+	const failed = (
+		code: string,
+		onContinueInTerminal?: () => void,
+		source: "provider_event" | "process_lifecycle" = "provider_event",
+	) => {
 		const chat = {
 			ownerKey: "owner",
 			pending: [],
@@ -189,7 +193,7 @@ describe("a send the terminal didn't take (#4106)", () => {
 					terminalEpoch: "epoch-one",
 					revision: "1",
 					observedThroughOutputSeq: "1",
-					source: "provider_event",
+					source,
 					lifecycle: "running",
 					activity: "waiting",
 					attention: "none",
@@ -208,6 +212,14 @@ describe("a send the terminal didn't take (#4106)", () => {
 		const open = vi.fn();
 		const alert = failed("agent_runtime_native_not_idle", open);
 		expect(alert.getByText(t("agents.nativeChat.error.notIdle"))).toBeTruthy();
+		fireEvent.click(alert.getByRole("button", openTerminal));
+		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("says to write in the terminal while the agent has reported nothing since its start", () => {
+		const open = vi.fn();
+		const alert = failed("agent_runtime_native_not_idle", open, "process_lifecycle");
+		expect(alert.getByText(t("agents.nativeChat.error.notReported"))).toBeTruthy();
 		fireEvent.click(alert.getByRole("button", openTerminal));
 		expect(open).toHaveBeenCalledTimes(1);
 	});

@@ -210,6 +210,7 @@ export function useSpaces() {
 		recoveryLimits,
 		switchingAccount,
 		restingSince,
+		waitsForLead,
 	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
 		);
@@ -352,19 +353,22 @@ export function useSpaces() {
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
 			const agentState =
 				agent && presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]);
-			// One that rests is marked, grouped and filtered as an idle one.
+			// One that rests is marked, grouped and filtered as an idle one;
+			// so is one whose request is still its lead's to answer.
 			const displayState = agent && agentState
-				? restingMarkState(agentState, restingSince[agent.id])
+				? waitsForLead[agent.id] ? "waiting" : restingMarkState(agentState, restingSince[agent.id])
 				: provider
 					? sessionRuntimeDisplayState(sessionRuntime)
 					: undefined;
-			const programNotice = waitingProgramStatusNotice(
-				sessionRuntime,
-				hasSessionAgentRuntimeObservation(
-					sessionRuntime,
-					sessionAgentRuntimeObservers[sessionId],
-				),
-			);
+			const programNotice = agent && waitsForLead[agent.id]
+				? undefined
+				: waitingProgramStatusNotice(
+						sessionRuntime,
+						hasSessionAgentRuntimeObservation(
+							sessionRuntime,
+							sessionAgentRuntimeObservers[sessionId],
+						),
+					);
 			const metadataKey = space.hmuxIdentity
 				? hmuxSessionMetadataKey(
 						space.hmuxIdentity.workspaceId,
@@ -532,6 +536,7 @@ export function useSpaces() {
 		accounts,
 		switchingAccount,
 		restingSince,
+		waitsForLead,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
 		endedByMetadataKey,

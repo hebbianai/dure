@@ -259,8 +259,9 @@ pub(crate) async fn hibernate_locked(
     // The start of an ended session never takes one that runs, so there the
     // change goes on waiting.
     if body.ended_conversation.is_none()
-        && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest).await
-            == at_rest::Tried::Applied
+        && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest)
+            .await
+            .restarted()
         && body.wake_after_stop
     {
         return inspect_projection_locked(state, body.agent_id)
@@ -762,8 +763,8 @@ pub(crate) enum MessageWake {
 
 /// What a Message, such as a schedule's prompt, does with the Agent in
 /// `transition`. It wakes
-/// one that hibernated while it ran in a terminal, on a provider that takes
-/// a typed prompt before its first turn. One whose login this host's latest
+/// one that hibernated while it ran in a terminal, on a provider that a
+/// message may start (`reaches_a_fresh_process`). One whose login this host's latest
 /// usage reading found used up sleeps on until that window resets (#4000):
 /// started now, its turn would only stop at the limit. Each try of its
 /// sender reads the limit again. Where account recovery would move the

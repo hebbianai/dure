@@ -152,9 +152,11 @@ function LivePromptSender({
 	const held =
 		composerShown !== true ? "" : send.composer.kind === "ready" ? undefined : (send.reason?.text ?? "");
 	const { attachmentError, error, sending } = send;
+	// The box has no terminal: this one goes beside its way into Dure.
+	const inDure = error?.inTerminal ? error.message : undefined;
 	const failure = useMemo((): QuickFailure | undefined => {
 		if (attachmentError !== undefined) return { message: attachmentError };
-		if (!error) return undefined;
+		if (!error || error.inTerminal) return undefined;
 		return {
 			message: error.message,
 			...(error.detail === undefined ? {} : { detail: error.detail }),
@@ -162,13 +164,22 @@ function LivePromptSender({
 			atMs: error.atMs,
 			...(error.over ? { over: true as const } : {}),
 		};
-	}, [attachmentError, error?.message, error?.detail, error?.cause, error?.atMs, error?.over]);
+	}, [attachmentError, error?.message, error?.detail, error?.cause, error?.atMs, error?.over, error?.inTerminal]);
 	const unread = composerShown !== true;
 	useEffect(() => {
 		useQuickPrompt
 			.getState()
-			.hand({ row, held, ...(unread ? { unread: true as const } : {}), failure, sending, submit, edited });
-	}, [row, held, unread, failure, sending, submit, edited]);
+			.hand({
+				row,
+				held,
+				...(unread ? { unread: true as const } : {}),
+				...(inDure === undefined ? {} : { inDure }),
+				failure,
+				sending,
+				submit,
+				edited,
+			});
+	}, [row, held, unread, inDure, failure, sending, submit, edited]);
 	useQuickPromptPortReturned(row);
 	return null;
 }

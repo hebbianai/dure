@@ -2,7 +2,7 @@
 //! delivery. These are transient annotations on authorized pages and events,
 //! never another delivery journal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeState};
@@ -13,15 +13,16 @@ use dure_app::{
 };
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
 use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
-use dure_team::id::ResourceId;
+use dure_team::id::{LimitKind, PrincipalId, ResourceId};
 use futures_util::future::join_all;
 use tokio::time::{Instant, timeout_at};
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
+use crate::agent_inbox::Attempt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::run_links::{ChildRuntime, child_runtime};
-use crate::team::Opened;
+use crate::team::{Opened, PersonalError, UNCONFIRMED};
 use crate::{BackendDispatchError, ServiceState};
 use crate::{agent_spawn_apply, agent_start};
 
@@ -298,8 +299,10 @@ async fn inbox_wait(
     // A post wakes both the route and the watch. Even Uncertain is the
     // route's claim while it writes the wake. Only an explicit deferral
     // can put a wait on the event. Pages keep their existing queue rules.
-    if event && progress.is_empty() {
-        return false;
+    if progress.is_empty() {
+        // A terminal without an inbox never creates a wake. Taken ends
+        // its wait, while real queued inbox receipts still speak below.
+        return !event && delivery.state != DeliveryState::Taken;
     }
     progress.iter().all(|entry| {
         entry.receipt.state == InboxState::Queued
@@ -390,6 +393,95 @@ async fn waiting<'a>(
     }
 }
 
+/// Of the deliveries a stored attempt stands for: those whose result nobody
+/// knows, and those that still wait, as they are being typed or were refused.
+///
+/// A Host acceptance can outlive the workspace it was meant to settle.
+/// After replacement only the stored attempt and the agent's answer remain.
+async fn attempted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    attempts: Vec<Delivery>,
+) -> Result<(Vec<Delivery>, Vec<Delivery>), PersonalError> {
+    let attempt = |delivery: &Delivery| {
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        state.typed_messages.attempt(&ids.input_id)
+    };
+    let (mut waiting, mut ended) = (Vec::new(), Vec::new());
+    for delivery in attempts {
+        match attempt(&delivery) {
+            Attempt::Typing => waiting.push(delivery),
+            Attempt::Accepted => {}
+            Attempt::Unknown => ended.push(delivery),
+        }
+    }
+    if ended.is_empty() {
+        return Ok((ended, waiting));
+    }
+    if let Some(reply) = opened.reply_status(conversation).await? {
+        ended.retain(|item| item.agent != reply.agent || item.seq > reply.answered);
+    }
+    let (uncertain, cleared) = opened.still_unconfirmed(ended).await?;
+    // Its notice went with a refusal, or with an acceptance since.
+    waiting.extend(
+        cleared
+            .into_iter()
+            .filter(|delivery| attempt(delivery) != Attempt::Accepted),
+    );
+    Ok((uncertain, waiting))
+}
+
+/// Takes the stored attempts out of `notices`: whom each was made for.
+fn take_attempts(notices: &mut Vec<NotDelivered>) -> Vec<PrincipalId> {
+    let mut attempts = Vec::new();
+    notices.retain(|notice| {
+        let attempt = notice.limit.as_str() == UNCONFIRMED;
+        if attempt {
+            attempts.push(notice.agent.clone());
+        }
+        !attempt
+    });
+    attempts
+}
+
+fn notice(agent: &PrincipalId, reason: &str) -> Option<NotDelivered> {
+    Some(NotDelivered {
+        agent: agent.clone(),
+        limit: LimitKind::new(reason).ok()?,
+        until_ms: None,
+    })
+}
+
+/// A repeated post is answered with the notices its message has. An attempt
+/// is told there only where a page tells it.
+pub(super) async fn posted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    seq: u64,
+    notices: &mut Vec<NotDelivered>,
+) {
+    let attempts = take_attempts(notices);
+    if attempts.is_empty() {
+        return;
+    }
+    let Ok(mut found) = opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await
+    else {
+        return;
+    };
+    found.retain(|item| attempts.contains(&item.principal));
+    if let Ok((uncertain, _)) = attempted(state, opened, conversation, found).await {
+        notices.extend(
+            uncertain
+                .iter()
+                .filter_map(|item| notice(&item.principal, UNCONFIRMED)),
+        );
+    }
+}
+
 pub(crate) async fn annotate(
     state: &ServiceState,
     opened: &Opened,
@@ -406,27 +498,55 @@ pub(crate) async fn annotate(
             .events
             .iter_mut()
             .filter_map(|event| match event {
-                Event::Posted(message) | Event::Edited(message) => Some(message),
+                Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+                    Some(message)
+                }
                 _ => None,
             })
             .collect(),
         _ => return,
     };
-    let mut by_conversation = BTreeMap::<_, Vec<_>>::new();
-    for message in &messages {
-        if message.deleted_at_ms.is_none() {
-            by_conversation
-                .entry(message.conversation.clone())
-                .or_default()
-                .push(message.seq);
+    // A stored notice records an attempt, not necessarily an unknown
+    // result. Never expose it verbatim, even if a lookup times out.
+    let mut by_conversation = BTreeMap::<_, (Vec<_>, BTreeSet<_>)>::new();
+    for message in &mut messages {
+        if message.deleted_at_ms.is_some() {
+            message.not_delivered.clear();
+            continue;
         }
+        let (seqs, attempts) = by_conversation
+            .entry(message.conversation.clone())
+            .or_default();
+        let seq = message.seq;
+        seqs.push(seq);
+        let made = take_attempts(&mut message.not_delivered);
+        attempts.extend(made.into_iter().map(|agent| (seq, agent)));
     }
     let mut deliveries = Vec::new();
-    for (conversation, seqs) in by_conversation {
-        match timeout_at(deadline, opened.message_deliveries(conversation, seqs)).await {
-            Ok(Ok(found)) => deliveries.extend(found),
+    let mut uncertain = Vec::new();
+    for (conversation, (seqs, attempts)) in by_conversation {
+        let found = match timeout_at(
+            deadline,
+            opened.message_deliveries(conversation.clone(), seqs),
+        )
+        .await
+        {
+            Ok(Ok(found)) => found,
             Ok(Err(_)) => continue,
             Err(_) => break,
+        };
+        if attempts.is_empty() {
+            deliveries.extend(found);
+            continue;
+        }
+        let (typed, ordinary): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|item| attempts.contains(&(item.seq, item.principal.clone())));
+        deliveries.extend(ordinary);
+        let check = attempted(state, opened, conversation, typed);
+        if let Ok(Ok((unknown, waiting))) = timeout_at(deadline, check).await {
+            uncertain.extend(unknown);
+            deliveries.extend(waiting);
         }
     }
     let mut recipients = BTreeMap::<_, Vec<_>>::new();
@@ -451,22 +571,20 @@ pub(crate) async fn annotate(
         .await;
         waits
     });
-    for (delivery, reason) in join_all(lookups).await.into_iter().flatten() {
+    let attempts = uncertain.iter().map(|item| (item, UNCONFIRMED));
+    for (delivery, reason) in attempts.chain(join_all(lookups).await.into_iter().flatten()) {
         for message in messages.iter_mut().filter(|message| {
-            message.conversation == delivery.conversation
+            message.deleted_at_ms.is_none()
+                && message.conversation == delivery.conversation
                 && message.seq == delivery.seq
                 && !message
                     .not_delivered
                     .iter()
                     .any(|entry| entry.agent == delivery.principal)
         }) {
-            if let Ok(limit) = dure_team::id::LimitKind::new(reason) {
-                message.not_delivered.push(NotDelivered {
-                    agent: delivery.principal.clone(),
-                    limit,
-                    until_ms: None,
-                });
-            }
+            message
+                .not_delivered
+                .extend(notice(&delivery.principal, reason));
         }
     }
 }

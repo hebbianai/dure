@@ -17,7 +17,7 @@ vi.mock("@/components/sessions/useConversationContinuation", () => ({
 }));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: mocks.resume }));
 vi.mock("@/lib/sessions/recovery/conversationWriterCheck", () => ({ checkConversationWriter: mocks.check }));
-vi.mock("@/lib/sessions/managed/managedRestoreAll", () => ({ inspectAgentWorktree: mocks.worktree }));
+vi.mock("@/lib/sessions/managed/agentWorktreeInspection", () => ({ inspectAgentWorktree: mocks.worktree }));
 vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.toast }));
 
 import { useWorkResume } from "@/components/work/useWorkResume";
@@ -61,13 +61,13 @@ describe("Resume away from an agent's own view (#3407)", () => {
 		expect(mocks.toast).not.toHaveBeenCalled();
 	});
 
-	it("leaves a gone worktree to the end bar, as Restore all does", async () => {
+	it("leaves a gone worktree to the end bar, as the reboot recovery does", async () => {
 		mocks.worktree.mockResolvedValue("missing");
 		const { result } = renderHook(() => useWorkResume(agent));
 		await act(async () => result.current.resume?.());
 		expect(mocks.resume).not.toHaveBeenCalled();
 		expect(mocks.toast).toHaveBeenCalledWith(
-			t("agents.restoreAll.reason.worktreeMissing", { action: t("terminal.recovery.recreateWorktree") }),
+			t("agents.resume.worktreeMissing", { action: t("terminal.recovery.recreateWorktree") }),
 		);
 	});
 

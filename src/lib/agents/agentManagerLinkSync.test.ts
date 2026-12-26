@@ -75,8 +75,7 @@ function fixture(agents: Agent[]) {
 			recorded.push(reported);
 			write(withReportedAgentManagerLinks(current, reported));
 		},
-		names: { ask: () => () => undefined },
-		watch: (listener) => {
+		names: { ask: () => () => undefined },		watch: (listener) => {
 			announce = listener;
 			return () => {
 				announce = () => undefined;
@@ -225,6 +224,40 @@ describe("an Agent of a server under one of this computer's", () => {
 		expect(f.agent("lead-here")).not.toHaveProperty("managerChoice");
 		await f.announce("build-box", ["lead-here"]);
 		expect(f.asked().filter(([who]) => who === "local")).toHaveLength(1);
+		stop();
+	});
+
+	it("knows whether its lead is told of it, from its server and from this computer (#4149)", async () => {
+		const f = fixture(agents());
+		const notTold = () => f.agent("worker-there")?.leadNotTold;
+		const reads = async (server: AgentManagerLinkV1, here: AgentManagerLinkV1) => {
+			answers(f, {
+				"build-box": { "worker-there": server },
+				"here: build-box": { "worker-there": here },
+			});
+			await f.announce("build-box", ["worker-there"]);
+			await f.announce("local", ["worker-there"]);
+			return notTold();
+		};
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		const told = { leadNotTold: false };
+		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		// Its Run reports nothing.
+		expect(await reads({ leadNotTold: true }, { ...started, ...told })).toBe(true);
+		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		// Messages from that server are off here.
+		expect(await reads(told, { ...started, leadNotTold: true })).toBe(true);
+		expect(await reads(told, { ...started, ...told })).toBeUndefined();
+		expect(await reads(told, { ...started, leadNotTold: true })).toBe(true);
+		// Asking everything again doesn't clear it meanwhile.
+		const records = f.recorded.length;
+		await f.announce("local");
+		expect(notTold()).toBe(true);
+		expect(f.recorded).toHaveLength(records);
+		// They were turned off: this computer keeps the Run no more.
+		expect(await reads(told, told)).toBe(true);
+		expect(worker(f)).toEqual(started);
 		stop();
 	});
 

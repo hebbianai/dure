@@ -574,7 +574,12 @@ export function validateAgentRuntimeState(
 		activity: value.activity,
 		attention: value.attention,
 		...(typeof value.attentionId === "string"
-			? { attentionId: value.attentionId }
+			? {
+					attentionId: value.attentionId,
+					...(Number.isSafeInteger(value.attentionSinceUnixMs)
+						? { attentionSinceUnixMs: value.attentionSinceUnixMs as number }
+						: {}),
+				}
 			: {}),
 		source: value.source,
 		...(progress ? { progress } : {}),

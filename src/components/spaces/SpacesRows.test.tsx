@@ -840,7 +840,7 @@ describe("UnopenedAgentRow", () => {
     expect(primaryAction?.getAttribute("aria-expanded")).toBe("true");
     expect(onOpen).not.toHaveBeenCalled();
 
-    const resume = screen.getByRole("button", { name: "이어서 재개" });
+    const resume = screen.getByRole("button", { name: "재개" });
     expect(resume.getAttribute("data-slot")).toBe("button");
     expect(resume.querySelector("svg")).toBeTruthy();
     expect(detailsScroll?.contains(resume)).toBe(false);
@@ -1003,7 +1003,7 @@ describe("UnopenedAgentRow", () => {
     const detailsScroll = container.querySelector(
       "[data-agent-details-scroll]",
     );
-    const resume = screen.getByRole("button", { name: "이어서 재개" });
+    const resume = screen.getByRole("button", { name: "재개" });
     expect(detailsScroll?.contains(resume)).toBe(false);
   });
 
@@ -1035,7 +1035,7 @@ describe("UnopenedAgentRow", () => {
       "data-[state=open]:bg-glass-tint-selected",
     );
     const resume = await screen.findByRole("menuitem", {
-      name: "이어서 재개",
+      name: "재개",
     });
     expect(resume.querySelector("svg")).toBeTruthy();
     fireEvent.click(resume);
