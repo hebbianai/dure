@@ -922,3 +922,71 @@ describe("agent transcript policy", () => {
     expect(text).toMatch(/## Tool · Bash \(completed\)\n\n### Input\n\n[^#]*"command": "ls"/);
   });
 });
+
+describe("a message Dure gave again after its turn was cut (#3633)", () => {
+  // The pages on which the desktop chat and the phone hub show such input once.
+  const { cases } = JSON.parse(
+    readFileSync(new URL("../crates/dure-app/testdata/input-shown-once-v1.json", import.meta.url), "utf8"),
+  );
+  const rowsOf = (name) => {
+    const found = cases.find((entry) => entry.case === name);
+    if (!found) throw new Error(`no case "${name}"`);
+    return found.rows;
+  };
+  const printed = async (readPage, entryLimit = null) => {
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit, readPage });
+    return transcript.entries.map(({ kind, role, text }) => (kind === "message" ? `${role}: ${text}` : kind));
+  };
+  const QUESTION = "user: What is the capital of France?";
+
+  it("prints it once, where a turn took it", async () => {
+    const rows = rowsOf("a turn took the copy");
+    expect(await printed(async () => page(rows))).toEqual(["session_exited", QUESTION, "assistant: Paris."]);
+  });
+
+  it("prints each message of the cut turn once", async () => {
+    const rows = rowsOf("two messages of one cut turn were queued again");
+    expect(await printed(async () => page(rows))).toEqual([
+      "session_exited", QUESTION, "user: And of Italy?", "assistant: Paris, and Rome.",
+    ]);
+  });
+
+  it.each(["the copy waits, as its queue row says", "the copy left the queue unsent"])(
+    "keeps it where its person sent it, for a transcript prints no queue: %s", async (name) => {
+      expect(await printed(async () => page(rowsOf(name)))).toEqual([QUESTION, "session_exited"]);
+    });
+
+  it("prints Dure's notice of the cut, which holds the turn's messages, in their place", async () => {
+    const rows = rowsOf("the copy is Dure's notice of the cut, which holds each message of the turn");
+    const notice = rows.find(({ item }) => item.clientMessageId === "m1-queued" && item.body.type === "message")
+      .item.body.markdown;
+    expect(notice).toContain("What is the capital of France?");
+    expect(notice).toContain("And of Italy?");
+    expect(await printed(async () => page(rows))).toEqual([`user: ${notice}`, "assistant: Paris, and Rome."]);
+  });
+
+  it("reads on for the entries asked for when the newest page holds the message twice", async () => {
+    const cut = (sequence, state, detail = null) =>
+      turnRow(sequence, "turn-1", "m1", { type: "lifecycle", state, detail });
+    const again = (sequence, turnId, body) => turnRow(sequence, turnId, "m1-queued", body);
+    const message = { type: "message", role: "user", markdown: "What is the capital of France?" };
+    const newest = [
+      cut(2, "turn_started"),
+      turnRow(3, "turn-1", "m1", message),
+      cut(4, "turn_failed", "runtime_replaced"),
+      again(5, null, { type: "queued_input", state: "queued" }),
+      again(6, null, { type: "queued_input", state: "dispatched" }),
+      again(7, "turn-2", { type: "lifecycle", state: "turn_started", detail: null }),
+      again(8, "turn-2", message),
+      turnRow(9, "turn-2", null, { type: "message", role: "assistant", markdown: "Paris." }),
+    ];
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page(newest, { hasMore: true }))
+      .mockResolvedValueOnce(page([row(1, { type: "message", role: "assistant", markdown: "Ready." })], { finalSequence: 1 }));
+    // Three entries were asked for: the message counts once among them.
+    expect(await printed(readPage, 3)).toEqual(["assistant: Ready.", QUESTION, "assistant: Paris."]);
+    expect(readPage).toHaveBeenCalledTimes(2);
+  });
+});

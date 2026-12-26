@@ -1,12 +1,11 @@
-import { cutNoticeMessages } from "@/lib/agents/attachmentPrompt";
-import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { cutNoticeMessages } from "./prompt-attachments.mjs";
 
 /** What ends the second ID under which Dure queues input again
  * (`dure_app::refused_steer_queue_id`). */
 const SECOND_ID_SUFFIX = "-queued";
 
 /** The first ID of input that waits, or waited, under the second ID `id`. */
-function firstId(id: string): string | undefined {
+function firstId(id) {
 	return id.endsWith(SECOND_ID_SUFFIX)
 		? id.slice(0, -SECOND_ID_SUFFIX.length)
 		: undefined;
@@ -14,22 +13,13 @@ function firstId(id: string): string | undefined {
 
 /** Whether `body` is a notice of Dure's own of a kind Dure gives again under
  * a second ID (`AgentNoticeKindV1::given_again` in dure-app). */
-function noticeGivenAgain(body: AgentTimelineRowV1["item"]["body"]): boolean {
+function noticeGivenAgain(body) {
 	return (
 		body.type === "notice" &&
 		(body.notice.kind === "remote_message" ||
 			body.notice.kind === "child_results" ||
 			body.notice.kind === "account_move")
 	);
-}
-
-/** A page that shows once the input it holds under two IDs. */
-export interface InputShownOnce {
-	rows: readonly AgentTimelineRowV1[];
-	/** Item IDs of the failure rows that say "its message was queued again",
-	 * each with how many messages of its turn were. Such a row stands for the
-	 * turn's start and for those messages. */
-	queuedAgainRows: ReadonlyMap<string, number>;
 }
 
 /** Shows once the input Dure queued again under its second ID.
@@ -62,24 +52,22 @@ export interface InputShownOnce {
  * its person or dropped, shows nowhere else. Either way the cut turn stays as
  * it was, a notice in it too.
  *
- * The phone hub leaves the same rows out (`dure_app::input_shown_once`), held
- * with this rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
-export function showInputOnce(
-	rows: readonly AgentTimelineRowV1[],
-	queued: readonly { clientMessageId: string }[],
-): InputShownOnce {
+ * The desktop chat and `dure transcript` read the rule from here. The phone
+ * hub leaves the same rows out (`dure_app::input_shown_once`), held with this
+ * rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
+export function showInputOnce(rows, queued) {
 	// First IDs of all input that waits, or waited, again.
-	const copies = new Set<string>();
+	const copies = new Set();
 	// The failure row of each turn its runtime's replacement cut, by the
 	// message that began it and by each steered into it.
-	const failed = new Map<string, string>();
+	const failed = new Map();
 	// Those failure rows, with the message that began the turn.
-	const began = new Map<string, string>();
+	const began = new Map();
 	// The messages of each turn that has not been cut so far.
-	const messages = new Map<string, string[]>();
+	const messages = new Map();
 	// Of those messages, the ones whose copy, queued since, still waits or
 	// ran, as its newest queue row says.
-	const given = new Set<string>();
+	const given = new Set();
 	for (const { item } of rows) {
 		const { body, clientMessageId, turnId } = item;
 		if (!clientMessageId) continue;
@@ -132,7 +120,7 @@ export function showInputOnce(
 		copies.add(first);
 		if (failed.has(first)) given.add(first);
 	}
-	const shown = ({ item: { body, clientMessageId } }: AgentTimelineRowV1) => {
+	const shown = ({ item: { body, clientMessageId } }) => {
 		if (!clientMessageId || !copies.has(clientMessageId)) return true;
 		if (body.type === "notice") return !noticeGivenAgain(body);
 		return !(
@@ -143,11 +131,28 @@ export function showInputOnce(
 		);
 	};
 	// A turn is one line only where the message that began it is given.
-	const queuedAgainRows = new Map<string, number>();
+	const queuedAgainRows = new Map();
 	for (const message of given) {
 		const failure = failed.get(message);
 		if (failure === undefined || !given.has(began.get(failure) ?? "")) continue;
 		queuedAgainRows.set(failure, (queuedAgainRows.get(failure) ?? 0) + 1);
 	}
 	return { rows: copies.size === 0 ? rows : rows.filter(shown), queuedAgainRows };
+}
+
+const NONE = new Set();
+
+/** The rows of `rows` that `showInputOnce` leaves out for a reader that shows
+ * no queue, as `dure transcript` is. Such a reader prints a copy only where a
+ * turn took it, so a copy that still waits counts for nothing, and its message
+ * stays where its person sent it. */
+export function inputTakenAgain(rows) {
+	const read = rows.filter(
+		({ item: { body } }) =>
+			!(body.type === "queued_input" && body.state === "queued"),
+	);
+	const shown = showInputOnce(read, []).rows;
+	if (shown.length === read.length) return NONE;
+	const kept = new Set(shown);
+	return new Set(read.filter((row) => !kept.has(row)));
 }
