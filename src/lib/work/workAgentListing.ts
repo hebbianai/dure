@@ -140,7 +140,10 @@ export function installWorkAgentListing(
 		for (const key of attempts.keys()) if (!wanted.has(key)) attempts.delete(key);
 		// Listed since, by any way, or its conversation is gone.
 		const { starts, waits, keep } = useFailedStarts.getState();
-		for (const key of [...starts.keys(), ...waits.keys()]) if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
+		for (const [key, start] of [...starts, ...waits]) {
+			if (start.unlisted && !listed.has(start.agentId)) continue;
+			if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
+		}
 	};
 
 	const stops = [

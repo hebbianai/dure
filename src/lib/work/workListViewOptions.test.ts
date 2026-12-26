@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
-import type { WorkConversationRow } from "@/lib/work/conversationList";
+import { agentKey, type WorkConversationRow } from "@/lib/work/conversationList";
 import {
 	DEFAULT_WORK_LIST_VIEW_OPTIONS,
 	hasActiveWorkListFilter,
@@ -97,6 +97,22 @@ const projectOf = (row: TestRow) =>
 const nameOf = (row: TestRow) => row.label ?? row.key;
 
 describe("workListViewOptions", () => {
+	it("shows waiting children immediately under their lead without counting the lead as waiting", () => {
+		const lead = makeAgentRow("lead");
+		const child = (id: string) => ({
+			key: agentKey("local", id), waits: true, startWaits: true,
+			child: { agentId: id, name: id, profile: "local", lead: lead.key },
+		});
+		const rows = [child("login"), child("folder"), lead];
+		const view = projectWorkListView({
+			list: { rows, every: rows }, choices: noChoices, view: DEFAULT_WORK_LIST_VIEW_OPTIONS,
+		});
+		expect(view.urgent).toEqual([lead, rows[0], rows[1]]);
+		expect([...view.under]).toEqual(["local\nlogin", "local\nfolder"]);
+		expect(view.visibleCount).toBe(3);
+		expect(lead.waits).toBe(false);
+	});
+
 	it("sanitizes damaged or partial persisted view options safely", () => {
 		expect(sanitizeWorkListViewOptions(null)).toEqual(
 			DEFAULT_WORK_LIST_VIEW_OPTIONS,

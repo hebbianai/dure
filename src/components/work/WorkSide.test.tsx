@@ -566,8 +566,10 @@ describe("WorkSide right panel", () => {
 		await waitFor(() => expect(shown()).toBe("false"));
 		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showConversation") })).toBeNull();
 
-		// So does the button above the conversation, pressed while it shows.
+		// So does the button above the conversation, pressed while it shows. It
+		// hears what the side shows one effect after the side shows it.
 		const own = screen.getByRole("button", { name: t("work.conversation.openTerminal") });
+		await waitFor(() => expect(own.getAttribute("aria-pressed")).toBe("false"));
 		fireEvent.click(own);
 		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["true", "true"]);
 		fireEvent.click(own);
