@@ -1213,45 +1213,26 @@ fn volume_space(paths: Vec<String>) -> Vec<Option<resources::VolumeSpace>> {
     resources::volume_spaces(&paths)
 }
 
-/// Image bytes read straight from the OS clipboard, base64 for the webview.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClipboardImage {
-    data_b64: String,
-    ext: String,
-}
+#[cfg(target_os = "linux")]
+mod clipboard_files;
 
-#[cfg(target_os = "macos")]
-mod clipboard_image;
-
-#[cfg(target_os = "macos")]
-fn clipboard_image_png() -> Option<Vec<u8>> {
-    clipboard_image::read_png()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clipboard_image_png() -> Option<Vec<u8>> {
-    None
-}
-
-/// Read the image on the OS clipboard, bypassing the webview's own snapshot.
-///
-/// WKWebView builds `ClipboardEvent.clipboardData` from a copy of the pasteboard
-/// its web content process took, and a process that was not running when the
-/// pasteboard last changed keeps serving the older copy. So an image captured
-/// before the agent window opened pastes as whatever was copied before it. The
-/// app process reads NSPasteboard itself and always sees current contents.
-///
-/// Returns None when the platform has no native reader or the clipboard holds
-/// no image; callers then fall back to the webview's bytes.
+/// Read copied files or a pasted picture from the Linux GTK clipboard when
+/// WebKitGTK hides them from `ClipboardEvent.clipboardData.files` (#3031).
+/// macOS and Windows deliver copied files and pictures on the paste event
+/// directly, so this returns empty there.
 #[tauri::command(async)]
-fn read_clipboard_image() -> Option<ClipboardImage> {
-    use base64::Engine;
-    let png = clipboard_image_png()?;
-    Some(ClipboardImage {
-        data_b64: base64::engine::general_purpose::STANDARD.encode(png),
-        ext: "png".to_string(),
-    })
+fn read_clipboard_files(
+    app: tauri::AppHandle,
+) -> Result<Vec<dropped_files::DroppedFilePayload>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        clipboard_files::read(&app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Ok(Vec::new())
+    }
 }
 
 /// Save pasted image bytes to a temp file, return its path (local paste).
@@ -2566,7 +2547,7 @@ pub fn run() {
             copy_claude_session_command,
             home_dir,
             ssh_copy_account,
-            read_clipboard_image,
+            read_clipboard_files,
             dictation::dictation_status,
             dictation::dictation_model_download,
             dictation::dictation_start,
