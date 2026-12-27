@@ -128,24 +128,29 @@ export function DeviceRow({
 export function DeviceList({
 	devices,
 	onAdd,
+	pairingServers,
 	onRevoke,
 	revoking,
 }: {
 	devices: readonly PairedDevice[];
-	onAdd: () => void;
+	onAdd: (() => void) | undefined;
+	pairingServers?: React.ReactNode;
 	onRevoke: (device: PairedDevice) => void;
 	revoking: string | undefined;
 }) {
+	const add = (
+		<Button variant="outline" disabled={!onAdd} onClick={onAdd}>
+			<Plus data-icon="inline-start" />
+			{t("settings.mobile.devices.add")}
+		</Button>
+	);
 	return (
 		<>
 			<div className="flex items-center justify-between pt-6">
 				<h3 className="text-sm font-medium text-foreground">
 					{t("settings.mobile.devices.title")}
 				</h3>
-				<Button variant="outline" onClick={onAdd}>
-					<Plus data-icon="inline-start" />
-					{t("settings.mobile.devices.add")}
-				</Button>
+				{!pairingServers && add}
 			</div>
 			<ul className="flex list-none flex-col rounded-xl border border-border">
 				{devices.map((device) => (
@@ -161,6 +166,12 @@ export function DeviceList({
 					</li>
 				))}
 			</ul>
+			{pairingServers && (
+				<div className="flex min-w-0 flex-col items-start gap-4">
+					{pairingServers}
+					{add}
+				</div>
+			)}
 		</>
 	);
 }

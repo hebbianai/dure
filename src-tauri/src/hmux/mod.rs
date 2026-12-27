@@ -46,7 +46,7 @@ pub use managed_shell::{ManagedShellPromotionRequest, ManagedShellPromotionSumma
 pub(crate) use observer_webview_lifecycle::{
     configure_builder as configure_observer_webview_lifecycle, ObserverWebviewBinding,
 };
-pub(crate) use runtime::resolve_runtime as resolve_runtime_executable;
+pub(crate) use runtime::{resolve_runtime as resolve_runtime_executable, supports_pairing_host_ids};
 pub(crate) use product_catalog::product_discovery_root_path;
 use wire::observer::{
     project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,

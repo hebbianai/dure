@@ -146,6 +146,11 @@ impl Fixture {
         fixture
     }
 
+    fn recorded_hosts(&self) -> serde_json::Value {
+        let registry: serde_json::Value = serde_json::from_slice(&read(&self.devices())).unwrap();
+        registry["devices"][0]["hosts"].clone()
+    }
+
     fn known_hosts(&self) -> PathBuf {
         self.path("known_hosts")
     }
@@ -196,6 +201,7 @@ impl Fixture {
         write_fixture_executable(
             &stub,
             r#"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
 destination=""
 mode=""
 debug_log=""
@@ -245,6 +251,13 @@ if [ -n "$debug_log" ]; then
   printf 'debug1: Server host key: ssh-ed25519 %s\nAuthenticated to build.example using publickey.\ndebug1: Sending command: hmux pair %s\n' \
     "$FAKE_REMOTE_HOST_KEY_FINGERPRINT" "$mode" >> "$debug_log"
 fi
+case "$destination" in
+  *@dropped.example)
+    cat >/dev/null
+    echo "Connection closed by dropped.example" >&2
+    exit 255
+    ;;
+esac
 echo "Welcome to build.example"
 export HOME="$FAKE_REMOTE_HOME"
 if [ "$FAKE_OLDER" = yes ]; then
@@ -263,6 +276,7 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
             .env("HMUX_PAIRING_INVENTORY", self.inventory())
             .env("HMUX_PAIRING_DEVICES", self.devices())
             .env("HMUX_PAIRING_SSH", self.path("ssh-stub.sh"))
+            .env("FAKE_SSH_LOG", self.path("ssh.log"))
             .env("FAKE_REMOTE_HOME", self.remote_home())
             .env("FAKE_KNOWN_HOSTS", self.known_hosts())
             .env(
@@ -344,8 +358,165 @@ fn remote_only_pairing_keeps_remote_hosts_and_omits_this_laptop() {
     assert_eq!(ids, vec!["build", "archive"]);
     assert!(!fixture.laptop_authorized_keys().exists());
 
+    let (success, report, stderr) = pairing.finish();
+    assert!(success, "{stderr}");
+    assert!(report.starts_with(&format!(
+        "Paired: {}\n",
+        answer["device_id"].as_str().unwrap()
+    )));
+    assert!(report.contains("  Installed  build box (kattpish@build.example:22)"));
+    assert!(report.contains("  FAILED     cold archive (kattpish@unreachable.example:22)"));
+    assert!(report.contains("1 server(s) did not receive the key."));
+}
+
+#[test]
+fn only_selected_servers_are_asked_even_for_ssh_configuration() {
+    let fixture = Fixture::remote_only();
+    let pairing = fixture.start_pairing_with(&["--remote-only", "--host-ids", "build"]);
+    let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
+    let (success, report, stderr) = pairing.finish();
+    assert!(success, "{stderr}");
+    assert_eq!(answer["hosts"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["hosts"][0]["id"], "build");
+    assert_eq!(answer["hosts"][0]["installed"], true);
+    let recorded = fixture.recorded_hosts();
+    assert_eq!(recorded.as_array().unwrap().len(), 1);
+    assert_eq!(recorded[0]["id"], "build");
+    assert!(!report.contains("cold archive"));
+    let calls = std::fs::read_to_string(fixture.path("ssh.log")).unwrap();
+    assert!(calls.contains("-G ") && calls.contains("apply-authorized-key"));
+    assert!(!calls.contains("unreachable.example"), "{calls}");
+}
+
+#[test]
+fn an_empty_selection_pairs_through_the_hub_without_contacting_any_server() {
+    let fixture = Fixture::remote_only();
+    let pairing = fixture.start_pairing_with(&["--remote-only", "--host-ids"]);
+    let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
     let (success, _, stderr) = pairing.finish();
     assert!(success, "{stderr}");
+    assert_eq!(answer["status"], "paired");
+    assert_eq!(answer["hosts"], serde_json::json!([]));
+    assert_eq!(fixture.recorded_hosts(), serde_json::json!([]));
+    assert!(!fixture.path("ssh.log").exists());
+    assert!(!fixture.laptop_authorized_keys().exists());
+    assert!(!fixture.remote_authorized_keys().exists());
+}
+
+#[test]
+fn an_empty_selection_keeps_local_ssh_unless_remote_only() {
+    let fixture = Fixture::new();
+    let pairing = fixture.start_pairing_with(&["--host-ids"]);
+    let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
+    let (success, _, stderr) = pairing.finish();
+    assert!(success, "{stderr}");
+    assert_eq!(answer["hosts"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["hosts"][0]["id"], "this-laptop");
+    assert_eq!(answer["hosts"][0]["installed"], true);
+    assert!(fixture.laptop_authorized_keys().exists());
+    assert!(!fixture.path("ssh.log").exists());
+}
+
+#[test]
+fn offline_needs_a_selected_server_before_it_can_make_a_code() {
+    let fixture = Fixture::remote_only();
+    let output = fixture
+        .command()
+        .args(["pair", "offline", "--host-ids"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("select at least one SSH host"));
+    assert!(output.stdout.is_empty());
+    assert!(!fixture.devices().exists());
+    assert!(!fixture.path("ssh.log").exists());
+}
+
+#[test]
+fn an_unknown_host_is_refused_before_binding_or_writing() {
+    let fixture = Fixture::remote_only();
+    // An attempted bind would report a port conflict instead of the missing host.
+    let occupied = TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    for mode in ["start", "offline"] {
+        let mut command = fixture.command();
+        command.args(["pair", mode, "--host-ids", "build", "missing"]);
+        if mode == "start" {
+            command.args(["--port", &port]);
+        }
+        let output = command.output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(error.contains("unknown SSH host ID 'missing'"), "{error}");
+        assert!(output.stdout.is_empty());
+        assert!(!fixture.path("ssh.log").exists());
+        assert!(!fixture.devices().exists());
+        assert!(!fixture.laptop_authorized_keys().exists());
+        assert!(!fixture.remote_authorized_keys().exists());
+    }
+}
+
+#[test]
+fn losing_a_selected_server_after_sending_the_key_does_not_stop_the_next_one() {
+    let fixture = Fixture::remote_only();
+    let inventory = std::fs::read_to_string(fixture.inventory()).unwrap();
+    std::fs::write(fixture.inventory(), inventory.replace(
+        r#""sshHosts":["#,
+        r#""sshHosts":[{"id":"lost","name":"Lab","host":"dropped.example","port":22,"user":"me"},"#,
+    )).unwrap();
+    let trust = std::fs::read_to_string(fixture.known_hosts()).unwrap();
+    std::fs::write(
+        fixture.known_hosts(),
+        trust.replace("unreachable.example", "dropped.example"),
+    )
+    .unwrap();
+    let pairing =
+        fixture.start_pairing_with(&["--remote-only", "--host-ids=build", "--host-ids=lost"]);
+    let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
+    let (success, report, stderr) = pairing.finish();
+    assert!(success, "{stderr}");
+    assert_eq!(answer["hosts"].as_array().unwrap().len(), 2);
+    assert_eq!(answer["hosts"][0]["id"], "lost");
+    assert_eq!(answer["hosts"][0]["installed"], false);
+    assert!(
+        answer["hosts"][0]["failure"]
+            .as_str()
+            .unwrap()
+            .contains("Connection closed")
+    );
+    assert_eq!(answer["hosts"][1]["id"], "build");
+    assert_eq!(answer["hosts"][1]["installed"], true);
+    assert!(report.contains("FAILED     Lab") && report.contains("Installed  build box"));
+    let recorded = fixture.recorded_hosts();
+    assert_eq!(
+        recorded[0]["host_key_fingerprint"],
+        fixture.remote_wire_fingerprint()
+    );
+    assert_eq!(recorded[1]["installed"], true);
+}
+
+#[test]
+fn offline_uses_the_same_selection() {
+    let fixture = Fixture::remote_only();
+    let output = fixture
+        .command()
+        .args(["pair", "offline", "--host-ids", "build", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["installed"], serde_json::json!(["build"]));
+    assert_eq!(report["failed"], serde_json::json!([]));
+    assert_eq!(fixture.recorded_hosts().as_array().unwrap().len(), 1);
+    assert!(
+        !std::fs::read_to_string(fixture.path("ssh.log"))
+            .unwrap()
+            .contains("unreachable.example")
+    );
 }
 
 #[derive(Clone, Copy)]

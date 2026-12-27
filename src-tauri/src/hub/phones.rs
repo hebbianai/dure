@@ -120,6 +120,7 @@ pub(super) trait SshInvites: Sync {
         &self,
         address: &str,
         device_id: &str,
+        ssh_host_ids: Vec<String>,
     ) -> impl Future<Output = Result<String, String>> + Send;
     /// The pairings the device's phone had at `removed_at_ms`, each by its device
     /// id.
@@ -205,6 +206,7 @@ pub(super) struct PairingRequest {
     pub relay_endpoint: String,
     /// Draw a one-time code if the hub can.
     pub one_time: bool,
+    pub ssh_host_ids: Vec<String>,
 }
 
 pub(super) async fn pairing_offer(
@@ -456,7 +458,7 @@ async fn offer(
         if one_time {
             invites.open_code(&device_id)?;
         }
-        invites.start(&address, &device_id).await
+        invites.start(&address, &device_id, request.ssh_host_ids).await
     };
     let direct = match started.await {
         Ok(payload) => payload,
@@ -720,7 +722,12 @@ impl Hubs for AppHubs<'_> {
 pub(super) struct AppInvites(pub tauri::AppHandle);
 
 impl SshInvites for AppInvites {
-    async fn start(&self, address: &str, device_id: &str) -> Result<String, String> {
+    async fn start(
+        &self,
+        address: &str,
+        device_id: &str,
+        ssh_host_ids: Vec<String>,
+    ) -> Result<String, String> {
         crate::mobile_pairing::mobile_pairing_start(
             self.0.clone(),
             crate::mobile_pairing::PairingStartRequest {
@@ -728,6 +735,7 @@ impl SshInvites for AppInvites {
                 port: 0,
                 ttl_seconds: CODE_LIFETIME.as_secs(),
                 inventory: None,
+                ssh_host_ids,
                 remote_only: true,
                 device_id: Some(device_id.to_string()),
             },

@@ -832,6 +832,25 @@ fn probe_pairing_cli_at(
     expected_build_id: &str,
     timeout: Duration,
 ) -> Result<bool, IndependentCliProbeFailure> {
+    let receipt = probe_cli_at(cli, timeout)?;
+    if receipt.build_info.build_id != expected_build_id {
+        return Err(IndependentCliProbeFailure::ReceiptIdentity);
+    }
+    Ok(receipt.capabilities.iter().any(|cap| cap == PAIRING_CLI_CAPABILITY))
+}
+
+/// Check the actual pairing binary, including a bundle or an explicit override.
+/// Older installations must still be usable to list and revoke existing keys.
+pub(crate) fn supports_pairing_host_ids(cli: &Path) -> Result<bool, String> {
+    let receipt = probe_cli_at(cli, CAPABILITY_PROBE_TIMEOUT)
+        .map_err(|failure| format!("Could not check Hmux capabilities ({})", failure.stage()))?;
+    Ok(receipt.capabilities.iter().any(|cap| cap == "pairing_host_ids_v1"))
+}
+
+fn probe_cli_at(
+    cli: &Path,
+    timeout: Duration,
+) -> Result<CliCapabilityReceipt, IndependentCliProbeFailure> {
     let mut command = CommandSpec::new(cli);
     command.arg("capabilities").arg("--json").clear_env();
     let output = bounded_process::run(&command, timeout, BUILD_INFO_LIMIT)
@@ -847,18 +866,13 @@ fn probe_pairing_cli_at(
     if receipt.schema_version != 2 {
         return Err(IndependentCliProbeFailure::ReceiptSchema);
     }
-    if receipt.build_info.build_id != expected_build_id
-        || receipt.build_info.source != "hmux_cli"
-    {
+    if receipt.build_info.source != "hmux_cli" {
         return Err(IndependentCliProbeFailure::ReceiptIdentity);
     }
     if !install_protocol_contains(&receipt.build_info.protocol, (1, 0)) {
         return Err(IndependentCliProbeFailure::ReceiptProtocol);
     }
-    Ok(receipt
-        .capabilities
-        .iter()
-        .any(|capability| capability == PAIRING_CLI_CAPABILITY))
+    Ok(receipt)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2078,6 +2092,21 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
 
         assert!(activate_current_symlink(temp.path(), "missing-build").is_err());
         assert_eq!(resolve_current_at(temp.path()).unwrap().build_id, "build-b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pairing_selection_requires_the_selected_executable_to_advertise_it() {
+        let directory = TempDir::new().unwrap();
+        let cli = directory.path().join("hmux");
+        for supports in [false, true] {
+            let mut capabilities = vec![PAIRING_CLI_CAPABILITY];
+            if supports {
+                capabilities.push("pairing_host_ids_v1");
+            }
+            write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
+            assert_eq!(supports_pairing_host_ids(&cli).unwrap(), supports);
+        }
     }
 
     #[cfg(unix)]

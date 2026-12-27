@@ -322,12 +322,14 @@ pub async fn hub_pairing_offer(
     advertised_address: String,
     relay_endpoint: String,
     one_time: bool,
+    ssh_host_ids: Vec<String>,
 ) -> Result<PairingOffer, String> {
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
         relay_endpoint,
         one_time,
+        ssh_host_ids,
     };
     let asked = app.clone();
     let offer = host::task(&app)?

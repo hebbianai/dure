@@ -607,12 +607,14 @@ export const hubPairingOffer = (
 	advertisedAddress: string,
 	relayEndpoint: string,
 	oneTime: boolean,
+	sshHostIds: readonly string[],
 ) =>
 	invoke<PairingOffer>("hub_pairing_offer", {
 		deviceLabel,
 		advertisedAddress,
 		relayEndpoint,
 		oneTime,
+		sshHostIds,
 	});
 
 /** Where this app's phone connection lives, as the host task last published it. */

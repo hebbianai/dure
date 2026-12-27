@@ -2,7 +2,7 @@
 //!
 //! [`super::start`] runs a listener and waits for the phone to prove a token.
 //! This does not: it generates the key pair itself, installs the public half on
-//! every server, and seals the private half and the server list into a QR that
+//! each selected server, and seals the private half and the server list into a QR that
 //! the phone reads with no network of any kind.
 //!
 //! Its own subcommand rather than a `--offline` flag on `start`, because
@@ -35,7 +35,6 @@ use base64::Engine as _;
 use hmux_client::offline_pairing::{
     CODE_ALPHABET, CODE_LENGTH, OfflineHost, OfflinePairingContents, SEED_BYTES, seal,
 };
-use std::path::PathBuf;
 use std::time::SystemTime;
 
 const SALT_BYTES: usize = 16;
@@ -55,9 +54,8 @@ pub(crate) struct PairOfflineArgs {
     #[arg(long, value_name = "COMMAND", default_value = super::installer::DEFAULT_REMOTE_HMUX)]
     pub(crate) remote_hmux: String,
 
-    /// The desktop app's exported host inventory.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) inventory: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) inventory: inventory::PairingInventory,
 
     /// Also print the sealed payload as text.
     ///
@@ -124,11 +122,10 @@ fn openssh_public_key(seed: &[u8; SEED_BYTES]) -> String {
 }
 
 pub(crate) fn run(args: PairOfflineArgs, json: bool) -> super::CommandResult {
-    let inventory_path = match args.inventory {
-        Some(path) => path,
-        None => inventory::default_inventory_path()?,
-    };
-    let hosts = inventory::load_configured_hosts(&inventory_path)?;
+    if args.inventory.host_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Err(CliError("select at least one SSH host for offline pairing".into()).into());
+    }
+    let (inventory_path, hosts) = args.inventory.load()?;
     if hosts.is_empty() {
         return Err(CliError(format!(
             "no SSH hosts in {}; pairing would hand the phone an empty list",

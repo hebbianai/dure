@@ -96,6 +96,7 @@ pub struct PairingStartRequest {
     pub(crate) port: u16,
     pub(crate) ttl_seconds: u64,
     pub(crate) inventory: Option<String>,
+    pub(crate) ssh_host_ids: Vec<String>,
     pub(crate) remote_only: bool,
     /// 이 페어링을 기록할 신원. 허브가 방금 발급한 기기 id 를 그대로 넘긴다.
     ///
@@ -344,6 +345,12 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
         arguments.push("--device-id".to_string());
         arguments.push(id.to_string());
     }
+    // Omitting the flag means all hosts. Keep each ID opaque even if it starts with '-'.
+    if request.ssh_host_ids.is_empty() {
+        arguments.push("--host-ids".to_string());
+    } else {
+        arguments.extend(request.ssh_host_ids.iter().map(|id| format!("--host-ids={id}")));
+    }
     arguments
 }
 
@@ -365,6 +372,9 @@ pub async fn mobile_pairing_start(
     state.stop();
 
     let binary = resolve_hmux(&app)?;
+    if !crate::hmux::supports_pairing_host_ids(&binary)? {
+        return Err("hmux_pairing_update_required".to_string());
+    }
     let mut command = Command::new(&binary);
     command
         .arg("pair")
@@ -837,9 +847,20 @@ mod tests {
             port: 4830,
             ttl_seconds: 120,
             inventory: inventory.map(str::to_string),
+            ssh_host_ids: Vec::new(),
             remote_only,
             device_id: None,
         }
+    }
+
+    #[test]
+    fn a_selection_is_explicit_even_when_empty_and_ids_are_opaque() {
+        let mut asked = request(None, true);
+        assert!(pairing_arguments(&asked).contains(&"--host-ids".to_string()));
+        asked.ssh_host_ids = vec!["a,b".into(), "--port".into()];
+        let args = pairing_arguments(&asked);
+        assert!(args.contains(&"--host-ids=a,b".to_string()));
+        assert!(args.contains(&"--host-ids=--port".to_string()));
     }
 
     #[test]

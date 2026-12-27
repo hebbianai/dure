@@ -1,5 +1,7 @@
+import { HostNameText } from "@/components/ssh/HostNameText";
 import { t } from "@/lib/i18n";
 import { splitAroundPlaceholder } from "@/lib/settings/mobilePairing";
+import type { SshHostConfig } from "@/types";
 
 /** The parts of the steps that pair a phone, with this computer or with a
  *  server (#2247). */
@@ -24,6 +26,39 @@ export function Step({ index, children }: { index: number; children: React.React
 				{children}
 			</div>
 		</li>
+	);
+}
+
+/** Saved SSH hosts, including those with a backend of their own. */
+export function PairingServers({
+	hosts,
+	excluded,
+	onChange,
+}: {
+	hosts: readonly SshHostConfig[];
+	excluded: ReadonlySet<string>;
+	onChange: (excluded: ReadonlySet<string>) => void;
+}) {
+	return (
+		<fieldset className="flex min-w-0 flex-col gap-2 text-sm">
+			<legend className="mb-2.5">{t("settings.mobile.pair.servers")}</legend>
+			{hosts.map(({ id, name, host }) => (
+				<label key={id} className="flex min-w-0 items-start gap-2">
+					<input
+						type="checkbox"
+						className="mt-0.5 size-3.5 shrink-0 accent-foreground"
+						checked={!excluded.has(id)}
+						onChange={(event) => {
+							const next = new Set(excluded);
+							if (event.target.checked) next.delete(id);
+							else next.add(id);
+							onChange(next);
+						}}
+					/>
+					<HostNameText text={name.trim() || host} />
+				</label>
+			))}
+		</fieldset>
 	);
 }
 

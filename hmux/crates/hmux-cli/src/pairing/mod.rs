@@ -9,9 +9,9 @@
 //! ```text
 //! [once, at the desk]   phone --QR--> laptop
 //!                       laptop appends the phone's PUBLIC key to
-//!                       authorized_keys on every server it has credentials
-//!                       for, forced-command and restricted, then hands the
-//!                       phone the inventory
+//!                       authorized_keys on each selected server,
+//!                       forced-command and restricted, then hands
+//!                       the phone the inventory
 //! [forever after]       phone --ssh--> server A    (laptop: off)
 //!                       phone --ssh--> server B
 //! ```
@@ -21,11 +21,8 @@
 //! the only artefact this leaves behind is a line in each server's
 //! `authorized_keys` and a local record of which device it belongs to.
 //!
-//! The project owner authorised this explicitly, by name, after being shown
-//! what it means: the laptop may append the paired phone's public key to
-//! `authorized_keys` on every SSH host the desktop app has configured, as a
-//! forced command. That is the mechanism that makes "the laptop can be closed"
-//! possible at all.
+//! The desktop names the selected SSH hosts by inventory ID. Older callers
+//! that omit the selection pair with every configured SSH host.
 //!
 //! # The three secrets, kept apart
 //!
@@ -214,7 +211,7 @@ pub(crate) struct PairStartArgs {
     /// laptop being awake is an availability property, not a security one.
     ///
     /// One flag for the whole pairing: this run writes the line on every
-    /// configured server, so the choice is made once rather than per box. It is
+    /// selected server, so the choice is made once rather than per box. It is
     /// still revocable in one action with `hmux pair revoke`.
     ///
     /// Refuses to combine with `--forced-command` for the same reason
@@ -238,9 +235,8 @@ pub(crate) struct PairStartArgs {
     #[arg(long, value_name = "COMMAND", default_value = installer::DEFAULT_REMOTE_HMUX)]
     pub(crate) remote_hmux: String,
 
-    /// The desktop app's exported host inventory.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) inventory: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) inventory: inventory::PairingInventory,
 
     /// Pair only configured remote hosts; the caller provides local access separately.
     #[arg(long)]
@@ -294,11 +290,7 @@ pub(crate) fn start(args: PairStartArgs, json: bool) -> CommandResult {
     let home = dirs::home_dir().ok_or_else(|| {
         CliError("pairing could not resolve this account's home directory".into())
     })?;
-    let inventory_path = match args.inventory {
-        Some(path) => path,
-        None => inventory::default_inventory_path()?,
-    };
-    let configured = inventory::load_configured_hosts(&inventory_path)?;
+    let (_, configured) = args.inventory.load()?;
     let registry_path = DeviceRegistry::default_path()?;
     let assigned_device_id = match args.device_id.as_deref() {
         Some(raw) => {

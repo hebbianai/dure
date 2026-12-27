@@ -178,6 +178,42 @@ fn resolve_app_channel(
     Ok(value.into())
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct PairingInventory {
+    /// The desktop app's exported host inventory.
+    #[arg(long, value_name = "PATH")]
+    inventory: Option<PathBuf>,
+
+    /// Pair only these SSH host IDs. Omit for all configured servers, or pass
+    /// --host-ids without values for none. Does not select this computer.
+    #[arg(long, value_name = "ID", num_args = 0..)]
+    pub(super) host_ids: Option<Vec<String>>,
+}
+
+impl PairingInventory {
+    /// Resolve the choice once, before opening a listener or recording a key.
+    pub(crate) fn load(self) -> Result<(PathBuf, Vec<InventoryHost>), CliError> {
+        let path = match self.inventory {
+            Some(path) => path,
+            None => default_inventory_path()?,
+        };
+        let mut hosts = load_configured_hosts(&path)?;
+        if let Some(ids) = self.host_ids {
+            for id in &ids {
+                let mut matches = hosts.iter().filter(|host| host.id == *id);
+                if matches.next().is_none() {
+                    return Err(CliError(format!("unknown SSH host ID '{id}'")));
+                }
+                if matches.next().is_some() {
+                    return Err(CliError(format!("ambiguous SSH host ID '{id}'")));
+                }
+            }
+            hosts.retain(|host| ids.contains(&host.id));
+        }
+        Ok((path, hosts))
+    }
+}
+
 /// Reads every SSH host the desktop app has configured.
 pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, CliError> {
     let raw = std::fs::read(path).map_err(|error| {

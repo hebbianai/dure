@@ -38,6 +38,7 @@ import {
 } from "@/components/settings/PhoneConnectionNotice";
 import { PairingCodePanel, QrPanel } from "@/components/settings/PairingCodePanel";
 import {
+	PairingServers,
 	SentenceWithLink,
 	Step,
 	StepCounter,
@@ -128,6 +129,9 @@ export function MobileConnectivityPage({
 	const olderAppRef = useRef(false);
 	/** The server a phone is being paired with, in place of this computer. */
 	const [pairingServer, setPairingServer] = useState<PhoneServer | undefined>();
+	const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+	// The choice is fixed when the person continues, including for replacement codes.
+	const [sshHostIds, setSshHostIds] = useState<string[]>([]);
 	const servers = useServerPhones(SERVER_PHONES_SINCE !== undefined);
 	/** The servers to ask when a phone of this computer is removed. A ref, for
 	 *  the reason `offerRef` gives. */
@@ -151,6 +155,7 @@ export function MobileConnectivityPage({
 	 */
 	const offerRef = useRef<Offer | undefined>(undefined);
 	const minting = useRef(false);
+	const [drawing, setDrawing] = useState(false);
 	/** Whether the pairing step is on screen. A one-time code is good only
 	 *  while it is ([`openPairing`]). */
 	const pairing = useRef(false);
@@ -228,11 +233,13 @@ export function MobileConnectivityPage({
 		if (minting.current) return;
 		if (offerRef.current && !replace) return;
 		minting.current = true;
+		setDrawing(true);
 		if (leaving.current) {
 			await leaving.current;
 			// A phone had used it: the page shows that phone, not another code.
 			if (offerRef.current) {
 				minting.current = false;
+				setDrawing(false);
 				return;
 			}
 		}
@@ -265,6 +272,7 @@ export function MobileConnectivityPage({
 				// 화면에서 묻지 않는다.
 				"",
 				oneTime,
+				sshHostIds,
 			);
 			const answered = momentNow();
 			const matrix = await mobilePairingQr(made.payload);
@@ -290,12 +298,19 @@ export function MobileConnectivityPage({
 			if (alive.current) {
 				// A one-time code may be gone already, so its QR does not come back.
 				if (!previousOneTime) setOffer(offerRef.current);
-				setOfferError(String(cause));
+				const detail = String(cause);
+				setOfferError(
+					detail === "hmux_pairing_update_required" ||
+					detail.includes("hmux_independent_install_pairing_capability_unavailable")
+						? t("settings.mobile.pair.updateRuntime")
+						: detail,
+				);
 			}
 		} finally {
 			minting.current = false;
+			setDrawing(false);
 		}
-	}, [removeHere]);
+	}, [removeHere, sshHostIds]);
 
 	/**
 	 * The pairing step is on screen until the returned function runs: the
@@ -352,6 +367,23 @@ export function MobileConnectivityPage({
 				if (pairing.current) void mintOffer();
 			}
 		})();
+	};
+
+	const { sshHosts } = servers;
+	const pairingServers = sshHosts.length > 0 && (
+		<PairingServers hosts={sshHosts} excluded={excluded} onChange={setExcluded} />
+	);
+	const ids = sshHosts.filter(({ id }) => !excluded.has(id)).map(({ id }) => id);
+	const changed = ids.length !== sshHostIds.length || ids.some((id) => !sshHostIds.includes(id));
+	// Back can leave a legacy code live or still on its way. A different
+	// selection must never show that code or revoke a phone that used it.
+	const beginPairing = drawing && changed ? undefined : () => {
+		if (changed && offerRef.current?.endsAt === undefined) {
+			offerRef.current = undefined;
+			setOffer(undefined);
+		}
+		setSshHostIds(ids);
+		setStage("pair");
 	};
 
 	const removalRows = removals.map((removal) => ({
@@ -416,19 +448,20 @@ export function MobileConnectivityPage({
 			) : body === "devices" ? (
 				<DeviceList
 					devices={devices}
-					onAdd={() => setStage("pair")}
+					onAdd={beginPairing}
+					pairingServers={pairingServers}
 					onRevoke={revoke}
 					revoking={revoking}
 				/>
 			) : body === "install" ? (
-				<InstallStep onContinue={() => setStage("pair")} />
+				<InstallStep onContinue={beginPairing}>{pairingServers}</InstallStep>
 			) : (
 				<PairStep
 					offer={offer}
 					error={offerError}
 					olderApp={olderApp}
 					onOpen={openPairing}
-					onNew={() => void mintOffer(true)}
+					onNew={() => mintOffer(true)}
 					onRemove={revoke}
 					onOlderApp={(older) => {
 						if (minting.current) return;
@@ -442,6 +475,7 @@ export function MobileConnectivityPage({
 						// The user finishes after confirming the connection on the phone.
 						offerRef.current = undefined;
 						setOffer(undefined);
+						setExcluded(new Set());
 						setStage(undefined);
 					}}
 				/>
@@ -538,7 +572,13 @@ function ConnectionOffNote({ route }: { route: string }) {
 }
 
 /** 1/2 — 앱 받기. QR은 고른 플랫폼의 설치 페이지를 나른다. */
-function InstallStep({ onContinue }: { onContinue: () => void }) {
+function InstallStep({
+	onContinue,
+	children,
+}: {
+	onContinue: (() => void) | undefined;
+	children: React.ReactNode;
+}) {
 	const [platform, setPlatform] = useState<MobilePlatform>("ios");
 	const [matrix, setMatrix] = useState<QrMatrix | undefined>();
 	const { status: copyStatus, copy } = useCopyFeedback({
@@ -606,8 +646,9 @@ function InstallStep({ onContinue }: { onContinue: () => void }) {
 				</ol>
 				<QrPanel matrix={matrix} label={t("settings.mobile.install.qrAlt")} />
 			</div>
-			<div className="mt-auto flex justify-end pt-8">
-				<Button size="lg" className="h-10 px-8" onClick={onContinue}>
+			{children}
+			<div className={cn("mt-auto flex justify-end", !children && "pt-8")}>
+				<Button size="lg" className="h-10 px-8" disabled={!onContinue} onClick={onContinue}>
 					{t("settings.mobile.install.pairCta")}
 					<ArrowRight data-icon="inline-end" />
 				</Button>
@@ -635,7 +676,7 @@ function PairStep({
 	/** The step is on screen, until the function it returns runs. */
 	onOpen: () => () => void;
 	/** Draw another code. */
-	onNew: () => void;
+	onNew: () => Promise<void>;
 	onOlderApp: (older: boolean) => void;
 	/** Remove the phone that used the code; a new code follows. */
 	onRemove: (device: PairedDevice) => void;
@@ -656,6 +697,23 @@ function PairStep({
 	// kind's is there from the start, so only the phone can confirm that it
 	// saved the connection.
 	const canFinish = oneTime ? taken : offer !== undefined;
+	const back = (
+		<Button variant="ghost" size="lg" onClick={onBack}>
+			<ArrowRight data-icon="inline-start" className="rotate-180" />
+			{t("common.back")}
+		</Button>
+	);
+	if (error && !offer) {
+		return (
+			<>
+				<MobileNotice
+					sentence={error}
+					action={{ label: t("settings.mobile.pair.regenerate"), run: onNew }}
+				/>
+				<div className="mt-auto flex pt-8">{back}</div>
+			</>
+		);
+	}
 
 	return (
 		<>
@@ -728,14 +786,7 @@ function PairStep({
 			</div>
 			<div className="mt-auto flex justify-between pt-8">
 				{/* A phone has used the code, so there is nothing to go back to. */}
-				{taken ? (
-					<span />
-				) : (
-					<Button variant="ghost" size="lg" onClick={onBack}>
-						<ArrowRight data-icon="inline-start" className="rotate-180" />
-						{t("common.back")}
-					</Button>
-				)}
+				{taken ? <span /> : back}
 				<Button size="lg" disabled={!canFinish} onClick={onDone}>
 					{t("common.done")}
 				</Button>
