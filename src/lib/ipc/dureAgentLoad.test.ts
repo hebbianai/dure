@@ -2,7 +2,8 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { currentLang, setLang } from "@/lib/i18n";
 import { loadSenderRows, loadSenders } from "@/lib/agents/agentLoad";
 import { assert, expect, it, vi } from "vitest";
-import { readAgentLoad, reduceAgentContext } from "./dureAgentLoad";
+import { reduceAgentContext } from "./dureAgentContext";
+import { readAgentLoad } from "./dureAgentLoad";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 
 it("an older backend without the load capability contributes nothing", async () => {
@@ -156,4 +157,25 @@ it("only accepts the local handover receipt for the selected agent", async () =>
 	await expect(reduceAgentContext("b", invoke)).rejects.toThrow(
 		"agent_load_response_invalid",
 	);
+});
+
+it("keeps the resend decision local and tied to the retained answer", async () => {
+	const invoke = vi.fn().mockResolvedValue({
+		...agentRuntimeBackendEnvelope(),
+		result: {
+			schemaVersion: 1,
+			agentId: "a",
+			action: "resend",
+			state: "queued",
+		},
+	});
+	expect(await reduceAgentContext("a", invoke, "attempt")).toEqual({
+		state: "queued",
+	});
+	expect(invoke.mock.calls[0][1].body).toEqual({
+		schemaVersion: 1,
+		agentId: "a",
+		action: "resend",
+		episode: "attempt",
+	});
 });

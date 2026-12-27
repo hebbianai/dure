@@ -1,3 +1,4 @@
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 // @vitest-environment jsdom
 import { focusByKeyboard } from "@/test/keyboardFocus";
 import { refreshAgentLoad } from "@/lib/agents/agentLoad";
@@ -19,10 +20,13 @@ import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { ChatComposer } from "./ChatComposer";
 import { AgentLoadFacts } from "@/components/work/WorkSideFacts";
 import { NativeAgentLoad, AgentLoadInMainConversation } from "./AgentLoadLine";
-import { readAgentLoad, reduceAgentContext } from "@/lib/ipc/dureAgentLoad";
+import { reduceAgentContext } from "@/lib/ipc/dureAgentContext";
+import { readAgentLoad } from "@/lib/ipc/dureAgentLoad";
 
 vi.mock("@/lib/ipc/dureAgentLoad", () => ({
 	readAgentLoad: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureAgentContext", () => ({
 	reduceAgentContext: vi.fn(),
 }));
 beforeEach(() => setLang("en"));
@@ -552,6 +556,10 @@ it("an unconfirmed handover shows its own failure without sending compact", asyn
 		),
 	).toBeTruthy();
 	expect(screen.queryByText(button)).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	expect(screen.getByText(button)).toBeTruthy();
+	expect(screen.getByText("Start fresh with a handover")).toBeTruthy();
+	expect(readAgentLoad).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a terminal handover failure visible when the agent ends", async () => {
@@ -580,4 +588,89 @@ it("keeps a terminal handover failure visible when the agent ends", async () => 
 		),
 	).toBeTruthy();
 	expect(screen.queryByText(button)).toBeNull();
+});
+
+function showHandover() {
+	render(
+		<ChatComposer
+			session={chatComposerSessionFixture("claude")}
+			disabled={false}
+		/>,
+	);
+}
+
+it.each(["waiting", "failed", "uncertain"] as const)(
+	"dismisses the kept %s request by its own episode",
+	async (state) => {
+		vi.mocked(readAgentLoad)
+			.mockResolvedValueOnce({
+				...facts,
+				handover: { state, reason: "interleaved" },
+			})
+			.mockResolvedValue(facts);
+		showHandover();
+		if (state === "failed")
+			await screen.findByText(/another message came in between/);
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: state === "waiting" ? "Cancel handover" : "Hide",
+			}),
+		);
+		await screen.findByText(button);
+		expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "one");
+	},
+);
+
+it("queues a retained answer only on request", async () => {
+	vi.mocked(readAgentLoad)
+		.mockResolvedValueOnce({
+			...facts,
+			handover: { state: "uncertain" },
+		})
+		.mockResolvedValue(facts);
+	vi.mocked(reduceAgentContext).mockResolvedValue({ state: "queued" });
+	showHandover();
+	await screen.findByText(
+		"The new conversation started, but its handover may not have arrived.",
+	);
+	expect(reduceAgentContext).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByText("Send it again"));
+	await screen.findByText(button);
+	expect(reduceAgentContext).toHaveBeenCalledExactlyOnceWith(
+		"agent-1",
+		undefined,
+		"one",
+	);
+});
+
+it("says when compacting is already under way", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({ ...facts, canHandover: true });
+	vi.mocked(reduceAgentContext).mockRejectedValue(
+		new DureBackendRequestError("agent_context_busy", "busy", {
+			kind: "operation",
+			disposition: "terminal",
+		}),
+	);
+	showHandover();
+	fireEvent.click(await screen.findByText("Start fresh with a handover"));
+	fireEvent.click(screen.getByText("Start fresh"));
+	await screen.findByText("This agent is already compacting its conversation.");
+});
+
+it("forgets an open question when a handover starts elsewhere", async () => {
+	const offer = { ...facts, canHandover: true };
+	vi.mocked(readAgentLoad).mockResolvedValue(offer);
+	showHandover();
+	fireEvent.click(await screen.findByText("Start fresh with a handover"));
+	expect(screen.getByRole("dialog")).toBeTruthy();
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		handover: { state: "writing" },
+	});
+	act(() => refreshAgentLoad("local", undefined));
+	await screen.findByText("Writing a handover…");
+	vi.mocked(readAgentLoad).mockResolvedValue(offer);
+	act(() => refreshAgentLoad("local", undefined));
+	await screen.findByText(button);
+	expect(screen.queryByRole("dialog")).toBeNull();
 });

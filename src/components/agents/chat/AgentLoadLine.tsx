@@ -1,3 +1,5 @@
+import { dureBackendRefused } from "@/lib/ipc/dureBackend";
+import { reduceAgentContext } from "@/lib/ipc/dureAgentContext";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
 import { compactNative } from "@/lib/agents/chat/compactNative";
@@ -23,6 +25,7 @@ import {
 	loadSenders,
 	onAgentLoadChange,
 	shortCompactCommand,
+	refreshAgentLoad,
 } from "@/lib/agents/agentLoad";
 import { t, tAround } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
@@ -30,7 +33,6 @@ import {
 	type AgentLoadV1,
 	type Handover,
 	readAgentLoad,
-	reduceAgentContext,
 } from "@/lib/ipc/dureAgentLoad";
 
 // The Work side can open the very same chat beside a direct conversation.
@@ -44,7 +46,7 @@ export function useAgentLoad({ agentId, profile }: Target) {
 		profile: string;
 		fact?: AgentLoadV1;
 	}>();
-	const hide = useRef<() => void>(() => {});
+	const hide = useRef<(key?: string) => void>(() => {});
 	useEffect(() => {
 		if (!profile) return;
 		let revision = 0;
@@ -66,8 +68,8 @@ export function useAgentLoad({ agentId, profile }: Target) {
 						: midnight;
 				timer = setTimeout(() => void read(), Math.max(1000, at - Date.now()));
 			}
-			hide.current = () => {
-				if (fact?.episode) void read(fact.episode);
+			hide.current = (key = fact?.episode) => {
+				if (key) void read(key);
 			};
 		};
 		void read();
@@ -161,6 +163,8 @@ function handoverReason(reason?: string) {
 			return t("agents.handover.question");
 		case "interrupted":
 			return t("agents.handover.interrupted");
+		case "interleaved":
+			return t("agents.handover.interleaved");
 		case "changed":
 			return t("agents.handover.changed");
 		default:
@@ -204,7 +208,23 @@ export function AgentLoadLine({
 	}, [busy]);
 	const status =
 		started && started.fact === fact ? started.status : fact?.handover;
-	if (status)
+	useEffect(() => {
+		if (status) setAsking(undefined);
+	}, [status]);
+	if (status) {
+		const key = status.episode ?? fact?.episode;
+		const resend = async () => {
+			if (!key || sending) return;
+			setSending(true);
+			try {
+				await reduceAgentContext(agentId, undefined, key);
+			} catch {
+				// Reload the retained answer even if the receipt was lost.
+			} finally {
+				setSending(false);
+				refreshAgentLoad("local", [agentId]);
+			}
+		};
 		return (
 			<WaitBar tone="quiet" slot="agent-load-line" indented={indented}>
 				<span
@@ -215,20 +235,45 @@ export function AgentLoadLine({
 						? t("agents.compaction.waiting")
 						: status.state === "writing"
 							? t("agents.handover.writing")
-							: t("agents.handover.failed", {
-									reason: handoverReason(status.reason),
-								})}
+							: status.state === "uncertain"
+								? t("agents.handover.uncertain")
+								: status.reason === "busy"
+									? t("agents.handover.busy")
+									: t("agents.handover.failed", {
+											reason: handoverReason(status.reason),
+										})}
 				</span>
-				{status.state === "failed" && (
+				{status.state === "uncertain" && (
+					<Button
+						variant="outline"
+						size="xs"
+						wrap
+						disabled={sending}
+						onClick={() => void resend()}
+					>
+						{t("agents.handover.resend")}
+					</Button>
+				)}
+				{status.state !== "writing" && (
 					<IconButton
-						title={t("agents.compaction.hide")}
-						onClick={() => hide.current()}
+						disabled={sending}
+						title={
+							status.state === "waiting"
+								? t("agents.handover.withdraw")
+								: t("agents.compaction.hide")
+						}
+						onClick={() => {
+							if (started?.fact === fact && status.state === "failed")
+								setStarted(undefined);
+							else if (key) hide.current(key);
+						}}
 					>
 						<X />
 					</IconButton>
 				)}
 			</WaitBar>
 		);
+	}
 	if (ended || !fact?.line || !fact.episode) return null;
 	const fresh = asking?.fresh;
 	const offer = fact.canHandover && profile === "local" && !!command;
@@ -242,14 +287,20 @@ export function AgentLoadLine({
 		setSending(true);
 		if (busy && !fresh) setWaiting(episode);
 		try {
-			if (fresh && offer)
-				setStarted({ fact, status: await reduceAgentContext(agentId) });
-			else if (!fresh) await send(command);
-		} catch {
+			if (fresh && offer) {
+				const status = await reduceAgentContext(agentId);
+				if (status.state !== "queued") setStarted({ fact, status });
+			} else if (!fresh) await send(command);
+		} catch (error) {
 			if (fresh)
 				setStarted({
 					fact,
-					status: { state: "failed", reason: "unconfirmed" },
+					status: {
+						state: "failed",
+						reason: dureBackendRefused(error, "agent_context_busy")
+							? "busy"
+							: "unconfirmed",
+					},
 				});
 			else setFailed(true);
 			setWaiting(undefined);

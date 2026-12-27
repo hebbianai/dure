@@ -57,7 +57,16 @@ export async function readAgentLoad(
 	hideEpisode?: string,
 	invokeCommand?: DureBackendInvoke,
 ): Promise<AgentLoadV1 | undefined> {
-	const request = loadRequester(profileId, invokeCommand);
+	const request = createDureBackendRequester({
+		profileId,
+		invokeCommand,
+		invalidResponseCode: "agent_load_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_load_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_load_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
 	try {
 		const { result } = await request(operation, {
 			schemaVersion: 1,
@@ -109,52 +118,17 @@ export async function readAgentLoad(
 }
 
 export type Handover = {
-	state: "waiting" | "writing" | "failed";
+	state: "waiting" | "writing" | "failed" | "uncertain";
+	episode?: string;
 	reason?: string;
 };
 
-function handover(value: unknown): Handover | undefined {
+export function handover(value: unknown): Handover | undefined {
 	const status = asRecord(value);
 	if (!status) return;
 	const { state, reason } = status;
-	if (state === "waiting" || state === "writing") return { state };
+	if (state === "waiting" || state === "writing" || state === "uncertain")
+		return { state };
 	if (state === "failed" && typeof reason === "string")
 		return { state, reason };
-}
-
-const invalidResponseCode = "agent_load_response_invalid";
-function loadRequester(profileId: string, invokeCommand?: DureBackendInvoke) {
-	return createDureBackendRequester({
-		profileId,
-		invokeCommand,
-		invalidResponseCode,
-		invalidResponseMessage: "ipc.dureRun.invalidResponse",
-		backendChangedCode: "agent_load_backend_changed",
-		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "agent_load_transport_failed",
-		requestFailedMessage: "ipc.dureRun.requestFailed",
-	});
-}
-
-export async function reduceAgentContext(
-	agentId: string,
-	invokeCommand?: DureBackendInvoke,
-): Promise<Handover> {
-	const { result } = await loadRequester("local", invokeCommand)(
-		"agent_runtime.reduce_context.v1",
-		{
-			schemaVersion: 1,
-			agentId,
-			action: "handover",
-		},
-	);
-	const status = handover(result);
-	if (
-		!status ||
-		result.schemaVersion !== 1 ||
-		result.agentId !== agentId ||
-		result.action !== "handover"
-	)
-		throw new Error(invalidResponseCode);
-	return status;
 }
