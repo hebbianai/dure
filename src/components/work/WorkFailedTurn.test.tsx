@@ -907,6 +907,23 @@ it("keeps the group that stopped the turn, and reads which others have room whil
 	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs }));
 });
 
+it("offers no room of the login that stopped once the agent runs on another (#4621)", async () => {
+	groupLimit(2);
+	const failure = {
+		itemId: "failed-moved", createdAtMs: 14_012, reason: "usage_limit" as const,
+		login: { provider: "antigravity" as const, credentialId: "acc-team" },
+	};
+	const pool = [{ id: "acc-team", name: "Team", dir: "/accounts/antigravity-team" }] as never[];
+	const { result, rerender } = renderHook(
+		({ on }: { on: string }) =>
+			useFailureLimit({ provider: "antigravity", currentCredentialId: on, model: "claude-opus-5.5", pool, failure }),
+		{ initialProps: { on: "acc-team" } },
+	);
+	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: ["Gemini Models"] } }));
+	rerender({ on: "acc-spare" });
+	expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs });
+});
+
 it("doesn't call another failure of the terminal agent a limit (#4621)", () => {
 	groupLimit(2);
 	stoppedAtGroup(14_008, { attentionId: "an-earlier-stop" });

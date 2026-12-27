@@ -2,7 +2,7 @@ import { spawn } from "./program-launch.mjs";
 import { attachManagedSession, formatSessionAttachError } from "./session-attach.mjs";
 import { collectFilteredSessionQuery } from "./session-census.mjs";
 import { collectAllBackendsSessionQuery } from "./session-query-all-backends.mjs";
-import { withChatRuntimes, withRestingAgents } from "./session-query-collector.mjs";
+import { withAgentNames, withChatRuntimes, withRestingAgents } from "./session-query-collector.mjs";
 import {
   applySessionReport,
   applyTuiKey,
@@ -81,9 +81,12 @@ export function collectManagedAgents({
   requestBackend,
   resolveBackend,
 }) {
-  const collectManaged = withRestingAgents(
-    withChatRuntimes(
-      (query) => collectFilteredSessionQuery(query, isManaged),
+  const collectManaged = withAgentNames(
+    withRestingAgents(
+      withChatRuntimes(
+        (query) => collectFilteredSessionQuery(query, isManaged),
+        { localBackend },
+      ),
       { localBackend },
     ),
     { localBackend },

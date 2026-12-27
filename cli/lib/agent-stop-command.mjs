@@ -7,7 +7,8 @@ import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, 
   from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { checkedChoice, inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
+import { checkedChoice, inspectAgentRuntime, resolveRunAgent, runMatchedByName, uncheckedName, wholeAgentId } from "./run-agent-selection.mjs";
 import { CLOUD_NOT_RESUMABLE, cloudResumeRefusal } from "./run-launch.mjs";
 import { shortForm } from "./short-id.mjs";
 
@@ -96,7 +97,7 @@ const ambiguous = (selector, listed, retry) =>
  * from here on: a name could mean another Agent to the next reader. `agent` is
  * undefined, with the reason in `error`, when that backend runs none, and
  * `backend` is undefined when no backend runs the Agent at all. */
-async function stopTarget({ listed, selector, byPane, registry, resolveBackend, requestBackend, retry }) {
+async function stopTarget({ listed, selector, byPane, scopedBackend, registry, resolveBackend, requestBackend, retry }) {
   const { elsewhere = [], backendId } = listed;
   let entry = listed.agent;
   let known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
@@ -105,17 +106,33 @@ async function stopTarget({ listed, selector, byPane, registry, resolveBackend, 
     backend = await resolveBackend(backendId);
     if (!backend?.profile || backend.error) throw backend?.error ?? new Error("No backend is available.");
   } catch (error) {
-    if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) return known;
+    if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) {
+      const name = byPane ? null : listedWord(entry, selector);
+      const unconfirmed = name && unconfirmedNameBackend(registry, { agent: entry });
+      if (unconfirmed) {
+        const refused = uncheckedName(entry, name, (agentId) => retry(agentId, undefined), unconfirmed.backend);
+        throw refusal(refused.code, refused.message);
+      }
+      return known;
+    }
     throw error;
   }
   if (entry && !byPane) {
-    const choice = await checkedChoice({ selector, agent: entry, requestBackend, resolveBackend: async () => backend, strict: true,
+    const choice = await checkedChoice({ selector, agent: entry, registry,
+      backend: scopedBackend ? backend : undefined, requestBackend, resolveBackend: async () => backend, strict: true,
       retry: (agentId) => retry(agentId, backend.profile.id) });
     if (choice.error) throw refusal(choice.error.code, choice.error.message, { candidates: choice.error.candidates });
     if (!choice.agent) entry = known = undefined;
   }
   const resolved = await resolveRunAgent({ selector: entry?.id ?? selector, registry, backend, requestBackend,
-    retry: (agentId) => retry(agentId, backend.profile.id) });
+    strict: !byPane && !entry, retry: (agentId) => retry(agentId, backend.profile.id) });
+  if (!byPane && !entry && !scopedBackend && resolved.run && runMatchedByName(resolved.run, selector)) {
+    const unconfirmed = unconfirmedNameBackend(registry);
+    if (unconfirmed) {
+      const refused = uncheckedName({ id: resolved.run.agentId }, selector, (agentId) => retry(agentId, backend.profile.id), unconfirmed.backend);
+      throw refusal(refused.code, refused.message);
+    }
+  }
   const found = resolved.run ?? resolved.agent;
   // The list's Agent, and no Run that has its ID for a name.
   const exact = entry?.id ?? elsewhere.find(({ id }) => id === selector)?.id;
@@ -139,8 +156,14 @@ const failureOf = (error, backend) => isBackendRequestError(error) ? backendRequ
 /** Ends one Agent's session and keeps the Agent, or, for a plain stop until
  * STOP_KEEPS_AGENT_FROM, removes it unless that would lose something.
  * `backendId` is the --backend given. */
-export async function collectAgentStop({ selector, targetPanelId, keep = false, registry, appServer, backendId, resolveBackend,
-  requestApp, requestBackend = performBackendProfileRequest }) {
+export async function collectAgentStop({ selector, targetPanelId, keep = false, registry, appServer, backendId,
+  resolveBackend: selectBackend, requestApp, requestBackend = performBackendProfileRequest }) {
+  // One stop selects each backend once, however many of its steps ask.
+  const selected = new Map();
+  const resolveBackend = (id) => {
+    if (!selected.has(id)) selected.set(id, Promise.resolve().then(() => selectBackend(id)));
+    return selected.get(id);
+  };
   const base = { apiVersion: "dure.agent-stop/v1", ...(keep ? {} : { notice: NOTICE }) };
   const refuse = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   const on = (backend) => (backend ? ["--backend", backend] : []);
@@ -148,19 +171,31 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   /** The commands for this exact Agent, on the backend asked about it. A name
    * gets none: the app could take it for another Agent than the one meant. */
   const commands = (id, backend) => ({ keep: ["stop", id, "--keep", ...on(backend)], remove: ["remove", id, ...on(backend), "--yes"] });
+  // The list's Agents go by the names kept now by their backends: --backend
+  // when given, otherwise every backend the list places Agents on. A pane
+  // means the Agent it shows, by the list alone.
+  const now = targetPanelId ? registry : await listedNow({
+    registry,
+    selector,
+    requestBackend,
+    ...(backendId !== undefined
+      ? { backend: await resolveBackend(backendId).catch((error) => ({ error })) }
+      : { backendOf: (listedAgent) => resolveBackend(listedAgent ? agentPlacement(listedAgent) ?? LOCAL_BACKEND : undefined) }),
+  });
   // A beginning becomes the whole ID it selects, and a word that names one
   // Agent and begins another's ID selects neither, as for dure remove. With
   // the list read in part, any selector but an exact ID is refused below.
-  const whole = targetPanelId || !shortForm(selector) || ["partial", "invalid"].includes(registry?.state) ? {}
-    : await resolveBackend(backendId).then((backend) => wholeAgentId({ selector, registry, backend, requestBackend,
+  const whole = targetPanelId || !shortForm(selector) || ["partial", "invalid"].includes(now?.state) ? {}
+    : await resolveBackend(backendId).then((backend) => wholeAgentId({ selector, registry: now, backend, requestBackend,
       retry: (agentId) => retry(agentId, backendId) })).catch(() => ({}));
   if (whole.error) return refuse(whole.error);
   selector = whole.agentId ?? selector;
   let listed;
   let target;
   try {
-    listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
-    target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId), registry, resolveBackend, requestBackend, retry });
+    listed = listedTarget({ selector, targetPanelId, registry: now, backendId, retry });
+    target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId),
+      scopedBackend: backendId !== undefined, registry: now, resolveBackend, requestBackend, retry });
   } catch (error) {
     const failure = failureOf(error);
     if (keep || !isBackendRequestError(error)) return refuse(failure);

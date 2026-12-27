@@ -29,6 +29,10 @@ vi.mock("@/lib/ipc", () => ({
 		codex: {},
 	})),
 }));
+const suggestion = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: () => ({ suggestion }),
+}));
 afterEach(cleanup);
 type HandoffInput = Parameters<typeof useUsageLimitHandoff>[0];
 let sequence = 0;
@@ -84,6 +88,24 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("offers the account the agent's backend takes first, and the one with the lowest use where it can't say", async () => {
+	const other = { id: "account-first", provider: "codex" as const, name: "First", dir: "/fixture/codex-first" };
+	suggestion
+		// The backend may name the login by its folder.
+		.mockResolvedValueOnce({ providerId: "codex", referenceId: "codex-first", credentialGeneration: "generation-1" })
+		.mockResolvedValueOnce(null)
+		.mockRejectedValueOnce(new Error("capability"));
+	for (const targetCredentialId of ["account-first", "account-next", "account-next"]) {
+		const props = input();
+		const pool = [...props.pool, other];
+		const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool, backendProfileId: "local" }));
+		await waitFor(() =>
+			expect(pane.result.current.view).toMatchObject({ kind: "decided", decision: { kind: "handoff", targetCredentialId } }),
+		);
+	}
+	expect(suggestion).toHaveBeenCalledTimes(3);
 });
 
 it("doesn't offer an account that is signed out", async () => {
@@ -733,6 +755,25 @@ it("keeps a limit on the login it was seen on once the agent runs on another", a
 	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
 	moved.rerender({ ...props, currentCredentialId: "account-next" });
 	await act(async () => {});
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
+});
+
+// After a reload nothing here saw the failure on its own login, so only its
+// backend can say which one that was (#4493).
+it("credits a limit first seen after the move to the login its backend names", async () => {
+	const props = input();
+	const failure = { ...props.failure, login: { provider: "codex", credentialId: "account-old" } };
+	const moved = renderHook(() =>
+		useUsageLimitHandoff({ ...props, failure, currentCredentialId: "account-next" }),
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
 	moved.unmount();
 	const other = renderHook(() => useUsageLimitHandoff(input()));
 	await waitFor(() =>

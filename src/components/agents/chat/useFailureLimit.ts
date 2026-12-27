@@ -23,7 +23,7 @@ const REMEMBERED_LIMITS = 64;
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model. */
 export function useFailureLimit({
 	provider,
-	currentCredentialId,
+	currentCredentialId: runsOn,
 	model,
 	pool,
 	failure,
@@ -45,6 +45,9 @@ export function useFailureLimit({
 	const key = stopped && JSON.stringify([provider, stopped.itemId, stopped.createdAtMs]);
 	const known = useKnownLimits((limits) => (key === undefined ? undefined : limits[key]));
 	const words = stopped?.cause?.words;
+	// The login the turn failed on, where its backend says so.
+	const login = stopped?.login;
+	const currentCredentialId = !login ? runsOn : login.provider === provider ? login.credentialId : undefined;
 	const current = pool.find((account) => account.id === currentCredentialId);
 	const currentRef = useRef(current);
 	currentRef.current = current;
@@ -102,9 +105,15 @@ export function useFailureLimit({
 	const resetsAtMs = knownLimit?.resetsAtMs ?? (stopped ? fallbackResetAtMs : undefined);
 	// A reset that has passed no longer says when the agent can go on.
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
+	// Another login's room is not what the agent runs on now.
+	const moved = currentCredentialId !== runsOn;
 	return useMemo(() => {
 		const effectiveReset = passed ? undefined : resetsAtMs;
 		if (!knownLimit && effectiveReset === undefined) return undefined;
-		return { ...knownLimit, resetsAtMs: effectiveReset };
-	}, [knownLimit, resetsAtMs, passed]);
+		return {
+			...knownLimit,
+			...(moved && knownLimit?.groups && { groups: { ...knownLimit.groups, withRoom: [] } }),
+			resetsAtMs: effectiveReset,
+		};
+	}, [knownLimit, resetsAtMs, passed, moved]);
 }

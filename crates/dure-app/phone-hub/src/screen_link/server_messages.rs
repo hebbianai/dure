@@ -237,6 +237,11 @@ impl PersonalBackend for ScreenMessages {
         if let Some(command) = body.get_mut("command").and_then(Value::as_object_mut) {
             command.remove("readThrough");
         }
+        if !self.servers.link.serves(wire::SERVER_MESSAGES_READS)
+            && let Some(body) = body.as_object_mut()
+        {
+            body.remove("reads");
+        }
         let question = |within_ms| {
             let request = ServerMessagesRequest {
                 host_id: self.host_id.clone(),

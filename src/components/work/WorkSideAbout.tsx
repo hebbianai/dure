@@ -3,6 +3,13 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
+	CustomModelDialog,
+	CustomModelMenuFooter,
+	ENTER_MODEL_VALUE,
+	SIGN_IN_VALUE,
+	SignInMenuFooter,
+} from "@/components/agents/CustomModelDialog";
+import {
 	CHECK_FOR_UPDATES_VALUE,
 	ModelRuntimeFooter,
 } from "@/components/agents/ModelRuntimeFooter";
@@ -13,6 +20,7 @@ import {
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
@@ -32,6 +40,7 @@ import {
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { providerCatalogSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import type {
 	AboutComputerChoice,
@@ -67,6 +76,8 @@ type PendingComputerChoice =
  * doesn't know has no row. */
 export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [renaming, setRenaming] = useState(false);
+	const [customModelOpen, setCustomModelOpen] = useState(false);
+	const signInDialog = useSignInDialog();
 	const [confirmingStop, setConfirmingStop] = useState(false);
 	const [selectedBackendProfileId, setSelectedBackendProfileId] = useState<
 		string | undefined
@@ -96,6 +107,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	useEffect(() => {
 		void agent.id;
 		void agent.sessionId;
+		setCustomModelOpen(false);
 		setConfirmingStop(false);
 		setSelectedBackendProfileId(undefined);
 		setPendingChoice(null);
@@ -222,6 +234,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	};
 
 	const errorMessage = actionError ?? launch.error;
+	const providerLabel = PROVIDERS[agent.provider].label;
+	const openCatalogSignIn = () => {
+		void signInDialog.open(
+			providerCatalogSignIn(agent.provider, launch.signInAccount?.id, () => {
+				launch.onOpenCatalog();
+			}),
+		);
+	};
 
 	return (
 		<ScrollArea className="min-h-0 flex-1">
@@ -239,6 +259,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						<Fact label={t("agents.chat.modelLabel")}>
 							<LaunchFactValue
 								label={t("agents.chat.modelLabel")}
+								providerLabel={providerLabel}
 								field={launch.facts.model}
 								ended={launch.kept?.error !== undefined}
 								promptInsteadOfMenu={
@@ -248,6 +269,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 								onSelect={(value) => {
 									if (value === CHECK_FOR_UPDATES_VALUE) {
 										launch.onCheckUpdates();
+										return;
+									}
+									if (value === ENTER_MODEL_VALUE) {
+										setCustomModelOpen(true);
+										return;
+									}
+									if (value === SIGN_IN_VALUE) {
+										openCatalogSignIn();
 										return;
 									}
 									void selectLaunchField("model", value);
@@ -430,12 +459,23 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 				open={renaming}
 				onOpenChange={setRenaming}
 			/>
+			<CustomModelDialog
+				open={customModelOpen}
+				providerLabel={providerLabel}
+				value={launch.facts.model?.checkedValue ?? ""}
+				onOpenChange={setCustomModelOpen}
+				onSave={(value) => {
+					void selectLaunchField("model", value);
+				}}
+			/>
+			{signInDialog.dialog}
 		</ScrollArea>
 	);
 }
 
 function LaunchFactValue({
 	label,
+	providerLabel,
 	field,
 	ended = false,
 	promptInsteadOfMenu = false,
@@ -443,6 +483,7 @@ function LaunchFactValue({
 	onSelect,
 }: {
 	label: string;
+	providerLabel?: string;
 	field: AboutLaunchField;
 	/** The kept choice the row shows ended without applying: it still names
 	 * the choice, and no longer says that it waits. */
@@ -501,6 +542,10 @@ function LaunchFactValue({
 			))}
 			{field.footerNote !== undefined && (
 				<ModelRuntimeFooter note={field.footerNote} />
+			)}
+			{field.allowCustomModel && <CustomModelMenuFooter />}
+			{field.allowSignIn && providerLabel !== undefined && (
+				<SignInMenuFooter providerLabel={providerLabel} />
 			)}
 		</SelectField>
 	);
