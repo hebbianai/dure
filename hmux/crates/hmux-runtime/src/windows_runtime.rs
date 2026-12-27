@@ -29,8 +29,8 @@ use hmux_client::recovery_journal::managed_create_ledger::{
 };
 use hmux_client::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, LocalSession, LocalSessionCatalog, ProcessDescriptor,
-    SessionSelector, prepare_managed_attach_receipt, serve_catalog_census,
-    serve_exact_discovery_lookup,
+    SessionSelector, managed_attach_refusal_code, prepare_managed_attach_receipt,
+    serve_catalog_census, serve_exact_discovery_lookup,
 };
 use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ExitedManifest,
@@ -80,20 +80,19 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedAttachRequest,
-    ManagedCreateBrokerResponse, ManagedCreateGenerationFence, ManagedCreateOutcome,
-    ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
-    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
-    PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+    ManagedAttachBrokerResponse, ManagedAttachRequest, ManagedCreateBrokerResponse,
+    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedStopBrokerResponse,
+    ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
+    ManagedStopRefusalReason, ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
     PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse,
     StandaloneCreateReceipt, StandaloneCreateRequest, StandaloneRecipeRequirement,
-    TerminalDefaultColors, TerminalEnvironment,
-    read_json_frame, read_managed_attach_finalization, read_managed_attach_request,
-    read_managed_create_request, read_managed_stop_reconcile_request, read_managed_stop_request,
-    read_standalone_create_request, write_json_frame, write_managed_attach_response,
-    write_managed_create_response, write_managed_stop_response, write_standalone_create_response,
+    TerminalDefaultColors, TerminalEnvironment, read_json_frame, read_managed_attach_finalization,
+    read_managed_attach_request, read_managed_create_request, read_managed_stop_reconcile_request,
+    read_managed_stop_request, read_standalone_create_request, write_json_frame,
+    write_managed_attach_response, write_managed_create_response, write_managed_stop_response,
+    write_standalone_create_response,
 };
 use hmux_runtime_contract::{
     TERMINAL_INPUT_INTENT_CAPABILITY, terminal_capability_permitted_for_agent_prompt,
@@ -683,14 +682,12 @@ fn managed_attach_broker() -> Result<()> {
 }
 
 fn prepare_managed_attach(request: &ManagedAttachRequest) -> ManagedAttachBrokerResponse {
-    let prepared = (|| -> Result<ManagedAttachReceipt> {
-        let catalog = LocalSessionCatalog::from_environment()?;
-        Ok(prepare_managed_attach_receipt(&catalog, request)?)
-    })();
+    let prepared = LocalSessionCatalog::from_environment()
+        .and_then(|catalog| prepare_managed_attach_receipt(&catalog, request));
     match prepared {
         Ok(receipt) => ManagedAttachBrokerResponse::prepared(receipt),
         Err(error) => ManagedAttachBrokerResponse::refused(
-            "hmux_managed_attach_unavailable",
+            managed_attach_refusal_code(&error),
             error.to_string(),
         ),
     }

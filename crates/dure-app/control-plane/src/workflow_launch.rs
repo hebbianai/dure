@@ -327,11 +327,17 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
                 let cwd = std::env::current_dir()
                     .map_err(|_| "startup_gate_report_cwd_unavailable".to_string())?;
                 // The fence pins the report to the generation this launch
-                // created, so a successor Host never inherits the gate.
-                let outcome = hmux_client::ManagedAgentStateReporter::new(runtime_executable, cwd)
-                    .with_discovery_root(discovery_root)
-                    .report_agent_state_for_fence(request, startup_gate_report(), fence)
-                    .map_err(|error| error.code().to_string())?;
+                // created, so a successor Host never inherits the gate. It is
+                // reported once, and only this launch's own receipt waits for
+                // it, so a late Host gets its time.
+                let outcome = hmux_client::ManagedAgentStateReporter::new(
+                    runtime_executable,
+                    cwd,
+                    hmux_client::ReportWait::Patient,
+                )
+                .with_discovery_root(discovery_root)
+                .report_agent_state_for_fence(request, startup_gate_report(), fence)
+                .map_err(|error| error.code().to_string())?;
                 match outcome {
                     hmux_client::AgentStateReportOutcome::Applied
                     | hmux_client::AgentStateReportOutcome::NoOp => Ok(()),
@@ -2022,8 +2028,12 @@ mod prompt_delivery_integration_tests {
             terminal_epoch: descriptor.terminal_epoch.clone(),
         };
         let report = |activity, attention| {
-            let reporter = hmux_client::ManagedAgentStateReporter::new(&runtime, &cwd)
-                .with_discovery_root(&discovery_root);
+            let reporter = hmux_client::ManagedAgentStateReporter::new(
+                &runtime,
+                &cwd,
+                hmux_client::ReportWait::Patient,
+            )
+            .with_discovery_root(&discovery_root);
             let request =
                 hmux_client::ManagedAttachRequest::new(&session.session_id, &session.workspace_id)
                     .unwrap();
@@ -2266,5 +2276,39 @@ mod prompt_delivery_integration_tests {
             WorkflowPromptDeliveryOperationV1::AgentPrompt
         );
         assert_eq!(agent_prompt.terminal_epoch, descriptor.terminal_epoch);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod late_host_tests {
+    use super::*;
+    use crate::late_host::{Answer, Fixture};
+    use dure_app::ProviderIdV1;
+
+    /// A launch reports its gate once, so it waits past a Host's late hello
+    /// instead of leaving the person's question unseen (#3588).
+    #[tokio::test]
+    async fn a_launch_waits_for_a_host_that_answers_its_gate_report_late() {
+        let host = Fixture::new();
+        let served = host.host(vec![Answer::LeavesHello, Answer::AppliesReport]);
+        let fence = host.fence();
+        let session = WorkflowSessionGenerationV1 {
+            session_id: fence.session_id,
+            workspace_id: fence.workspace_id,
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            runner_principal: fence.runner_principal,
+            runner_instance: fence.runner_instance,
+            channel_epoch: fence.channel_epoch.to_string(),
+            host_instance_id: fence.host_instance_id,
+            terminal_epoch: fence.terminal_epoch,
+        };
+
+        HmuxWorkflowSessionLauncher::new(host.runtime(), host.path().join("discovery"))
+            .report_startup_gate(session, AgentSpawnStartupGateKindV1::WorkspaceTrust)
+            .await
+            .unwrap();
+
+        let served = served.join().unwrap();
+        assert_eq!((served[0].reports, served[1].reports), (0, 1));
     }
 }
