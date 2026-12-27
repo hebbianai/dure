@@ -282,11 +282,13 @@ export function useAgentLaunchSelectionOwner({
 	observedModel = null,
 	catalog = null,
 	catalogSource,
-	busy,
+	busy: ownerBusy,
 	turnRunning = false,
 	turnSettings = null,
 	account,
 }: AgentLaunchSelectionOwnerOptions): AgentLaunchSelectionSurface | undefined {
+	// Nor before what a pick would change is read (#4418).
+	const busy = ownerBusy || launch?.unread === true;
 	const discovered = useProviderCatalog(catalogSource);
 	const modelQuotaNote = useModelQuotaNote(
 		provider,
@@ -532,7 +534,6 @@ export function AgentLaunchSelectionSurfaceControls({
 						size="xs"
 						variant="ghost"
 						className="h-5 shrink-0"
-						disabled={busy}
 						onClick={() => void run({ kind: "retry_hydration" })}
 					>
 						{t("common.retry")}

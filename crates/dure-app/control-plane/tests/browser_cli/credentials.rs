@@ -48,7 +48,7 @@ async fn actual_cli_credentials_replace_reset_and_isolate_basic_authorization() 
     let expected = format!("Basic {}", STANDARD.encode("사용자:암호:one"));
     let expected_empty = format!("Basic {}", STANDARD.encode("empty:"));
     let (stop_http, mut http_stopped) = oneshot::channel();
-    let http = tokio::spawn(async move {
+    let http = crate::spawn(async move {
         loop {
             let (socket, _) = tokio::select! {
                 _ = &mut http_stopped => return Ok::<_,String>(()),

@@ -238,6 +238,11 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
     assert_eq!(resumed["gap"], true, "{resumed}");
     let after = recent().await;
     assert_eq!(after["messagesWithdrawn"], true, "{after}");
+    let lookup = dure_team::host::Query::DirectWith {
+        agent_id: dure_team::id::AgentRef::new(binding.agent_id.as_str()).unwrap(),
+    };
+    let found = personal::query(&chat.state, None, &lookup).await.unwrap();
+    assert_eq!(found["answer"]["with"]["items"], json!([after]));
     assert_eq!(after["newest"], before["newest"]);
 
     // A separate Chat input is unrelated. Sending an edit puts the

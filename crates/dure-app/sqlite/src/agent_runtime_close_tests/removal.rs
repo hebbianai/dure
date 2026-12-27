@@ -64,7 +64,7 @@ async fn removal_fences_registration_until_the_existing_close_retains_its_source
             schema_version: 1,
             operation_id: intent.operation_id,
             expected_journal_revision: 1,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 120,
         })
         .await
@@ -506,7 +506,7 @@ async fn refused_stop_keeps_removal_out_of_recovery_and_allows_a_new_attempt() {
             schema_version: 1,
             operation_id: intent.operation_id.clone(),
             expected_journal_revision: 1,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 120,
         })
         .await

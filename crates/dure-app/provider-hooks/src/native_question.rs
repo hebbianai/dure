@@ -1,6 +1,7 @@
 //! A native provider's own question to the person: what it asks, as its hook
 //! reports it, the name its program gives the dialog that asks it, how that
-//! dialog draws it, and the key that picks each option there.
+//! dialog draws it, the key that picks each option there, and how the hook
+//! hands the program a person's answers.
 //!
 //! A chat or phone surface shows the question while that exact dialog is open
 //! in the terminal, so the Host must know which dialog is this question's. An
@@ -8,13 +9,18 @@
 //! how the dialog draws it. Every Claude spelling of it lives here.
 
 use hmux_session_protocol::{
-    AgentApprovalDialog, AgentQuestion, AgentQuestionDialogDrawing, AgentQuestionOption,
-    AgentQuestionRequest, is_program_status_format_char,
+    AgentApprovalDialog, AgentQuestion, AgentQuestionAnswer, AgentQuestionDialogDrawing,
+    AgentQuestionOption, AgentQuestionRequest, is_program_status_format_char,
 };
 use serde_json::{Map, Value};
 
 use crate::native_approval::{is_drawn_as_written, one_line};
 
+/// The tool Claude asks the person with.
+pub const CLAUDE_QUESTION_TOOL: &str = "AskUserQuestion";
+/// The hook event Claude asks what to do with a tool, and the only one whose
+/// output can answer a question.
+const CLAUDE_PERMISSION_EVENT: &str = "PermissionRequest";
 /// The fields of Claude's `AskUserQuestion` input a card shows, or that say
 /// nothing to the person (`metadata`). A question that uses any other, such
 /// as an option's preview or a question that is not a plain choice, asks more
@@ -73,8 +79,70 @@ pub fn claude_question_request(event: &Map<String, Value>) -> Option<AgentQuesti
         dialog,
         drawing,
         dialog_name: None,
+        takes_answers: false,
     };
     request.is_valid().then_some(request)
+}
+
+/// What the hook that Claude runs with `event` can wait for answers to: a
+/// question of Claude's own that a card can say whole, and nothing else.
+#[must_use]
+pub fn claude_answerable_question(event: &Map<String, Value>) -> Option<AgentQuestionRequest> {
+    let is = |field: &str, value: &str| event.get(field).and_then(Value::as_str) == Some(value);
+    if is("hook_event_name", CLAUDE_PERMISSION_EVENT) && is("tool_name", CLAUDE_QUESTION_TOOL) {
+        claude_question_request(event)
+    } else {
+        None
+    }
+}
+
+/// What the hook that Claude ran with `event` prints to hand Claude the
+/// person's `answers`: the input Claude gave it, unchanged, with `answers`
+/// added. `None`, and so nothing printed, unless they answer each question of
+/// exactly that input: Claude takes this output as leave to go on, and closes
+/// a question that it lets pass without answers.
+#[must_use]
+pub fn claude_question_answer_output(
+    event: &Map<String, Value>,
+    answers: Vec<AgentQuestionAnswer>,
+) -> Option<Value> {
+    let asked = claude_answerable_question(event)?;
+    let answers = asked.take_answers(answers).ok()?;
+    let spelled: Map<_, _> = asked
+        .questions
+        .iter()
+        .zip(answers)
+        .map(|(question, answer)| {
+            let text = claude_answer(question.multi_select, &answer);
+            (answer.question, text.into())
+        })
+        .collect();
+    let mut input = event.get("tool_input")?.as_object()?.clone();
+    input.insert("answers".into(), spelled.into());
+    Some(serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": CLAUDE_PERMISSION_EVENT,
+        "decision": { "behavior": "allow", "updatedInput": input },
+    }}))
+}
+
+/// Claude takes one text for each question. Where several choices may be
+/// made it joins them with a comma and a space, own words last, and quotes a
+/// label that would not read as one choice there.
+fn claude_answer(multi_select: bool, answer: &AgentQuestionAnswer) -> String {
+    let label = |label: &String| {
+        if multi_select && (label.contains('"') || label.contains(", ")) {
+            Value::from(label.as_str()).to_string()
+        } else {
+            label.clone()
+        }
+    };
+    let choices: Vec<_> = answer
+        .labels
+        .iter()
+        .map(label)
+        .chain(answer.own_words.clone())
+        .collect();
+    choices.join(", ")
 }
 
 /// How Claude draws the dialog of `question` alone, when a key picks each of
@@ -193,6 +261,40 @@ mod tests {
     fn asked(input: Value) -> Option<AgentQuestionRequest> {
         let event = serde_json::json!({ "tool_name": "AskUserQuestion", "tool_input": input });
         claude_question_request(event.as_object().unwrap())
+    }
+
+    fn asking(input: Value) -> Map<String, Value> {
+        let event = serde_json::json!({
+            "hook_event_name": "PermissionRequest",
+            "session_id": "conversation-1",
+            "tool_name": "AskUserQuestion",
+            "tool_input": input,
+        });
+        event.as_object().unwrap().clone()
+    }
+
+    fn answer(question: &str, labels: &[&str], own_words: Option<&str>) -> AgentQuestionAnswer {
+        AgentQuestionAnswer {
+            question: question.into(),
+            labels: labels.iter().map(|label| (*label).into()).collect(),
+            own_words: own_words.map(Into::into),
+        }
+    }
+
+    /// How the hook spells one answer to a question that offers `labels`.
+    fn spelled(multi_select: bool, labels: &[&str], own_words: Option<&str>) -> String {
+        let options: Vec<_> = ["Other", "Another"]
+            .iter()
+            .chain(labels)
+            .map(|label| serde_json::json!({ "label": label }))
+            .collect();
+        let event = asking(serde_json::json!({ "questions": [{
+            "question": "Which?", "options": options, "multiSelect": multi_select,
+        }] }));
+        let answers = vec![answer("Which?", labels, own_words)];
+        let output = claude_question_answer_output(&event, answers).unwrap();
+        let input = &output["hookSpecificOutput"]["decision"]["updatedInput"];
+        input["answers"]["Which?"].as_str().unwrap().to_owned()
     }
 
     fn database() -> Value {
@@ -377,5 +479,122 @@ mod tests {
             "tool_input_slimmed": true,
         });
         assert_eq!(claude_question_request(slimmed.as_object().unwrap()), None);
+    }
+
+    /// Claude Code 2.1.347 and 2.1.358 write the same texts when the person
+    /// answers in the terminal.
+    #[test]
+    fn an_answer_is_spelled_as_claude_reads_it() {
+        for (multi_select, labels, own_words, text) in [
+            (false, &["SQLite"][..], None, "SQLite"),
+            (false, &["예, 진행"], None, "예, 진행"),
+            (false, &["The \"fast\" one"], None, "The \"fast\" one"),
+            (
+                false,
+                &[],
+                Some("mine, \"and\" yours"),
+                "mine, \"and\" yours",
+            ),
+            (true, &["Lint"], None, "Lint"),
+            (true, &["Unit", "Lint"], None, "Unit, Lint"),
+            (true, &["단위 테스트", "린트"], None, "단위 테스트, 린트"),
+            (true, &["1,000 rows", "Lint"], None, "1,000 rows, Lint"),
+            (true, &["예, 진행", "Lint"], None, "\"예, 진행\", Lint"),
+            (true, &["Lint, fast"], None, "\"Lint, fast\""),
+            (
+                true,
+                &["The \"빠른\" one", "a\\b", "a\\b, c"],
+                None,
+                "\"The \\\"빠른\\\" one\", a\\b, \"a\\\\b, c\"",
+            ),
+            (
+                true,
+                &["Lint, fast", "Unit"],
+                Some("and, \"mine\""),
+                "\"Lint, fast\", Unit, and, \"mine\"",
+            ),
+            (true, &[], Some("only, \"mine\""), "only, \"mine\""),
+        ] {
+            assert_eq!(spelled(multi_select, labels, own_words), text);
+        }
+    }
+
+    #[test]
+    fn answers_are_added_to_the_input_claude_gave() {
+        let checks = serde_json::json!({
+            "question": "Which checks?",
+            "options": [{ "label": "Lint" }, { "label": "Unit" }],
+            "multiSelect": true,
+        });
+        let input = serde_json::json!({
+            "questions": [database(), checks],
+            "metadata": { "source": "x" },
+        });
+        let first = "Which database should the service use?";
+        let output = claude_question_answer_output(
+            &asking(input.clone()),
+            vec![
+                answer("Which checks?", &["Unit", "Lint"], None),
+                answer(first, &[], Some("MySQL")),
+            ],
+        );
+        let mut updated = input;
+        updated["answers"] = serde_json::json!({ first: "MySQL", "Which checks?": "Unit, Lint" });
+        assert_eq!(
+            output,
+            Some(serde_json::json!({ "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": { "behavior": "allow", "updatedInput": updated },
+            }}))
+        );
+    }
+
+    /// The output is leave to go on: an approval never gets it, whatever
+    /// answers come with it, nor does a question without answers of its own.
+    #[test]
+    fn nothing_but_an_answered_question_is_allowed() {
+        let first = "Which database should the service use?";
+        let given = || vec![answer(first, &["SQLite"], None)];
+        let asked = asking(serde_json::json!({ "questions": [database()] }));
+        assert!(claude_answerable_question(&asked).is_some());
+        assert!(claude_question_answer_output(&asked, given()).is_some());
+
+        let with = |field: &str, value: Value| {
+            let mut event = asked.clone();
+            event.insert(field.into(), value);
+            event
+        };
+        let mut previewed = database();
+        previewed["options"][0]["preview"] = "mockup".into();
+        for event in [
+            with("tool_name", "Bash".into()),
+            with("tool_name", "ExitPlanMode".into()),
+            with("tool_name", Value::Null),
+            with("hook_event_name", "PreToolUse".into()),
+            with("tool_input_slimmed", true.into()),
+            with(
+                "tool_input",
+                serde_json::json!({ "command": "rm -r build" }),
+            ),
+            with(
+                "tool_input",
+                serde_json::json!({ "questions": [previewed] }),
+            ),
+            Map::new(),
+        ] {
+            assert_eq!(claude_answerable_question(&event), None, "{event:?}");
+            assert_eq!(claude_question_answer_output(&event, given()), None);
+        }
+        for answers in [
+            vec![],
+            vec![answer("Which cache?", &["SQLite"], None)],
+            vec![answer(first, &["MySQL"], None)],
+            vec![answer(first, &["SQLite", "PostgreSQL"], None)],
+            vec![answer(first, &[], None)],
+            vec![answer(first, &[], Some(" "))],
+            [given(), given()].concat(),
+        ] {
+            assert_eq!(claude_question_answer_output(&asked, answers), None);
+        }
     }
 }

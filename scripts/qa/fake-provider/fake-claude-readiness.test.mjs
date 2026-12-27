@@ -159,3 +159,27 @@ describe("the QA fake Claude's endless turn", () => {
     expect(fake.output()).toContain("\u23bf  Read ");
   });
 });
+
+/** The groups of `event` that Claude Code runs for `tool`: one without a
+ * matcher or of `*` for every tool, a matcher of plain names for exactly
+ * those, and any other as a regular expression. */
+function groupsFor(event, tool) {
+  const { hooks } = JSON.parse(fs.readFileSync(settingsVector, "utf8"));
+  return hooks[event].filter(({ matcher }) => {
+    if (!matcher || matcher === "*") return true;
+    if (/^[\w|]+$/.test(matcher)) return matcher.split("|").includes(tool);
+    return new RegExp(matcher).test(tool);
+  });
+}
+
+describe("the managed settings' permission prompts", () => {
+  test("a question runs the one hook that may wait a day for its answers", () => {
+    expect(groupsFor("PermissionRequest", "AskUserQuestion").map((group) => group.hooks[0].timeout))
+      .toEqual([24 * 60 * 60]);
+  });
+
+  test.each(["Bash", "Write", "ExitPlanMode", "mcp__server__ask", "AskUserQuestions", "MyAskUserQuestion", "Task"])(
+    "an approval of %s runs the one hook that only reports", (tool) => {
+      expect(groupsFor("PermissionRequest", tool).map((group) => group.hooks[0].timeout)).toEqual([3]);
+    });
+});

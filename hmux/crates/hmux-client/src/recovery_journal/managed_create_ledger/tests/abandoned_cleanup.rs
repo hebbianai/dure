@@ -149,3 +149,42 @@ fn abandoned_cleanup_and_advance_have_one_atomic_winner() {
         ));
     }
 }
+
+#[test]
+fn an_abandoned_chain_is_closed_only_once_its_newest_generation_is() {
+    let root = secure_root();
+    let source = identity();
+    assert!(!abandoned_chain_is_closed(root.path(), &source).unwrap());
+    abandon_generation(root.path(), &source, &request_digest(1));
+    // A launch still in progress can fill a vacant slot.
+    assert!(!abandoned_chain_is_closed(root.path(), &source).unwrap());
+
+    let target = successor_in_source_shard(&source, "next-advance", &request_digest(2));
+    reserve_terminal_successor(root.path(), &source, || Ok(target.clone())).unwrap();
+    assert!(!abandoned_chain_is_closed(root.path(), &source).unwrap());
+    let successor = ManagedCreateReconcileRequest::new(
+        &target.idempotency_key,
+        &target.session_id,
+        source.workspace_id(),
+    )
+    .unwrap();
+    let ManagedCreateLedgerState::Prepared(mut reservation) =
+        reserve_successor_with_rehost_recipe_and_conversation(
+            root.path(),
+            successor.workspace_id(),
+            successor.session_id(),
+            successor.idempotency_key(),
+            &request_digest(2),
+            None,
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("the successor must be prepared")
+    };
+    reservation.checkpoint_pre_spawn_absence().unwrap();
+    reservation.abandon_before_completion().unwrap();
+    assert!(!abandoned_chain_is_closed(root.path(), &source).unwrap());
+    assert!(close_abandoned_create(root.path(), &successor).unwrap());
+    assert!(abandoned_chain_is_closed(root.path(), &source).unwrap());
+}

@@ -271,28 +271,23 @@ fn only<'a>(body: &'a Value, name: &str) -> Result<&'a Value, TeamError> {
 /// `query` when it reads the person's conversations with agents, or the
 /// messages of one, for a page no longer than [`shown_page`] takes. The
 /// messages also tell whether an answer arrived, by its client id.
-fn reading(query: Query) -> Result<Query, TeamError> {
-    match query {
+fn reading(mut query: Query) -> Result<Query, TeamError> {
+    let limit = match &mut query {
         Query::Timeline {
-            conversation,
+            conversation: _,
             range,
             limit,
-        } if !matches!(range, Range::Unknown) => Ok(Query::Timeline {
-            conversation,
-            range,
-            limit: limit.min(MAX_PAGE_ITEMS),
-        }),
+        } if !matches!(range, Range::Unknown) => limit,
+        Query::DirectWith { agent_id: _ } => return Ok(query),
         Query::Recent {
             kinds,
-            after,
+            after: _,
             limit,
-        } if kinds == [ConversationKind::Dm] => Ok(Query::Recent {
-            kinds,
-            after,
-            limit: limit.min(MAX_PAGE_ITEMS),
-        }),
-        _ => Err(TeamError::not_allowed()),
-    }
+        } if kinds.as_slice() == [ConversationKind::Dm] => limit,
+        _ => return Err(TeamError::not_allowed()),
+    };
+    *limit = (*limit).min(MAX_PAGE_ITEMS);
+    Ok(query)
 }
 
 /// Whether `command` is one that answering takes: words and files of the
@@ -723,6 +718,10 @@ mod tests {
             (PersonalOperation::Status, json!({})),
             (PersonalOperation::Query, timeline(50)),
             (PersonalOperation::Query, recent(&json!(["dm"]), 50)),
+            (
+                PersonalOperation::Query,
+                json!({ "query": { "read": "direct_with", "agentId": "agent-1" } }),
+            ),
             (PersonalOperation::Open, json!({ "agentId": "agent-1" })),
             (
                 PersonalOperation::Command,

@@ -135,18 +135,32 @@ pub const CLAUDE_HOOK_TIMEOUT_SECONDS_V1: u64 = 3;
 /// compaction, which can come inside a turn.
 pub const CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1: u64 = 30;
 
+/// The same for a question Claude asks. Its hook waits for the person's
+/// answers (#2359), up to a day, while the dialog in the terminal takes them
+/// as well. Without a limit here Claude would end the hook after ten minutes.
+pub const CLAUDE_QUESTION_HOOK_TIMEOUT_SECONDS_V1: u64 = 24 * 60 * 60;
+
+/// Claude runs the hooks of every `PermissionRequest` group whose matcher
+/// fits the tool, so the group of all other tools leaves this one out: one
+/// report for each question. A matcher of a plain name is that exact name, any
+/// other a regular expression.
+const CLAUDE_QUESTION_MATCHER: &str = "AskUserQuestion";
+const CLAUDE_OTHER_TOOLS_MATCHER: &str = "^(?!AskUserQuestion$)";
+
 /// The managed Claude settings: every hook event runs `hook_command`, which
 /// hands the event to the Host's state-report broker. The app and a backend
 /// without one publish the same settings, each with its own hook.
 pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value {
-    let hook_group_within = |timeout_seconds: u64| {
-        serde_json::json!([{ "hooks": [{
+    let hooks_within = |timeout_seconds: u64| {
+        serde_json::json!([{
             "type": "command",
             "command": hook_command,
             "args": ["claude", "--managed-direct", "--terminal-events"],
             "timeout": timeout_seconds,
-        }] }])
+        }])
     };
+    let hook_group_within =
+        |timeout_seconds: u64| serde_json::json!([{ "hooks": hooks_within(timeout_seconds) }]);
     let hook_group = || hook_group_within(CLAUDE_HOOK_TIMEOUT_SECONDS_V1);
     serde_json::json!({
         "hooks": {
@@ -154,8 +168,18 @@ pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value 
             "UserPromptSubmit": hook_group(),
             "PreToolUse": hook_group(),
             // The permission prompt's content: tool, input and offered
-            // answers. It only reports; it never answers the prompt.
-            "PermissionRequest": hook_group(),
+            // answers. It only reports an approval, and never answers one;
+            // for a question it also waits for the person's answers.
+            "PermissionRequest": [
+                {
+                    "matcher": CLAUDE_QUESTION_MATCHER,
+                    "hooks": hooks_within(CLAUDE_QUESTION_HOOK_TIMEOUT_SECONDS_V1),
+                },
+                {
+                    "matcher": CLAUDE_OTHER_TOOLS_MATCHER,
+                    "hooks": hooks_within(CLAUDE_HOOK_TIMEOUT_SECONDS_V1),
+                },
+            ],
             "Stop": hook_group(),
             // A turn that ends on an API error fires StopFailure instead of
             // Stop; a failed sign-in is the one the Host must show.
@@ -333,11 +357,31 @@ mod tests {
                 "UserPromptSubmit",
             ]
         );
-        for (event, group) in hooks {
-            assert_eq!(group[0]["hooks"][0]["command"], "/managed/hook.sh");
-            // Only the start report, which nothing repeats, may take longer.
-            let timeout = if event == "SessionStart" { 30 } else { 3 };
-            assert_eq!(group[0]["hooks"][0]["timeout"], timeout, "{event}");
+        for (event, groups) in hooks {
+            // Only the start report, which nothing repeats, may take longer,
+            // and the hook of a question, which waits for the person. The
+            // matchers are proven as Claude reads them beside the vector's
+            // other readers, in `fake-claude-readiness.test.mjs`.
+            let expected = match event.as_str() {
+                "SessionStart" => vec![(None, 30)],
+                "PermissionRequest" => vec![
+                    (Some("AskUserQuestion"), 86_400),
+                    (Some("^(?!AskUserQuestion$)"), 3),
+                ],
+                _ => vec![(None, 3)],
+            };
+            let groups: Vec<_> = groups
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| {
+                    assert_eq!(group["hooks"].as_array().unwrap().len(), 1, "{event}");
+                    let hook = &group["hooks"][0];
+                    assert_eq!(hook["command"], "/managed/hook.sh");
+                    (group["matcher"].as_str(), hook["timeout"].as_u64().unwrap())
+                })
+                .collect();
+            assert_eq!(groups, expected, "{event}");
         }
     }
 

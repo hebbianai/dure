@@ -90,6 +90,24 @@ one, with the changes it covered. To run the three jobs without a new commit on
 `main`, dispatch `after-merge.yml`. On any other branch a dispatch of
 `public-repository.yml` runs every check, so a change to these jobs can run them first.
 
+## App core tests
+
+Compiling the control plane takes longer than its tests, so the app core job
+compiles once and runs in parallel (#4359). `App core checks (build …)` builds the
+test programs of one set, runs its doc tests and hands the programs on as an
+artifact; `App core checks (<set> K/N)` runs every Nth test of the set
+([script](../../scripts/app-core-tests.mjs)). A new test is in a slice without any
+list to edit. When a slice gets slow, give its set one more in the job's matrix.
+The checkout's path is compiled into the programs, so these jobs run on hosted
+machines in the merge queue too.
+
+To run one slice yourself:
+
+```sh
+node scripts/app-core-tests.mjs build library
+node scripts/app-core-tests.mjs run library 1/2
+```
+
 ## The required result
 
 The required `Public repository checks` result runs for every pull request, merge
@@ -133,8 +151,12 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
+The same job first tests `dure-private-files` with `pnpm private-files:windows`:
+what keeps sign-in files to one account is an access list there. These tests make
+a local account and a small drive, so run them only on a machine that is thrown
+away.
 The process sampler, which Hmux, the app core and the desktop app link without
-its tests, is formatted, tested and linted on Linux with `pnpm sampler:verify`,
+its tests, is formatted, tested and linted on Linux and Windows with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
@@ -201,9 +223,20 @@ off](ci-switches.md) without a merge.
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
-the installer, starts the packaged app, and then runs the Rust tests and lint of
+the installer and runs the Rust tests and lint of
 the desktop app's Windows program, the same two commands as in
-`pnpm app:windows:verify`, which no other check runs. It is not part of
+`pnpm app:windows:verify`, which no other check runs. On another Windows machine
+[a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
+it installs the app without choices, opens a terminal, closes the app, installs
+it again, finds that terminal still running, and uninstalls the app with
+terminals open, first cancelling at the warning about them. Nothing is left
+behind but the person's data.
+[The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
+last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
+installs the last nightly build and updates it to the new one from the app, with
+a terminal open. It answers the update feed's address on its own machine and never
+reads the public feed. The kept build's own updater does the work, so a change
+that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -215,8 +248,18 @@ the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
 all jobs of the pull request's `Windows desktop installer` run. Without the
 label, a change to the desktop's code still gets the Windows compile check
-([above](#the-required-result)); the installer workflow adds the packaging, a
-launch, and those tests and lint.
+([above](#the-required-result)); the installer workflow adds the packaging, the
+smoke, and those tests and lint.
+
+[Windows release build](../../.github/workflows/windows-release.yml) runs the same
+build and smokes for every release once its Release run has succeeded, from the
+release's own commit. The release doesn't wait for it, and it takes no Mac: the
+checkout helpers come from the release's Linux supply, and the terminal core
+proof from the newest nightly Windows build with the same recipe. It publishes
+nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
+If the recipe changed since the last night, the run fails; start it again after
+the next one with `gh workflow run windows-release.yml -f tag=vX.Y.Z`. It also
+fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
 
 ## Dependency advisories
 

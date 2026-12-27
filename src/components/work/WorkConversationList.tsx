@@ -15,6 +15,10 @@ import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkStarts } from "@/components/work/WorkStarts";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { useBackendStarting, useBackendStartTold } from "@/lib/platform/previousBackend";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { backendWaitWords } from "@/lib/work/conversationWait";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -89,6 +93,14 @@ export function WorkConversationList({ className }: { className?: string }) {
 		hasActiveWorkListFilter(view) &&
 		projected.visibleCount === 0 &&
 		projected.totalBeforeFilter > 0;
+	// Known to be empty only once this computer's backend was read (#4418).
+	const startTold = useBackendStartTold(LOCAL_BACKEND_PROFILE);
+	const backendStarting = useBackendStarting(LOCAL_BACKEND_PROFILE);
+	const here = startTold
+		? list.direct.sources.find(({ profile }) => profile === LOCAL_BACKEND_PROFILE)?.state
+		: undefined;
+	const unread = startTold && here !== "ready" && here !== "old";
+	const failedHere = unread && !backendStarting && (here === "unreachable" || here === "busy") && here;
 	const hasHidden = !found && projected.hidden.length > 0;
 	const isTrulyEmpty = found
 		? found.length === 0
@@ -202,9 +214,28 @@ export function WorkConversationList({ className }: { className?: string }) {
 				</div>
 			) : isTrulyEmpty ? (
 				starts.length === 0 || found ? (
-					<p className="px-3 py-2 text-meta text-muted-foreground">
-						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
-					</p>
+					<div className="flex flex-col items-start gap-2 px-3 py-2 text-meta text-muted-foreground">
+						<p className="m-0">
+							{found
+								? t("work.conversations.noMatches")
+								: !unread
+									? t("work.list.empty")
+									: failedHere
+										? backendWaitWords(failedHere)
+										: t("work.conversation.reading")}
+						</p>
+						{!found && failedHere && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="xs"
+								className="-ml-1.5 h-6 px-2 text-meta"
+								onClick={() => directConversations().again(LOCAL_BACKEND_PROFILE)}
+							>
+								{t("common.retry")}
+							</Button>
+						)}
+					</div>
 				) : null
 			) : (
 				<SidebarScrollArea

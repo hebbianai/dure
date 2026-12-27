@@ -19,6 +19,13 @@ describe("ui:capture arguments", () => {
     }
   });
 
+  it("shows the first screen before the backend answers, after it, and after a failed start", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-backend-start"]);
+    for (const scene of ["starting", "up", "failed"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("captures a fixture alone, or before and after a change", () => {
     expect(parseUiCaptureArguments(["app"])).toEqual({ fixture: "app", before: null });
     expect(parseUiCaptureArguments(["app", "--before"])).toEqual({

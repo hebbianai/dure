@@ -12,7 +12,7 @@ export const RUN_HELP = `dure run — backend-owned Run + optional connected-cli
 Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] | --worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -52,7 +52,14 @@ Use dure read NAME --json for the session link and any verified branch or PR.
 Follow-ups are queued from standard input. Open Claude to
 read replies or stop the remote session. Set up environments at https://claude.ai/code.
 Only Codex accepts --env.
-Codex starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
+Codex starts from what's pushed to GitHub. When the project's repository on
+GitHub is private, Dure asks Codex to push its changes to a branch that Dure names, unless the
+task says not to publish. Otherwise, also when Dure can't tell, it asks Codex to push only if
+the task asks for it. --push adds a request to push to the task, --no-push one not to publish;
+both work for Codex and Claude. Dure brings the pushed branch into the project when the turn
+ends, without changing its checkout. Otherwise the changes stay in Codex. --json says what
+Dure asked in summary.cloud.pushRequest, or null when it couldn't read that back. Dure sees
+that a Claude agent is done only by its push or PR. Use --account to select
 the login that owns the environment. --list-environments shows its published names and marks
 the project choice with *. Use --env NAME or the complete published configuration ID, including
 its scope. Omit --env to reuse the last successful choice for this project and login. Use
