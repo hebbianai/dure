@@ -155,6 +155,10 @@ pub struct ChatActivity {
     pub attention_since_ms: Option<u64>,
     /// The row of the newest finished turn, as a decimal.
     pub turn_completed_sequence: String,
+    /// Whether the backend doesn't know how the agent's last turn in a cloud
+    /// ended (#4607), where the reader reads it.
+    #[serde(default)]
+    pub cloud_turn_unconfirmed: bool,
 }
 
 /// The name of a chat agent's turn count, as the desktop gives it

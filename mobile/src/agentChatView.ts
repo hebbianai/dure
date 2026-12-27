@@ -109,6 +109,9 @@ export interface AgentChatViewOptions {
   readonly followsListing?: () => void;
   /** Optional destructive removal action offered beside recovery actions on failed turns. */
   readonly onRemove?: () => void;
+  /** What stands where the composer stands, for an agent that ended: the
+   * conversation is read, and the agent is asked for nothing. */
+  readonly closed?: HTMLElement;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -279,6 +282,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     top: older,
     aboveComposer: [cards],
     composerControls: [stop],
+    closed: options.closed,
     refresh: () => void refresh(),
   });
   const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
@@ -337,10 +341,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           // Nothing to offer while a message is on its way, or once it was
           // sent again from this failure.
           const quiet = sending !== undefined || sequence === retried;
+          const offersNothing = quiet || options.closed !== undefined;
           const row = itemRow(item, {
             copyText: options.copyText,
             opened: openedRows,
-            failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
+            failure: failed && offersNothing ? { ...failed, recoveries: [] } : failed,
             ...(resets !== undefined && sequence === timeline?.latest_failure?.sequence ? { resets } : {}),
             unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {

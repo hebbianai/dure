@@ -409,6 +409,8 @@ struct Asked<'a> {
 struct Bound {
     profile_id: String,
     binding: AgentInteractionBindingV1,
+    /// The agent [ended](crate::layout::ChatAgent::ended).
+    ended: bool,
 }
 
 /// The only operations a chat can ask for without write permission.
@@ -469,10 +471,7 @@ impl Asked<'_> {
             .find(agent_id, within)
             .map_err(|detail| (AgentChatRefusal::Unavailable, detail))?;
         let Some(agent) = listed else {
-            return Err((
-                AgentChatRefusal::AgentNotFound,
-                "This desktop lists no such chat agent".to_string(),
-            ));
+            return Err(not_listed());
         };
         let result = self
             .call(
@@ -490,9 +489,21 @@ impl Asked<'_> {
                 .map(|binding| Bound {
                     profile_id: agent.backend_profile_id,
                     binding,
+                    ended: agent.ended,
                 })
                 .map_err(|_| unreadable()),
         }
+    }
+
+    /// [`Self::bound`], for what the phone sends the agent. One that ended is
+    /// refused as one this desktop doesn't list, before anything of it is
+    /// kept: a message would wait in its conversation for nobody.
+    fn takes_input(&self, agent_id: &str) -> Result<Bound, Refusal> {
+        let bound = self.bound(agent_id)?;
+        if bound.ended {
+            return Err(not_listed());
+        }
+        Ok(bound)
     }
 
     /// One timeline page: the newest, or the one before `before`.
@@ -549,7 +560,7 @@ impl Asked<'_> {
     /// What an interrupt or an answer is decided on: the agent's binding and
     /// its current page, with the running turn and the pending requests.
     fn current(&self, agent_id: &str) -> Result<(Bound, AgentTimelinePageV1), Refusal> {
-        let bound = self.bound(agent_id)?;
+        let bound = self.takes_input(agent_id)?;
         let page = self.page(&bound, None, 1)?;
         Ok((bound, page))
     }
@@ -823,6 +834,9 @@ impl AgentChatSink for BackendAgentChats {
                 if let Some(turn) = &mut timeline.turn {
                     turn.cannot_stop = cannot_stop;
                 }
+                if bound.ended {
+                    timeline = for_reading(timeline);
+                }
                 HubAgentChatTimelineResult::timeline(timeline)
             }
             Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
@@ -842,7 +856,7 @@ impl AgentChatSink for BackendAgentChats {
         match action {
             // A message needs no page: the backend decides where it goes.
             ChatAction::Send { text } => asked
-                .bound(agent_id)
+                .takes_input(agent_id)
                 .map_or_else(refused, |bound| asked.send_message(&bound, action_id, text)),
             ChatAction::Interrupt { turn_id } => asked
                 .current(agent_id)
@@ -892,6 +906,31 @@ impl AgentChatSink for BackendAgentChats {
 /// does not take its Allow, after "The agent did not take it:". A newer phone
 /// says it in its own words.
 const ANSWER_ON_COMPUTER: &str = "Answer this on the computer.";
+
+fn not_listed() -> Refusal {
+    (
+        AgentChatRefusal::AgentNotFound,
+        "This desktop lists no such chat agent".to_string(),
+    )
+}
+
+/// The conversation of an agent that ended: without the turn, the requests
+/// and the message to send again that its records may still hold, which no
+/// agent is there to go on with. A phone offers a button for each.
+fn for_reading(timeline: AgentChatTimeline) -> AgentChatTimeline {
+    AgentChatTimeline {
+        turn: None,
+        live_text: None,
+        pending: Vec::new(),
+        latest_failure: timeline
+            .latest_failure
+            .map(|failure| AgentChatLatestFailure {
+                user_input: None,
+                ..failure
+            }),
+        ..timeline
+    }
+}
 
 /// The answer in the shape the desktop's pending card sends.
 fn provider_answer(

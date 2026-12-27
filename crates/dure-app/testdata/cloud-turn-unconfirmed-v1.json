@@ -1,0 +1,444 @@
+{
+  "schemaVersion": 1,
+  "about": "Whether Dure doesn't know how an agent's last turn in a cloud ended. Read by the control plane's cloud_turn_unconfirmed, by which the phone hub's list says it, and by the desktop's observedCloudTurnUnconfirmed. Each case is what one tail page says: where the agent runs, its provider and that provider's conversation, the running turn, and the rows from oldest to newest.",
+  "cases": [
+    {
+      "case": "a cloud turn still runs",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": {"turnId":"turn-1","clientMessageId":"prompt-1"},
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "a cloud turn still runs behind the page",
+      "cloud": true,
+      "providerId": "claude",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": {"turnId":"turn-1","clientMessageId":"prompt-1"},
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "a local turn still runs",
+      "cloud": false,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": {"turnId":"turn-1","clientMessageId":"prompt-1"},
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "nothing was asked yet",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [],
+      "unconfirmed": false
+    },
+    {
+      "case": "the last turn completed",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the last turn failed",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the last turn was canceled",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_canceled","detail":null}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the agent ended after its last turn completed",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}},
+        {"turnId":null,"clientMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":0,\"signal\":null}"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "contact with the turn was lost",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the client is back after the lost turn",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_ready","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "Dure's question for the answer waits",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_ready","detail":null}},
+        {"turnId":null,"clientMessageId":"cloud-answer-1","body":{"type":"queued_input","state":"queued"}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the client ended after the lost turn",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_ready","detail":null}},
+        {"turnId":null,"clientMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":0,\"signal\":null}"}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the answer to the lost turn came",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_ready","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"cloud-answer-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"cloud-answer-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-2","clientMessageId":"cloud-answer-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the question for the answer failed",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_ready","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"cloud-answer-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"cloud-answer-1","body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the person went on after the lost turn",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"session_ready","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"message","role":"user","markdown":"Go on"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "an earlier turn completed before contact was lost",
+      "cloud": true,
+      "providerId": "codex",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"lifecycle","state":"session_exited","detail":"{\"kind\":\"codex_cloud_contact_lost\",\"reason\":\"Dure lost contact with this turn in Codex Cloud. The connection timed out.\",\"cause\":\"The connection timed out.\",\"resumable\":true,\"followed\":true}"}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"lifecycle","state":"session_ready","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "a remote conversation has no turn yet",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":null,"clientMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote conversation's status is unknown",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"unconfirmed"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_failed","detail":"remote_unconfirmed"}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote turn returned a result",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"sent"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the agent ended after the remote result",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}},
+        {"turnId":null,"clientMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":0,\"signal\":null}"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the remote turn completed without an answer",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote turn completed with a blank answer",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":" \n"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote conversation is not known",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": null,
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote turn left no evidence",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "another provider's evidence is none",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"claude","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote turn was canceled",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"canceled"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_canceled","detail":null}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the remote turn failed",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"failed"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the remote project was blocked",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"blocked"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_failed","detail":"blocked"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "the remote CLI waits for its owner",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"waiting_owner"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_failed","detail":"waiting_owner"}}
+      ],
+      "unconfirmed": false
+    },
+    {
+      "case": "only an earlier remote turn has a result",
+      "cloud": true,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"assistant","markdown":"Fixed"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"provider_evidence","namespace":"antigravity","kind":"cloud_delivery","value":{"delivery":"result"}}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_completed","detail":null}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"message","role":"user","markdown":"Go on"}},
+        {"turnId":"turn-2","clientMessageId":"prompt-2","body":{"type":"lifecycle","state":"turn_started","detail":null}}
+      ],
+      "unconfirmed": true
+    },
+    {
+      "case": "the same provider runs here",
+      "cloud": false,
+      "providerId": "antigravity",
+      "providerConversationRef": "conversation-1",
+      "activeTurn": null,
+      "rows": [
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"message","role":"user","markdown":"Fix it"}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_started","detail":null}},
+        {"turnId":"turn-1","clientMessageId":"prompt-1","body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"}}
+      ],
+      "unconfirmed": false
+    }
+  ]
+}

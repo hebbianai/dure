@@ -18,6 +18,7 @@ pub(crate) fn activity(agent: &str, attention: Option<(&'static str, &str)>) -> 
         reason_code: None,
         reason_check: None,
         wait_kind: None,
+        cloud_turn_unconfirmed: false,
     }
 }
 
@@ -72,6 +73,7 @@ fn a_chat_event_is_named_as_the_desktop_names_it() {
             reason_code: None,
             reason_check: None,
             wait_kind: None,
+            cloud_turn_unconfirmed: false,
         };
         let (reading, _) = reading(&state);
         let (due, _) = attention::due(&reading, None);

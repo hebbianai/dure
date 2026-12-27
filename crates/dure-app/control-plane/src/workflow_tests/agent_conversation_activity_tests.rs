@@ -89,6 +89,7 @@ fn reading(
         reason_code: None,
         reason_check: None,
         wait_kind: None,
+        cloud_turn_unconfirmed: false,
     }
 }
 
