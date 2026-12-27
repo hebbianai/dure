@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use dure_app::{
-    BranchRunV1, PullRequestEventKindV1, PullRequestEventV1, PullRequestStateV1, pull_request_facts,
+    BranchRunV1, PullRequestCheckStateV1, PullRequestEventKindV1, PullRequestEventV1,
+    PullRequestStateV1, pull_request_facts,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -93,6 +94,11 @@ impl BranchWatch {
                 fact.opened_at_ms
                     .max(fact.reopened_at_ms)
                     .is_some_and(|at| at >= recent)
+                    || (fact.state != PullRequestStateV1::Closed
+                        && fact.checks.as_ref().is_some_and(|checks| {
+                            checks.state == PullRequestCheckStateV1::Running
+                                && checks.at_ms > recent
+                        }))
             })
         {
             Pace::Active

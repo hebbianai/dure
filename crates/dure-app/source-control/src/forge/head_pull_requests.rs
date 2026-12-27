@@ -3,8 +3,8 @@
 //!
 //! Asking `gh pr list --head` once per branch spends a request per branch on
 //! every pass, out of the hourly budget the person's own `gh` shares. One
-//! GraphQL request with an alias per branch answers for all of them and
-//! reports the remaining budget. A full query of 40 branches costs 2 points.
+//! GraphQL request with aliases per branch answers for all of them and
+//! reports the remaining budget.
 //!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
@@ -178,12 +178,16 @@ impl HeadPullRequestQuery {
         let mut fields = String::from("nameWithOwner defaultBranchRef{name}");
         for index in 0..self.branches.len() {
             variables.push_str(&format!(",$b{index}:String!"));
+            // The timeline must include closed pulls to see reopenings. Only
+            // ask for rollups on open pulls, in the same request.
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
                  mergedAt closedAt isCrossRepository \
                  timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
-                 ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
+                 ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}} \
+                 c{index}:pullRequests(headRefName:$b{index},states:[OPEN],first:{PULL_REQUESTS_PER_BRANCH},\
+                 orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number headRefOid statusCheckRollup{{state}}}}}}"
             ));
         }
         format!(
@@ -208,8 +212,21 @@ impl HeadPullRequestQuery {
         let mut branches = Vec::with_capacity(self.branches.len());
         for (index, branch) in self.branches.iter().enumerate() {
             let nodes = repository[format!("b{index}").as_str()]["nodes"].clone();
-            let pull_requests: Vec<HeadPullRequest> =
+            let mut pull_requests: Vec<HeadPullRequest> =
                 serde_json::from_value(nodes).map_err(|_| ForgeUnavailable::Failed)?;
+            if let Some(heads) = repository[format!("c{index}").as_str()]["nodes"].as_array() {
+                for pull in pull_requests.iter_mut().filter(|pr| pr.state == "OPEN") {
+                    pull.checks = heads
+                        .iter()
+                        .find(|head| head["number"].as_u64() == Some(pull.number))
+                        .and_then(|head| {
+                            Some(HeadPullRequestChecks {
+                                head_commit: head["headRefOid"].as_str()?.to_owned(),
+                                state: head["statusCheckRollup"]["state"].as_str()?.to_owned(),
+                            })
+                        });
+                }
+            }
             branches.push((branch.clone(), pull_requests));
         }
         Ok(HeadPullRequests {
@@ -256,6 +273,15 @@ pub struct HeadPullRequest {
     /// The head lives in a fork that only shares the branch name.
     #[serde(default)]
     pub is_cross_repository: bool,
+    #[serde(skip)]
+    pub checks: Option<HeadPullRequestChecks>,
+}
+
+/// The host can add rollup states without invalidating the rest of a batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeadPullRequestChecks {
+    pub head_commit: String,
+    pub state: String,
 }
 
 /// The latest close and reopen events, including cycles between polls.
@@ -326,6 +352,17 @@ mod tests {
     }
 
     #[test]
+    fn each_branch_asks_for_only_the_head_and_check_rollup_with_the_timeline() {
+        let text = HeadPullRequestQuery::new(["a", "b"]).text();
+        assert_eq!(
+            text.matches("headRefOid statusCheckRollup{state}").count(),
+            2
+        );
+        assert_eq!(text.matches("states:[OPEN]").count(), 2);
+        assert!(!text.contains("contexts"));
+    }
+
+    #[test]
     fn each_alias_asks_for_bounded_close_and_reopen_times() {
         let text = HeadPullRequestQuery::new(["a", "b"]).text();
         assert_eq!(
@@ -335,6 +372,28 @@ mod tests {
         );
         assert!(text.contains("... on ClosedEvent{createdAt}"));
         assert!(text.contains("... on ReopenedEvent{createdAt}"));
+    }
+
+    #[test]
+    fn only_open_pulls_have_rollups_and_unknown_states_do_not_break_a_batch() {
+        let query = HeadPullRequestQuery::new(["agent/a"]);
+        let response = serde_json::json!({"data":{"repository":{
+            "nameWithOwner":"example/app",
+            "b0":{"nodes":[
+                {"number":13,"state":"CLOSED","createdAt":"now","url":"closed"},
+                {"number":12,"state":"OPEN","createdAt":"now","url":"open"},
+                {"number":11,"state":"OPEN","createdAt":"now","url":"none"}
+            ]},
+            "c0":{"nodes":[
+                {"number":12,"headRefOid":"abc","statusCheckRollup":{"state":"FUTURE"}},
+                {"number":11,"headRefOid":"def","statusCheckRollup":null}
+            ]}
+        }}});
+        let answer = query.parse(&response.to_string()).unwrap();
+        let pulls = &answer.branches[0].1;
+        assert!(pulls[0].checks.is_none());
+        assert_eq!(pulls[1].checks.as_ref().unwrap().state, "FUTURE");
+        assert!(pulls[2].checks.is_none());
     }
 
     #[test]
@@ -365,6 +424,7 @@ mod tests {
                             closed_at: Some("2026-12-06T06:52:28Z".into()),
                             timeline_items: Default::default(),
                             is_cross_repository: false,
+                            checks: None,
                         }]
                     ),
                     ("agent/none".into(), vec![]),

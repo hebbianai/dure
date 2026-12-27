@@ -1,5 +1,5 @@
 // The pull requests the backend observed for each Run, as `dure runs` prints
-// them. Older backends report only the original opening and merge times.
+// them. Older backends omit checks and may report only opening and merge times.
 
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
@@ -19,6 +19,12 @@ function pullRequestsOf(run) {
     : [];
 }
 
+function checksOf({ checks }) {
+  return ["failed", "passed", "running"].includes(checks?.state) &&
+    typeof checks.headCommit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(checks.headCommit) &&
+    Number.isSafeInteger(checks.atMs) ? checks : undefined;
+}
+
 /** The Run's newest pull request as one listing cell, such as "#12 merged". */
 export function pullRequestCell(run) {
   const pullRequests = pullRequestsOf(run);
@@ -27,7 +33,8 @@ export function pullRequestCell(run) {
   const more = pullRequests.length > 1 ? ` +${pullRequests.length - 1}` : "";
   const state = ["opened", "closed", "reopened", "merged"].includes(newest.state)
     ? newest.state : Number.isSafeInteger(newest.mergedAtMs) ? "merged" : "opened";
-  return `#${newest.number} ${state}${more}`;
+  const checks = state === "opened" || state === "reopened" ? checksOf(newest) : undefined;
+  return `#${newest.number} ${state}${checks ? `, checks ${checks.state}` : ""}${more}`;
 }
 
 /** One line per pull request of the Run, for `dure runs show`. */
@@ -41,7 +48,11 @@ export function pullRequestLines(run, nowMs) {
     ].filter(([, at]) => Number.isSafeInteger(at))
       .sort(([, left], [, right]) => right - left)
       .map(([fact, at]) => `${fact} ${ageAgo(nowMs - at)}`);
-    return `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})`;
+    const line = `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})`;
+    const checks = checksOf(entry);
+    if (!checks) return line;
+    const link = checks.state === "failed" ? ` (${entry.url}/checks)` : "";
+    return `${line}, checks ${checks.state} on ${checks.headCommit.slice(0, 7)} ${ageAgo(nowMs - checks.atMs)}${link}`;
   });
 }
 

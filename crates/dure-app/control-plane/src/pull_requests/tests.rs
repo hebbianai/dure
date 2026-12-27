@@ -163,7 +163,7 @@ impl PullRequestStore for CountedStore {
     fn record_pull_request_events<'a>(
         &'a self,
         events: &'a [PullRequestEventV1],
-    ) -> StoreFuture<'a, usize> {
+    ) -> StoreFuture<'a, Vec<&'a PullRequestEventV1>> {
         Box::pin(self.store.record_pull_request_events(events))
     }
 }
@@ -183,6 +183,7 @@ fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
         closed_at: merged_at.map(Into::into),
         timeline_items: Default::default(),
         is_cross_repository: false,
+        checks: None,
     }
 }
 
@@ -237,6 +238,128 @@ impl Backend {
             .map(|record| (record.event.kind, record.event.pull_request.number))
             .collect()
     }
+}
+
+fn checked(state: &str, head: &str) -> HeadPullRequest {
+    let mut pr = pull_request(12, None);
+    pr.checks = Some(dure_source_control::forge::HeadPullRequestChecks {
+        head_commit: head.into(),
+        state: state.into(),
+    });
+    pr
+}
+
+#[tokio::test]
+async fn checks_follow_pushes_and_reruns_once_across_restarts_and_runs() {
+    let root = TempDir::new().unwrap();
+    let runs = [
+        branch_run("first", "/app/.git", "agent/fix", T0 + 70 * MINUTE),
+        branch_run("second", "/app/.git", "agent/fix", T0 + 95 * MINUTE),
+    ];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let mut expected = None;
+    for (minute, host, head, change) in [
+        (90, "PENDING", &a, None),
+        (91, "FAILURE", &a, Some("failed")),
+        (92, "FAILURE", &a, None),
+        (93, "ERROR", &a, None),
+        (94, "FUTURE", &a, None),
+        (95, "PENDING", &b, Some("running")),
+        (96, "ERROR", &b, Some("failed")),
+        (97, "EXPECTED", &b, Some("running")),
+        (98, "FAILURE", &b, Some("failed")),
+        (99, "SUCCESS", &b, Some("passed")),
+        (100, "SUCCESS", &a, Some("passed")),
+        (101, "SUCCESS", &a, None),
+    ] {
+        if minute == 93 || minute == 101 {
+            backend.store.store.close().await;
+            backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+        }
+        backend.forge.show("agent/fix", checked(host, head));
+        let now = T0 + minute * MINUTE;
+        backend.wake(now).await;
+        let records = backend
+            .store
+            .store
+            .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+            .await
+            .unwrap();
+        if let Some(state) = change {
+            expected = Some(json!({"state":state,"headCommit":head,"atMs":now}));
+            let event = &records.last().unwrap().event;
+            assert_eq!(event.kind.code(), "pr.checks");
+            assert_eq!(event.subject.run, runs[usize::from(minute >= 95)].run);
+            assert_eq!((event.occurred_at_ms, event.observed_at_ms), (now, now));
+        }
+        let facts =
+            |i: usize| dure_app::listed_pull_request_facts(&records, |s| s.run == runs[i].run);
+        assert!(facts(1).is_empty());
+        let fact = serde_json::to_value(&facts(0)[0]).unwrap();
+        assert_eq!(fact["state"], "opened");
+        assert_eq!(fact.get("checks"), expected.as_ref(), "minute {minute}");
+    }
+}
+
+#[tokio::test]
+async fn running_checks_expire_after_a_day_and_respect_the_host_budget() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let day = 24 * 60 * MINUTE;
+    let now = T0 + 2 * day;
+    let head = "a".repeat(40);
+    backend.forge.show("agent/fix", checked("FAILURE", &head));
+    backend.wake(now - 10 * MINUTE).await;
+    backend.forge.show("agent/fix", checked("PENDING", &head));
+    assert_eq!(backend.wake(now).await, Some(now + MINUTE));
+    backend.observer.budget.answered(
+        Some(&dure_source_control::forge::ForgeRateLimit {
+            limit: 5000,
+            remaining: 499,
+            reset_at: "2026-12-08T00:30:00Z".into(),
+        }),
+        now,
+    );
+    assert_eq!(backend.wake(now + MINUTE).await, Some(now + 11 * MINUTE));
+    assert_eq!(backend.wake(now + day - MINUTE).await, Some(now + day));
+    assert_eq!(backend.wake(now + day).await, Some(now + day + 10 * MINUTE));
+}
+
+#[tokio::test]
+async fn closed_and_merged_answers_keep_the_last_running_check() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let head = "a".repeat(40);
+    let now = T0 + 90 * MINUTE;
+    backend.forge.show("agent/fix", checked("SUCCESS", &head));
+    backend.wake(now).await;
+    backend.forge.show("agent/fix", checked("PENDING", &head));
+    backend.wake(now + MINUTE).await;
+    for (minute, state) in [(2, "CLOSED"), (12, "MERGED")] {
+        let mut pr = checked("FAILURE", &head);
+        pr.state = state.into();
+        pr.closed_at = Some("2026-12-06T01:32:00Z".into());
+        if state == "MERGED" {
+            pr.merged_at = Some("2026-12-06T01:42:00Z".into());
+        }
+        backend.forge.show("agent/fix", pr);
+        backend.wake(now + minute * MINUTE).await;
+        let records = backend
+            .store
+            .store
+            .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+            .await
+            .unwrap();
+        let fact = serde_json::to_value(&listed_pull_request_facts(&records, |_| true)[0]).unwrap();
+        assert_eq!(fact["state"], state.to_lowercase());
+        assert_eq!(fact["checks"]["state"], "running");
+        assert_eq!(fact["checks"]["atMs"], now + MINUTE);
+    }
+    assert_eq!(backend.wake(now + 22 * MINUTE).await, None);
 }
 
 #[tokio::test]

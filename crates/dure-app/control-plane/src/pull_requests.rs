@@ -158,7 +158,7 @@ pub(super) struct PassIo<'a> {
 pub(super) struct PullRequestObserver {
     /// The watch window's branch Runs, by Run.
     runs: BTreeMap<OperationIdV1, BranchRunV1>,
-    /// Every event recorded for those Runs.
+    /// Lifecycle history and the last checks per pull request.
     events: Vec<PullRequestEventV1>,
     /// Where the next Run read starts; `None` before the first.
     next_read_ms: Option<i64>,
@@ -296,6 +296,11 @@ impl PullRequestObserver {
 
     fn remember(&mut self, events: impl IntoIterator<Item = PullRequestEventV1>) {
         for event in events {
+            if event.checks.is_some() {
+                self.events.retain(|known| {
+                    known.checks.is_none() || known.pull_request.url != event.pull_request.url
+                });
+            }
             if !self
                 .events
                 .iter()
@@ -372,8 +377,8 @@ impl PullRequestObserver {
                         ));
                     }
                 }
-                io.store.record_pull_request_events(&events).await?;
-                self.remember(events);
+                let recorded = io.store.record_pull_request_events(&events).await?;
+                self.remember(recorded.into_iter().cloned());
                 self.budget.answered(answer.rate_limit.as_ref(), now_ms);
                 io.observations.clear_host_wide();
                 let schedule = self
@@ -425,7 +430,7 @@ impl PullRequestObserver {
     }
 }
 
-/// Attach each Run's pull requests with their states and host times.
+/// Attach each Run's pull requests with their states, times and latest checks.
 /// Omit the field if the events cannot be read.
 pub(crate) async fn attach_to_runs(
     store: &SqliteDomainStore,

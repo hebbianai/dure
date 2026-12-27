@@ -2235,6 +2235,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+    crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_URL_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_CHECKS_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4139,6 +4143,24 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
                     ],
                     "migrate_v104_to_v105",
+                )
+                .await?;
+            }
+            105 => {
+                // Readers before this step reject pr.checks and its payload.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    105,
+                    106,
+                    &[
+                        crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_URL_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_CHECKS_INDEX,
+                    ],
+                    "migrate_v105_to_v106",
                 )
                 .await?;
             }

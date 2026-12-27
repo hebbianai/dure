@@ -338,10 +338,13 @@ still reaches the parent under the Run's notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+Checks first appear when they pass or fail on an open pull request. After a
+push or rerun, Dure shows them as running until it sees the next result.
 After all pull requests close without merging, it checks every ten minutes
 for up to seven days after the last close. `dure runs list` shows the latest
-state in the `PULL REQUEST` column. `dure runs show` gives the link and times
-(`pullRequests` in `--json`). A repository the backend can't ask about gets
+state and, while open, the checks in the `PULL REQUEST` column. `dure runs show`
+gives the link and times, the checked commit and a link to failed checks
+(`pullRequests[].checks` in `--json`). A repository the backend can't ask about gets
 one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the

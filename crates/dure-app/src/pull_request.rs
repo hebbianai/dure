@@ -25,6 +25,8 @@ pub enum PullRequestEventKindV1 {
     Reopened,
     #[serde(rename = "pr.merged")]
     Merged,
+    #[serde(rename = "pr.checks")]
+    Checks,
 }
 
 impl PullRequestEventKindV1 {
@@ -35,8 +37,25 @@ impl PullRequestEventKindV1 {
             Self::Closed => "pr.closed",
             Self::Reopened => "pr.reopened",
             Self::Merged => "pr.merged",
+            Self::Checks => "pr.checks",
         }
     }
+}
+
+/// The combined result for the head commit, as last observed on the host.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestCheckStateV1 {
+    Failed,
+    Passed,
+    Running,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestChecksV1 {
+    pub state: PullRequestCheckStateV1,
+    pub head_commit: String,
 }
 
 /// How Dure knows a fact. Every event here is the host's own answer.
@@ -75,7 +94,10 @@ pub struct PullRequestEventV1 {
     pub evidence: PullRequestEvidenceV1,
     pub pull_request: PullRequestRefV1,
     pub subject: PullRequestEventSubjectV1,
-    /// When it happened, by the host's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<PullRequestChecksV1>,
+    /// When it happened, by the host's clock. A check rollup has no time
+    /// of its own, so for pr.checks this is the observation time.
     pub occurred_at_ms: i64,
     /// When this backend saw it, by its own clock.
     pub observed_at_ms: i64,
@@ -98,8 +120,28 @@ impl PullRequestEventV1 {
             evidence: PullRequestEvidenceV1::Observed,
             pull_request,
             subject,
+            checks: None,
             occurred_at_ms,
             observed_at_ms,
+        }
+    }
+
+    #[must_use]
+    pub fn observed_checks(
+        pull_request: PullRequestRefV1,
+        subject: PullRequestEventSubjectV1,
+        checks: PullRequestChecksV1,
+        observed_at_ms: i64,
+    ) -> Self {
+        Self {
+            checks: Some(checks),
+            ..Self::observed(
+                PullRequestEventKindV1::Checks,
+                pull_request,
+                subject,
+                observed_at_ms,
+                observed_at_ms,
+            )
         }
     }
 
@@ -148,6 +190,15 @@ impl PullRequestEventV1 {
         if self.occurred_at_ms < 0 || self.observed_at_ms < 0 {
             return Err(invalid("occurredAtMs", "times must be nonnegative"));
         }
+        if self.checks.is_some() != (self.kind == PullRequestEventKindV1::Checks) {
+            return Err(invalid("checks", "required only for pr.checks"));
+        }
+        if let Some(checks) = &self.checks {
+            crate::domain_store::validate_git_object_id("checks.headCommit", &checks.head_commit)?;
+            if self.occurred_at_ms != self.observed_at_ms {
+                return Err(invalid("occurredAtMs", "checks use the observation time"));
+            }
+        }
         Ok(())
     }
 }
@@ -163,7 +214,9 @@ pub fn pull_request_event_id(
         PullRequestEventKindV1::Opened | PullRequestEventKindV1::Merged => {
             format!("{}:{url}", kind.code())
         }
-        PullRequestEventKindV1::Closed | PullRequestEventKindV1::Reopened => {
+        PullRequestEventKindV1::Closed
+        | PullRequestEventKindV1::Reopened
+        | PullRequestEventKindV1::Checks => {
             format!("{}:{url}@{occurred_at_ms}", kind.code())
         }
     }
@@ -187,6 +240,14 @@ pub enum PullRequestStateV1 {
     Merged,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestCheckFactV1 {
+    pub state: PullRequestCheckStateV1,
+    pub head_commit: String,
+    pub at_ms: i64,
+}
+
 /// One pull request of a Run, folded from its events.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -202,6 +263,8 @@ pub struct PullRequestFactV1 {
     pub reopened_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<PullRequestCheckFactV1>,
 }
 
 /// A Run (or an Agent across its Runs) lists only pull requests it opened
@@ -225,7 +288,7 @@ pub fn listed_pull_request_facts(
     pull_request_facts(events.filter(|event| urls.contains(&event.pull_request.url)))
 }
 
-/// Keep the latest host time of each kind, independent of append order.
+/// Keep the latest time of each kind, independent of append order.
 #[must_use]
 pub fn pull_request_facts<'a>(
     events: impl IntoIterator<Item = &'a PullRequestEventV1>,
@@ -243,12 +306,28 @@ pub fn pull_request_facts<'a>(
                 closed_at_ms: None,
                 reopened_at_ms: None,
                 merged_at_ms: None,
+                checks: None,
             });
         let time = match event.kind {
             PullRequestEventKindV1::Opened => &mut fact.opened_at_ms,
             PullRequestEventKindV1::Closed => &mut fact.closed_at_ms,
             PullRequestEventKindV1::Reopened => &mut fact.reopened_at_ms,
             PullRequestEventKindV1::Merged => &mut fact.merged_at_ms,
+            PullRequestEventKindV1::Checks => {
+                if let Some(checks) = &event.checks
+                    && fact
+                        .checks
+                        .as_ref()
+                        .is_none_or(|last| last.at_ms < event.observed_at_ms)
+                {
+                    fact.checks = Some(PullRequestCheckFactV1 {
+                        state: checks.state,
+                        head_commit: checks.head_commit.clone(),
+                        at_ms: event.observed_at_ms,
+                    });
+                }
+                continue;
+            }
         };
         *time = (*time).max(Some(event.occurred_at_ms));
     }
@@ -369,6 +448,44 @@ mod tests {
     }
 
     #[test]
+    fn checks_use_observation_time_and_do_not_change_the_pull_request_state() {
+        let opened = PullRequestEventV1::observed(
+            PullRequestEventKindV1::Opened,
+            pull_request(12),
+            subject(),
+            1,
+            2,
+        );
+        let head = "a".repeat(40);
+        let check = |state: &str, at: i64| {
+            let mut value = serde_json::to_value(&opened).unwrap();
+            value["kind"] = serde_json::json!("pr.checks");
+            value["eventId"] =
+                serde_json::json!(format!("pr.checks:{}@{at}", opened.pull_request.url));
+            value["occurredAtMs"] = at.into();
+            value["observedAtMs"] = at.into();
+            value["checks"] = serde_json::json!({"state": state, "headCommit": head});
+            let event: PullRequestEventV1 = serde_json::from_value(value.clone()).unwrap();
+            event.validate().unwrap();
+            assert_eq!(serde_json::to_value(&event).unwrap(), value);
+            event
+        };
+        let mut failed = check("failed", 3);
+        let running = check("running", 4);
+        let passed = check("passed", 5);
+        let facts = pull_request_facts([&passed, &opened, &running, &failed]);
+        assert_eq!(
+            serde_json::to_value(facts).unwrap(),
+            serde_json::json!([{
+                "number":12, "url":opened.pull_request.url, "state":"opened", "openedAtMs":1,
+                "checks":{"state":"passed","headCommit":head,"atMs":5}
+            }])
+        );
+        failed.observed_at_ms += 1;
+        assert!(failed.validate().is_err());
+    }
+
+    #[test]
     fn an_event_whose_url_id_or_names_disagree_is_refused() {
         let valid = PullRequestEventV1::observed(
             PullRequestEventKindV1::Opened,
@@ -481,6 +598,7 @@ mod tests {
                     reopened_at_ms: None,
                     opened_at_ms: Some(10),
                     merged_at_ms: Some(20),
+                    checks: None,
                 },
                 PullRequestFactV1 {
                     number: 20,
@@ -490,6 +608,7 @@ mod tests {
                     reopened_at_ms: None,
                     opened_at_ms: Some(30),
                     merged_at_ms: None,
+                    checks: None,
                 },
             ]
         );

@@ -14,9 +14,9 @@ use crate::{
 };
 
 pub const MIN_SUPPORTED_STORE_SCHEMA_VERSION: u32 = 1;
-pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 105;
-pub const CURRENT_STORE_READER_VERSION: u32 = 105;
-pub const CURRENT_STORE_WRITER_VERSION: u32 = 105;
+pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 106;
+pub const CURRENT_STORE_READER_VERSION: u32 = 106;
+pub const CURRENT_STORE_WRITER_VERSION: u32 = 106;
 pub const AGENT_CHECKPOINT_SCHEMA_VERSION_V1: u16 = 1;
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
@@ -841,7 +841,10 @@ pub(crate) fn validate_token(field: &'static str, value: &str) -> Result<(), Dom
     Ok(())
 }
 
-fn validate_git_object_id(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+pub(crate) fn validate_git_object_id(
+    field: &'static str,
+    value: &str,
+) -> Result<(), DomainStoreErrorV1> {
     if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(DomainStoreErrorV1::InvalidRecord {
             field,
