@@ -94,7 +94,12 @@ export interface SessionPresentation
 	 * the turn was cut off, where that is known. Without `continuesAtMs` it
 	 * waits for the provider to answer. A word on the wire; absent otherwise
 	 * and from older computers. */
-	readonly recoveryFault?: { readonly cause?: string };
+	readonly recoveryFault?: {
+		readonly cause?: string;
+		/** The wait, where the phone may settle it. Only the agent's own backend
+		 * says so to the phone, never this app. */
+		readonly attemptId?: string;
+	};
 	/** When the usage limit that stopped the Agent resets, beside
 	 * `displayState: "error"`: a terminal Agent's, while nothing continues it by
 	 * itself and it stands at the very episode its backend lists

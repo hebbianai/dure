@@ -49,7 +49,8 @@
  *   terminal agent's, which `&limit=<minutes>` stops at its limit.
  * - `goes-on`: it goes on by itself after a passing fault (#4529);
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
- *   cause its computer doesn't know.
+ *   cause its computer doesn't know. With `&choice` its computer takes the
+ *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -71,6 +72,7 @@ import { sha256Hex } from "@/lib/platform/sha256";
 import type { ComposerItem } from "../src/composerPictures";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { createApprovalGate } from "../src/approvalGate";
+import type { FaultChoiceState } from "../src/faultChoices";
 import { createHomeChatRequests } from "../src/homeChatRequests";
 import { homeRows, openRequests } from "../src/homeProjection";
 import { t } from "../src/i18n";
@@ -524,7 +526,10 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
-		...(scene.startsWith("goes-on") ? { recoveryFault: scene === "goes-on-unknown" ? {} : { cause: "connection_lost" } } : {}),
+		...(scene.startsWith("goes-on") ? { recoveryFault: {
+			...(scene === "goes-on-unknown" ? {} : { cause: "connection_lost" }),
+			...(query.has("choice") ? { attemptId: "attempt-1" } : {}),
+		} } : {}),
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
@@ -590,6 +595,7 @@ const asks =
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
 				...(scene === "asks-failed-limit" || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
+				faultChoices: () => ({ of: () => (query.get("choice") || undefined) as FaultChoiceState | undefined, choose: async () => {} }),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));

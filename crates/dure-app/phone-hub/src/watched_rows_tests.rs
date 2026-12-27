@@ -415,6 +415,7 @@ fn a_wait_after_a_passing_fault_is_served_as_a_quiet_row() {
             FaultWait {
                 fault: SessionRecoveryFault {
                     cause: Some("overloaded".into()),
+                    attempt_id: None,
                 },
                 continues_at_ms,
             },
