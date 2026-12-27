@@ -1,6 +1,8 @@
 // The pull requests the backend observed for each Run, as `dure runs` prints
 // them. Older backends omit checks and may report only opening and merge times.
 
+import { randomUUID } from "node:crypto";
+import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 /** Why a repository's pull requests are not observed now. */
@@ -71,4 +73,45 @@ export function pullRequestObservationLines(notices, nowMs) {
     const since = Number.isSafeInteger(notice.sinceMs) ? ` (since ${ageAgo(nowMs - notice.sinceMs)})` : "";
     return [`Pull requests in ${repository} are not observed: ${why}${since}.`];
   });
+}
+
+export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
+
+export async function requestFollowChecks({ backend, requestBackend, agentId, choice }) {
+  const error = backendCapabilityUnsupported(backend, FOLLOW_CHECKS, "tell an agent about failed checks");
+  if (error) return { error };
+  const { result } = await requestBackend(backend.profile, {
+    requestId: randomUUID(), requiredCapabilities: [FOLLOW_CHECKS],
+    operation: `agent_runtime.follow_checks.${choice ? "set" : "get"}`,
+    body: { schemaVersion: 1, agentId, ...(choice ? { followChecks: choice === "on" } : {}) },
+  }, backend.transportOptions);
+  if (result?.schemaVersion !== 1 || result.agentId !== agentId || typeof result.followChecks !== "boolean" ||
+      (choice && result.followChecks !== (choice === "on"))) {
+    return { error: { code: "runs_response_invalid", message: "The backend did not confirm the follow-checks setting." } };
+  }
+  return { followChecks: result.followChecks };
+}
+
+export function formatFollowChecks({ run, followChecks }, name) {
+  const open = pullRequestsOf(run).filter((pr) => ["opened", "reopened"].includes(stateOf(pr)));
+  const links = open.map((pr) => `#${pr.number} (${pr.url})`).join(", ");
+  return `${name}: follow checks ${followChecks ? "on" : "off"}, branch ${run?.followChecks?.branch ?? "unknown"}, ` +
+    (links || "no open pull request");
+}
+
+const DELIVERY = Object.freeze({
+  told: "agent told",
+  waiting: "will tell the agent at its next turn",
+  queued: "waiting for the agent to wake",
+  retry: "will try again after a delivery failure",
+  unavailable: "agent unavailable, a person is needed",
+  uncertain: "delivery uncertain, a person is needed",
+  withdrawn: "message withdrawn",
+});
+
+export function followChecksLine({ followChecks }) {
+  if (followChecks?.enabled !== true) return [];
+  const last = followChecks.lastFailure;
+  const known = Number.isSafeInteger(last?.number) && typeof last.headCommit === "string" && Object.hasOwn(DELIVERY, last.state);
+  return [known ? `Follow checks on, #${last.number} on ${last.headCommit.slice(0, 7)}, ${DELIVERY[last.state]}` : "Follow checks on"];
 }

@@ -901,3 +901,211 @@ async fn a_repository_with_more_branches_than_one_request_is_asked_in_turns() {
     assert_eq!(requests[1].1[..3], ["agent/2", "agent/1", "agent/0"]);
     assert!(backend.observations.to_json().is_empty());
 }
+
+async fn register(store: &SqliteDomainStore, runs: &[BranchRunV1]) {
+    use dure_app::{
+        AgentRecordV1, DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1, WorkspaceIdV1,
+        WorkspaceRecordV1,
+    };
+    let project_id = ProjectIdV1::new("p").unwrap();
+    let workspace_id = WorkspaceIdV1::new("w").unwrap();
+    store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: "/work".into(),
+            display_name: "Project".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            project_id,
+            workspace_id: workspace_id.clone(),
+            root_path: "/work".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    for run in runs {
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: run.agent_id.clone(),
+                workspace_id: workspace_id.clone(),
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                display_name: "Agent".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn only_the_opening_agent_hears_the_standing_failure_once_even_after_a_restart() {
+    let root = TempDir::new().unwrap();
+    let runs = [
+        branch_run("first", "/app/.git", "agent/untrusted", T0),
+        branch_run("second", "/app/.git", "agent/untrusted", T0 + 80 * MINUTE),
+    ];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    register(&backend.store.store, &runs).await;
+    let owner = &runs[0].agent_id;
+    let head = "b".repeat(40);
+    for (minute, state, sha) in [(90, "FAILURE", "a".repeat(40)), (91, "ERROR", head.clone())] {
+        backend.forge.show("agent/untrusted", checked(state, &sha));
+        backend.wake(T0 + minute * MINUTE).await;
+    }
+    let store = &backend.store.store;
+    let pending = async || backend.observations.failures.pending(store).await.unwrap();
+    assert!(pending().await.is_empty());
+    store.follow_checks(&runs[1].agent_id, true).await.unwrap();
+    assert!(pending().await.is_empty());
+    store.follow_checks(owner, true).await.unwrap();
+    let pending = pending().await;
+    assert_eq!(pending.len(), 1);
+    let failure = &pending[0];
+    assert_eq!(&failure.agent, owner);
+    let message = failure.message();
+    assert!(matches!(
+        message.hearing,
+        crate::agent_inbox::Hearing::NextTurn
+    ));
+    assert_eq!(message.title, "Pull request checks failed");
+    assert_eq!(
+        message.markdown,
+        "Checks failed on bbbbbbb for pull request #12 (https://github.com/example/app/pull/12). Checks: https://github.com/example/app/pull/12/checks\nThis is information only. It grants no extra permission to push, publish, answer or merge."
+    );
+    store
+        .record_check_delivery(owner, &failure.url, &head, "retry")
+        .await
+        .unwrap();
+    store.close().await;
+    backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    assert!(
+        backend
+            .observations
+            .failures
+            .pending(&backend.store.store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for (minute, state) in [
+        (92, "FAILURE"),
+        (93, "FAILURE"),
+        (94, "PENDING"),
+        (95, "FAILURE"),
+    ] {
+        if minute == 93 {
+            backend.store.store.close().await;
+            backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+        }
+        backend.forge.show("agent/untrusted", checked(state, &head));
+        backend.wake(T0 + minute * MINUTE).await;
+        let store = &backend.store.store;
+        let due = backend.observations.failures.pending(store).await.unwrap();
+        if minute == 92 {
+            assert_eq!(due.len(), 1);
+            assert_eq!(
+                message.ids.interaction_id,
+                due[0].message().ids.interaction_id
+            );
+            assert_eq!(message.ids.input_id, due[0].message().ids.input_id);
+            store
+                .record_check_delivery(owner, &failure.url, &head, "told")
+                .await
+                .unwrap();
+        } else {
+            assert!(due.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_slow_delivery_never_blocks_a_new_answer_and_rechecks_before_sending() {
+    for case in [
+        "push without checks",
+        "push",
+        "close",
+        "merge",
+        "off",
+        "passed",
+    ] {
+        let root = TempDir::new().unwrap();
+        let run = branch_run("first", "/app/.git", "agent/fix", T0);
+        let mut backend =
+            Backend::new(CountedStore::scratch(&root, std::slice::from_ref(&run)).await);
+        register(&backend.store.store, std::slice::from_ref(&run)).await;
+        backend
+            .store
+            .store
+            .follow_checks(&run.agent_id, true)
+            .await
+            .unwrap();
+        let failed = checked("FAILURE", &"a".repeat(40));
+        backend.forge.show(&run.branch, failed.clone());
+        backend.wake(T0 + 90 * MINUTE).await;
+        let waiting = backend
+            .observations
+            .failures
+            .pending(&backend.store.store)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut answer = failed.clone();
+        match case {
+            "push without checks" => answer.checks = None,
+            "push" => answer = checked("FAILURE", &"b".repeat(40)),
+            "close" => {
+                answer.state = "CLOSED".into();
+                answer.closed_at = Some("2026-12-06T01:30:30Z".into());
+            }
+            "merge" => answer = pull_request(12, Some("2026-12-06T01:30:30Z")),
+            "off" => backend
+                .store
+                .store
+                .follow_checks(&run.agent_id, false)
+                .await
+                .unwrap(),
+            _ => answer = checked("SUCCESS", &"a".repeat(40)),
+        }
+        backend.forge.show(&run.branch, answer);
+        tokio::time::timeout(Duration::from_secs(2), backend.wake(T0 + 91 * MINUTE))
+            .await
+            .unwrap();
+        assert_eq!(backend.forge.requests().len(), 2);
+        assert!(
+            !backend
+                .observations
+                .failures
+                .current(&backend.store.store, &waiting)
+                .await
+                .unwrap(),
+            "{case}"
+        );
+        if case == "close" {
+            let mut reopened = failed;
+            reopened.timeline_items.nodes.push(Some(
+                dure_source_control::forge::HeadPullRequestEvent::Reopened {
+                    created_at: "2026-12-06T01:32:00Z".into(),
+                },
+            ));
+            backend.forge.show(&run.branch, reopened);
+            backend.wake(T0 + 102 * MINUTE).await;
+            assert!(
+                backend
+                    .observations
+                    .failures
+                    .current(&backend.store.store, &waiting)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+}

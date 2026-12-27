@@ -52,6 +52,7 @@ struct Entry {
 /// The current notices, by shared Git directory.
 #[derive(Debug, Default)]
 pub(crate) struct PullRequestObservations {
+    pub(crate) failures: super::follow::Failures,
     notices: Mutex<BTreeMap<String, Entry>>,
 }
 

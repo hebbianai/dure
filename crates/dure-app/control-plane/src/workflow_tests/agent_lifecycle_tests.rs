@@ -166,6 +166,52 @@ async fn get_and_put_manage_agent_lifecycle_and_attach_to_run_listings() {
         })
     );
     assert!(per_entry.get("lifecycle").is_none());
+    state
+        .store
+        .follow_checks(&ephemeral_id, true)
+        .await
+        .unwrap();
+    super::terminal_inbox_tests::failed_checks(
+        &state,
+        &ephemeral_id,
+        eph_entry["operationId"].as_str().unwrap(),
+    )
+    .await;
+    state
+        .store
+        .record_check_delivery(
+            &ephemeral_id,
+            "https://github.com/example/app/pull/12",
+            &"a".repeat(40),
+            "told",
+        )
+        .await
+        .unwrap();
+    let old = dispatch(&state, &list_req).await.unwrap();
+    assert!(
+        old["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run.get("followChecks").is_none())
+    );
+    list_req
+        .expected
+        .required_capabilities
+        .push("agent_runtime.follow_checks.v1".into());
+    let new = dispatch(&state, &list_req).await.unwrap();
+    for run in new["runs"].as_array().unwrap() {
+        if run["agentId"] == ephemeral_id.as_str() {
+            assert_eq!(
+                run["followChecks"]["lastFailure"],
+                json!({"number":12,"headCommit":"a".repeat(40),"state":"told"})
+            );
+        }
+        assert_eq!(
+            run["followChecks"]["enabled"],
+            run["agentId"] == ephemeral_id.as_str()
+        );
+    }
 }
 
 #[tokio::test]

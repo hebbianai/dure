@@ -80,6 +80,7 @@ async fn a_finished_removal_deletes_the_choice_and_takes_none_after() {
     let store = store(&root).await;
     for id in ["agent-a", "agent-b"] {
         store.keep_agent_awake(&agent(id), true).await.unwrap();
+        store.follow_checks(&agent(id), true).await.unwrap();
     }
     // The stopped close a removal leaves before its cleanup finishes; this
     // test reads no more of its record than whether it finished.
@@ -96,7 +97,13 @@ async fn a_finished_removal_deletes_the_choice_and_takes_none_after() {
         .await
         .unwrap();
     assert_eq!(kept(&store).await, (false, true));
+    assert!(!store.follows_checks(&agent("agent-a")).await.unwrap());
+    assert!(store.follows_checks(&agent("agent-b")).await.unwrap());
     for id in ["agent-a", "agent-unknown"] {
+        assert!(matches!(
+            store.follow_checks(&agent(id), true).await,
+            Err(DomainStoreErrorV1::NotFound { .. })
+        ));
         assert!(matches!(
             store.keep_agent_awake(&agent(id), true).await,
             Err(DomainStoreErrorV1::NotFound { .. })
@@ -134,4 +141,31 @@ async fn schema_ninety_seven_gains_the_agents_kept_awake() {
         .await
         .unwrap();
     assert_eq!(kept(&migrated).await, (true, false));
+}
+
+#[tokio::test]
+async fn pull_request_following_is_off_after_migration_and_survives_a_restart() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let original = store(&root).await;
+    for statement in [
+        "DROP TABLE IF EXISTS agents_following_checks",
+        "DROP TABLE IF EXISTS pull_request_deliveries",
+        "UPDATE store_metadata SET schema_version = 107, min_reader_version = 107, min_writer_version = 107",
+    ] {
+        sqlx::query(statement)
+            .execute(&original.pool)
+            .await
+            .unwrap();
+    }
+    original.close().await;
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(migrated.schema_info().schema_version, 108);
+    let a = agent("agent-a");
+    assert!(!migrated.follows_checks(&a).await.unwrap());
+    migrated.follow_checks(&a, true).await.unwrap();
+    migrated.close().await;
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(reopened.follows_checks(&a).await.unwrap());
+    assert!(!reopened.follows_checks(&agent("agent-b")).await.unwrap());
 }

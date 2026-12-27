@@ -8,7 +8,8 @@
 //! off when the host refuses ([`cadence`]). What the host shows becomes
 //! observed events ([`derive`]), recorded once each in the store.
 //! A repository the observer can't ask about has a notice that
-//! `dure runs list` shows ([`status`]); nothing reaches an agent's session.
+//! `dure runs list` shows ([`status`]). [`follow`] hands failed checks to
+//! the opening Agent's inbox when asked, independently of this observer.
 //!
 //! The observer runs only on the backend that holds mutation authority, with
 //! the app open or not. It sleeps until its next scheduled ask, or until a Run
@@ -34,6 +35,7 @@ use crate::ServiceState;
 
 mod cadence;
 mod derive;
+pub(crate) mod follow;
 mod forge;
 mod status;
 mod store;
@@ -104,6 +106,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             // takes over.
             if observer.take().is_some() {
                 service.observations.retain(|_| false);
+                service.observations.failures.retain(|_, _| false);
             }
             AUTHORITY_CHECK
         };
@@ -206,6 +209,11 @@ impl PullRequestObserver {
         };
         self.schedules.retain(|repository, _| watched(repository));
         io.observations.retain(watched);
+        io.observations.failures.retain(|dir, branch| {
+            watches.iter().any(|watch| {
+                watch.git_common_dir == dir && watch.branches.iter().any(|b| b.branch == branch)
+            })
+        });
         if self.budget.held(now_ms).is_none() {
             let mut due: Vec<&RepositoryWatch> = watches
                 .iter()
@@ -382,7 +390,14 @@ impl PullRequestObserver {
                         ));
                     }
                 }
-                let recorded = io.store.record_pull_request_events(&events).await?;
+                let recorded = io.store.record_pull_request_events(&events).await;
+                // Use this answer, including repeated rollups and branches
+                // without checks. Neither is in the appended events.
+                io.observations
+                    .failures
+                    .replace(&watch.git_common_dir, query.branches(), &events);
+                // Even a failed write must invalidate an obsolete head.
+                let recorded = recorded?;
                 // An expired Run may already own an opening in the store.
                 // Keep this Run's lifecycle evidence for the watch, but only
                 // update checks when the store accepted a change.
@@ -423,6 +438,9 @@ impl PullRequestObserver {
                 None
             }
             Err(refusal) => {
+                io.observations
+                    .failures
+                    .replace(&watch.git_common_dir, query.branches(), &[]);
                 let host_wide = self.budget.refused(refusal, now_ms);
                 let schedule = self
                     .schedules

@@ -1049,3 +1049,91 @@ async fn a_refusal_row_ends_when_the_chat_is_stopped() {
     .unwrap();
     assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
 }
+
+#[tokio::test]
+async fn pull_request_follow_checks_over_the_wire_and_at_the_next_chat_turn() {
+    for case in ["busy", "resting", "ended", "off"] {
+        let chat = chat_agent().await;
+        let state = &chat.state;
+        let request = async |switch: Option<bool>| {
+            let mut body = json!({"schemaVersion":1,"agentId":chat.agent});
+            let suffix = if let Some(on) = switch {
+                body["followChecks"] = json!(on);
+                "set"
+            } else {
+                "get"
+            };
+            let mut wire = orchestration_backend_request(
+                state,
+                "agent_runtime.follow_checks.get",
+                "",
+                Value::Null,
+            );
+            wire.operation = format!("agent_runtime.follow_checks.{suffix}");
+            wire.expected.required_capabilities = vec!["agent_runtime.follow_checks.v1".into()];
+            wire.body = body;
+            dispatch(state, &wire).await.unwrap()
+        };
+        assert_eq!(request(None).await["followChecks"], false);
+        assert_eq!(request(Some(true)).await["followChecks"], true);
+        crate::workflow_tests::terminal_inbox_tests::failed_checks(state, &chat.agent, "run").await;
+        let failures = &state.pull_requests.observations().failures;
+        match case {
+            "busy" => {
+                let mut existing = child_result_delivery_tests::ChatConversation {
+                    binding: chat.binding.clone(),
+                    sequence: 0,
+                };
+                let row = existing.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted);
+                existing.commit(state, vec![row]).await;
+            }
+            "ended" => {
+                agent_runtime_close_apply::apply(
+                    state,
+                    "stop",
+                    agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                        schema_version: 1,
+                        agent_id: chat.agent.clone(),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            "resting" => rest_if_idle(state, &chat.agent, IDLE_AFTER).await.unwrap(),
+            _ => {}
+        }
+        let queued = async || {
+            conversation::read(state, &chat.binding)
+                .await
+                .unwrap()
+                .queued_inputs
+                .inputs
+                .len()
+        };
+        failures.pass(state).await.unwrap();
+        failures.pass(state).await.unwrap();
+        let status = state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .unwrap();
+        match case {
+            "busy" => {
+                assert_eq!(status, "waiting");
+                assert_eq!(queued().await, 0);
+            }
+            "ended" => {
+                assert_eq!(status, "unavailable");
+                assert_eq!(queued().await, 0);
+            }
+            _ => {
+                assert_eq!(status, "queued");
+                assert_eq!(queued().await, 1);
+                assert_eq!(request(Some(false)).await["followChecks"], false);
+                failures.pass(state).await.unwrap();
+                assert_eq!(queued().await, 0);
+            }
+        }
+    }
+}

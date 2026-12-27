@@ -284,6 +284,166 @@ impl SqliteDomainStore {
     }
 }
 
+pub(crate) const CREATE_FOLLOWERS: &str = "CREATE TABLE IF NOT EXISTS agents_following_checks (
+    agent_id TEXT PRIMARY KEY NOT NULL
+)";
+pub(crate) const CREATE_DELIVERIES: &str = "CREATE TABLE IF NOT EXISTS pull_request_deliveries (
+    url TEXT NOT NULL,
+    head_commit TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (url, head_commit)
+)";
+pub(crate) const CREATE_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id)";
+
+pub(crate) const CREATE_QUEUED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state = 'queued'";
+
+impl SqliteDomainStore {
+    pub async fn follow_checks(
+        &self,
+        agent: &AgentIdV1,
+        on: bool,
+    ) -> Result<(), DomainStoreErrorV1> {
+        self.set_agent_switch(
+            agent,
+            if on {
+                "INSERT OR IGNORE INTO agents_following_checks VALUES (?1)"
+            } else {
+                "DELETE FROM agents_following_checks WHERE agent_id = ?1"
+            },
+            "follow_checks",
+        )
+        .await
+    }
+
+    pub async fn follows_checks(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agents_following_checks WHERE agent_id = ?1)",
+        )
+        .bind(agent.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(delivery_error)
+    }
+
+    /// Only the opening assigns an open PR to a Run. A check or reopening may
+    /// have a different subject on the same branch.
+    pub async fn check_recipient(
+        &self,
+        url: &str,
+        head: &str,
+    ) -> Result<Option<AgentIdV1>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT agent_id FROM agents_following_checks WHERE agent_id = (
+              SELECT json_extract(event_json, '$.subject.agentId') FROM pull_request_events
+              WHERE event_id = 'pr.opened:' || ?1)
+              AND NOT EXISTS (SELECT 1 FROM pull_request_deliveries WHERE url=?1 AND head_commit=?2
+              AND state IN ('told','uncertain','withdrawn'))",
+        )
+        .bind(url)
+        .bind(head)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(delivery_error)?
+        .map(|id| AgentIdV1::new(id).map_err(|e| corrupt_identifier("agent_id", e)))
+        .transpose()
+    }
+
+    pub async fn check_delivery(
+        &self,
+        url: &str,
+        head: &str,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT state FROM pull_request_deliveries WHERE url=?1 AND head_commit=?2",
+        )
+        .bind(url)
+        .bind(head)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(delivery_error)
+    }
+
+    pub async fn record_check_delivery(
+        &self,
+        agent: &AgentIdV1,
+        url: &str,
+        head: &str,
+        state: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(
+            "INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(url, head_commit) DO UPDATE SET state = excluded.state
+             WHERE state <> excluded.state AND state <> 'told'",
+        )
+        .bind(url)
+        .bind(head)
+        .bind(agent.as_str())
+        .bind(state)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(delivery_error)
+    }
+
+    pub async fn queued_check_deliveries(
+        &self,
+    ) -> Result<Vec<(AgentIdV1, String, String)>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT agent_id,url,head_commit FROM pull_request_deliveries WHERE state='queued'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(delivery_error)?
+        .into_iter()
+        .map(|(id, url, head)| {
+            Ok((
+                AgentIdV1::new(id).map_err(|e| corrupt_identifier("agent_id", e))?,
+                url,
+                head,
+            ))
+        })
+        .collect()
+    }
+
+    /// One lookup for the page. Append order survives a clock change.
+    pub async fn check_followers(
+        &self,
+        agents: &[&str],
+    ) -> Result<
+        std::collections::BTreeMap<String, Option<(String, String, String)>>,
+        DomainStoreErrorV1,
+    > {
+        let ids = serde_json::to_string(agents).map_err(|e| serialization("check followers", e))?;
+        let rows = sqlx::query(
+            "SELECT f.agent_id, d.url, d.head_commit, d.state FROM agents_following_checks f
+             LEFT JOIN pull_request_deliveries d ON d.rowid = (
+                 SELECT max(rowid) FROM pull_request_deliveries WHERE agent_id = f.agent_id)
+             WHERE f.agent_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(delivery_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get("agent_id"),
+                    row.get::<Option<String>, _>("url")
+                        .map(|url| (url, row.get("head_commit"), row.get("state"))),
+                )
+            })
+            .collect())
+    }
+}
+
+fn delivery_error(error: sqlx::Error) -> DomainStoreErrorV1 {
+    map_sqlx("pull_request_deliveries", error)
+}
+
 #[cfg(test)]
 mod tests {
     use dure_app::{

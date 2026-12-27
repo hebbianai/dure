@@ -1146,3 +1146,135 @@ async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_o
         signed_out
     );
 }
+
+pub(super) async fn failed_checks(state: &ServiceState, agent: &AgentIdV1, run: &str) {
+    use dure_app::{
+        PullRequestCheckStateV1, PullRequestChecksV1, PullRequestEventKindV1,
+        PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
+    };
+    let pr = PullRequestRefV1 {
+        repository: "example/app".into(),
+        number: 12,
+        url: "https://github.com/example/app/pull/12".into(),
+        head_branch: "agent/untrusted".into(),
+    };
+    let subject = PullRequestEventSubjectV1 {
+        agent_id: agent.clone(),
+        run: OperationIdV1::new(run).unwrap(),
+    };
+    let events = [
+        PullRequestEventV1::observed(
+            PullRequestEventKindV1::Opened,
+            pr.clone(),
+            subject.clone(),
+            1,
+            1,
+        ),
+        PullRequestEventV1::observed_checks(
+            pr.clone(),
+            subject,
+            PullRequestChecksV1 {
+                state: PullRequestCheckStateV1::Failed,
+                head_commit: "a".repeat(40),
+            },
+            2,
+        ),
+    ];
+    state
+        .store
+        .record_pull_request_events(&events)
+        .await
+        .unwrap();
+    state
+        .pull_requests
+        .observations()
+        .failures
+        .replace("/work", &[pr.head_branch], &events);
+}
+
+#[tokio::test]
+async fn pull_request_terminal_retries_a_known_refusal_and_never_retypes_an_uncertain_message() {
+    let outcomes = vec![
+        DeliveryOutcome::Fail("hmux_input_draft_pending", false),
+        DeliveryOutcome::Succeed,
+    ];
+    let (_root, _repo, state, agent, prompts, release) = terminal(outcomes, 1).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let url = "https://github.com/example/app/pull/12";
+    let head = "a".repeat(40);
+    let failures = &state.pull_requests.observations().failures;
+    let attempt = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            state
+                .pull_requests
+                .observations()
+                .failures
+                .pass(&state)
+                .await
+                .unwrap();
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while prompts.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let status = async || {
+        state
+            .store
+            .check_delivery(url, &head)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(status().await, "uncertain");
+    assert!(failures.pending(&state.store).await.unwrap().is_empty());
+    release.notify_one();
+    attempt.await.unwrap();
+    assert_eq!(status().await, "retry");
+    failures.pass(&state).await.unwrap();
+    failures.pass(&state).await.unwrap();
+    assert_eq!(status().await, "told");
+    let requests = prompts.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].delivery_idempotency_key,
+        requests[1].delivery_idempotency_key
+    );
+    assert!(!requests[1].handoff.contains("untrusted"));
+}
+
+#[tokio::test]
+async fn pull_request_durable_inbox_recognizes_the_same_message_before_the_sender_records_it() {
+    let (_root, mut state, _, prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let agent = child_result_delivery_tests::manage_coordinator(&state).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let failures = &state.pull_requests.observations().failures;
+    let message = failures.pending(&state.store).await.unwrap()[0].message();
+    let id = message.ids.interaction_id.clone();
+    let recipient = ChildParent::Agent {
+        agent_id: agent,
+        session: None,
+    };
+    let inbox = AgentInbox::waking(&state, &recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(inbox, AgentInbox::Session(_)));
+    inbox.deliver(&state, message).await.unwrap();
+    failures.pass(&state).await.unwrap();
+    assert!(failures.pending(&state.store).await.unwrap().is_empty());
+    assert_eq!(
+        child_result_delivery_tests::parent_message(&state, &context, &id).await["common"]["title"],
+        "Pull request checks failed"
+    );
+    assert_eq!(prompts.requests().len(), 1);
+}

@@ -6440,3 +6440,59 @@ it("finishes on the execution host and only prints Finish for an applying restar
   expect(unavailable).not.toContain("Finish");
   expect(unavailable).toContain("Recover:");
 });
+
+describe("dure runs follow-checks", () => {
+  const capability = "agent_runtime.follow_checks.v1";
+  const pr = { number: 12, url: "https://github.com/example/app/pull/12", state: "opened" };
+  function following() {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: [capability] };
+    f.entry.followChecks = { enabled: false, branch: "agent/fix" };
+    let enabled = false;
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, wire) => {
+      if (!wire.operation.startsWith("agent_runtime.follow_checks.")) return request(profile, wire);
+      if (wire.operation.endsWith(".set")) enabled = wire.body.followChecks;
+      return { result: { schemaVersion: 1, agentId: f.entry.agentId, followChecks: enabled } };
+    });
+    return f;
+  }
+
+  it("shows the branch before a PR, then its link, and confirms both choices", async () => {
+    const f = following();
+    const { name, agentId } = f.entry;
+    const run = (...args) => collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", name, ...args]) });
+    expect(formatRunsCommand(await run())).toContain(`${name}: follow checks off, branch agent/fix, no open pull request`);
+    expect(f.requestBackend.mock.calls.at(-1)[1].operation).toBe("agent_runtime.follow_checks.get");
+    const on = await run("on", "--json");
+    expect(on).toMatchObject({ ok: true, followChecks: true, run: { agentId, followChecks: { branch: "agent/fix", enabled: true } } });
+    expect(f.requestBackend.mock.calls.at(-1)[1]).toMatchObject({ operation: "agent_runtime.follow_checks.set",
+      requiredCapabilities: [capability], body: { schemaVersion: 1, agentId, followChecks: true } });
+    f.entry.pullRequests = [pr, { ...pr, number: 13, state: "closed" }];
+    expect(formatRunsCommand(await run())).toContain(`follow checks on, branch agent/fix, #12 (${pr.url})`);
+    expect((await run("off")).followChecks).toBe(false);
+    expect((await run("sometimes")).error.code).toBe("runs_request_invalid");
+  });
+
+  it("refuses an older backend without setting anything or changing show", async () => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: [] };
+    const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", f.entry.name, "on"]) });
+    expect(report.error).toMatchObject({ code: "backend_capability_unsupported", details: { capability } });
+    expect(operations(f)).not.toContain("agent_runtime.follow_checks.set");
+    const show = await collectRunsCommand(f);
+    expect(show.run).not.toHaveProperty("followChecks");
+    expect(formatRunsCommand(show)).not.toContain("Follow checks");
+  });
+
+  it.each([["told", "agent told"], ["waiting", "will tell the agent"], ["unavailable", "agent unavailable, a person is needed"],
+    ["uncertain", "delivery uncertain, a person is needed"], ["retry", "will try again"]])
+  ("shows %s in words and JSON only when negotiated", async (state, words) => {
+    const f = following();
+    f.entry.followChecks = { enabled: true, branch: "agent/fix", lastFailure: { number: 12, headCommit: "a".repeat(40), state } };
+    const shown = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(f.requestBackend.mock.calls[0][1].requiredCapabilities).toContain(capability);
+    expect(JSON.parse(JSON.stringify(shown)).run.followChecks).toEqual(f.entry.followChecks);
+    expect(formatRunsCommand(shown)).toContain(`Follow checks on, #12 on aaaaaaa, ${words}`);
+  });
+});
