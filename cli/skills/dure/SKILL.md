@@ -19,10 +19,13 @@ When you write to the person, choose the form that fits:
 | several things to compare | a Markdown table |
 
 Add `--permission` only to a question that asks leave to spend money, delete,
-publish, give access or sign in. All of these reach your conversation with the
-person, on the computer and the phone. When the person has to act or would want
-to know now (a blocker, the end of long work), tell them with
-`dure notify "..."`. The guide says when to stay quiet.
+publish, give access or sign in. What `dure notify` keeps is in your
+conversation with the person in Work, on the computer and the phone. It is also
+your answer when they wrote to you there: your final response is then not sent,
+so put the whole answer in it. Only `--progress` is no answer; it shows while a
+message of theirs waits for one. When the person has to act or would want to
+know now (a blocker, the end of long work), tell them with `dure notify "..."`.
+The guide says when to stay quiet.
 Give a command the person should run in a fenced code block of its own: the
 exact text to paste, without `$`. Say why first. The block gets a copy
 button. Short references stay inline.

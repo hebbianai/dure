@@ -35,8 +35,8 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
     let (delivery, instead) = if auto_reply {
         (
             "Your final response returns to this conversation automatically, as text.",
-            " After any `dure notify` without `--progress`, your final response is not sent: put \
-             your whole answer in that message.",
+            " Once a message by `dure notify` without `--progress` is kept, your final response is \
+             not sent: put your whole answer in that message.",
         )
     } else {
         // Dure cannot read this provider's transcript.
