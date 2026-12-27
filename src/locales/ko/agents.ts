@@ -475,6 +475,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.sessionExit.unknown": "Dure가 채팅이 종료된 이유를 확인하지 못했습니다.",
 	"agents.chat.cloudContactLost.said": "Dure와 이 Codex Cloud 작업의 연결이 끊겼습니다. 에이전트는 클라우드에서 계속 작업 중일 수 있습니다.",
 	"agents.chat.cloudContactLost.check": "다시 요청하기 전에 Codex에서 스레드를 확인하세요.",
+	"agents.chat.cloudContactLost.followed": "작업이 끝나면 Dure가 바로 답변을 요청합니다.",
 	"agents.chat.cloudContactLost.startNew": "Dure가 이 스레드를 이어갈 수 없습니다. 계속하려면 새 에이전트를 시작하세요.",
 	"agents.chat.cloudPush.private": "Dure가 변경 사항을 {branch} 브랜치에 푸시하도록 요청했습니다. 게시하지 말라고 한 작업은 제외됩니다.",
 	"agents.chat.cloudPush.internal": "회사 전체에 공개된 저장소라서, 작업에서 요청할 때만 {branch}에 푸시하도록 Dure가 요청했습니다.",

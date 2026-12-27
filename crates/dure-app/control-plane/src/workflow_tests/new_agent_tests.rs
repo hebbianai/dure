@@ -1205,6 +1205,40 @@ fi
     .await;
     let agent = &child.plan.agent_id;
     let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    fs::write(root.path().join("codex.release"), "").unwrap();
+    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+        .await
+        .unwrap();
+    // While Dure asks for the lost answer nobody hears that the agent is gone.
+    for asked in [false, true] {
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(page.queued_inputs.inputs.len(), usize::from(asked));
+        assert_eq!(
+            observe_agent(&state, agent).await.unwrap()["activity"],
+            "working"
+        );
+        let settled = child_result_delivery::settlement(&state, agent).await;
+        assert_eq!(settled.reading["state"], "working");
+        if !asked {
+            crate::agent_conversation::continuation::advance(&state, agent, None)
+                .await
+                .unwrap();
+        }
+    }
+    // Once somebody withdraws the question, the loss is news.
+    let question = newest_page(&service, &binding).await.queued_inputs.inputs[0]
+        .client_message_id
+        .clone();
+    state
+        .agent_conversations
+        .dispatch(
+            "agent_conversation.cancel_queued_turn",
+            &json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
+                "clientMessageId":question}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     if queue {
         let intent = dure_app::AgentStartTurnIntentV1 {
             schema_version: 1,
@@ -1220,10 +1254,6 @@ fi
             .await
             .unwrap();
     }
-    fs::write(root.path().join("codex.release"), "").unwrap();
-    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
-        .await
-        .unwrap();
     let page = newest_page(&service, &binding).await;
     assert_eq!(
         observe_agent(&state, agent).await.unwrap(),

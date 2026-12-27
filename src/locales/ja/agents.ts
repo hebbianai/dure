@@ -476,6 +476,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.sessionExit.unknown": "Dure はチャットが終了した理由を特定できませんでした。",
 	"agents.chat.cloudContactLost.said": "Dure とこの Codex Cloud のターンの接続が切れました。エージェントはまだクラウドで作業している可能性があります。",
 	"agents.chat.cloudContactLost.check": "もう一度依頼する前に、Codex でスレッドを確認してください。",
+	"agents.chat.cloudContactLost.followed": "作業が終わりしだい、Dure が回答を求めます。",
 	"agents.chat.cloudContactLost.startNew": "Dure はこのスレッドを続けられません。続けるには、新しいエージェントを開始してください。",
 	"agents.chat.cloudPush.private": "Dure は、公開しないよう指示がない限り、変更をブランチ {branch} にプッシュするよう依頼しました。",
 	"agents.chat.cloudPush.internal": "このリポジトリは会社全体に公開されているため、Dure はタスクで求められた場合にのみ {branch} にプッシュするよう依頼しました。",

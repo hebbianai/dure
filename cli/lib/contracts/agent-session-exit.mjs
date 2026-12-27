@@ -10,13 +10,13 @@ function exitStatus(detail) {
 
 /** What Dure recorded when it lost contact with one Codex Cloud turn
  * (CodexCloudContactLostV1 in dure-app's agent_timeline.rs): the whole
- * reason in words, its cause alone, and whether a message continues the
- * cloud thread. Undefined for any other row. */
+ * reason in words, its cause alone, whether a message continues the cloud
+ * thread, and whether Dure asks for the missed answer itself. Undefined for any other row. */
 export function cloudContactLost(body) {
   if (body?.type !== "lifecycle" || body.state !== "session_exited" || typeof body.detail !== "string") return undefined;
   const status = exitStatus(body.detail);
   if (status?.kind !== "codex_cloud_contact_lost" || typeof status.reason !== "string" || typeof status.cause !== "string") return undefined;
-  return { reason: status.reason, cause: status.cause, resumable: status.resumable === true };
+  return { reason: status.reason, cause: status.cause, resumable: status.resumable === true, followed: status.followed === true };
 }
 
 /** How a provider session ended, as its `session_exited` timeline row

@@ -48,16 +48,18 @@
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
+    AgentInteractionSessionIdV1, AgentQueuedInputRouteV1, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1,
+    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
 
 use super::Stalled;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_conversation_outcome::lost_turn;
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, input_intent};
 use crate::agent_runtime_transition_apply::newest_step;
 use crate::{ServiceState, now_ms};
 
@@ -119,6 +121,9 @@ pub(super) async fn tell(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {
+    if ask_for_lost_answer(state, binding).await? {
+        return Ok(true);
+    }
     // Only a runtime that takes input now is told: this never starts one.
     if state.agent_conversation_runtimes.resolve(binding).is_err() {
         return Ok(false);
@@ -147,6 +152,49 @@ pub(super) async fn tell(
         .map_err(|_| Stalled::owed("agent_cut_turn_tell_failed"))?;
     Ok(true)
 }
+
+/// Asks a cloud thread for the answer of a turn whose client ended while the
+/// cloud worked on: Dure restarted, or the connection was lost (#4436). The
+/// Codex CLI reads a thread's answer only by continuing the thread, and the
+/// cloud refuses that while the turn still runs, so the question waits in the
+/// conversation's queue, which tries until the thread is free. It goes there
+/// also while no provider runs: the queue starts one, and shows what holds
+/// it. True once the question is in the queue.
+async fn ask_for_lost_answer(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, Stalled> {
+    if binding.provider_id.as_str() != "codex" || tail(&state.store, binding, 1).await?.is_none() {
+        return Ok(false);
+    }
+    let Some(page) = tail(&state.store, binding, TAIL_ROWS).await? else {
+        return Ok(false);
+    };
+    let Some(lost) =
+        lost_turn(binding, &page.rows).filter(|lost| lost.awaits_answer && !lost.asked)
+    else {
+        return Ok(false);
+    };
+    let failed = || Stalled::owed("agent_cloud_answer_ask_failed");
+    let id = format!(
+        "{CODEX_CLOUD_ANSWER_INPUT_PREFIX}{}",
+        lost.exit.item_id.as_str()
+    );
+    let intent = input_intent(binding, id, MISSED_ANSWER.into()).map_err(|_| failed())?;
+    state
+        .agent_conversations
+        .service()
+        .enqueue_turn(&intent, None, AgentQueuedInputRouteV1::Backend(None))
+        .await
+        .map_err(|_| failed())?;
+    Ok(true)
+}
+
+/// What the agent is asked after Dure missed its answer.
+const MISSED_ANSWER: &str = "Dure lost its connection to your last turn, so your answer did not \
+    arrive here. Repeat your final answer of that turn word for word, with the line that names \
+    your pushed commit if it had one. Do no new work. If that turn did not finish, say briefly \
+    what is done and what is left.";
 
 /// The turn of `binding`'s conversation that its runtime's recovery cut off
 /// and that is still to be told of as of `now_ms`, when there is one.

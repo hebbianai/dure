@@ -378,9 +378,11 @@ function TimelineRow({
 								</span>
 								<span className="mt-0.5 block">
 									{t(
-										lost.resumable
-											? "agents.chat.cloudContactLost.check"
-											: "agents.chat.cloudContactLost.startNew",
+										lost.followed
+											? "agents.chat.cloudContactLost.followed"
+											: lost.resumable
+												? "agents.chat.cloudContactLost.check"
+												: "agents.chat.cloudContactLost.startNew",
 									)}
 								</span>
 							</span>

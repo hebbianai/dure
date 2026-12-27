@@ -320,6 +320,22 @@ async fn withdrawing_the_question_for_a_lost_answer_reports_the_loss() {
 }
 
 #[tokio::test]
+async fn a_question_the_cloud_never_confirms_reports_the_loss() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    chat.flag("eof");
+    chat.step().await;
+    chat.step().await;
+    assert!(chat.page().await.queued_inputs.inputs.is_empty());
+    assert_eq!(lost_reading(&chat).await, (true, false));
+    chat.step().await;
+    assert!(
+        chat.page().await.queued_inputs.inputs.is_empty(),
+        "it is not asked again"
+    );
+}
+
+#[tokio::test]
 async fn an_answer_lost_twice_is_reported_and_not_asked_for_again() {
     let mut chat = Cloud::new().await;
     chat.lose().await;

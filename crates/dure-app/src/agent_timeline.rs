@@ -915,28 +915,53 @@ pub struct CodexCloudContactLostV1 {
     pub cause: String,
     /// Whether the cloud thread's ID is known, so that a message continues it.
     pub resumable: bool,
+    /// Whether Dure asks the thread for the missed answer by itself, once the
+    /// cloud is done with the turn (#4436). A record of an older Dure has
+    /// none: nobody asks for a turn it lost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
 }
+
+/// What the ID of the input starts with that asks a cloud thread for the
+/// answer Dure missed. A turn this input started is not asked for again.
+pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
 
 impl CodexCloudContactLostV1 {
     #[must_use]
     pub fn new(cause: &str, resumable: bool) -> Self {
-        let next = Self::next(resumable);
+        let next = Self::next(resumable, false);
         Self {
             kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
             cause: cause.into(),
             resumable,
+            followed: false,
         }
     }
 
-    /// What the person can do now.
+    /// The loss of a turn the cloud took, whose answer Dure asks for.
     #[must_use]
-    pub fn next_step(&self) -> &'static str {
-        Self::next(self.resumable)
+    pub fn followed(cause: &str) -> Self {
+        Self {
+            reason: format!(
+                "{CODEX_CLOUD_CONTACT_LOST} {cause} {}",
+                Self::next(true, true)
+            ),
+            followed: true,
+            ..Self::new(cause, true)
+        }
     }
 
-    fn next(resumable: bool) -> &'static str {
-        if resumable {
+    /// What happens next, or what the person can do now.
+    #[must_use]
+    pub fn next_step(&self) -> &'static str {
+        Self::next(self.resumable, self.followed)
+    }
+
+    fn next(resumable: bool, followed: bool) -> &'static str {
+        if followed {
+            "Dure asks for its answer as soon as it is done."
+        } else if resumable {
             "Check the thread in Codex before asking again."
         } else {
             "Dure can't continue this thread. Start a new agent to go on."

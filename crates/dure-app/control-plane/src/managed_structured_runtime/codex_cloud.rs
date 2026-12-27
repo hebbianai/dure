@@ -547,7 +547,16 @@ pub(super) async fn lost_client(
     cause: &str,
     resumable: bool,
 ) -> Result<(), CommandError> {
-    let lost = CodexCloudContactLostV1::new(cause, resumable);
+    // Without an answer to its input nobody knows whether the cloud took it.
+    let asked = turn
+        .client_message_id
+        .as_str()
+        .starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX);
+    let lost = if resumable && input.is_none() && !asked {
+        CodexCloudContactLostV1::followed(cause)
+    } else {
+        CodexCloudContactLostV1::new(cause, resumable)
+    };
     let detail = serde_json::to_string(&lost)
         .map_err(|_| protocol_error("Could not record the lost cloud client."))?;
     append(

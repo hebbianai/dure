@@ -476,6 +476,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.sessionExit.unknown": "Dure 无法确定聊天结束的原因。",
 	"agents.chat.cloudContactLost.said": "Dure 与这个 Codex Cloud 轮次的连接已断开。智能体可能仍在云端工作。",
 	"agents.chat.cloudContactLost.check": "再次提问前，请先在 Codex 中查看该会话。",
+	"agents.chat.cloudContactLost.followed": "工作一结束，Dure 就会向它索要答复。",
 	"agents.chat.cloudContactLost.startNew": "Dure 无法继续这个会话。要继续，请启动新的智能体。",
 	"agents.chat.cloudPush.private": "Dure 已要求它将更改推送到分支 {branch}，除非任务说明不要发布。",
 	"agents.chat.cloudPush.internal": "此仓库对整个公司开放，因此 Dure 要求它仅在任务要求时才推送到 {branch}。",

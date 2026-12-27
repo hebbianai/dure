@@ -232,12 +232,13 @@ echo '{{"type":"turn.started"}}'
         assert!(page.queued_inputs.inputs.is_empty());
         let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
         assert!(outcome.turn_completed.is_none() && outcome.exit_to_report().is_none());
+        assert!(outcome.client_exit.is_none() && outcome.activity.working);
         let text = serde_json::to_string(&page.rows).unwrap();
         assert!(
             text.contains(reason) && text.contains("may still be working"),
             "{text}"
         );
-        assert!(text.contains("Check the thread in Codex before asking again."));
+        assert!(text.contains("Dure asks for its answer as soon as it is done."));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
             cloud::without_push_request(
