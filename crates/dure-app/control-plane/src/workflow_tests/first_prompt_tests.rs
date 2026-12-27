@@ -513,7 +513,7 @@ async fn an_unread_worker_does_not_end_a_first_prompt_wait() {
 
 #[tokio::test]
 async fn a_failed_first_prompt_query_only_reports_a_proven_absence() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
     let tool = &state.hmux_identity;
     write_fixture_executable(&tool.executable_path, "#!/bin/sh\nexit 1\n");
     state.hmux_identity = resolve_hmux_toolchain_identity(
@@ -531,7 +531,12 @@ async fn a_failed_first_prompt_query_only_reports_a_proven_absence() {
         show_session(&state, &body).await.unwrap_err(),
         "hmux_session_not_found"
     );
-    let args = ["session".into(), "list".into()];
-    let read = query_hmux_sessions(&state.hmux_identity, &args).await;
-    assert_eq!(read.unwrap_err(), "hmux_session_query_failed");
+    // Nobody can look there, so nothing proves that the Session is gone.
+    let unreadable = root.path().join("not-a-folder");
+    fs::write(&unreadable, "").unwrap();
+    state.hmux_identity.discovery_root = unreadable;
+    assert_eq!(
+        show_session(&state, &body).await.unwrap_err(),
+        "hmux_session_query_failed"
+    );
 }

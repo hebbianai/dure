@@ -505,8 +505,11 @@ export async function collectWait(options, {
       }
       if (signal?.aborted) break;
       lastError = report.error;
+      // The backend remembers this answer after the Host is gone, without a Session to read.
+      const remembered = subject === "first_prompt" && asking.epoch() === target.terminalEpoch &&
+        ["written", "let_go"].includes(asking.answer()?.state);
       if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError?.code) ||
-          (["first_prompt", "run", "task"].includes(subject) && unreadHost(lastError))) {
+          (["first_prompt", "run", "task"].includes(subject) && !remembered && unreadHost(lastError))) {
         await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
         continue;
       }

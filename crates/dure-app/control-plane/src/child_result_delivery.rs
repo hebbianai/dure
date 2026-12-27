@@ -476,7 +476,7 @@ impl LinkedChild {
 
     /// Takes in its part in its Chat parent's notice.
     fn take_in(&mut self, part: &ChildResultNoticeV1) {
-        // A later outcome for this terminal could only follow the loss. A
+        // Work reported from this terminal could only follow the loss. A
         // queued loss itself still has to reach the lead.
         if let Some(epoch) = self.held_epoch.as_deref() {
             let pending = part.pending.as_ref().map(|p| &p.marker);
@@ -485,12 +485,7 @@ impl LinkedChild {
                 .iter()
                 .chain(&part.heard_turn)
                 .chain(pending.filter(|m| !m.starts_with("first_prompt:")))
-                .any(|marker| {
-                    marker.split_once(':').is_some_and(|(_, rest)| {
-                        rest == epoch
-                            || rest.strip_prefix(epoch).is_some_and(|s| s.starts_with(':'))
-                    })
-                });
+                .any(|marker| follows_loss(marker, epoch));
         }
         self.heard_turn.clone_from(&part.heard_turn);
         self.waiting_in = part
@@ -503,6 +498,25 @@ impl LinkedChild {
             .map(|pending| pending.marker.clone())
             .or_else(|| part.heard.clone());
     }
+}
+
+/// Whether the outcome `marker` names tells that a held first prompt was let
+/// go before it. A question without a finished turn doesn't: an agent also
+/// asks while it starts, with its prompt still held.
+fn follows_loss(marker: &str, epoch: &str) -> bool {
+    let Some((kind, rest)) = marker.split_once(':') else {
+        return false;
+    };
+    let mut rest = match rest.strip_prefix(epoch) {
+        Some("") => return kind == "exited",
+        Some(rest) if rest.starts_with(':') => rest[1..].split(':'),
+        _ => return false,
+    };
+    matches!(kind, "first_prompt" | "approval_required")
+        || rest
+            .next()
+            .and_then(|turns| turns.parse::<u64>().ok())
+            .is_some_and(|turns| turns > 0)
 }
 
 struct ConversationReading {
@@ -1407,20 +1421,36 @@ async fn observe_child(
     if let FirstPrompt::LetGo(reason) = answer {
         // Skip the historical loss without spending the first reading. The
         // turn or exit behind it still needs its own old-news check below.
-        if !child.read && child.prompt_failed && matches!(&child.parent, LinkedParent::Here(_)) {
+        if !child.read && child.prompt_failed {
             let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
             child.loss_told |= child.is_old(now);
         }
-        if !child.loss_told && ChildOutcomeV1::Error.reported_under(notify) {
+        let request = outcome
+            .filter(|o| {
+                matches!(
+                    o,
+                    ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
+                )
+            })
+            .zip(host)
+            .map(|(request, host)| outcome_marker(request, epoch, host));
+        // The loss takes no open request's place in its Chat lead's queue.
+        let request_waits =
+            child.waiting_in.is_some() && request.is_some() && child.delivered == request;
+        if !child.loss_told && !request_waits && ChildOutcomeV1::Error.reported_under(notify) {
             let wire = answer.wire().expect("a lost prompt carries a reason");
             let (why, send) =
                 first_prompt_words::prompt_words(Some(&wire), &child.name, child.agent_id.as_str());
             let diagnostic = if settlement == "launch_failed" {
-                let mut send = send.unwrap_or_default();
-                if reason == AgentExited {
-                    send = format!("Resume it: dure runs resume {}\n{send}", child.agent_id);
-                }
-                format!("{why}\n\n{send} (Put the prompt's text in the file. Dure keeps no copy.)")
+                let resume = if reason == AgentExited {
+                    format!("Resume it: dure runs resume {}\n\n", child.agent_id)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{why}\n\n{resume}Send it again: {} (a file with the prompt's text, of which Dure keeps no copy)",
+                    send.unwrap_or_default()
+                )
             } else {
                 match why.rsplit_once(". ") {
                     Some((fact, _)) => format!("{fact}."),
@@ -1431,17 +1461,7 @@ async fn observe_child(
                 outcome: ChildOutcomeV1::Error,
                 interface: AgentInterface::Terminal,
                 marker: format!("first_prompt:{epoch}:{}", reason.as_str()),
-                open_requests: outcome
-                    .filter(|o| {
-                        matches!(
-                            o,
-                            ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
-                        )
-                    })
-                    .zip(host)
-                    .map(|(request, host)| outcome_marker(request, epoch, host))
-                    .into_iter()
-                    .collect(),
+                open_requests: request.into_iter().collect(),
                 result: None,
                 diagnostic: Some(diagnostic),
                 cloud_result: None,
@@ -2521,6 +2541,23 @@ mod tests {
             "controllerInputPending": false,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn only_work_or_the_loss_itself_proves_that_a_lead_heard_the_loss() {
+        for (marker, follows) in [
+            ("first_prompt:epoch:write_failed", true),
+            ("turn_completed:epoch:1", true),
+            ("approval_required:epoch:0:tool", true),
+            ("input_required:epoch:1:ask", true),
+            ("exited:epoch", true),
+            ("input_required:epoch:0:ask", false),
+            ("dialog_open:epoch:0:trust", false),
+            ("turn_completed:epoch-2:1", false),
+            ("stopped:epoch-operation", false),
+        ] {
+            assert_eq!(follows_loss(marker, "epoch"), follows, "{marker}");
+        }
     }
 
     #[test]

@@ -691,15 +691,16 @@ test.each(["task", "run"])("a %s wait sees the first turn through after a second
     .toMatchObject({ state: "completed", firstPrompt });
 });
 
-test("a missing Session can still have a remembered first prompt answer", async () => {
-  const backend = { profile: { id: "local", expected: { capabilities: ["agent_spawn.first_prompt.v1"] } } };
-  const querySession = async ({ requestBackend }) => {
-    await requestBackend(backend.profile, { operation: "sessions.show", requiredCapabilities: [] });
-    return { error: { code: "hmux_session_not_found" } };
-  };
-  const requestBackend = async () => ({ result: { firstPrompt: { state: "written" }, session: { terminal_epoch: "terminal-1" } } });
-  expect(await observe([], { args: firstArgs, querySession, backend, requestBackend }).result)
-    .toMatchObject({ state: "completed", firstPrompt: { state: "written" } });
+test.each([
+  [{ state: "written" }, 0],
+  [{ state: "let_go", reason: "write_failed" }, 1],
+])("a missing Session can still have the remembered first prompt answer %o", async (firstPrompt, exitCode) => {
+  const backend = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["agent_spawn.first_prompt.v1"] } } };
+  const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, firstPrompt,
+    session: { session_id: "session-1", workspace_id: "workspace-1", terminal_epoch: "terminal-1" } } }));
+  expect(await observe([], { args: firstArgs, querySession: collectSessionQuery, backend, requestBackend }).result)
+    .toMatchObject({ exitCode, firstPrompt });
+  expect(requestBackend).toHaveBeenCalledTimes(1);
 });
 
 test.each(["input_required", "approval_required", "exited"])("a run wait reports %s after the loss", async (state) => {
