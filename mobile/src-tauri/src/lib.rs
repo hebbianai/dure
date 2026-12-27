@@ -4227,6 +4227,7 @@ mod tests {
                     separate_limits: Vec::new(),
                     agent_ran: None,
                     unnamed: false,
+                    signed_out: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -4246,6 +4247,7 @@ mod tests {
                     }],
                     agent_ran: Some(false),
                     unnamed: false,
+                    signed_out: None,
                 },
             ],
         )

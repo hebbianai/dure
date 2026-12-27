@@ -46,7 +46,8 @@
  *   `&limit=<minutes>`; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
- *   terminal agent's; `asks-failed-model`: on the limit of a group of models,
+ *   terminal agent's, which `&limit=<minutes>` stops at its limit;
+ *   `asks-failed-model`: on the limit of a group of models,
  *   with the model its computer offers (#4621), `&name=` for another name;
  *   `asks-failed-model-moving`: while it changes; `asks-failed-model-failed`,
  *   `asks-failed-model-untold`: after a press that came to that.
@@ -618,7 +619,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
 				modelOffer: createModelOfferPresses({
 					apply: async () => ({ applied: true, code: null }),
 					hubs: () => listing().hubs,
