@@ -2,6 +2,7 @@ import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
+import { UncutText } from "./UncutText";
 import { launchAccountNote, launchAccountReset } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -131,19 +132,6 @@ function FindConversation({ row, agent: listed, name }: {
 		return <AgentWork row={row} agent={agent} name={name} />;
 	}
 	return <ConversationArea row={row} name={name} />;
-}
-
-/** `text` whose `whole` parts, in their order, each stay on one line that has room. */
-function UncutText({ text, whole = [] }: { text: string; whole?: readonly string[] }) {
-	const shown: ReactNode[] = [];
-	let from = 0;
-	for (const part of whole) {
-		const at = part ? text.indexOf(part, from) : -1;
-		if (at < 0) continue;
-		shown.push(text.slice(from, at), <span key={at} className="inline-block max-w-full">{part}</span>);
-		from = at + part.length;
-	}
-	return <>{shown}{text.slice(from)}</>;
 }
 
 /** Mounted per Agent so a continuation noticed after this row opened moves
