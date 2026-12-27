@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readCompaction } from "@/lib/ipc/dureCompaction";
+import { readAgentLoad } from "@/lib/ipc/dureAgentLoad";
 import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
@@ -64,7 +64,7 @@ function sshBindingFixture(
 	};
 }
 
-vi.mock("@/lib/ipc/dureCompaction", () => ({ readCompaction: vi.fn(async () => undefined) }));
+vi.mock("@/lib/ipc/dureAgentLoad", () => ({ readAgentLoad: vi.fn(async () => undefined) }));
 
 const mocks = vi.hoisted(() => ({
 	revealAgent: vi.fn(),
@@ -1108,15 +1108,15 @@ describe("WorkSide right panel", () => {
 		const language = currentLang();
 		onTestFinished(() => {
 			setLang(language);
-			vi.mocked(readCompaction).mockReset();
+			vi.mocked(readAgentLoad).mockReset();
 		});
 		setLang("en");
 		const managed = { ...agentA, runtimeBinding: managedBindingFixture({ sessionId: agentA.sessionId }) };
 		useStore.setState({ agents: [managed] });
-		vi.mocked(readCompaction).mockResolvedValue({
-			figureSeconds: 4320, todaySeconds: 5820, todayCount: 17,
+		vi.mocked(readAgentLoad).mockResolvedValue({
+			heldUpSeconds: 4320, todayHeldUpSeconds: 5820, todayCompactionCount: 17,
 			episode: "one", untilMs: Date.now() + 60_000, messageCount: 52,
-			senders: [{ name: "Billing export", count: 33 }, { count: 19 }],
+			senders: [{ kind: "agent", name: "Billing export", count: 33 }, { kind: "person", count: 19 }],
 		});
 		useWorkSideStore.getState().openTab(directRow(managed).key, "about");
 		renderConversation(directRow(managed));

@@ -1,4 +1,4 @@
-import { NativeCompaction } from "@/components/agents/chat/CompactionLine";
+import { NativeAgentLoad } from "@/components/agents/chat/AgentLoadLine";
 import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useId } from "react";
@@ -158,7 +158,7 @@ export function NativeAgentChatComposer({
 						/>
 					)}
 					{notices}
-					<NativeCompaction
+					<NativeAgentLoad
 						agent={agent}
 						runtime={runtime}
 						profile={nativeAgentPromptBackendProfileId(agent)}

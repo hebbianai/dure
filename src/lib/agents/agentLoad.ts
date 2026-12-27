@@ -1,4 +1,4 @@
-import type { CompactionV1 } from "@/lib/ipc/dureCompaction";
+import type { AgentLoadV1 } from "@/lib/ipc/dureAgentLoad";
 import { currentLang, sentences, t } from "@/lib/i18n";
 import { workedDurationIn } from "@/lib/ui/compactDuration";
 import type { AgentChangeListener } from "./agentChangeWatch";
@@ -17,13 +17,13 @@ export function compactionDuration(seconds: number) {
 
 // Reuse the backend's runtime change feed, including its reconnect resync.
 const readers = new Set<AgentChangeListener>();
-export function onCompactionChange(listener: AgentChangeListener) {
+export function onAgentLoadChange(listener: AgentChangeListener) {
 	readers.add(listener);
 	return () => {
 		readers.delete(listener);
 	};
 }
-export const refreshCompactions: AgentChangeListener = (profile, ids) => {
+export const refreshAgentLoad: AgentChangeListener = (profile, ids) => {
 	for (const listener of readers) listener(profile, ids);
 };
 
@@ -36,7 +36,7 @@ export function shortCompactCommand(provider?: string) {
 	return provider ? commands.get(provider) : undefined;
 }
 
-export function loadSentence(fact: CompactionV1) {
+export function loadSentence(fact: AgentLoadV1) {
 	const lead =
 		fact.line === "messages"
 			? t("agents.compaction.messages", { count: fact.messageCount ?? 0 })
@@ -44,13 +44,13 @@ export function loadSentence(fact: CompactionV1) {
 					fact.long ? "agents.compaction.oftenLong" : "agents.compaction.often",
 					{
 						n: fact.compactionCount ?? 0,
-						duration: compactionDuration(fact.figureSeconds),
+						duration: compactionDuration(fact.heldUpSeconds),
 					},
 				);
 	return fact.toldAgent ? sentences([lead, t("agents.compaction.told")]) : lead;
 }
 
-function senderGroups(fact: CompactionV1, limit: number) {
+function senderGroups(fact: AgentLoadV1, limit: number) {
 	const { senders, messageCount: count } = fact;
 	// An older backend may omit the breakdown. An empty list with a
 	// positive total means none of those deliveries identified the sender.
@@ -66,12 +66,12 @@ function senderGroups(fact: CompactionV1, limit: number) {
 	return { count, top, rest, remaining, unidentified };
 }
 
-export function loadSenderRows(fact: CompactionV1) {
+export function loadSenderRows(fact: AgentLoadV1) {
 	const groups = senderGroups(fact, 3);
 	if (!groups) return [];
 	const { top, rest, remaining, unidentified } = groups;
-	const rows = top.map(({ name, count }) => ({
-		label: name ?? t("team.personal.you"),
+	const rows = top.map(({ kind, name, count }) => ({
+		label: kind === "person" ? t("team.personal.you") : name,
 		count,
 	}));
 	if (remaining > 0) {
@@ -85,12 +85,12 @@ export function loadSenderRows(fact: CompactionV1) {
 	return rows;
 }
 
-export function loadSenders(fact: CompactionV1) {
+export function loadSenders(fact: AgentLoadV1) {
 	const groups = senderGroups(fact, 2);
 	if (!groups) return;
 	const { count, top, rest, remaining, unidentified } = groups;
 	const parts = top.map((sender) =>
-		sender.name === undefined
+		sender.kind === "person"
 			? t("agents.compaction.you", { count: sender.count })
 			: t("agents.compaction.named", {
 					name: sender.name,
@@ -100,7 +100,7 @@ export function loadSenders(fact: CompactionV1) {
 	if (unidentified) {
 		parts.push(t("agents.compaction.fromOthers", { count: remaining }));
 	} else if (rest.length) {
-		const includesPerson = rest.some((sender) => sender.name === undefined);
+		const includesPerson = rest.some((sender) => sender.kind === "person");
 		parts.push(
 			t(
 				rest.length === 1

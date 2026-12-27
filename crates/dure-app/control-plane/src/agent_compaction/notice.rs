@@ -204,6 +204,11 @@ mod notice_tests {
             .into_iter()
             .enumerate()
             .map(|(i, count)| messages::Sender {
+                kind: if i == 1 {
+                    messages::SenderKind::Person
+                } else {
+                    messages::SenderKind::Agent
+                },
                 name: match i {
                     0 => Some("roadmap-2662".into()),
                     1 => None,

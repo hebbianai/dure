@@ -28,7 +28,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use worker::bound;
 pub(super) use worker::run_loop;
 
-pub(super) const OPERATION: &str = "agent_runtime.compaction.v1";
+pub(super) const OPERATION: &str = "agent_runtime.load.v1";
 const HISTORY: i64 = 26 * 3_600_000;
 const PAGE: &str = follow::COMPACTION_PAGE;
 const COMMAND: &str = "/compact Summarize briefly: the goal, decisions made, open tasks and files changed. Leave out the history, tool output and finished steps. Don't carry an earlier summary forward in full.";
@@ -719,6 +719,9 @@ async fn report_current(
     }
     episode.settled
 }
+
+/// Load v1 uses a fixed three-hour window. Unknown request fields are
+/// refused, so adding a field requires a separate capability.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -765,7 +768,10 @@ pub(super) async fn read(
     let count = track.messages.count();
     let line = episode.line(now);
     if reading.today_count > 0 || reading.count > 0 || count > 0 {
+        let episode_end = episode.until + WINDOW;
+        let has_episode = !episode.key.is_empty() && now < episode_end;
         let next = [
+            episode_end,
             episode.long,
             episode.often,
             episode.messages,
@@ -783,9 +789,15 @@ pub(super) async fn read(
         .min()
         .unwrap_or_default();
         let mut value = json!({
-            "todayCount":reading.today_count,"todaySeconds":reading.today_ms/1000,
-            "figureSeconds":episode.figure,"episode":episode.key,"untilMs":next,
+            "todayCompactionCount": reading.today_count,
+            "todayHeldUpSeconds": reading.today_ms / 1000,
+            "heldUpSeconds": episode.figure,
+            "untilMs": next,
+            "toldAgent": has_episode && episode.told_agent,
         });
+        if has_episode {
+            value["episode"] = json!(episode.key);
+        }
         if let Some(rule) = line {
             value["line"] = json!(rule);
         }
@@ -797,8 +809,7 @@ pub(super) async fn read(
             value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
         }
-        value["toldAgent"] = json!(episode.told_agent);
-        answer["compaction"] = value;
+        answer["load"] = value;
     }
     Ok(answer)
 }

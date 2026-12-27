@@ -21,23 +21,23 @@ import {
 	compactionDuration,
 	loadSentence,
 	loadSenders,
-	onCompactionChange,
+	onAgentLoadChange,
 	shortCompactCommand,
-} from "@/lib/agents/compaction";
+} from "@/lib/agents/agentLoad";
 import { t, tAround } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
-import { type CompactionV1, readCompaction } from "@/lib/ipc/dureCompaction";
+import { type AgentLoadV1, readAgentLoad } from "@/lib/ipc/dureAgentLoad";
 
 // The Work side can open the very same chat beside a direct conversation.
-export const CompactionInMainConversation = createContext(false);
+export const AgentLoadInMainConversation = createContext(false);
 
 type Target = { agentId: string; profile: string | undefined };
 
-export function useCompaction({ agentId, profile }: Target) {
+export function useAgentLoad({ agentId, profile }: Target) {
 	const [reading, setReading] = useState<{
 		agentId: string;
 		profile: string;
-		fact?: CompactionV1;
+		fact?: AgentLoadV1;
 	}>();
 	const hide = useRef<() => void>(() => {});
 	useEffect(() => {
@@ -46,7 +46,7 @@ export function useCompaction({ agentId, profile }: Target) {
 		let timer: ReturnType<typeof setTimeout>;
 		const read = async (episode?: string) => {
 			const request = ++revision;
-			const fact = await readCompaction(profile, agentId, episode).catch(
+			const fact = await readAgentLoad(profile, agentId, episode).catch(
 				() => undefined,
 			);
 			if (request !== revision) return;
@@ -66,7 +66,7 @@ export function useCompaction({ agentId, profile }: Target) {
 			};
 		};
 		void read();
-		const stop = onCompactionChange((backend, ids) => {
+		const stop = onAgentLoadChange((backend, ids) => {
 			if (profile === backend && (!ids || ids.includes(agentId))) void read();
 		});
 		return () => {
@@ -82,7 +82,7 @@ export function useCompaction({ agentId, profile }: Target) {
 	return { fact, hide };
 }
 
-function CompactionSenders({
+function AgentLoadSenders({
 	parts,
 }: {
 	parts: NonNullable<ReturnType<typeof loadSenders>>;
@@ -116,7 +116,7 @@ function CompactionTime({ seconds }: { seconds: number }) {
 	);
 }
 
-export function NativeCompaction({
+export function NativeAgentLoad({
 	agent,
 	runtime,
 	profile,
@@ -131,7 +131,7 @@ export function NativeCompaction({
 }) {
 	if (runtime.lifecycle !== "running") return null;
 	return (
-		<CompactionLine
+		<AgentLoadLine
 			key={JSON.stringify([runtime.terminalEpoch, agent.conversationId])}
 			indented={indented}
 			agentId={agent.id}
@@ -147,7 +147,7 @@ export function NativeCompaction({
 	);
 }
 
-export function CompactionLine({
+export function AgentLoadLine({
 	agentId,
 	profile,
 	provider,
@@ -162,9 +162,9 @@ export function CompactionLine({
 	disabled?: boolean;
 	indented?: boolean;
 }) {
-	const beside = useContext(CompactionInMainConversation);
+	const beside = useContext(AgentLoadInMainConversation);
 	const command = shortCompactCommand(provider);
-	const { fact, hide } = useCompaction({
+	const { fact, hide } = useAgentLoad({
 		agentId,
 		profile: beside ? undefined : profile,
 	});
@@ -175,8 +175,8 @@ export function CompactionLine({
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
-	if (!fact?.line) return null;
-	const load = fact.line === "often" || fact.line === "messages";
+	if (!fact?.line || !fact.episode) return null;
+	const longOnly = fact.line === "long";
 	const sources = loadSenders(fact);
 	const { episode } = fact;
 	const confirm = async () => {
@@ -195,14 +195,14 @@ export function CompactionLine({
 		}
 	};
 	return (
-		<WaitBar tone="quiet" slot="compaction-line" indented={indented}>
+		<WaitBar tone="quiet" slot="agent-load-line" indented={indented}>
 			<div className="flex min-w-0 flex-1 flex-col items-start self-center [overflow-wrap:anywhere]">
 				<Titled
 					size="sm"
 					title={
 						sources && (
 							<span className="block max-w-[calc(100vw-2.5rem)] text-pretty">
-								<CompactionSenders parts={sources} />
+								<AgentLoadSenders parts={sources} />
 							</span>
 						)
 					}
@@ -211,17 +211,17 @@ export function CompactionLine({
 						tabIndex={sources ? 0 : undefined}
 						className="rounded-sm text-pretty focus-visible:ring-2 focus-visible:ring-ring [&:lang(zh)]:text-balance"
 					>
-						{load ? (
+						{!longOnly ? (
 							loadSentence(fact)
 						) : waiting === episode && busy ? (
 							t("agents.compaction.waiting")
 						) : (
-							<CompactionTime seconds={fact.figureSeconds} />
+							<CompactionTime seconds={fact.heldUpSeconds} />
 						)}
 					</span>
 				</Titled>
-				{!load && failed && t("agents.nativeChat.error.unconfirmed")}
-				{!load && command && send && waiting !== episode && (
+				{longOnly && failed && t("agents.nativeChat.error.unconfirmed")}
+				{longOnly && command && send && waiting !== episode && (
 					<Button
 						type="button"
 						variant="outline"
@@ -243,7 +243,7 @@ export function CompactionLine({
 				<X />
 			</IconButton>
 			<Dialog
-				open={!load && asking === episode}
+				open={longOnly && asking === episode}
 				onOpenChange={(open) => {
 					if (!open) setAsking(undefined);
 				}}

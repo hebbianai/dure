@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { focusByKeyboard } from "@/test/keyboardFocus";
 import { setLang } from "@/lib/i18n";
-import { WorkCompaction } from "@/components/work/WorkCompaction";
+import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { sendNativeAgentPrompt } from "@/lib/ipc/dureAgentNativeInput";
 import { useStore } from "@/store";
@@ -16,16 +16,16 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { ChatComposer } from "./ChatComposer";
-import { CompactionFacts } from "@/components/work/WorkSideFacts";
-import { CompactionInMainConversation } from "./CompactionLine";
-import { readCompaction } from "@/lib/ipc/dureCompaction";
+import { AgentLoadFacts } from "@/components/work/WorkSideFacts";
+import { AgentLoadInMainConversation } from "./AgentLoadLine";
+import { readAgentLoad } from "@/lib/ipc/dureAgentLoad";
 
-vi.mock("@/lib/ipc/dureCompaction", () => ({ readCompaction: vi.fn() }));
+vi.mock("@/lib/ipc/dureAgentLoad", () => ({ readAgentLoad: vi.fn() }));
 beforeEach(() => setLang("en"));
 const facts = {
-	figureSeconds: 5400,
-	todaySeconds: 7800,
-	todayCount: 6,
+	heldUpSeconds: 5400,
+	todayHeldUpSeconds: 7800,
+	todayCompactionCount: 6,
 	line: "long" as const,
 	episode: "one",
 	untilMs: Date.now() + 1800000,
@@ -42,7 +42,7 @@ afterEach(() => {
 it.each([true, false])(
 	"asks first, preserves typing and sends once, queued if busy (%s)",
 	async (busy) => {
-		vi.mocked(readCompaction).mockResolvedValue(facts);
+		vi.mocked(readAgentLoad).mockResolvedValue(facts);
 		const session = chatComposerSessionFixture("claude");
 		const queueMessage = vi.fn(async () => {});
 		if (busy)
@@ -60,7 +60,7 @@ it.each([true, false])(
 			"1\u00a0h\u00a030\u00a0min",
 		);
 		const action = screen.getByRole("button", { name: button });
-		const line = action.closest('[data-slot="compaction-line"]');
+		const line = action.closest('[data-slot="agent-load-line"]');
 		expect(line?.classList.contains("pl-2.5")).toBe(true);
 		expect(line?.classList.contains("@2xl/chat:pl-4")).toBe(true);
 		expect(action.dataset.variant).toBe("outline");
@@ -93,27 +93,27 @@ it.each([true, false])(
 );
 
 it("hides for the episode and leaves the About row", async () => {
-	vi.mocked(readCompaction).mockResolvedValue(facts);
+	vi.mocked(readAgentLoad).mockResolvedValue(facts);
 	const session = chatComposerSessionFixture("claude");
 	render(
 		<>
 			<ChatComposer session={session} disabled={false} />
-			<CompactionFacts profile="local" agentId="agent-1" />
+			<AgentLoadFacts profile="local" agentId="agent-1" />
 		</>,
 	);
 	await screen.findByText(button);
-	vi.mocked(readCompaction).mockResolvedValue({ ...facts, line: undefined });
+	vi.mocked(readAgentLoad).mockResolvedValue({ ...facts, line: undefined });
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
 	await waitFor(() => expect(screen.queryByText(button)).toBeNull());
-	expect(readCompaction).toHaveBeenCalledWith("local", "agent-1", "one");
+	expect(readAgentLoad).toHaveBeenCalledWith("local", "agent-1", "one");
 	expect(screen.getByText(/6 times · 2 h 10 min/)).toBeTruthy();
 });
 
 it("has no row for a day with no stops and no action on another provider", async () => {
-	vi.mocked(readCompaction).mockResolvedValue({
+	vi.mocked(readAgentLoad).mockResolvedValue({
 		...facts,
-		todayCount: 0,
-		todaySeconds: 0,
+		todayCompactionCount: 0,
+		todayHeldUpSeconds: 0,
 	});
 	render(
 		<>
@@ -121,10 +121,10 @@ it("has no row for a day with no stops and no action on another provider", async
 				session={chatComposerSessionFixture("codex")}
 				disabled={false}
 			/>
-			<CompactionFacts profile="local" agentId="agent-1" />
+			<AgentLoadFacts profile="local" agentId="agent-1" />
 		</>,
 	);
-	await waitFor(() => expect(readCompaction).toHaveBeenCalled());
+	await waitFor(() => expect(readAgentLoad).toHaveBeenCalled());
 	expect(screen.queryByText(/Compacted today/)).toBeNull();
 	expect(screen.queryByText(button)).toBeNull();
 });
@@ -134,7 +134,7 @@ vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 }));
 
 it("waits for the end of a terminal turn even after leaving Work", async () => {
-	vi.mocked(readCompaction).mockResolvedValue(facts);
+	vi.mocked(readAgentLoad).mockResolvedValue(facts);
 	const agent = managedAgentFixture({ provider: "claude" });
 	const activity = (activity: "working" | "waiting") =>
 		useStore.setState({
@@ -151,9 +151,9 @@ it("waits for the end of a terminal turn even after leaving Work", async () => {
 			},
 		});
 	activity("working");
-	const { unmount } = render(<WorkCompaction agent={agent} profile="local" />);
+	const { unmount } = render(<WorkAgentLoad agent={agent} profile="local" />);
 	const action = await screen.findByText(button);
-	const line = action.closest('[data-slot="compaction-line"]');
+	const line = action.closest('[data-slot="agent-load-line"]');
 	expect(line?.classList.contains("pl-8.5")).toBe(true);
 	expect(line?.classList.contains("@2xl/chat:pl-7.5")).toBe(true);
 	fireEvent.click(action);
@@ -179,13 +179,13 @@ it("waits for the end of a terminal turn even after leaving Work", async () => {
 
 it("keeps one line above the main box with a second chat open beside it", async () => {
 	const session = chatComposerSessionFixture("claude");
-	vi.mocked(readCompaction).mockResolvedValue(facts);
+	vi.mocked(readAgentLoad).mockResolvedValue(facts);
 	render(
 		<>
 			<ChatComposer session={session} disabled={false} />
-			<CompactionInMainConversation value>
+			<AgentLoadInMainConversation value>
 				<ChatComposer session={session} disabled={false} />
-			</CompactionInMainConversation>
+			</AgentLoadInMainConversation>
 		</>,
 	);
 	await screen.findByText(button);
@@ -196,15 +196,15 @@ it("removes yesterday's About row at local midnight", async () => {
 	vi.useFakeTimers();
 	try {
 		vi.setSystemTime(new Date(2026, 5, 9, 23, 59, 55));
-		vi.mocked(readCompaction)
+		vi.mocked(readAgentLoad)
 			.mockResolvedValueOnce(facts)
 			.mockResolvedValue(undefined);
-		render(<CompactionFacts profile="remote" agentId="child" />);
+		render(<AgentLoadFacts profile="remote" agentId="child" />);
 		await act(() => vi.advanceTimersByTimeAsync(0));
 		expect(screen.getByText(/Compacted today/)).toBeTruthy();
 		await act(() => vi.advanceTimersByTimeAsync(5000));
 		expect(screen.queryByText(/Compacted today/)).toBeNull();
-		expect(readCompaction).toHaveBeenCalledTimes(2);
+		expect(readAgentLoad).toHaveBeenCalledTimes(2);
 	} finally {
 		vi.useRealTimers();
 	}
@@ -222,12 +222,12 @@ it.each([
 	"shows %i senders only in the keyboard tooltip of the frequent line",
 	async (n, expected) => {
 		const senders = [
-			{ name: "roadmap-2662", count: 18 },
-			{ count: 11 },
-			{ name: "ops", count: 7 },
-			{ name: "reviews", count: 6 },
+			{ kind: "agent" as const, name: "roadmap-2662", count: 18 },
+			{ kind: "person" as const, count: 11 },
+			{ kind: "agent" as const, name: "ops", count: 7 },
+			{ kind: "agent" as const, name: "reviews", count: 6 },
 		].slice(0, n);
-		vi.mocked(readCompaction).mockResolvedValue({
+		vi.mocked(readAgentLoad).mockResolvedValue({
 			...facts,
 			line: "often",
 			long: true,
@@ -246,7 +246,7 @@ it.each([
 			"This agent compacted 7 times in the last 3 hours, 1 h 30 min in all. Dure suggested it hand off part of its work.",
 		);
 		expect(
-			line.closest('[data-slot="compaction-line"]')?.textContent,
+			line.closest('[data-slot="agent-load-line"]')?.textContent,
 		).not.toContain("roadmap-2662");
 		expect(line.classList.contains("text-pretty")).toBe(true);
 		expect(screen.queryByRole("tooltip")).toBeNull();
@@ -264,12 +264,12 @@ it.each([
 );
 
 it("only claims the agent was told after acceptance, and omits zero time in About", async () => {
-	vi.mocked(readCompaction).mockResolvedValue({
+	vi.mocked(readAgentLoad).mockResolvedValue({
 		...facts,
-		todaySeconds: 0,
+		todayHeldUpSeconds: 0,
 		line: "messages",
 		messageCount: 52,
-		senders: [{ count: 52 }],
+		senders: [{ kind: "person" as const, count: 52 }],
 		toldAgent: false,
 	});
 	render(
@@ -278,7 +278,7 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 				session={chatComposerSessionFixture("codex")}
 				disabled={false}
 			/>
-			<CompactionFacts profile="local" agentId="agent-1" />
+			<AgentLoadFacts profile="local" agentId="agent-1" />
 		</>,
 	);
 	const line = await screen.findByText(
@@ -292,7 +292,7 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 	).toBe("52");
 	expect(screen.getByText("6 times")).toBeTruthy();
 	expect(screen.queryByText(button)).toBeNull();
-	vi.mocked(readCompaction).mockResolvedValue({ ...facts, line: undefined });
+	vi.mocked(readAgentLoad).mockResolvedValue({ ...facts, line: undefined });
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
 	await waitFor(() => expect(screen.queryByText(/got 52/)).toBeNull());
 });
@@ -303,15 +303,15 @@ const longSender =
 it.each([
 	{
 		kind: "one sender when no compaction happened today",
-		todayCount: 0,
+		todayCompactionCount: 0,
 		messageCount: 2,
-		senders: [{ name: "Billing export", count: 2 }],
+		senders: [{ kind: "agent" as const, name: "Billing export", count: 2 }],
 		rows: [["Billing export", "2"]],
 	},
 	{
 		kind: "a long Korean name in an English window",
 		messageCount: 7,
-		senders: [{ name: koreanSender, count: 7 }],
+		senders: [{ kind: "agent" as const, name: koreanSender, count: 7 }],
 		rows: [[koreanSender, "7"]],
 	},
 	{
@@ -323,9 +323,9 @@ it.each([
 	{
 		kind: "three senders including the person and a long name",
 		senders: [
-			{ count: 19 },
-			{ name: longSender, count: 24 },
-			{ name: "ops", count: 9 },
+			{ kind: "person" as const, count: 19 },
+			{ kind: "agent" as const, name: longSender, count: 24 },
+			{ kind: "agent" as const, name: "ops", count: 9 },
 		],
 		rows: [
 			[longSender, "24"],
@@ -336,11 +336,11 @@ it.each([
 	{
 		kind: "five senders with the last two combined",
 		senders: [
-			{ name: "extra", count: 4 },
-			{ count: 19 },
-			{ name: "ops", count: 6 },
-			{ name: "billing", count: 18 },
-			{ name: "review", count: 5 },
+			{ kind: "agent" as const, name: "extra", count: 4 },
+			{ kind: "person" as const, count: 19 },
+			{ kind: "agent" as const, name: "ops", count: 6 },
+			{ kind: "agent" as const, name: "billing", count: 18 },
+			{ kind: "agent" as const, name: "review", count: 5 },
 		],
 		rows: [
 			["You", "19"],
@@ -352,10 +352,10 @@ it.each([
 	{
 		kind: "unknown deliveries with the remaining sender",
 		senders: [
-			{ name: "billing", count: 24 },
-			{ count: 10 },
-			{ name: "ops", count: 5 },
-			{ name: "review", count: 4 },
+			{ kind: "agent" as const, name: "billing", count: 24 },
+			{ kind: "person" as const, count: 10 },
+			{ kind: "agent" as const, name: "ops", count: 5 },
+			{ kind: "agent" as const, name: "review", count: 4 },
 		],
 		rows: [
 			["billing", "24"],
@@ -371,19 +371,19 @@ it.each([
 		senders,
 		rows,
 		messageCount = 52,
-		todayCount = facts.todayCount,
+		todayCompactionCount = facts.todayCompactionCount,
 	}) => {
-		vi.mocked(readCompaction).mockResolvedValue({
+		vi.mocked(readAgentLoad).mockResolvedValue({
 			...facts,
 			line: undefined,
-			todayCount,
-			todaySeconds: todayCount ? facts.todaySeconds : 0,
+			todayCompactionCount,
+			todayHeldUpSeconds: todayCompactionCount ? facts.todayHeldUpSeconds : 0,
 			messageCount,
 			senders,
 		});
 		render(
 			<dl>
-				<CompactionFacts profile="remote" agentId="agent-1" />
+				<AgentLoadFacts profile="remote" agentId="agent-1" />
 			</dl>,
 		);
 		const total = (await screen.findByText("Messages, last 3 hours"))
@@ -391,10 +391,10 @@ it.each([
 		expect(total.querySelectorAll("dd")).toHaveLength(1);
 		expect(total.querySelector("dd")?.textContent).toBe(String(messageCount));
 		expect(total.previousElementSibling?.querySelector("dt")?.textContent).toBe(
-			todayCount ? "Compacted today" : undefined,
+			todayCompactionCount ? "Compacted today" : undefined,
 		);
 		const details = Array.from(total.parentElement!.children).slice(
-			todayCount ? 2 : 1,
+			todayCompactionCount ? 2 : 1,
 		);
 		expect(
 			details.map((row) => [
@@ -417,7 +417,7 @@ it.each([
 it("refreshes the message count at the next window boundary even when hidden", async () => {
 	vi.useFakeTimers();
 	try {
-		vi.mocked(readCompaction)
+		vi.mocked(readAgentLoad)
 			.mockResolvedValueOnce({
 				...facts,
 				line: undefined,
@@ -425,7 +425,7 @@ it("refreshes the message count at the next window boundary even when hidden", a
 				untilMs: Date.now() + 3000,
 			})
 			.mockResolvedValue({ ...facts, line: undefined, messageCount: 51 });
-		render(<CompactionFacts profile="remote" agentId="agent-1" />);
+		render(<AgentLoadFacts profile="remote" agentId="agent-1" />);
 		await act(() => vi.advanceTimersByTimeAsync(0));
 		expect(screen.getByText("52")).toBeTruthy();
 		await act(() => vi.advanceTimersByTimeAsync(3000));

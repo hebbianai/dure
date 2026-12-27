@@ -1,7 +1,7 @@
 import {
-	CompactionLine,
-	NativeCompaction,
-} from "@/components/agents/chat/CompactionLine";
+	AgentLoadLine,
+	NativeAgentLoad,
+} from "@/components/agents/chat/AgentLoadLine";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { sendAgentChatMessage } from "@/lib/agents/chat/agentChatSessionRuntime";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -9,7 +9,7 @@ import type { Agent } from "@/types";
 
 /** A direct message would become team text. Use the agent's prompt, as
  * its own conversation does, acquiring a Chat session only on confirmation. */
-export function WorkCompaction({
+export function WorkAgentLoad({
 	agent,
 	profile,
 }: {
@@ -20,7 +20,7 @@ export function WorkCompaction({
 	const { runtime, state } = useNativeAgentResponseState(agent);
 	if (target?.kind === "chat")
 		return (
-			<CompactionLine
+			<AgentLoadLine
 				indented
 				agentId={agent.id}
 				profile={profile}
@@ -38,5 +38,12 @@ export function WorkCompaction({
 			/>
 		);
 	if (!target || !runtime) return null;
-	return <NativeCompaction indented agent={agent} runtime={runtime} profile={profile} />;
+	return (
+		<NativeAgentLoad
+			indented
+			agent={agent}
+			runtime={runtime}
+			profile={profile}
+		/>
+	);
 }

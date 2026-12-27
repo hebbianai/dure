@@ -19,8 +19,16 @@ pub(super) struct Messages {
     names: BTreeMap<AgentIdV1, String>,
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum SenderKind {
+    Person,
+    Agent,
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub(super) struct Sender {
+    pub kind: SenderKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub count: usize,
@@ -120,18 +128,21 @@ impl Messages {
         let mut counts = BTreeMap::new();
         for (_, _, source) in &self.arrivals {
             let key = match source {
-                Source::Person => (None, None),
-                Source::Child(id, fallback) => {
-                    (Some(self.names.get(id).unwrap_or(fallback)), Some(id))
-                }
-                Source::Named(name) => (Some(name), None),
+                Source::Person => (SenderKind::Person, None, None),
+                Source::Child(id, fallback) => (
+                    SenderKind::Agent,
+                    Some(self.names.get(id).unwrap_or(fallback)),
+                    Some(id),
+                ),
+                Source::Named(name) => (SenderKind::Agent, Some(name), None),
                 Source::Others => continue,
             };
             *counts.entry(key).or_insert(0) += 1;
         }
         let mut senders: Vec<_> = counts
             .into_iter()
-            .map(|((name, _), count)| Sender {
+            .map(|((kind, name, _), count)| Sender {
+                kind,
                 name: name.cloned(),
                 count,
             })
@@ -179,20 +190,20 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
     let mut parts: Vec<_> = top
         .iter()
         .map(|s| {
-            format!(
-                "{} from {}",
-                s.count,
-                s.name.as_deref().unwrap_or("the person")
-            )
+            let from = match s.kind {
+                SenderKind::Person => "the person",
+                SenderKind::Agent => s.name.as_deref().unwrap_or("an agent"),
+            };
+            format!("{} from {from}", s.count)
         })
         .collect();
     let remaining = count - top.iter().map(|s| s.count).sum::<usize>();
     if remaining > rest.iter().map(|s| s.count).sum::<usize>() {
         parts.push(format!("{remaining} from others"));
-    } else if let [Sender { name: None, .. }] = rest {
+    } else if rest.len() == 1 && rest[0].kind == SenderKind::Person {
         parts.push(format!("{remaining} from the person"));
     } else if !rest.is_empty() {
-        let who = if rest.iter().any(|s| s.name.is_none()) {
+        let who = if rest.iter().any(|s| s.kind == SenderKind::Person) {
             "senders"
         } else if rest.len() == 1 {
             "agent"
@@ -206,4 +217,20 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
         Some(only) => only,
         None => String::new(),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn agent_load_identifies_the_person_and_agents_explicitly() {
+    let messages = Messages {
+        arrivals: vec![
+            (1, 1, Source::Person),
+            (2, 2, Source::Named("editor".into())),
+        ],
+        ..Messages::default()
+    };
+    assert_eq!(
+        serde_json::json!(messages.breakdown()),
+        serde_json::json!([{"kind":"person","count":1},{"kind":"agent","name":"editor","count":1}])
+    );
 }

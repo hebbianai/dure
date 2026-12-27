@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { useCompaction } from "@/components/agents/chat/CompactionLine";
-import { compactionDuration, loadSenderRows } from "@/lib/agents/compaction";
+import { useAgentLoad } from "@/components/agents/chat/AgentLoadLine";
+import { compactionDuration, loadSenderRows } from "@/lib/agents/agentLoad";
 import { messageLang, t } from "@/lib/i18n";
 
 /** One fact: its name, and what it is at the row's end. A long one, such as
@@ -22,24 +22,24 @@ export function Fact({
 	);
 }
 
-export function CompactionFacts(target: {
+export function AgentLoadFacts(target: {
 	agentId: string;
 	profile: string | undefined;
 }) {
-	const { fact } = useCompaction(target);
+	const { fact } = useAgentLoad(target);
 	if (!fact) return null;
 	return (
 		<>
-			{fact.todayCount > 0 && (
+			{fact.todayCompactionCount > 0 && (
 				<Fact label={t("agents.compaction.todayLabel")}>
 					{t(
-						fact.todayCount === 1
+						fact.todayCompactionCount === 1
 							? "agents.compaction.onceCount"
 							: "agents.compaction.todayCount",
-						{ count: fact.todayCount },
+						{ count: fact.todayCompactionCount },
 					)}
-					{fact.todaySeconds > 0 &&
-						` · ${compactionDuration(fact.todaySeconds)}`}
+					{fact.todayHeldUpSeconds > 0 &&
+						` · ${compactionDuration(fact.todayHeldUpSeconds)}`}
 				</Fact>
 			)}
 			{fact.messageCount !== undefined && (

@@ -1,4 +1,4 @@
-import { CompactionLine } from "@/components/agents/chat/CompactionLine";
+import { AgentLoadLine } from "@/components/agents/chat/AgentLoadLine";
 import type { IDockviewPanelProps } from "dockview-react";
 import { CornerUpLeft, Square, X, Zap } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
@@ -241,7 +241,7 @@ export function ChatComposer({
 			onSubmit={() => void submit()}
 			notices={
 				<>
-					<CompactionLine
+					<AgentLoadLine
 						key={JSON.stringify([session.draftIdentity.interactionSessionId, session.page?.binding.providerConversationRef])}
 						agentId={session.draftIdentity.agentId}
 						profile={session.draftIdentity.backendProfileId}

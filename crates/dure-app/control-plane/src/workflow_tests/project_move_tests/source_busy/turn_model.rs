@@ -179,22 +179,24 @@ fn boundary(end: i64, duration_ms: i64) -> Value {
 }
 
 #[tokio::test]
-async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midnight() {
+async fn agent_load_follows_the_bound_file_and_keeps_the_window_over_local_midnight() {
     use crate::agent_compaction::{OPERATION, run_loop};
     let (root, _destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
     let state = std::sync::Arc::new(state);
     let now = crate::now_ms().unwrap();
-    let mut request = orchestration_backend_request(&state, "compaction", "", Value::Null);
+    let mut request = orchestration_backend_request(&state, "load", "", Value::Null);
+    assert_eq!(OPERATION, "agent_runtime.load.v1");
     request.operation = OPERATION.into();
     request.expected.required_capabilities = vec![OPERATION.into()];
     request.body =
         json!({"schemaVersion":1, "agentId":"coordinator-1","dayStartMs":now - 25 * 60_000});
     append_records(root.path(), &[boundary(now - 26 * 60_000, 25 * 60_000)]);
     let first = dispatch(&state, &request).await.unwrap();
-    assert_eq!(first["compaction"]["figureSeconds"], 1500);
-    assert_eq!(first["compaction"]["todayCount"], 0);
-    assert!(first["compaction"].get("line").is_none());
+    assert_eq!(first["load"]["heldUpSeconds"], 1500);
+    assert_eq!(first["load"]["todayCompactionCount"], 0);
+    assert!(first["load"].get("line").is_none());
+    assert!(first["load"].get("episode").is_none());
 
     let mut feed = state.agent_runtime_changes.feed();
     let worker = tokio::spawn(run_loop(state.clone()));
@@ -204,7 +206,7 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
         .unwrap()
         .unwrap();
     let answer = dispatch(&state, &request).await.unwrap();
-    let fact = &answer["compaction"];
+    let fact = &answer["load"];
     assert_eq!(fact["line"], "long");
     let keys: std::collections::BTreeSet<_> = fact
         .as_object()
@@ -218,25 +220,29 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
             "line",
             "long",
             "compactionCount",
-            "todayCount",
-            "todaySeconds",
-            "figureSeconds",
+            "todayCompactionCount",
+            "todayHeldUpSeconds",
+            "heldUpSeconds",
             "toldAgent",
             "episode",
             "untilMs",
         ])
     );
-    assert_eq!(fact["figureSeconds"], 2940);
-    assert_eq!(fact["todayCount"], 1);
-    assert_eq!(fact["todaySeconds"], 1440);
+    assert_eq!(fact["heldUpSeconds"], 2940);
+    assert_eq!(fact["todayCompactionCount"], 1);
+    assert_eq!(fact["todayHeldUpSeconds"], 1440);
+    assert!(fact["episode"].as_str().is_some_and(|key| !key.is_empty()));
     request.body["hideEpisode"] = fact["episode"].clone();
     let hidden = dispatch(&state, &request).await.unwrap();
-    assert!(hidden["compaction"].get("line").is_none());
+    assert!(hidden["load"].get("line").is_none());
+    assert_eq!(hidden["load"]["episode"], fact["episode"]);
+    request.body["future"] = json!(true);
+    assert!(dispatch(&state, &request).await.is_err());
     worker.abort();
 }
 
 #[tokio::test]
-async fn compaction_reuses_the_runtime_inspection_error_on_a_bad_clock() {
+async fn agent_load_reuses_the_runtime_inspection_error_on_a_bad_clock() {
     let (_root, _destination, state) = claude_agent(None).await;
     let error = crate::agent_compaction::read(
         &state,
@@ -304,8 +310,8 @@ async fn terminal_restart(mode: AgentInteractionProfileV1, ages: &[i64]) {
     }
     let body = json!({"schemaVersion":1,"agentId":"coordinator-1","dayStartMs":now});
     let answer = crate::agent_compaction::read(&state, &body).await.unwrap();
-    assert_eq!(answer["compaction"]["line"], "often");
-    assert_eq!(answer["compaction"]["toldAgent"], true);
+    assert_eq!(answer["load"]["line"], "often");
+    assert_eq!(answer["load"]["toldAgent"], true);
 }
 
 async fn open_question() -> (TempDir, TempDir, ServiceState) {

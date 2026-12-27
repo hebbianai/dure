@@ -1,5 +1,5 @@
-import { CompactionInMainConversation } from "@/components/agents/chat/CompactionLine";
-import { WorkCompaction } from "@/components/work/WorkCompaction";
+import { AgentLoadInMainConversation } from "@/components/agents/chat/AgentLoadLine";
+import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { WorkAccount } from "@/components/work/WorkAccount";
@@ -333,7 +333,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				)}
 			</section>
 			{agent && side?.open && (
-				<CompactionInMainConversation value={!!row.direct}>
+				<AgentLoadInMainConversation value={!!row.direct}>
 				<WorkSide
 					key={row.key}
 					rowKey={row.key}
@@ -361,7 +361,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
 				/>
-				</CompactionInMainConversation>
+				</AgentLoadInMainConversation>
 			)}
 		</WorkConversationArea>
 	);
@@ -870,7 +870,7 @@ function DirectTimeline({
 					{reviewAction}
 					{!failedStart && row.agent && (
 						<div className="px-2 @2xl/chat:px-3">
-							<WorkCompaction key={row.key} profile={profile} agent={row.agent.app} />
+							<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
 						</div>
 					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}

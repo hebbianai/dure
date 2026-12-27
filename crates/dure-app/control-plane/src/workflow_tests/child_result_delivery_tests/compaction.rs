@@ -23,7 +23,7 @@ async fn deliver(
         .unwrap();
 }
 
-async fn compaction_load(state: &ServiceState, busy: &BusyCoordinator, batch: usize) -> Value {
+async fn deliver_load_batch(state: &ServiceState, busy: &BusyCoordinator, batch: usize) -> Value {
     let binding = &busy.coordinator.binding;
     for n in 0..46 {
         deliver(
@@ -69,7 +69,7 @@ async fn age_inputs(db: &sqlx::SqlitePool, ms: i64) {
 }
 
 async fn facts(state: &ServiceState, body: &Value) -> Value {
-    read(state, body).await.unwrap()["compaction"].take()
+    read(state, body).await.unwrap()["load"].take()
 }
 
 async fn assert_told(state: &ServiceState, body: &Value, expected: bool) {
@@ -97,7 +97,7 @@ async fn a_running_manager_hears_the_compaction_and_command_once() {
 }
 
 #[tokio::test]
-async fn compaction_counts_accepted_codex_inputs_and_recovers_the_notice_after_restart() {
+async fn agent_load_counts_accepted_codex_inputs_and_recovers_the_notice_after_restart() {
     let (_root, mut state, busy) = busy_coordinator().await;
     let binding = &busy.coordinator.binding;
     let request = json!({"schemaVersion":1, "agentId":binding.agent_id, "dayStartMs":crate::now_ms().unwrap() - 60_000});
@@ -126,7 +126,10 @@ async fn compaction_counts_accepted_codex_inputs_and_recovers_the_notice_after_r
     report_current_for_test(&state, &binding.agent_id).await;
     let fact = facts(&state, &request).await;
     assert_eq!(fact["toldAgent"], true);
-    assert_eq!(fact["senders"], json!([{"name":"roadmap-2662","count":47}]));
+    assert_eq!(
+        fact["senders"],
+        json!([{"kind":"agent","name":"roadmap-2662","count":47}])
+    );
     assert!(fact.get("compactionCount").is_none());
     let steers = busy.provider.steered();
     let warnings: Vec<_> = steers
@@ -139,7 +142,7 @@ async fn compaction_counts_accepted_codex_inputs_and_recovers_the_notice_after_r
 }
 
 #[tokio::test]
-async fn compaction_counts_person_and_child_but_never_wakes_an_idle_conversation() {
+async fn agent_load_counts_person_and_child_but_never_wakes_an_idle_conversation() {
     let (_root, state, mut busy) = busy_coordinator().await;
     let binding = busy.coordinator.binding.clone();
     report_child(
@@ -172,7 +175,7 @@ async fn compaction_counts_person_and_child_but_never_wakes_an_idle_conversation
     let fact = facts(&state, &body).await;
     assert_eq!(
         fact["senders"],
-        json!([{"count":45},{"name":"fix-12","count":1}])
+        json!([{"kind":"person","count":45},{"kind":"agent","name":"fix-12","count":1}])
     );
     assert_eq!(fact["line"], "messages");
     report_current_for_test(&state, &binding.agent_id).await;
@@ -183,7 +186,7 @@ async fn compaction_counts_person_and_child_but_never_wakes_an_idle_conversation
 }
 
 #[tokio::test]
-async fn compaction_worker_hears_deliveries_without_a_view_or_another_turn() {
+async fn agent_load_worker_hears_deliveries_without_a_view_or_another_turn() {
     let (_root, mut state, _launcher, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
@@ -191,7 +194,7 @@ async fn compaction_worker_hears_deliveries_without_a_view_or_another_turn() {
     let busy = BusyCoordinator::start(&state).await;
     let mut feed = state.agent_runtime_changes.feed();
     let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
-    compaction_load(&state, &busy, 0).await;
+    deliver_load_batch(&state, &busy, 0).await;
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         while busy.provider.steered().len() < 47 {
             feed.next().await.unwrap();
@@ -208,9 +211,9 @@ async fn compaction_worker_hears_deliveries_without_a_view_or_another_turn() {
 }
 
 #[tokio::test]
-async fn compaction_start_pass_waits_for_the_replaced_generation() {
+async fn agent_load_start_pass_waits_for_the_replaced_generation() {
     let (_root, mut state, busy) = busy_coordinator().await;
-    compaction_load(&state, &busy, 0).await;
+    deliver_load_batch(&state, &busy, 0).await;
     make_fixture_mutation_authority(&mut state);
     let source = "local-v1-22222222222222222222222222222222";
     let running =
@@ -237,10 +240,10 @@ async fn compaction_start_pass_waits_for_the_replaced_generation() {
 }
 
 #[tokio::test]
-async fn compaction_restart_five_hours_later_replays_crossings_from_the_accepted_notice() {
+async fn agent_load_restart_five_hours_later_replays_crossings_from_the_accepted_notice() {
     let (_root, mut state, busy) = busy_coordinator().await;
     let id = &busy.coordinator.binding.agent_id;
-    let body = compaction_load(&state, &busy, 0).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
     facts(&state, &body).await;
     report_current_for_test(&state, id).await;
     let first = facts(&state, &body).await;
@@ -248,7 +251,7 @@ async fn compaction_restart_five_hours_later_replays_crossings_from_the_accepted
     let db = database(&state).await;
     for batch in 1..=3 {
         age_inputs(&db, 100 * 60_000).await;
-        compaction_load(&state, &busy, batch).await;
+        deliver_load_batch(&state, &busy, batch).await;
     }
     state.compactions = Default::default();
     let restarted = facts(&state, &body).await;
@@ -258,7 +261,7 @@ async fn compaction_restart_five_hours_later_replays_crossings_from_the_accepted
     assert_eq!(restarted["messageCount"], 92);
     assert_eq!(restarted["episode"], first["episode"]);
     age_inputs(&db, 6 * 3_600_000).await;
-    compaction_load(&state, &busy, 4).await;
+    deliver_load_batch(&state, &busy, 4).await;
     state.compactions = Default::default();
     assert_told(&state, &body, false).await;
     report_current_for_test(&state, id).await;
@@ -266,9 +269,9 @@ async fn compaction_restart_five_hours_later_replays_crossings_from_the_accepted
 }
 
 #[tokio::test]
-async fn compaction_refusal_waits_for_a_new_turn_and_uses_another_id() {
+async fn agent_load_refusal_waits_for_a_new_turn_and_uses_another_id() {
     let (_root, state, mut busy) = busy_coordinator().await;
-    let body = compaction_load(&state, &busy, 0).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
     facts(&state, &body).await;
     busy.provider.refuse_steers("turn_not_running");
     let binding = busy.coordinator.binding.clone();
@@ -293,7 +296,7 @@ async fn compaction_refusal_waits_for_a_new_turn_and_uses_another_id() {
 }
 
 #[tokio::test]
-async fn compaction_uses_current_child_names_and_counts_one_delivery_per_batch() {
+async fn agent_load_uses_current_child_names_and_counts_one_delivery_per_batch() {
     use dure_app::{AgentNoticeKindV1, AgentNoticePartV1, AgentNoticeV1, ChildOutcomeV1};
     let (_root, state, busy) = busy_coordinator().await;
     let binding = &busy.coordinator.binding;
@@ -344,7 +347,10 @@ async fn compaction_uses_current_child_names_and_counts_one_delivery_per_batch()
         json!({"schemaVersion":1,"agentId":binding.agent_id,"dayStartMs":crate::now_ms().unwrap()});
     let answer = facts(&state, &body).await;
     assert_eq!(answer["messageCount"], 4);
-    assert_eq!(answer["senders"], json!([{"name":"editor","count":2}]));
+    assert_eq!(
+        answer["senders"],
+        json!([{"kind":"agent","name":"editor","count":2}])
+    );
 }
 
 #[tokio::test]
@@ -364,7 +370,7 @@ async fn compaction_recovers_the_managers_notice_after_the_first_stop_ages_out()
 #[tokio::test]
 async fn an_unanswered_background_steer_is_settled_even_after_restart() {
     let (_root, mut state, mut busy) = busy_coordinator().await;
-    let body = compaction_load(&state, &busy, 0).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
     let binding = busy.coordinator.binding.clone();
     let id = &binding.agent_id;
     facts(&state, &body).await;
@@ -384,7 +390,7 @@ async fn an_unanswered_background_steer_is_settled_even_after_restart() {
 
 async fn restart_with_suffix(suffix: &str) -> Value {
     let (_root, mut state, busy) = busy_coordinator().await;
-    let body = compaction_load(&state, &busy, 0).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
     let binding = &busy.coordinator.binding;
     facts(&state, &body).await;
     report_current_for_test(&state, &binding.agent_id).await;
@@ -422,7 +428,7 @@ async fn an_unreadable_attempt_cannot_disable_subsequent_updates() {
 async fn an_ancient_receipt_does_not_pull_old_deliveries_into_a_cold_read() {
     let (_root, mut state, busy) = busy_coordinator().await;
     let id = &busy.coordinator.binding.agent_id;
-    let body = compaction_load(&state, &busy, 0).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
     facts(&state, &body).await;
     report_current_for_test(&state, id).await;
     let db = database(&state).await;
@@ -432,7 +438,7 @@ async fn an_ancient_receipt_does_not_pull_old_deliveries_into_a_cold_read() {
         .execute(&db)
         .await
         .unwrap();
-    compaction_load(&state, &busy, 1).await;
+    deliver_load_batch(&state, &busy, 1).await;
     sqlx::query("UPDATE agent_timeline_rows SET sequence=sequence+600")
         .execute(&db)
         .await

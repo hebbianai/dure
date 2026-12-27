@@ -5,7 +5,7 @@ import {
 	loadSenderRows,
 	loadSentence,
 	loadSenders as senderParts,
-} from "./compaction";
+} from "./agentLoad";
 
 function loadSenders(fact: Parameters<typeof senderParts>[0]) {
 	return senderParts(fact)
@@ -15,17 +15,18 @@ function loadSenders(fact: Parameters<typeof senderParts>[0]) {
 
 const fact = {
 	episode: "one",
-	todayCount: 7,
-	todaySeconds: 0,
-	figureSeconds: 0,
+	todayCompactionCount: 7,
+	todayHeldUpSeconds: 0,
+	heldUpSeconds: 0,
 	line: "often",
 	compactionCount: 7,
 	untilMs: 1,
 	messageCount: 42,
 	senders: [
-		{ name: "roadmap-2662", count: 18 },
-		{ count: 11 },
+		{ kind: "agent", name: "roadmap-2662", count: 18 },
+		{ kind: "person", count: 11 },
 		...[3, 2, 2, 2, 2, 2].map((count, index) => ({
+			kind: "agent" as const,
 			name: `agent-${index}`,
 			count,
 		})),
@@ -52,7 +53,7 @@ it.each(LANGUAGES)(
 		for (const value of [
 			fact,
 			messages,
-			{ ...fact, long: true, figureSeconds: 4320 },
+			{ ...fact, long: true, heldUpSeconds: 4320 },
 		]) {
 			const bare = loadSentence({ ...value, toldAgent: false });
 			expect(bare).not.toContain("Dure");
@@ -73,7 +74,7 @@ it.each(LANGUAGES)(
 					...fact,
 					long: true,
 					compactionCount: 14,
-					figureSeconds: 4320,
+					heldUpSeconds: 4320,
 					toldAgent: true,
 				}),
 			).toBe(
@@ -84,9 +85,9 @@ it.each(LANGUAGES)(
 					...messages,
 					messageCount: 61,
 					senders: [
-						{ name: "청구 내보내기", count: 24 },
-						{ count: 19 },
-						{ name: "ops", count: 18 },
+						{ kind: "agent", name: "청구 내보내기", count: 24 },
+						{ kind: "person", count: 19 },
+						{ kind: "agent", name: "ops", count: 18 },
 					],
 				}),
 			).toBe("청구 내보내기 24개, 나 19개, 그 외 에이전트 18개");
@@ -148,9 +149,9 @@ it("does not describe the person as another agent when two agents sent more", ()
 			...fact,
 			messageCount: 46,
 			senders: [
-				{ name: "lead", count: 25 },
-				{ name: "engine", count: 19 },
-				{ count: 2 },
+				{ kind: "agent", name: "lead", count: 25 },
+				{ kind: "agent", name: "engine", count: 19 },
+				{ kind: "person", count: 2 },
 			],
 		}),
 	).toBe(
@@ -179,9 +180,9 @@ it.each(LANGUAGES)(
 					line: "messages",
 					messageCount: 12,
 					senders: [
-						{ name: "editor", count: 5 },
-						{ count: 3 },
-						{ name: "ops", count: 1 },
+						{ kind: "agent", name: "editor", count: 5 },
+						{ kind: "person", count: 3 },
+						{ kind: "agent", name: "ops", count: 1 },
 					],
 				}),
 			).toBe("5 from editor, 3 from you and 4 from others.");

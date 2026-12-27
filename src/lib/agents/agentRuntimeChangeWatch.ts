@@ -1,4 +1,4 @@
-import { refreshCompactions } from "@/lib/agents/compaction";
+import { refreshAgentLoad } from "@/lib/agents/agentLoad";
 // Follows each backend's runtime changes for the Agents this window
 // reconciles, so a change another client committed (a rehost from the CLI)
 // reaches this window when the backend commits it, as the desktop's own
@@ -46,7 +46,7 @@ export function installAgentRuntimeChangeWatch(
 	// Each announcement is new evidence, even for an Agent read before.
 	let announcement = 0;
 	const readAgain = (profileId: string, agentIds?: readonly string[]) => {
-		refreshCompactions(profileId, agentIds);
+		refreshAgentLoad(profileId, agentIds);
 		const evidence = JSON.stringify([
 			"backend_runtime_changed",
 			++announcement,

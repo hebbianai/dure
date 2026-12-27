@@ -1,4 +1,4 @@
-import { CompactionFacts, Fact } from "./WorkSideFacts";
+import { AgentLoadFacts, Fact } from "./WorkSideFacts";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { Clock3 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -296,7 +296,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					{agent.branch && (
 						<Fact label={t("spaces.pane.branch")}>{agent.branch}</Fact>
 					)}
-					<CompactionFacts profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
+					<AgentLoadFacts profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
 					{worksFor && (
 						<Fact label={t("work.side.about.worksFor")}>{worksFor}</Fact>
 					)}
