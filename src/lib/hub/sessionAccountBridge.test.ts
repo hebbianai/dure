@@ -102,6 +102,8 @@ function harness(overrides: Partial<SessionAccountPorts> = {}) {
 			current = agent(target ?? undefined);
 			return { kind: "completed", conversationId: "conv-1" };
 		},
+		keepAccount: async () => false,
+		switching: () => false,
 		report: async (_requestId, reply) => {
 			replies.push(reply);
 			return true;
@@ -491,16 +493,167 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(switchAccount).toHaveBeenCalledTimes(2);
 	});
 
-	it("refuses an account outside the provider's pool and the account in use", async () => {
+	it("refuses an account outside the provider's pool", async () => {
 		const switchAccount = vi.fn();
 		const { answer, replies } = harness({ switchAccount });
 		await answer(press("acct-unknown", "press-a"));
-		await answer(press("acct-work", "press-b"));
-		expect(replies.map((reply) => reply.code)).toEqual([
-			"account_missing",
-			"already_current",
-		]);
+		expect(replies.map((reply) => reply.code)).toEqual(["account_missing"]);
 		expect(switchAccount).not.toHaveBeenCalled();
+	});
+
+	// The phone's way back from a switch that waits (#3902): it names the
+	// account the session runs on.
+	describe("a press on the account in use", () => {
+		/** The agent with a switch to Spare that its backend keeps for its rest. */
+		const waiting = (cause?: string) =>
+			({
+				...agent(),
+				atRest: {
+					changeId: "change-1",
+					askedRevision: 7,
+					choice: { account: { id: "acct-spare" } },
+					askedAtMs: 1,
+					deadlineMs: 2,
+					...(cause !== undefined && { cause }),
+				},
+			}) as Agent;
+
+		/** A session that starts as `first` and is whatever `keepAccount` leaves. */
+		function staying(
+			first: Agent,
+			keep: (set: (next: Agent) => void) => Promise<boolean>,
+			switching: () => boolean = () => false,
+		) {
+			let now = first;
+			const switchAccount = vi.fn();
+			const keepAccount = vi.fn(() =>
+				keep((next) => {
+					now = next;
+				}),
+			);
+			return {
+				...harness({
+					agentForSession: () => now,
+					agentById: () => now,
+					switchAccount,
+					keepAccount,
+					switching,
+				}),
+				switchAccount,
+				keepAccount,
+			};
+		}
+		const takenBack = async (set: (next: Agent) => void) => {
+			set(agent());
+			return true;
+		};
+
+		it("takes the waiting switch back and switches nothing", async () => {
+			const { answer, replies, keepAccount, switchAccount } = staying(
+				waiting(),
+				takenBack,
+			);
+			await answer(read);
+			expect(
+				replies[0].accounts.map((choice) => [choice.accountId, choice.pending]),
+			).toEqual([
+				[null, false],
+				["acct-work", false],
+				["acct-spare", true],
+			]);
+			await answer(press("acct-work"));
+			expect(keepAccount).toHaveBeenCalledWith("agent-1");
+			expect(switchAccount).not.toHaveBeenCalled();
+			// The session is on the account the phone named, and nothing waits.
+			expect(replies[1].outcome).toBe("switched");
+			expect(replies[1].accounts.some((choice) => choice.pending)).toBe(false);
+		});
+
+		it("answers the same, and asks the backend for nothing, when no switch waits", async () => {
+			for (const first of [agent(), waiting("deadline")]) {
+				const { answer, replies, keepAccount, switchAccount } = staying(
+					first,
+					takenBack,
+				);
+				await answer(press("acct-work"));
+				expect(replies[0].outcome).toBe("switched");
+				// A change that ended keeps its cause on this computer.
+				expect(keepAccount).not.toHaveBeenCalled();
+				expect(switchAccount).not.toHaveBeenCalled();
+			}
+		});
+
+		it("says a switch this computer is making or changing is still running", async () => {
+			// This window is sending a request for the agent: nothing is taken out.
+			const busy = staying(waiting(), async () => false);
+			await busy.answer(press("acct-work"));
+			// The switch was made before it could be taken back.
+			const made = staying(waiting(), async (set) => {
+				set(agent("acct-spare"));
+				return false;
+			});
+			await made.answer(press("acct-work"));
+			for (const { replies, switchAccount } of [busy, made]) {
+				expect(replies[0]).toMatchObject({
+					outcome: "in_progress",
+					code: "still_switching",
+				});
+				// Staying restarts nothing, so it never becomes a switch back.
+				expect(switchAccount).not.toHaveBeenCalled();
+			}
+		});
+
+		// A switch this window is making may be past its stop: taking its
+		// intent back then would say "stayed" just before the session moves.
+		it("takes nothing back while this computer is making a switch for the agent", async () => {
+			const { answer, replies, keepAccount } = staying(
+				waiting(),
+				takenBack,
+				() => true,
+			);
+			await answer(press("acct-work"));
+			expect(keepAccount).not.toHaveBeenCalled();
+			expect(replies[0]).toMatchObject({
+				outcome: "in_progress",
+				code: "still_switching",
+			});
+		});
+
+		// Unlike a switch, nothing goes on running for a stay that was not made.
+		it("tries again when the press that was told to wait is pressed again", async () => {
+			let free = false;
+			const { answer, replies, keepAccount } = staying(waiting(), async (set) => {
+				if (free) set(agent());
+				return free;
+			});
+			await answer(press("acct-work", "press-stay"));
+			free = true;
+			await answer(press("acct-work", "press-stay"));
+			expect(keepAccount).toHaveBeenCalledTimes(2);
+			expect(replies.map((reply) => reply.outcome)).toEqual([
+				"in_progress",
+				"switched",
+			]);
+		});
+
+		it("says why the computer could not take it back", async () => {
+			const { answer, replies } = staying(waiting(), async () => {
+				throw new Error("agent_runtime_transition_conflict");
+			});
+			await answer(press("acct-work"));
+			expect(replies[0]).toMatchObject({ outcome: "refused", code: "failed" });
+		});
+
+		it("hands a retry of the same press the answer already given", async () => {
+			const { answer, replies, keepAccount } = staying(waiting(), takenBack);
+			await answer(press("acct-work", "press-stay"));
+			await answer(press("acct-work", "press-stay"));
+			expect(keepAccount).toHaveBeenCalledTimes(1);
+			expect(replies.map((reply) => reply.outcome)).toEqual([
+				"switched",
+				"switched",
+			]);
+		});
 	});
 
 	it("takes a press on the default as a real switch for an agent on a login no account lists (#3901)", async () => {

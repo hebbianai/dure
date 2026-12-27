@@ -11,6 +11,13 @@
  * preserves (and whatever later fixes make it preserve, such as launch
  * settings), a switch from the phone preserves too.
  *
+ * # The way back
+ *
+ * A press that names the account the session runs on takes back a switch
+ * that waits for the agent's rest (#3902), through the removal the desktop's
+ * own Cancel runs. A phone that predates it never sends that press: its sheet
+ * does not offer the account in use.
+ *
  * # Why the press has a name
  *
  * A phone whose answer never arrived cannot tell "it did not switch" from
@@ -101,6 +108,12 @@ export interface SessionAccountPorts {
 		agentId: string,
 		targetCredentialId: string | null,
 	) => Promise<AgentCredentialTransitionResult>;
+	/** Takes the account switch that waits for the agent's rest out of what
+	 * waits, and leaves the rest waiting. */
+	readonly keepAccount: (agentId: string) => Promise<unknown>;
+	/** Whether this window is making or changing a switch for the agent right
+	 * now. One that is past its stop lands whatever is taken back meanwhile. */
+	readonly switching: (agentId: string) => boolean;
 	readonly report: (
 		requestId: string,
 		reply: HubSessionAccountReply,
@@ -377,13 +390,49 @@ export function createHubSessionAccountAnswerer(
 				"account_missing",
 			);
 		}
-		// The selector ignores a press on the account already in use; a phone
-		// gets the reason instead of silence.
+		// Naming the account the session runs on asks to stay on it (#3902): a
+		// switch that waits for the agent's rest is taken back, and nothing
+		// restarts. The session then is where the phone asked it to be, so the
+		// answer is the one a switch gets. A change the backend kept that
+		// ended is no waiting switch: it keeps its cause on this computer.
 		if (target.current) {
-			return refused(
-				t("sessions.hubAccountSwitch.alreadyCurrent"),
-				"already_current",
-			);
+			const stay = async (): Promise<Settled> => {
+				const waits = (choice: SessionAccountChoiceReply) => choice.pending;
+				const making = ports.switching(agent.id);
+				if (!making && sessionAccountChoices(agent, pool).some(waits)) {
+					await ports.keepAccount(agent.id);
+				}
+				const kept = ports.agentById(agent.id);
+				const listed = kept ? sessionAccountChoices(kept, pool) : [];
+				// A switch that still waits, or one made meanwhile, is one this
+				// computer is making or changing right now.
+				return !making &&
+					!listed.some(waits) &&
+					listed.some(
+						(choice) => choice.current && choice.accountId === target.accountId,
+					)
+					? { kind: "switched" }
+					: {
+							kind: "under_way",
+							detail: t("sessions.hubAccountSwitch.stillSwitching"),
+						};
+			};
+			const press: Press = {
+				agentId: agent.id,
+				settled: stay().catch(failure),
+			};
+			remember(request.action_id, press);
+			// Nothing goes on running for a stay, unlike a switch: one that
+			// could not be taken back is tried again by the same press.
+			void press.settled.then((settled) => {
+				if (
+					settled.kind === "under_way" &&
+					presses.get(request.action_id) === press
+				) {
+					presses.delete(request.action_id);
+				}
+			});
+			return answer(press, until);
 		}
 		const press: Press = {
 			agentId: agent.id,
