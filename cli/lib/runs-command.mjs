@@ -249,8 +249,9 @@ changes while it waits, and the app shows the switch as waiting. The backend dec
 so it waits only for work the session reports. Stderr names what it waits on (JSON
 lines with --json), and again when that differs ten minutes later. Background work
 that still holds the switch then is named with the command that goes on without
-it: --end-background-work and its IDs. That ends the named work, only when nothing
-else runs, by restarting the session once on its old account; the switch follows.
+it: --end-background-work and its IDs. That ends the named work, and any wakeup the
+session set, by restarting the session once on its old account; the switch follows.
+It ends nothing while the provider's records name other work.
 A running turn, an open question or unsent text is still waited for. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time

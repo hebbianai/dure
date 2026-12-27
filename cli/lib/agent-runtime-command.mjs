@@ -62,7 +62,8 @@ const HOLD_READ_MS = 10 * 60_000;
  * `everyMs` passed since that was last heard: the turn it waited for may have
  * ended and left work running (#2961). A read, which can't apply the change.
  * Resolves to the busy reason and the work behind it, or to nothing, also
- * where a backend can't be asked. */
+ * where a backend can't be asked. A reader for every look (`everyMs` 0) gets
+ * the `error` of a backend that has no such read. */
 export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, everyMs = HOLD_READ_MS }) => async (backend) => {
   if (now() - heardAt < everyMs) return undefined;
   heardAt = now();
@@ -72,8 +73,10 @@ export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, every
       requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
     if (typeof result?.reasonCode !== "string") return undefined;
     return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork) };
-  } catch {
-    return undefined;
+  } catch (error) {
+    // Only a caller that acts on each read needs to hear that there is none.
+    const failure = backendRequestFailure(error, backend.profile);
+    return everyMs === 0 && failure.remoteCode === "backend_operation_unsupported" ? { error: failure } : undefined;
   }
 };
 

@@ -1,11 +1,10 @@
 import { collectAgentRuntimeCommand, STOP_BACKGROUND_WORK_CAPABILITY } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { workLabel } from "./background-work-summary.mjs";
-import { isSourceBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { namedMessage } from "./run-reference.mjs";
-import { refusalLabel } from "./runtime-source-busy.mjs";
+import { isSourceBusyRefusal, refusalLabel } from "./runtime-source-busy.mjs";
 
 /** The option that agrees to end background work, by the IDs it names. */
 const END_WORK_FLAG = "--end-background-work";
@@ -17,9 +16,15 @@ export const validWorkIds = (ids) => ids.length > 0 && ids.every((id) => WORK_ID
 const namedInFull = ({ reasonCode, backgroundWork }) => reasonCode === "agent_background_work" &&
   backgroundWork?.items.length > 0 && !backgroundWork.truncated ? backgroundWork.items : undefined;
 
+const tooOld = (backend) => `Backend ${backend.profile?.id} is too old to end background work for a switch. ` +
+  backendUpdateAdvice(backend.profile);
+
+/** Refusals of a restart that stopped, or may have stopped, its session. */
+const RESTART_STOPS = new Set(["agent_runtime_repair_required", "agent_runtime_stop_outcome_unknown"]);
+
 /** How a --when-idle switch goes on without background work that doesn't end
- * by itself (#2961). `end` ends what the person named (`ids`), only when
- * nothing else runs, by the restart that Update agents' "Restart anyway"
+ * by itself (#2961). `end` ends what the person named (`ids`), only while
+ * the provider's records name nothing else, by the restart that Update agents' "Restart anyway"
  * asks for: it refuses a running turn, an open question or unsent text, and
  * the change that waits stays. The restarted session is at rest, so its
  * backend then makes the switch. `offer` is the command that agrees to it,
@@ -28,27 +33,28 @@ export function switchWithoutBackgroundWork({ agentId, mode, ids = [], command, 
   const cannot = (backend) => mode !== "native_cli"
     ? { code: "account_switch_source_unavailable", message: `${END_WORK_FLAG} is for an Agent in a terminal, and this one is a Chat.` }
     : backend.profile?.expected?.capabilities?.includes(STOP_BACKGROUND_WORK_CAPABILITY) ? undefined
-    : { code: "backend_transport_profile_capability_missing", message: `Backend ${backend.profile?.id} is too old to end ` +
-      `background work for a switch. ${backendUpdateAdvice(backend.profile)}` };
+    : { code: "backend_transport_profile_capability_missing", message: tooOld(backend) };
   let offered;
   return {
     refuses: (backend) => ids.length ? cannot(backend) : undefined,
     offer(hold, backend) {
-      const named = namedInFull(hold)?.map(({ id }) => id).join(",");
-      if (!named || named === offered || cannot(backend)) return undefined;
+      const work = namedInFull(hold);
+      const named = work?.map(({ id }) => id).join(",");
+      if (!named || named === offered || work.every(({ id }) => ids.includes(id)) || cannot(backend)) return undefined;
       offered = named;
       return command(END_WORK_FLAG, named);
     },
     /** The work it ended, the `error` that rules it out, or nothing: other
      * work runs too, or the session is at work again. */
     async end(hold, selectionRevision, backend) {
+      if (hold.error) return { error: { ...hold.error, message: tooOld(backend) } };
       const work = namedInFull(hold);
       if (!work?.every(({ id }) => ids.includes(id))) return undefined;
       const { ok, error } = await collectAgentRuntimeCommand({ args: ["hibernate", agentId], expectedRevision: selectionRevision,
         wakeAfterStop: true, stopBackgroundWork: true, resolveBackend: async () => backend, requestBackend });
-      // Without the backend's own answer the restart may be under way, and
-      // the next look reads the runtime. A conflict changed nothing.
-      if (ok || !error.remoteCode) return { work };
+      // The next look reads how a restart went that is under way, that may
+      // be, or whose session did not start. A conflict changed nothing.
+      if (ok || !error.remoteCode || RESTART_STOPS.has(error.remoteCode)) return { work };
       return isSourceBusyRefusal(error) || error.remoteCode === "agent_runtime_transition_conflict" ? undefined : { error };
     },
   };
@@ -58,9 +64,14 @@ export function switchWithoutBackgroundWork({ agentId, mode, ids = [], command, 
 export function formatAccountSwitchWaiting(event, reference) {
   return [`${reference.name}: waiting to switch to account ${event.accountLabel ?? event.account} until the session is idle`,
     `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`,
-    ...(event.withoutWork ? [`To switch without that work, which ends it: ${dureCommandLine(event.withoutWork)}`] : []),
+    ...(event.withoutWork ? ["To switch without that work, which ends it and any wakeup the session set, press Ctrl-C and run: " +
+      dureCommandLine(event.withoutWork)] : []),
   ].join("\n");
 }
+
+/** Why a switch was not made that ended background work first. */
+export const NOT_MADE_YET = { code: "account_switch_interrupted", message: "The named background work was ended and the session " +
+  "restarted on the account it had, but the command stopped waiting before the switch was made." };
 
 /** What the switch ended to go ahead, for its report. */
 export const endedWorkLines = (work) => work ? [`Background work ended for the switch: ${work.map(workLabel).join("; ")}`] : [];
