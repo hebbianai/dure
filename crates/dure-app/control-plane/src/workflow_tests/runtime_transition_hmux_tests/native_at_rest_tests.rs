@@ -5,7 +5,8 @@
 //! the Chat runtime's programs too.
 
 use super::native_account_recovery_tests::{
-    Adopted, NativeRecovery, claude_at_a_limit, iso_now, latest_session, native_recovery_adopted,
+    Adopted, NativeRecovery, claude_at_a_limit, host, iso_now, latest_session,
+    native_recovery_adopted,
 };
 use super::*;
 use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
@@ -1048,7 +1049,7 @@ async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
     )
     .await
     .unwrap();
-    let stop_id = stands_at(&claude.hmux, &claude.source);
+    let stop_id = stands_at(state, &claude.source).await;
     assert_eq!(goes_on["atRest"]["goesOnFrom"], stop_id, "{goes_on}");
     assert_eq!(
         held(state, agent_id).await.unwrap().goes_on_from,
@@ -1063,7 +1064,7 @@ async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
         &claude.source,
         Some(AgentTurnFailure::RateLimit),
     );
-    assert_ne!(stands_at(&claude.hmux, &claude.source), stop_id);
+    assert_ne!(stands_at(state, &claude.source).await, stop_id);
     let edited = ask(
         state,
         "limit-model-edited",
@@ -1133,14 +1134,9 @@ async fn a_try_that_found_its_agent_on_the_choice_ends_the_change_after_a_backen
 }
 
 /// The stop `source` stands at, by the ID a waiting change keeps of it.
-fn stands_at(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) -> String {
-    let shown = hmux.session(source);
-    let state = shown.agent_runtime_state.as_ref().unwrap();
-    format!(
-        "{}:{}",
-        shown.terminal_epoch,
-        state.attention_id.as_deref().unwrap()
-    )
+async fn stands_at(state: &ServiceState, source: &WorkflowSessionGenerationV1) -> String {
+    let shown = host(state, source).await;
+    format!("{}:{}", shown.terminal_epoch, shown.attention_id().unwrap())
 }
 
 /// A terminal that stopped at its limit, with a change of its model that waits
@@ -1162,7 +1158,7 @@ async fn keeps_going_on(key: &str) -> (Terminal, FakePromptDeliverer) {
         &terminal.source,
         Some(AgentTurnFailure::RateLimit),
     );
-    let stop = stands_at(&terminal.hmux, &terminal.source);
+    let stop = stands_at(state, &terminal.source).await;
     state
         .store
         .put_agent_runtime_at_rest_change(&dure_app::AgentRuntimeAtRestPutV1 {
