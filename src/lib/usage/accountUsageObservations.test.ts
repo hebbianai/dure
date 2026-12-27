@@ -187,38 +187,38 @@ it("names the one model whose own limit is full while the account has room for o
 	// A full week over every model is the account's own limit.
 	expect(limit(100, "claude-opus-4-1")).toEqual({});
 	expect(limit(100, null, NOW - 90 * 60)).toEqual({});
+});
 
-	it("reads an Antigravity account by the quota group of the agent's model (#1925)", () => {
-		const pool: AccountProfile[] = [
-			{ id: "acc-g", provider: "antigravity", name: "g", dir: "/accounts/antigravity-g" },
-		];
-		const read = (model: string | null, claudeUsed: number | null) =>
-			accountUsageObservations(
-				"antigravity",
-				{
-					...empty,
-					antigravityLogins: [
-						servedLogin("acc-g", {
-							capturedAt: NOW - 60,
-							groupWindows: [
-								{ group: "Gemini Models", window: "5h", usedPercent: 100, resetsAt: NOW + 900 },
-								...(claudeUsed === null
-									? []
-									: [{ group: "Claude and GPT models", window: "5h", usedPercent: claudeUsed, resetsAt: NOW + 900 }]),
-							],
-							quotaGroups: ["Gemini Models", "Claude and GPT models"],
-						}),
-					],
-				},
-				pool,
-				NOW,
-				model,
-			)[0]?.full;
-		expect(read("gemini-4-neon", 40)).toEqual({ model: "Gemini Models" });
-		expect(read("claude-opus-5", 40)).toBeUndefined();
-		expect(read(null, 40)).toBeUndefined();
-		// Room for other models is said only where a reading shows it.
-		expect(read("gemini-4-neon", 100)).toEqual({});
-		expect(read("gemini-4-neon", null)).toEqual({});
-	});
+it("reads an Antigravity account by the quota group of the agent's model (#1925)", () => {
+	const pool: AccountProfile[] = [
+		{ id: "acc-g", provider: "antigravity", name: "g", dir: "/accounts/antigravity-g" },
+	];
+	const read = (model: string | null, claudeUsed: number | null) =>
+		accountUsageObservations(
+			"antigravity",
+			{
+				...empty,
+				antigravityLogins: [
+					servedLogin("acc-g", {
+						capturedAt: NOW - 60,
+						groupWindows: [
+							{ group: "Gemini Models", window: "5h", usedPercent: 100, resetsAt: NOW + 900 },
+							...(claudeUsed === null
+								? []
+								: [{ group: "Claude and GPT models", window: "5h", usedPercent: claudeUsed, resetsAt: NOW + 900 }]),
+						],
+						quotaGroups: ["Gemini Models", "Claude and GPT models"],
+					}),
+				],
+			},
+			pool,
+			NOW,
+			model,
+		)[0]?.full;
+	expect(read("gemini-4-neon", 40)).toEqual({ model: "Gemini Models" });
+	expect(read("claude-opus-5", 40)).toBeUndefined();
+	expect(read(null, 40)).toBeUndefined();
+	// Room for other models is said only where a reading shows it.
+	expect(read("gemini-4-neon", 100)).toEqual({});
+	expect(read("gemini-4-neon", null)).toEqual({});
 });

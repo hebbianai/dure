@@ -802,9 +802,8 @@ it("offers an Antigravity account by the quota group of the agent's model (#1925
 	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
 	const pool = [account("agy-old"), account("agy-next")];
 	const decided = async (currentCredentialId: string, model: string) => {
-		const pane = renderHook(() =>
-			useUsageLimitHandoff({ ...input(), provider: "antigravity", currentCredentialId, model, pool }),
-		);
+		const props = { ...input(), provider: "antigravity" as const, currentCredentialId, model, pool };
+		const pane = renderHook(() => useUsageLimitHandoff(props));
 		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
 		const { view } = pane.result.current;
 		pane.unmount();
