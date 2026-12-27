@@ -565,6 +565,74 @@ it.each([
 	);
 });
 
+it("answers the failure when the agent got there before the move's error came back", async () => {
+	let refuse: (error: Error) => void = () => {};
+	const perform = vi.fn().mockImplementation(
+		() =>
+			new Promise((_, reject) => {
+				refuse = reject;
+			}),
+	);
+	const props = claudeInput("usage_limit", perform);
+	const initialProps: HandoffInput = props;
+	const hook = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	let pressed: Promise<void> | undefined;
+	act(() => {
+		pressed = hook.result.current.requestProviderMove();
+	});
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	});
+	await act(async () => {
+		refuse(
+			new AccountSwitchFailure(
+				"account_switch_under_way",
+				"It finishes by itself.",
+			),
+		);
+		await pressed?.catch(() => undefined);
+	});
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+});
+
+it("answers the failure on a surface opened after the press, once the agent got there", async () => {
+	const said = new AccountSwitchFailure(
+		"account_switch_under_way",
+		"It finishes by itself.",
+	);
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(said));
+	const first = renderHook(() => useUsageLimitHandoff(props));
+	await waitFor(() => expect(first.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await first.result.current.requestProviderMove().catch(() => undefined);
+	});
+	first.unmount();
+	const arrived: HandoffInput = {
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	};
+	const next = renderHook(() => useUsageLimitHandoff(arrived));
+	await waitFor(() =>
+		expect(next.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+});
+
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
 	const roomHere = {
 		...claudeInput(),

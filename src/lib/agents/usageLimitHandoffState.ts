@@ -5,9 +5,16 @@ type HandoffResult =
 	| { readonly kind: "completed"; readonly continues: boolean }
 	| { readonly kind: "failed"; readonly error: string };
 
+/** Where an attempt asked to move the agent: its provider and login. */
+export interface HandoffTarget {
+	readonly provider: string;
+	readonly credentialId: string;
+}
+
 interface HandoffAttempt {
 	readonly agentId: string;
 	readonly failureAtMs: number;
+	readonly target?: HandoffTarget;
 }
 
 interface HandoffEpisode {
@@ -40,9 +47,12 @@ export const usageLimitHandoffState = {
 			? episode
 			: undefined;
 	},
+	/** `target`: where the attempt asks to move the agent, so that its
+	 * arrival there can answer the failure when the attempt can't. */
 	begin(
 		agentId: string,
 		failureAtMs: number,
+		target?: HandoffTarget,
 	): HandoffAttempt | undefined {
 		const prior = episodes.get(agentId);
 		if (
@@ -52,7 +62,7 @@ export const usageLimitHandoffState = {
 					prior.result.kind !== "failed"))
 		)
 			return undefined;
-		const attempt = { agentId, failureAtMs };
+		const attempt = { agentId, failureAtMs, ...(target && { target }) };
 		episodes.set(agentId, { attempt, result: { kind: "pending" } });
 		publish();
 		return attempt;
@@ -63,16 +73,18 @@ export const usageLimitHandoffState = {
 		episodes.set(attempt.agentId, { attempt, result });
 		publish();
 	},
-	/** The agent now runs where the attempt for `failureAtMs` asked, though
-	 * the attempt ended in an error: under way or not learnt of in time, it
-	 * got there by itself, or the person took it there. The failure is
-	 * answered, as a receipt would have said, with no word of the turn going
-	 * on (#2662). */
-	arrived(agentId: string, failureAtMs: number): void {
+	/** The agent runs on `at`, where its latest attempt asked, though that
+	 * attempt ended in an error: under way or not learnt of in time, it got
+	 * there by itself, or the person took it there. Its failure is answered,
+	 * as a receipt would have said, with no word of the turn going on
+	 * (#2662). */
+	arrived(agentId: string, at: HandoffTarget): void {
 		const episode = episodes.get(agentId);
+		const target = episode?.attempt.target;
 		if (
-			episode?.attempt.failureAtMs !== failureAtMs ||
-			episode.result.kind !== "failed"
+			episode?.result.kind !== "failed" ||
+			target?.provider !== at.provider ||
+			target.credentialId !== at.credentialId
 		)
 			return;
 		episodes.set(agentId, {

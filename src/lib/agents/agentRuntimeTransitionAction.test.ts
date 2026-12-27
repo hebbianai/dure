@@ -421,13 +421,30 @@ describe("a change the backend refused, read once after it (#2662)", () => {
 
 	// A backend that never answers: the change may have gone ahead, so it is
 	// neither refused nor failed, and nothing is asked again.
-	it("says it couldn't learn of a change whose answer was lost when no read answers either", async () => {
+	it.each([
+		["no read answers either", () => mocks.inspect.mockRejectedValue(new Error("backend unavailable"))],
+		[
+			"a read that found it under way is followed by one that fails",
+			() =>
+				mocks.inspect
+					.mockReset()
+					.mockResolvedValueOnce(admitted)
+					.mockRejectedValue(new Error("backend unavailable")),
+		],
+	])("says it couldn't learn of a change whose answer was lost when %s", async (_, reads) => {
 		const lost = new DureBackendRequestError(
 			"backend_transport_unavailable",
 			"the backend response could not be read",
 			{ kind: "transport" },
 		);
-		const error = await toChat(lost, new Error("backend unavailable"));
+		mocks.transition.mockImplementation(async () => {
+			reads();
+			throw lost;
+		});
+		const error = await transitionAgentRuntime({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+		}).catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(DureAgentRuntimeChangeInProgress);
 		expect(error).toMatchObject({
 			code: lost.code,
