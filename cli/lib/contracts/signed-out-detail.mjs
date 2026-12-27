@@ -7,7 +7,7 @@
 
 import { PROVIDERS } from "./provider-catalog.mjs";
 
-export const SIGNED_OUT_OBSERVATION_PRIORITY = Object.freeze({
+const SIGNED_OUT_OBSERVATION_PRIORITY = Object.freeze({
   login_refused: 4,
   login_expired: 3,
   not_signed_in: 2,
@@ -29,7 +29,7 @@ function validEpochMs(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export function parseSignedOutObservation(value) {
+function parseSignedOutObservation(value) {
   return typeof value === "string" && OBSERVATIONS.has(value) ? value : null;
 }
 

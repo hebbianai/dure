@@ -33,7 +33,7 @@ import { t } from "./i18n";
 import type { SessionAccountChoice } from "./sessionAccountWire";
 import "./accountSwitchView.css";
 
-export type AccountSheetStage =
+type AccountSheetStage =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly message: string }
   | {
@@ -45,6 +45,23 @@ export type AccountSheetStage =
       /** The account waiting for the person's confirmation. */
       readonly confirm?: SessionAccountChoice;
     };
+
+/** The account sheet a row menu opened (#287). */
+export interface AccountSheet {
+  readonly sessionId: string;
+  /** The paired computer whose catalog offered the switch. */
+  readonly hubId: string;
+  /** The row's title when the sheet opened: a switch may replace the session, and the sheet must still say what it was about. */
+  readonly title: string;
+  readonly provider?: string | null;
+  readonly stage: AccountSheetStage;
+  /**
+   * The last switch sent. A retry after an answer that did not say what
+   * happened sends the same name, so the computer reaches the switch already
+   * running rather than restarting the session a second time.
+   */
+  readonly press?: { readonly key: string; readonly actionId: string; readonly keep: boolean };
+}
 
 export interface AccountSheetModel {
   /** The session's title, as the row shows it. */

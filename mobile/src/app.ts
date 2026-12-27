@@ -60,7 +60,7 @@ import {
   refusalText,
   retryKeepsPress,
 } from "./accountSwitch";
-import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
+import { type AccountSheet, renderAccountSheet } from "./accountSwitchView";
 import type { SessionAccountChoice } from "./sessionAccountWire";
 import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
 import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
@@ -209,23 +209,6 @@ type ScmSheet =
 interface RowMenu {
   readonly sessionId: string;
   readonly anchor: MenuAnchor;
-}
-
-/** The account sheet a row menu opened (#287). See `State.accountSheet`. */
-interface AccountSheet {
-  readonly sessionId: string;
-  /** The paired computer whose catalog offered the switch. */
-  readonly hubId: string;
-  /** The row's title when the sheet opened: a switch may replace the session, and the sheet must still say what it was about. */
-  readonly title: string;
-  readonly provider?: string | null;
-  readonly stage: AccountSheetStage;
-  /**
-   * The last switch sent. A retry after an answer that did not say what
-   * happened sends the same name, so the computer reaches the switch already
-   * running rather than restarting the session a second time.
-   */
-  readonly press?: { readonly key: string; readonly actionId: string; readonly keep: boolean };
 }
 
 /** The info sheet a row menu opened. See `State.rowInfo`. */

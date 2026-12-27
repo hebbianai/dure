@@ -1054,64 +1054,69 @@ describe("AccountsPage sign-in state", () => {
 	});
 
 	it("shows since when and the last thing Dure saw for a signed-out account", async () => {
-		const now = new Date();
-		const sinceMs = new Date(
-			now.getFullYear(),
-			now.getMonth(),
-			now.getDate(),
-			22,
-			41,
-			0,
-		).getTime();
-		const out: AccountProfile = {
-			id: "acc-out",
-			provider: "claude",
-			name: "work",
-			dir: "/tmp/claude-work",
-		};
-		useStore.setState({
-			accounts: [out],
-			activeAccounts: {},
-		});
-		accountLoginIdentityMock.mockResolvedValue({
-			status: "authenticated",
-			email: "work@example.com",
-			plan: null,
-		});
-		useBackendLoginRegistriesMock.mockReturnValue(
-			new Map([
-				[
-					"claude",
-					{
-						policy: null,
-						profiles: [
-							{
-								schemaVersion: 1,
-								providerId: "claude",
-								referenceId: out.id,
-								credentialGeneration: "generation-acc-out",
-							},
-						],
-						logins: new Map([
-							[
-								"generation-acc-out",
+		setLang("en");
+		try {
+			const now = new Date();
+			const sinceMs = new Date(
+				now.getFullYear(),
+				now.getMonth(),
+				now.getDate(),
+				22,
+				41,
+				0,
+			).getTime();
+			const out: AccountProfile = {
+				id: "acc-out",
+				provider: "claude",
+				name: "work",
+				dir: "/tmp/claude-work",
+			};
+			useStore.setState({
+				accounts: [out],
+				activeAccounts: {},
+			});
+			accountLoginIdentityMock.mockResolvedValue({
+				status: "authenticated",
+				email: "work@example.com",
+				plan: null,
+			});
+			useBackendLoginRegistriesMock.mockReturnValue(
+				new Map([
+					[
+						"claude",
+						{
+							policy: null,
+							profiles: [
 								{
-									signedIn: false,
-									signedOut: { sinceMs, lastSeen: "login_refused" },
-									usage: null,
+									schemaVersion: 1,
+									providerId: "claude",
+									referenceId: out.id,
+									credentialGeneration: "generation-acc-out",
 								},
 							],
-						]),
-					},
-				],
-			]),
-		);
-		render(<AccountsPage />);
-		expect(
-			await screen.findByText(
-				"Signed out since 10:41 PM. Claude Code refused the sign-in.",
-			),
-		).toBeTruthy();
+							logins: new Map([
+								[
+									"generation-acc-out",
+									{
+										signedIn: false,
+										signedOut: { sinceMs, lastSeen: "login_refused" },
+										usage: null,
+									},
+								],
+							]),
+						},
+					],
+				]),
+			);
+			render(<AccountsPage />);
+			expect(
+				await screen.findByText(
+					"Signed out since 10:41 PM. Claude Code refused the sign-in.",
+				),
+			).toBeTruthy();
+		} finally {
+			setLang("ko");
+		}
 	});
 
 	it("warns that new agents use the active login when it is signed out", async () => {

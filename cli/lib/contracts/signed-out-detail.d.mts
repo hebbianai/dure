@@ -9,16 +9,10 @@ export interface SignedOutDetail {
 	readonly lastSeen: SignedOutObservation | null;
 }
 
-export const SIGNED_OUT_OBSERVATION_PRIORITY: Readonly<
-	Record<SignedOutObservation, number>
->;
 export const CHECK_ERROR_SIGNED_OUT: Readonly<
 	Record<string, SignedOutObservation>
 >;
 
-export function parseSignedOutObservation(
-	value: unknown,
-): SignedOutObservation | null;
 export function parseSignedOutDetail(value: unknown): SignedOutDetail | null;
 export function signedOutFromCheckError(
 	error: string | null | undefined,

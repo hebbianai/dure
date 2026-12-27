@@ -8,7 +8,6 @@ import {
 	hasSignedOutContext,
 	mergeSignedOutDetails,
 	parseSignedOutDetail,
-	parseSignedOutObservation,
 	type SignedOutDetail,
 	type SignedOutObservation,
 	signedOutFromCheckError,
@@ -16,11 +15,9 @@ import {
 } from "../../../cli/lib/contracts/signed-out-detail.mjs";
 
 export {
-	formatSignedOutTime,
 	hasSignedOutContext,
 	mergeSignedOutDetails,
 	parseSignedOutDetail,
-	parseSignedOutObservation,
 	type SignedOutDetail,
 	type SignedOutObservation,
 	signedOutFromCheckError,
@@ -39,7 +36,7 @@ export type SignedOutTranslate = (
 ) => string;
 
 /** Maps a provider ID to the concise display name used in signed-out sentences. */
-export function signedOutProviderName(
+function signedOutProviderName(
 	provider: string | null | undefined,
 	translate: SignedOutTranslate,
 ): string {
