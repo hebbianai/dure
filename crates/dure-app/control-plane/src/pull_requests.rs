@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
-    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1, PullRequestEventV1,
-    listed_pull_request_facts,
+    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1,
+    PullRequestEventKindV1, PullRequestEventV1, listed_pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
@@ -273,11 +273,16 @@ impl PullRequestObserver {
         self.runs.retain(|_, run| run.started_at_ms >= window_start);
         if self.runs.len() != known {
             changed = true;
-            // Keep the whole history of each URL still in the watch window.
+            // Keep the whole history of each URL a Run in the watch window owns.
+            // Checks alone own none: the opening is then derived again, for a
+            // Run that is still watched.
             let urls: std::collections::BTreeSet<_> = self
                 .events
                 .iter()
-                .filter(|event| self.runs.contains_key(&event.subject.run))
+                .filter(|event| {
+                    event.kind != PullRequestEventKindV1::Checks
+                        && self.runs.contains_key(&event.subject.run)
+                })
                 .map(|event| event.pull_request.url.clone())
                 .collect();
             self.events
