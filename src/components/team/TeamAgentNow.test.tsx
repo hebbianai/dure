@@ -245,13 +245,33 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		runsHere("error");
 		reportsError(now);
-		useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } });
+		useAgentAttention.setState({
+			recoveryWaits: {},
+			recoveryLimits: {
+				"agent-helper": {
+					agentId: "agent-helper",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: at,
+				},
+			},
+		});
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		cleanup();
+		runsHere("limit");
+		reportsError(now);
 		useAgentAttention.setState({ recoveryLimits: {} });
 		shows();
+		expect(line()).toBe(`${t("agents.status.limitReached")}${momentLabel(now, now)}`);
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
+		cleanup();
+		runsHere("error");
+		reportsError(now);
+		shows();
 		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=danger]")).toBeTruthy();
 	});
 
 	it("says that a message waits for a Chat only a person can start again, never that a turn failed (#4550)", () => {

@@ -1594,18 +1594,98 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let mut waits = Vec::with_capacity(rows.len());
             for source in &rows {
                 let attempt = decode(source)?;
-                if let Some(resume_at_ms) = attempt
-                    .resume_at_ms()
-                    .filter(|_| !attempt.repairs_passing_fault())
-                {
+                if let Some(resume_at_ms) = attempt.resume_at_ms() {
                     waits.push(dure_app::AgentRecoveryWaitV1 {
                         agent_id: attempt.agent_id().clone(),
                         attempt_id: attempt.attempt_id().to_owned(),
                         resume_at_ms,
+                        repairs_passing_fault: attempt.repairs_passing_fault(),
                     });
                 }
             }
             Ok(waits)
+        })
+    }
+
+    fn settle_passing_fault<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        attempt_id: &'a str,
+        go_on: bool,
+        now_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async move {
+            let mut transaction = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            let Some(mut attempt) = read_on(&mut transaction, attempt_id).await? else {
+                return Ok(false);
+            };
+            let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
+            match &mut attempt {
+                AgentRecoveryAttemptV1::Native(record)
+                    if repairs
+                        && record.stopped.is_none()
+                        && record.continuation == AgentNativeRecoveryContinuationV1::NotStarted =>
+                {
+                    if go_on {
+                        record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
+                    } else {
+                        record.stopped = Some(AgentRecoveryStopV1::Failed {
+                            code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
+                        });
+                    }
+                }
+                _ => return Ok(false),
+            }
+            save_on(&mut transaction, &attempt).await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            Ok(true)
+        })
+    }
+
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
+            // No attempt is ever deleted, so only one whose terminal its Agent
+            // still has can be on a screen, also while a close stops it.
+            let terminals: BTreeMap<String, String> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT sb.agent_id, authority.terminal_epoch FROM {AUTHORITY_TABLES} \
+                 WHERE NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                 JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                 WHERE selections.agent_id = sb.agent_id AND closes.state = 'stopped')"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_open_agent_terminals", error))?
+            .into_iter()
+            .collect();
+            let mut settled = Vec::new();
+            for (agent_id, unfinished, source) in latest_native_attempts_on(&mut connection).await?
+            {
+                let Some(terminal_epoch) = terminals.get(&agent_id) else {
+                    continue;
+                };
+                let attempt = decode(&source)?;
+                if unfinished || !attempt.repairs_passing_fault() {
+                    continue;
+                }
+                if let AgentRecoveryAttemptV1::Native(record) = attempt
+                    && record.native_failure.terminal_epoch == *terminal_epoch
+                {
+                    settled.push(*record);
+                }
+            }
+            Ok(settled)
         })
     }
 

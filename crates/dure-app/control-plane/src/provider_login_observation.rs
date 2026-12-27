@@ -34,6 +34,7 @@ const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) usage: LoginUsageV1,
+    pub(crate) pay_by_use: bool,
     /// The provider account this login signs in as, when the provider records
     /// it. Two logins with one account share its limits.
     pub(crate) account: Option<String>,
@@ -229,19 +230,51 @@ impl ProviderLoginObservationV1 {
             .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 
+    /// Whether every window of the reading, each model's included, still has
+    /// `percent` of its own room: paid usage is no room. For a start whose
+    /// model the provider picks.
+    pub(crate) fn has_included_room(&self, percent: f64) -> bool {
+        let usage = &self.usage;
+        [usage.five_hour, usage.weekly]
+            .into_iter()
+            .flatten()
+            .chain(usage.model_weekly.iter().map(|limited| limited.window))
+            .chain(usage.group_windows.iter().map(|window| window.usage))
+            .all(|window| 100.0 - window.used_percent >= percent)
+    }
+
     fn launch_windows<'a>(
         &'a self,
         model: Option<&'a str>,
     ) -> impl Iterator<Item = UsageWindowV1> + 'a {
+        self.named_launch_windows(model).map(|(_, window)| window)
+    }
+
+    /// Keep each name attached. Different windows can have identical
+    /// readings, even when one belongs to a different model.
+    pub(crate) fn named_launch_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'static str, UsageWindowV1)> + 'a {
         let group = self.quota_group(model);
         // Include a full general window even when the login could keep
         // working on paid overage. It has no included room for a new Run.
-        [self.usage.five_hour, self.usage.weekly]
+        self.usage
+            .five_hour
             .into_iter()
-            .flatten()
-            .chain(self.model_windows(model).map(|limited| limited.window))
+            .map(|w| ("5h", w))
+            .chain(self.usage.weekly.map(|w| ("weekly", w)))
+            .chain(
+                self.model_windows(model)
+                    .map(|limited| ("weekly", limited.window)),
+            )
             .chain(self.usage.group_windows.iter().filter_map(move |window| {
-                (Some(window.group.as_str()) == group).then_some(window.usage)
+                let kind = match window.window.as_str() {
+                    "5h" => "5h",
+                    "weekly" => "weekly",
+                    _ => "usage",
+                };
+                (Some(window.group.as_str()) == group).then_some((kind, window.usage))
             }))
     }
 }
@@ -258,16 +291,23 @@ pub(crate) struct LaunchLimit {
     pub(crate) resets_at_ms: i64,
 }
 
+/// The provider's name for a limit's model or group of models, where a client
+/// can show it.
+pub(crate) fn shown_limit_scope(name: String) -> Option<String> {
+    dure_provider_profile::login_usage::shown_model_name(&name).then_some(name)
+}
+
 impl LaunchLimit {
+    /// The model or group of models it is for, by a name a client can show.
+    /// `None` for a limit of every model.
+    pub(crate) fn models(self) -> Option<String> {
+        self.identity.and_then(|(_, name)| shown_limit_scope(name))
+    }
+
     fn new(window: &'static str, scope: Option<(&'static str, String)>, resets_at_ms: i64) -> Self {
         let identity = scope.clone();
-        let scope = scope.map(|(_, name)| {
-            if dure_provider_profile::login_usage::shown_model_name(&name) {
-                name
-            } else {
-                "this model".into()
-            }
-        });
+        let scope =
+            scope.map(|(_, name)| shown_limit_scope(name).unwrap_or_else(|| "this model".into()));
         Self {
             window,
             identity,
@@ -484,6 +524,7 @@ pub(crate) fn observe(
                     account("organizationType"),
                 ),
                 signed_in: None,
+                pay_by_use: false,
             }
         }
         "codex" => {
@@ -525,6 +566,9 @@ pub(crate) fn observe(
                 .and_then(jwt_claims);
             ProviderLoginObservationV1 {
                 usage,
+                pay_by_use: auth
+                    .as_ref()
+                    .is_some_and(|auth| auth["auth_mode"] == "apikey"),
                 account: text(workspace),
                 organization: organization(
                     provider_id,

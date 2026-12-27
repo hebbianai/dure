@@ -8,6 +8,7 @@ import {
   createAgentChatView,
   renderAgentChatScreen,
 } from "./agentChatView";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";
 import { t } from "./i18n";
@@ -99,6 +100,57 @@ afterEach(() => {
   controller?.dispose();
   controller = undefined;
   vi.useRealTimers();
+});
+
+describe("the chat of an agent that ended, for reading only (#4607)", () => {
+  it("shows the conversation with its closing line and nothing that asks the agent for anything", async () => {
+    const closed = document.createElement("p");
+    closed.textContent = t("chat.ended");
+    const onRemove = vi.fn();
+    const { container, options } = open({
+      closed,
+      onRemove,
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+              { kind: "status", sequence: 2, state: "turn_failed", reason: "rate_limit" },
+            ],
+            latest: 2,
+            latest_failure: { sequence: 2, user_input: "Fix the build" },
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.textContent).toContain("Fix the build");
+    expect(container.textContent).toContain(t("chat.ended"));
+    expect(container.querySelector(".chat__composer")).toBeNull();
+    expect(container.querySelector(".agent-chat__stop")).toBeNull();
+    expect(container.querySelector(".agent-chat__card")).toBeNull();
+    // Its Remove is still offered; to send the message again is not.
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")].filter((button) => !button.hidden);
+    expect(buttons.map((button) => button.textContent)).toEqual([t("agentRemove.action")]);
+    buttons[0]!.click();
+    expect(onRemove).toHaveBeenCalledOnce();
+    expect(options.act).not.toHaveBeenCalled();
+  });
+
+  it("shows a request, which its computer sends only once the agent runs again", async () => {
+    const { container } = open({
+      closed: document.createElement("p"),
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            pending: [{ kind: "permission", request_id: "request-1", tool_name: "Bash", summary: "ls" }] as never,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelector(".agent-chat__card")).not.toBeNull();
+  });
 });
 
 describe("the chat of a chat-owned agent", () => {
@@ -1628,6 +1680,63 @@ describe("the chat of a chat-owned agent", () => {
     // it offers nothing, so the message is not sent twice.
     expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
     expect(options.act).toHaveBeenCalledTimes(1);
+  });
+
+  const LIMIT_WORDS = "You've hit your weekly limit · resets Dec 29 at 6pm";
+  /** A turn the account's usage limit stopped, after another it had stopped. */
+  const limited = (overrides: Partial<AgentChatTimeline> = {}) =>
+    timeline({
+      items: [
+        { kind: "status", sequence: 1, state: "turn_failed", reason: "usage_limit", client_message_id: "prompt-a" },
+        { kind: "message", sequence: 2, role: "user", text: "Go on", client_message_id: "prompt-b" },
+        { kind: "turn_failure_cause", sequence: 3, client_message_id: "prompt-b", error: "rate_limit" },
+        { kind: "error", sequence: 4, message: LIMIT_WORDS, code: "provider_assistant_error", client_message_id: "prompt-b" },
+        { kind: "status", sequence: 5, state: "turn_failed", reason: "usage_limit", client_message_id: "prompt-b" },
+      ],
+      latest_failure: { sequence: 5, user_input: "Go on" },
+      ...overrides,
+    });
+
+  it("says when the limit that stopped the last turn resets, only while that is ahead (#4588)", async () => {
+    const resetsAtMs = Date.now() + 26 * 3_600_000;
+    let listed: number | undefined;
+    let page = limited();
+    const { container } = open({
+      fetch: vi.fn(async () => answer(page)),
+      limitResetsAtMs: () => listed,
+    });
+    await flush();
+    const lines = () => [...container.querySelectorAll(".agent-chat__failure")].map((row) => [...row.querySelectorAll("p")].map((line) => line.textContent));
+    const says = t("agents.chat.turnFailure.usageLimit");
+    // An older computer, or no reading.
+    expect(lines()).toEqual([[says], [says, LIMIT_WORDS]]);
+
+    listed = resetsAtMs;
+    controller?.listed?.();
+    const resets = t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", resetsAtMs, Date.now()) });
+    expect(resets).toMatch(/^Resets /);
+    expect(lines()).toEqual([[says], [says, resets]]);
+
+    listed = Date.now() - 1;
+    controller?.listed?.();
+    expect(lines()).toEqual([[says], [says, LIMIT_WORDS]]);
+
+    // It goes on: the failure is no longer what the agent stands on.
+    listed = resetsAtMs;
+    page = limited({ turn: { turn_id: "turn-c" } as never, latest_failure: null });
+    controller?.setVisible(false);
+    controller?.setVisible(true);
+    await flush();
+    expect(lines()).toEqual([[says], [says, LIMIT_WORDS]]);
+  });
+
+  it("says no reset for a failure that is no limit", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () => answer(overloaded())),
+      limitResetsAtMs: () => Date.now() + 3_600_000,
+    });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure")?.textContent).not.toContain("Resets");
   });
 
   it("offers nothing on a failure the computer no longer names as the latest", async () => {

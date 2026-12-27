@@ -3,6 +3,8 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use dure_team::host::feature::MESSAGES_REPLACE;
+
 use super::super::backend_hub::BackendHubError;
 use super::*;
 
@@ -211,6 +213,32 @@ fn a_server_that_keeps_messages_is_asked_the_phones_question() {
     let operations: Vec<_> = asked.iter().map(|(operation, _)| *operation).collect();
     assert_eq!(operations, ["team.status", "team.personal_query"]);
     assert_eq!(asked[1].1["query"], list()["query"]);
+}
+
+/// Of what the phone reads of a message, a server is told what it lists and
+/// this app knows. A name that either doesn't know never stops the question.
+#[test]
+fn a_server_is_told_what_a_phone_reads_only_where_it_and_the_app_know_it() {
+    const LATER: &str = "messages.later.v1";
+    let newer = [NEEDED[0], NEEDED[1], MESSAGES_REPLACE, LATER];
+    let known = json!([MESSAGES_REPLACE]);
+    for (features, reads, told) in [
+        (&NEEDED[..], json!([MESSAGES_REPLACE]), None),
+        (&newer[..], json!([MESSAGES_REPLACE]), Some(&known)),
+        (&newer[..], json!([LATER, MESSAGES_REPLACE]), Some(&known)),
+        (&newer[..], json!([LATER]), None),
+    ] {
+        let keeping = status(Some("p-person"), features);
+        let server = server(move |operation, _| match operation {
+            "team.status" => Ok(keeping.clone()),
+            _ => Ok(listed()),
+        });
+        let mut asked = list();
+        asked["reads"] = reads;
+        let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Query, asked));
+        assert_eq!(answer.expect("an answer")["answer"]["answer"], "recent");
+        assert_eq!(sent_to(&server)[1].1.get("reads"), told);
+    }
 }
 
 /// Asking would make it a place to keep messages in, or a release from before

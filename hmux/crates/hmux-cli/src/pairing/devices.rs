@@ -5,9 +5,8 @@
 //! is not an answer — it is slow at exactly the moment speed matters, it scales
 //! with the fleet, and it silently misses the server the owner forgot about.
 //!
-//! So every pairing records the exact `authorized_keys` line it wrote and the
-//! exact list of hosts it wrote it to. `hmux pair revoke <device>` then removes
-//! that byte-identical line from those hosts and reports each one.
+//! Pairings record the restricted entry and every host that might hold it.
+//! A switch updates every pairing of that public key in one replacement.
 //!
 //! Hosts that *failed* to install are recorded too, with their failure. A phone
 //! that reached three of four servers must still be revocable from all four,
@@ -19,7 +18,9 @@
 //! the desktop app already holds. The file is still written 0600 in a 0700
 //! directory, because it is a map of which device can reach which server.
 
-use super::PairingDeadline;
+use super::{
+    HostTarget, PairingDeadline, SshInvocation, authorized_keys, inventory::InventoryHost,
+};
 use crate::CliError;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,11 @@ use std::time::Duration;
 pub(crate) const REGISTRY_PATH_ENV: &str = "HMUX_PAIRING_DEVICES";
 
 const REGISTRY_VERSION: u32 = 1;
+
+/// Stored verbatim in PairedHostRecord.failure. The access list compares the
+/// whole English sentence, so changing it requires reading the old value too.
+pub(super) const UNMANAGED: &str =
+    "A separate entry allows this phone to connect. Remove it manually from authorized_keys.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PairedHostRecord {
@@ -58,10 +64,74 @@ pub(crate) struct PairedDevice {
     pub(crate) device_id: String,
     pub(crate) device_name: String,
     pub(crate) fingerprint: String,
-    /// The exact line written, so removal never has to guess or pattern-match.
+    /// The restricted entry for this pairing, including its public key.
     pub(crate) authorized_keys_entry: String,
     pub(crate) paired_at_unix_ms: u64,
     pub(crate) hosts: Vec<PairedHostRecord>,
+}
+
+impl PairedHostRecord {
+    pub(super) fn same_route(&self, host: &InventoryHost) -> bool {
+        match (&host.target, self.this_laptop, &self.ssh_config_alias) {
+            (HostTarget::ThisLaptop, true, None)
+            | (HostTarget::Remote(SshInvocation::Explicit), false, None) => true,
+            (HostTarget::Remote(SshInvocation::ConfigAlias(alias)), false, Some(saved)) => {
+                alias == saved
+            }
+            _ => false,
+        }
+    }
+
+    /// Two jump hosts can lead to different machines at the same address.
+    /// Only a recorded host key can join different routes.
+    pub(super) fn same_account(&self, host: &InventoryHost, pin: Option<&str>) -> bool {
+        !self.this_laptop
+            && self.host == host.host
+            && self.port == host.port
+            && self.user == host.user
+            && (self.same_route(host)
+                || pin.is_some_and(|pin| {
+                    !pin.is_empty() && self.host_key_fingerprint.as_deref() == Some(pin)
+                }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PhoneHost<'a> {
+    pub(super) record: &'a PairedHostRecord,
+    pub(super) exact: bool,
+}
+
+impl PairedDevice {
+    /// Persisting a retry can reorder the registry. Break millisecond ties
+    /// by the immutable pairing ID so the choice survives a retry.
+    pub(super) fn pairing_order(&self) -> (u64, &str) {
+        (self.paired_at_unix_ms, &self.device_id)
+    }
+
+    /// A pin is evidence of a possible installation even without an error
+    /// message. Only a successful, non-installed row with a second route
+    /// to the same pinned account is just an alias association.
+    pub(super) fn may_hold_key(&self, row: &PairedHostRecord) -> bool {
+        if row.installed {
+            return true;
+        }
+        let Some(pin) = row.host_key_fingerprint.as_deref() else {
+            return false;
+        };
+        if row.failure.is_some() {
+            return true;
+        }
+        let host = super::revocation_host(row, None);
+        !self
+            .hosts
+            .iter()
+            .any(|other| !other.same_route(&host) && other.same_account(&host, Some(pin)))
+    }
+
+    pub(super) fn key(&self) -> Option<authorized_keys::Key<'_>> {
+        authorized_keys::fields(self.authorized_keys_entry.as_bytes()).map(|(_, key)| key)
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -183,7 +253,9 @@ impl DeviceRegistry {
                     .remaining()
                     .map_err(|code| CliError(code.to_owned()))?;
                 match lock.try_lock_exclusive() {
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error)
+                        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                    {
                         wait(remaining.min(Duration::from_millis(10)));
                     }
                     result => break result,
@@ -205,6 +277,107 @@ impl DeviceRegistry {
 
     pub(crate) fn devices(&self) -> &[PairedDevice] {
         &self.devices
+    }
+
+    /// Send only the option fields of this public key. Never infer ownership
+    /// from a comment, and never send another phone's key or its options.
+    pub(super) fn recorded_options(&self, entry: &str) -> Vec<String> {
+        let Some((current, key)) = authorized_keys::fields(entry.as_bytes()) else {
+            return Vec::new();
+        };
+        let mut options = Vec::new();
+        for device in &self.devices {
+            let Some((field, other)) =
+                authorized_keys::fields(device.authorized_keys_entry.as_bytes())
+            else {
+                continue;
+            };
+            if other != key || field == current {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(field)
+                && authorized_keys::restricted_options(text)
+                && !options.iter().any(|option| option == text)
+            {
+                options.push(text.to_owned());
+            }
+        }
+        options
+    }
+
+    /// A confirmed installation must survive to keep a shared key. A newer
+    /// installation with a lost reply may already have changed its rights.
+    pub(super) fn surviving_pairing(
+        &self,
+        withdrawing: &PairedDevice,
+        host: &InventoryHost,
+        pin: Option<&str>,
+    ) -> Option<&PairedDevice> {
+        let key = withdrawing.key()?;
+        let remaining = self
+            .devices
+            .iter()
+            .filter(|device| device.device_id != withdrawing.device_id && device.key() == Some(key))
+            .flat_map(|device| device.hosts.iter().map(move |row| (device, row)))
+            .filter(|(_, row)| match &host.target {
+                HostTarget::ThisLaptop => row.this_laptop,
+                HostTarget::Remote(_) => row.same_account(host, pin),
+            });
+        if !remaining.clone().any(|(_, row)| row.installed) {
+            return None;
+        }
+        remaining
+            .filter(|(device, row)| device.may_hold_key(row))
+            .map(|(device, _)| device)
+            .max_by_key(|device| device.pairing_order())
+    }
+
+    /// Prefer a confirmed installation over an interrupted attempt, then
+    /// use pairing time, independent of the order in which retries wrote.
+    /// If the inventory moved, keep the old account reachable for removal.
+    pub(super) fn phone_host(
+        &self,
+        key: authorized_keys::Key<'_>,
+        host: &InventoryHost,
+        inventory: &[InventoryHost],
+    ) -> Option<PhoneHost<'_>> {
+        let same_id = |row: &PairedHostRecord| {
+            row.id == host.id
+                || inventory.iter().any(|alias| {
+                    alias.id == row.id
+                        && alias.host == host.host
+                        && alias.port == host.port
+                        && alias.user == host.user
+                        && alias.target == host.target
+                })
+        };
+        let records = self
+            .devices
+            .iter()
+            .filter(|device| device.key() == Some(key))
+            .flat_map(|device| device.hosts.iter().map(move |row| (device, row)));
+        let pin = records
+            .clone()
+            .filter(|(_, row)| row.same_account(host, None))
+            .max_by_key(|(device, row)| (row.installed, device.pairing_order()))
+            .and_then(|(_, row)| row.host_key_fingerprint.as_deref());
+        records
+            .filter(|(device, row)| !row.this_laptop && device.may_hold_key(row))
+            .filter_map(|(device, row)| {
+                let exact = row.same_account(host, pin);
+                let moved = !exact && same_id(row);
+                let orphan = || {
+                    row.host == host.host
+                        && row.same_route(host)
+                        && !inventory.iter().any(|other| row.same_account(other, None))
+                };
+                (exact || moved || orphan()).then_some((
+                    (exact, moved, row.installed, device.pairing_order()),
+                    PhoneHost { record: row, exact },
+                ))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, host)| host)
     }
 
     /// Finds a device by exact id, unique id prefix, or exact name.
@@ -278,6 +451,97 @@ impl DeviceRegistry {
 }
 
 impl DeviceRegistryLease {
+    /// Update all pairings in one write. Retain each distinct route when
+    /// a common pin is the only evidence that two aliases reach this account.
+    pub(super) fn set_access(
+        &mut self,
+        key: authorized_keys::Key<'_>,
+        host: &InventoryHost,
+        record: &PairedHostRecord,
+    ) -> Result<(), CliError> {
+        // A pin learned just before sending identifies the new route. Its
+        // pending grant cannot supersede a confirmation on another route.
+        let pin = if !record.installed && record.failure.is_some() {
+            None
+        } else {
+            record.host_key_fingerprint.as_deref()
+        };
+        let matches = |row: &PairedHostRecord| row.same_account(host, pin);
+        let mut routes = vec![record.clone()];
+        for row in self
+            .devices()
+            .iter()
+            .filter(|device| device.key() == Some(key))
+            .flat_map(|device| &device.hosts)
+            .filter(|row| matches(row))
+        {
+            if !routes
+                .iter()
+                .any(|route| route.ssh_config_alias == row.ssh_config_alias)
+            {
+                routes.push(PairedHostRecord {
+                    installed: record.installed,
+                    failure: record.failure.clone(),
+                    ..row.clone()
+                });
+            }
+        }
+        if !record.installed && record.failure.is_none() && routes.len() == 1 {
+            routes.clear();
+        }
+        let mut devices = self.registry.devices.clone();
+        for device in devices
+            .iter_mut()
+            .filter(|device| device.key() == Some(key))
+        {
+            device.hosts.retain(|row| !matches(row));
+            device.hosts.extend_from_slice(&routes);
+        }
+        self.registry.write(&devices)?;
+        self.registry.devices = devices;
+        Ok(())
+    }
+
+    /// A shared key survives revoking either pairing. Keep the last
+    /// confirmed pin even if the pairing that learned it is retired first.
+    pub(super) fn keep_shared_pin(
+        &mut self,
+        key: authorized_keys::Key<'_>,
+        host: &InventoryHost,
+        pin: &str,
+    ) -> Result<(), CliError> {
+        let mut devices = self.registry.devices.clone();
+        let mut changed = false;
+        for device in devices
+            .iter_mut()
+            .filter(|device| device.key() == Some(key))
+        {
+            let mut shared = false;
+            for row in &mut device.hosts {
+                if row.installed && row.same_account(host, Some(pin)) {
+                    shared = true;
+                    if row.host_key_fingerprint.as_deref() != Some(pin) {
+                        row.host_key_fingerprint = Some(pin.to_owned());
+                        changed = true;
+                    }
+                }
+            }
+            if shared && !device.hosts.iter().any(|row| row.same_account(host, None)) {
+                // Preserve the association, not another installation to revoke.
+                let mut route = super::pending_record(host);
+                route.failure = None;
+                route.host_key_fingerprint = Some(pin.to_owned());
+                device.hosts.push(route);
+                changed = true;
+            }
+        }
+        if changed {
+            self.registry.write(&devices)?;
+            self.registry.devices = devices;
+        }
+        Ok(())
+    }
+
     /// Replaces one device in memory only after the complete file is durable.
     pub(crate) fn persist(&mut self, device: &PairedDevice) -> Result<(), CliError> {
         let mut devices = self.registry.devices.clone();

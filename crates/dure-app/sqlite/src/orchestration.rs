@@ -2950,6 +2950,7 @@ pub(crate) async fn run_authority_for_exact_session(
           ON authority.agent_id = binding.agent_id
         JOIN agents AS agent ON agent.agent_id = binding.agent_id
         WHERE binding.session_id = ?1
+          AND binding.agent_id IN (SELECT agent_id FROM agent_runtime_session_history WHERE session_id=?1 AND runtime_workspace_id=?2)
           AND authority.session_id = ?1
           AND authority.runtime_workspace_id = ?2
           AND authority.runner_principal = ?3

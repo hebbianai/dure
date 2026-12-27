@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dure_app::AgentIdV1;
+use dure_app::{AgentIdV1, AgentPassingFaultCauseV1};
 
 use crate::provider_login_observation::UsageCheckStampV1;
 
@@ -40,7 +40,7 @@ pub(crate) enum ReachedRefreshV1 {
 }
 
 /// What the readings decided about one error episode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LimitDecisionV1 {
     /// No reading made it a limit: the reading captured at `read_at_ms`
     /// (`None`: there was none) said nothing, and only a newer one decides
@@ -57,8 +57,10 @@ pub(crate) enum LimitDecisionV1 {
     /// itself (#4529).
     NeverALimit,
     /// A limit ran out and recovery does not continue the agent: it resets at
-    /// `resets_at_ms`, refreshed according to `refresh`.
+    /// `resets_at_ms`, refreshed according to `refresh`. `models` is the model
+    /// or group of models it is for, where a client can show its name.
     Reached {
+        models: Option<String>,
         resets_at_ms: i64,
         refresh: ReachedRefreshV1,
     },
@@ -67,13 +69,13 @@ pub(crate) enum LimitDecisionV1 {
 impl LimitDecisionV1 {
     /// The capture time of the reading it was decided on, when a newer
     /// reading may decide it again.
-    fn read_at_ms(self) -> Option<Option<i64>> {
+    fn read_at_ms(&self) -> Option<Option<i64>> {
         match self {
-            Self::Undecided { read_at_ms } => Some(read_at_ms),
+            Self::Undecided { read_at_ms } => Some(*read_at_ms),
             Self::Reached {
                 refresh: ReachedRefreshV1::OnChange { read_at_ms, .. },
                 ..
-            } => Some(Some(read_at_ms)),
+            } => Some(Some(*read_at_ms)),
             Self::Reached {
                 refresh: ReachedRefreshV1::UntilEpisodeEnds,
                 ..
@@ -93,7 +95,35 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) terminal_epoch: String,
     pub(crate) attention_id: String,
+    /// The model or group of models whose limit it is, as the provider names
+    /// it. Absent for a limit of every model, and when that name can't be
+    /// shown. Clients that predate it ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) models: Option<String>,
     pub(crate) resets_at_ms: i64,
+}
+
+/// How an error episode ended for recovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentFaultOutcomeV1 {
+    /// The agent was just told to go on, and its turn has yet to start.
+    WentOn,
+    /// Nothing goes on after it by itself.
+    Lasts,
+    /// A person left the agent stopped there, so it calls nobody.
+    Left,
+}
+
+/// An error episode recovery is done with, as `agent_recovery.waits` lists
+/// it: a client holds a new error back until recovery took it up.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentFaultOverV1 {
+    pub(crate) agent_id: AgentIdV1,
+    pub(crate) terminal_epoch: String,
+    pub(crate) attention_id: String,
+    pub(crate) outcome: AgentFaultOutcomeV1,
 }
 
 #[derive(Debug)]
@@ -131,9 +161,62 @@ pub(crate) struct LimitEpisodes {
     /// provider its limit stopped reads as working on that same turn, with
     /// no attention, and the episode stays the dialog's (#2662).
     dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, DialogTurn>>>,
+    /// What the owner knows of each Agent's last passing fault. A restarted
+    /// backend reads it anew at its next look; until then the wait is shown
+    /// without its cause.
+    faults: Arc<Mutex<BTreeMap<AgentIdV1, PassingFaultV1>>>,
+}
+
+/// A passing fault, as `agent_recovery.waits` names it beside its wait.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PassingFaultV1 {
+    terminal_epoch: String,
+    attention_id: String,
+    pub(crate) cause: Option<AgentPassingFaultCauseV1>,
+    /// The provider did not answer when the wait was over, so there is no
+    /// time to name.
+    pub(crate) unreached: bool,
+    /// When the agent was told to go on.
+    pub(super) went_on_at_ms: Option<i64>,
+}
+
+impl PassingFaultV1 {
+    pub(super) fn is(&self, terminal_epoch: &str, attention_id: &str) -> bool {
+        self.terminal_epoch == terminal_epoch && self.attention_id == attention_id
+    }
 }
 
 impl LimitEpisodes {
+    fn faults(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, PassingFaultV1>> {
+        self.faults.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes what the owner found out about the fault of this episode. What
+    /// it knew of an earlier one is dropped.
+    pub(super) fn note_fault(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+        note: impl FnOnce(&mut PassingFaultV1),
+    ) {
+        let mut faults = self.faults();
+        let fault = faults.entry(agent_id.clone()).or_default();
+        if !fault.is(terminal_epoch, attention_id) {
+            *fault = PassingFaultV1 {
+                terminal_epoch: terminal_epoch.to_owned(),
+                attention_id: attention_id.to_owned(),
+                ..PassingFaultV1::default()
+            };
+        }
+        note(fault);
+    }
+
+    /// What this process knows of the Agent's last passing fault.
+    pub(crate) fn fault(&self, agent_id: &AgentIdV1) -> Option<PassingFaultV1> {
+        self.faults().get(agent_id).cloned()
+    }
+
     fn decided(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, Decided>> {
         self.decided.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -338,20 +421,37 @@ impl LimitEpisodes {
         });
     }
 
+    /// The error episodes decided for good, in Agent order.
+    pub(super) fn over(&self) -> Vec<AgentFaultOverV1> {
+        self.decided()
+            .iter()
+            .filter(|(_, decided)| decided.decision == LimitDecisionV1::NeverALimit)
+            .map(|(agent_id, decided)| AgentFaultOverV1 {
+                agent_id: agent_id.clone(),
+                terminal_epoch: decided.terminal_epoch.clone(),
+                attention_id: decided.attention_id.clone(),
+                outcome: AgentFaultOutcomeV1::Lasts,
+            })
+            .collect()
+    }
+
     /// The limits reached whose group has not run again by `now_ms`, in
     /// Agent order.
     pub(crate) fn reached(&self, now_ms: i64) -> Vec<AgentLimitReachedV1> {
         self.decided()
             .iter()
-            .filter_map(|(agent_id, decided)| match decided.decision {
-                LimitDecisionV1::Reached { resets_at_ms, .. } if resets_at_ms > now_ms => {
-                    Some(AgentLimitReachedV1 {
-                        agent_id: agent_id.clone(),
-                        terminal_epoch: decided.terminal_epoch.clone(),
-                        attention_id: decided.attention_id.clone(),
-                        resets_at_ms,
-                    })
-                }
+            .filter_map(|(agent_id, decided)| match &decided.decision {
+                LimitDecisionV1::Reached {
+                    models,
+                    resets_at_ms,
+                    ..
+                } if *resets_at_ms > now_ms => Some(AgentLimitReachedV1 {
+                    agent_id: agent_id.clone(),
+                    terminal_epoch: decided.terminal_epoch.clone(),
+                    attention_id: decided.attention_id.clone(),
+                    models: models.clone(),
+                    resets_at_ms: *resets_at_ms,
+                }),
                 _ => None,
             })
             .collect()
@@ -372,6 +472,7 @@ mod tests {
 
     fn reached(resets_at_ms: i64) -> LimitDecisionV1 {
         LimitDecisionV1::Reached {
+            models: Some("Gemini Models".into()),
             resets_at_ms,
             refresh: ReachedRefreshV1::OnChange {
                 read_at_ms: 1_000,
@@ -407,6 +508,7 @@ mod tests {
             "terminal-1",
             "attention-1",
             LimitDecisionV1::Reached {
+                models: None,
                 resets_at_ms: 9_000,
                 refresh: ReachedRefreshV1::UntilEpisodeEnds,
             },
@@ -504,6 +606,7 @@ mod tests {
                 agent_id: agent("a"),
                 terminal_epoch: "terminal-1".into(),
                 attention_id: "attention-1".into(),
+                models: Some("Gemini Models".into()),
                 resets_at_ms: 5_000,
             }
         );

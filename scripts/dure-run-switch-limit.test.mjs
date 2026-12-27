@@ -13,7 +13,7 @@ const code = "account_switch_limit_reached";
 afterEach(() => vi.restoreAllMocks());
 
 async function move({ usage, provider = "claude", model, current, name = "Work", flags = [], generation, replaced,
-  stopped, busy, ownFolder }) {
+  stopped, busy, ownFolder, environment = {} }) {
   vi.spyOn(Date, "now").mockReturnValue(now);
   const agentId = "agent-chat";
   const runtime = runtimeOf(agentId, { interactionProfile: "structured_protocol" });
@@ -43,7 +43,7 @@ async function move({ usage, provider = "claude", model, current, name = "Work",
     },
   });
   const opts = parseRunsOptions(["switch-account", "worker", "--account", target.referenceId, ...flags]);
-  const report = await collectRunsCommand({ ...f, opts, resolveBackend: async () => f.backend, environment: {} });
+  const report = await collectRunsCommand({ ...f, opts, resolveBackend: async () => f.backend, environment });
   return { report, text: formatRunsCommand(report), operations: f.operations(), requests: f.requests };
 }
 
@@ -107,6 +107,19 @@ it("checks a stopped agent immediately even with --when-idle", async () => {
     flags: ["--confirm-restart", "--when-idle"] });
   expect(report.error?.code).toBe(code);
   expect(operations).not.toContain("agent_runtime.transition");
+});
+
+it("refuses a self-scheduled --when-idle switch to an account at its limit without --anyway", async () => {
+  const { report, operations } = await move({ model: "opus", usage: { modelWeekly: [opus] },
+    environment: { DURE_AGENT_ID: "agent-chat" },
+    flags: ["--confirm-restart", "--when-idle"] });
+  expect(report.error?.code).toBe(code);
+  expect(operations).not.toContain("agent_runtime.transition");
+  // With --anyway, it proceeds.
+  const forced = await move({ model: "opus", usage: { modelWeekly: [opus] },
+    environment: { DURE_AGENT_ID: "agent-chat" },
+    flags: ["--confirm-restart", "--when-idle", "--anyway"] });
+  expect(forced.report.ok).toBe(true);
 });
 
 it.each(["preview", "completed"])("keeps the registered label in the %s", async (state) => {

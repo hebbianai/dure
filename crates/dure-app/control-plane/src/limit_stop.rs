@@ -154,7 +154,7 @@ pub(crate) async fn limit_stop(
 }
 
 /// The limit the last turn of a chat conversation stopped at.
-pub(crate) async fn chat_limit_stop(
+async fn chat_limit_stop(
     state: &ServiceState,
     page: &AgentTimelinePageV1,
     now_ms: i64,
@@ -299,7 +299,7 @@ pub(crate) async fn terminal_reading(
     )))
 }
 
-fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
+pub(crate) fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
     reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
 }
 

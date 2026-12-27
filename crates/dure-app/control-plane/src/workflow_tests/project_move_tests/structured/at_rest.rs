@@ -670,3 +670,81 @@ async fn a_request_that_waits_replaces_a_row_no_client_can_read() {
         }
     }
 }
+
+async fn queued_inbox_messages(state: &ServiceState) -> Vec<(String, String)> {
+    let pool = rows(state).await;
+    let found: Vec<(String, String)> = sqlx::query_as(
+        "SELECT client_message_id, record_json FROM agent_queued_turns ORDER BY queued_sequence",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    found
+}
+
+#[tokio::test]
+async fn an_ended_account_switch_tells_its_agent_once_and_a_model_change_does_not() {
+    // 1. Deadline passed: agent hears it once, even across ticks and a backend restart.
+    let (_root, _destination, mut state, runtime) = chat("claude", false, working()).await;
+    request(
+        &state,
+        "chat-deadline-inbox",
+        &chat_account_switch(),
+        Some(json!({ "withinMs": 1 })),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    crate::agent_runtime_at_rest::round(&state, true).await;
+    let messages = queued_inbox_messages(&state).await;
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].0.starts_with("account-switch-ended-"));
+    assert!(
+        messages[0].1.contains("did not happen before its deadline")
+            && messages[0].1.contains("default"),
+        "{messages:?}"
+    );
+    // Repeated ticks and a restart with empty in-memory state deliver no duplicate.
+    crate::agent_runtime_at_rest::round(&state, true).await;
+    state.at_rest = Default::default();
+    crate::agent_runtime_at_rest::round(&state, true).await;
+    assert_eq!(queued_inbox_messages(&state).await.len(), 1);
+
+    // 2. Target start failed (ended with a cause): agent hears the cause once.
+    let (_root2, _destination2, state2, runtime2) = chat("claude", true, working()).await;
+    request(
+        &state2,
+        "chat-cause-inbox",
+        &chat_account_switch(),
+        Some(json!({})),
+    )
+    .await
+    .unwrap();
+    *runtime2.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    step(&state2).await;
+    let cause_messages = queued_inbox_messages(&state2).await;
+    assert_eq!(cause_messages.len(), 1, "{cause_messages:?}");
+    assert!(
+        cause_messages[0].1.contains("could not be applied"),
+        "{cause_messages:?}"
+    );
+    crate::agent_runtime_at_rest::round(&state2, true).await;
+    assert_eq!(queued_inbox_messages(&state2).await.len(), 1);
+
+    // 3. A model-only change that times out sends no account-switch inbox notice.
+    let (_root3, _destination3, state3, runtime3) = chat("claude", false, working()).await;
+    request(
+        &state3,
+        "chat-model-deadline",
+        &chat_model_pick(),
+        Some(json!({ "withinMs": 1 })),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    *runtime3.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    crate::agent_runtime_at_rest::round(&state3, true).await;
+    assert!(queued_inbox_messages(&state3).await.is_empty());
+}

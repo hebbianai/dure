@@ -115,7 +115,7 @@ starts. On such a row, ACTIVITY is what the Agent's conversation says, as the
 backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
-reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
+reasonCode, limitResetsAtMs, limitModels, turnCompletedSequence, accountReference,
 backgroundWork, compactingSinceMs, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
@@ -133,8 +133,9 @@ error: in ACTIVITY: the reasons above, authentication_failed,
 context_window_exceeded or runtime_replaced. limitResetsAtMs is when the limit
 it stopped at resets, as its provider or that machine's usage readings say; it
 is null while recovery may still move the Agent and once the Agent runs on
-another account. Both are null while the Agent isn't in error, when nothing says
-and from backends that predate them. reasonCode names the Agent's own login
+another account. limitModels is the model or group of models that limit is for, null
+for a limit of every model. All three are null while the Agent isn't in error, when
+nothing says and from backends that predate them. reasonCode names the Agent's own login
 that its backend could not start it on while a prompt waits for it, by a code
 dure runs resume names for that login: ACTIVITY then shows signed_out, and a
 line below the table says why. It is null otherwise and from backends that
@@ -160,14 +161,20 @@ and from backends that predate it. Do not send them again.`,
     {
       about: ["list", "show"],
       text: `CONTINUES and recoveryWaits ([{agentId, attemptId, resumeAtMs}]) say when the
-backend's recovery continues the row's Agents by itself after the usage limit
-that stopped them resets (see dure recovery --help), read from the backend
-that owns the row; plain dure ls asks this machine's backend only when it
+backend's recovery continues the row's Agents by itself: after the usage limit
+that stopped them resets (see dure recovery --help), or soon after a lost
+connection or a provider's fault cut a Claude Code turn off. Read from the
+backend that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
-cannot say. For a Chat agent stopped at a limit that recovery does not continue,
-CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
-reset alone starts nothing, so send the agent a message after it.`,
+cannot say. For an agent stopped at a limit that recovery does not continue,
+CONTINUES says no and when that limit resets, and limitStop ({models, resetsAtMs})
+has both: the reset alone starts nothing, so send the agent a message after it.
+models names the model or group of models whose limit it is, such as Gemini Models,
+and is null when it isn't known to be one's. The login's other models still run:
+dure runtime switch AGENT_ID chat|terminal --model MODEL goes on with one of them.
+limitStop is null for an agent recovery continues, and where the reset isn't known:
+always for a Codex terminal, whose ACTIVITY alone says error:usage_limit.`,
     },
     {
       about: ["list", "show"],
@@ -217,8 +224,12 @@ for, they name the Chat runtime's Agent, by the name its backend records, and
 the account it was started on (chatRuntime), or for a terminal Session, such
 as a Run started without a window, they come from this machine's backend when
 it already runs (backendProjection, null otherwise; a backend reached over SSH
-is not asked, and dure runs show <session-id> names the Agent there). ACCOUNT
-shows unknown when no Agent is bound to the Session's exact runtime.`,
+is not asked, and dure runs show <session-id> names the Agent there). An Agent
+goes by the name its backend keeps for it, such as one dure runs rename gave
+(givenName on the Agent in --json), where the backend that owns the listing
+says it; that is asked once, for all rows. A command that takes an Agent's name
+takes that name, and no longer one the Agent had before. ACCOUNT shows unknown
+when no Agent is bound to the Session's exact runtime.`,
     },
     {
       about: ["list"],

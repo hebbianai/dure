@@ -69,6 +69,14 @@ export interface ChatTurnFailureRecovery {
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
+	/** Goes on with a model that has room on the same login, named by the
+	 * button (#4621). `failed` is why the last press didn't change it. */
+	readonly goOnWithModel?: {
+		readonly name: string;
+		readonly moving: boolean;
+		readonly failed?: string;
+		readonly run: () => void;
+	};
 	/** Why the person's press didn't move the agent, said on this line. One
 	 * not `failed` may still go ahead, so its reason stands alone. */
 	readonly moveFailure?: {
@@ -100,6 +108,8 @@ interface ChatTurnFailureSurface {
 	readonly sendAgainFor: string | undefined;
 	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 	readonly goOn: ChatGoOn | undefined;
+	/** Its latest failed turn stands in a box among the messages. */
+	readonly boxed: boolean;
 }
 
 /** Tells the agent to go on from where it stopped (#4550). */
@@ -132,6 +142,7 @@ export function ChatTurnFailureSurfaceProvider({
 	openModelPicker,
 	resend,
 	goOn,
+	boxed = false,
 	sendAgainFor,
 	sendAgain,
 	children,
@@ -142,6 +153,7 @@ export function ChatTurnFailureSurfaceProvider({
 	openModelPicker?: () => void;
 	resend?: () => void;
 	goOn?: ChatGoOn;
+	boxed?: boolean;
 	sendAgainFor?: string;
 	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
@@ -150,8 +162,8 @@ export function ChatTurnFailureSurfaceProvider({
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain }),
-		[recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain],
+		() => ({ recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -187,6 +199,23 @@ export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 	return failure && limit
 		? { ...failure, ...stoppedByLimit(failure, limit, currentLang()) }
 		: failure;
+}
+
+/** The latest failed turn as the box of an agent's own Chat holds it, with Go
+ * on where there is nothing else to press; none where the surface draws no
+ * box. */
+export function useBoxedTurnFailure(
+	failure: (TurnFailurePresentation & { readonly failedAtMs: number }) | undefined,
+): (TurnFailurePresentation & { readonly failedAtMs?: number }) | undefined {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	if (!failure || !surface?.boxed) return undefined;
+	const { failedAtMs, ...said } = failure;
+	return {
+		...said,
+		// One time is enough: when it goes on, else when it stopped.
+		...(surface.recovery?.limit?.resetsAtMs === undefined && { failedAtMs }),
+		recoveries: [...said.recoveries, "go_on"],
+	};
 }
 
 /** What a failed turn's sentence leaves out, on a line of its own; the
@@ -381,9 +410,30 @@ export function ChatTurnFailureActions({
 				},
 			]
 		: [];
-	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
+	const withModel = recovery?.goOnWithModel;
+	const goOnWithModelActions = withModel
+		? [
+				{
+					kind: "go_on_with_model",
+					label: t(
+						withModel.moving
+							? "agents.chat.recovery.goOnWithModelMoving"
+							: "agents.chat.recovery.goOnWithModel",
+						{ model: withModel.name },
+					),
+					run: withModel.run,
+					disabled: withModel.moving,
+					note: withModel.failed,
+				},
+			]
+		: [];
+	const ways = (failure?.recoveries ?? []).filter((kind) => available[kind]);
+	const others = ways.filter((kind) => kind !== "go_on");
+	const otherWay = others.length > 0 || goOnWith !== undefined || withModel !== undefined || recovery?.continuesAtMs !== undefined;
+	const failureActions = (otherWay ? others : ways).flatMap((kind) => {
 		const action = available[kind];
-		if (!action) return [];
+		// The model with room is named already.
+		if (!action || (kind === "choose_model" && withModel)) return [];
 		const menu =
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
@@ -404,10 +454,10 @@ export function ChatTurnFailureActions({
 	const actions = recovery?.answered
 		? []
 		: offeredAgain
-			? [...failureActions, ...goOnWithActions]
+			? [...goOnWithModelActions, ...failureActions, ...goOnWithActions]
 			: // With no account of its own left with room, the move is the
 				// step that works now.
-				[...goOnWithActions, ...failureActions];
+				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&

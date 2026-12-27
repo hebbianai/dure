@@ -20,8 +20,8 @@ fn codex_sign_in_warning_at(
 /// A local app hint only. Neither the settings nor any login leave the host.
 #[tauri::command(async)]
 pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
-    use dure_provider_profile::sign_in::{sign_in_warning, CODEX_SYSTEM_DIRECTORY};
-    let system = std::path::Path::new(CODEX_SYSTEM_DIRECTORY);
+    use dure_provider_profile::sign_in::{codex_system_directory, sign_in_warning};
+    let system = &codex_system_directory();
     if let Some(dir) = dir {
         let (root, _) = crate::app_home::app_root_resolution().ok()?;
         return codex_sign_in_warning_at(&dir, &root, system);

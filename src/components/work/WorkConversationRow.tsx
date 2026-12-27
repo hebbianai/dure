@@ -71,7 +71,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error"; stopped?: true } {
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
@@ -103,8 +103,8 @@ function useAgentWords(
 	);
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
-	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
-	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
+	if (now.kind === "stopped") return { words: stopWords(now, undefined, now.atLimit).text, stopped: true };
+	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
 	if (now.kind !== "responding") {
 		// Only a row that stays although its agent is done is known as stopped.
 		if (turnStopped && !now.restsAfterFailure) return {
@@ -114,7 +114,7 @@ function useAgentWords(
 			...(now.kind === "unreached" ? {} : { ended: true as const }),
 		};
 		const said = now.restsAfterFailure
-			? stopWords({}).text
+			? stopWords({}, undefined, now.restsAfterFailure === "limit").text
 			: !resting
 				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
 				: now.messageWaits
@@ -124,7 +124,13 @@ function useAgentWords(
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
-			mark: !resting ? undefined : now.restsAfterFailure ? "error" : "waiting",
+			mark: !resting
+				? undefined
+				: now.restsAfterFailure === "limit"
+					? "limit"
+					: now.restsAfterFailure
+						? "error"
+						: "waiting",
 			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}

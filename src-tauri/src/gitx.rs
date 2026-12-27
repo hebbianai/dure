@@ -283,7 +283,7 @@ fn local_worktree_root(repo: &str, root: Option<&str>) -> PathBuf {
 }
 
 fn local_path_key(path: &str) -> String {
-    let normalized = std::fs::canonicalize(path)
+    let normalized = dunce::canonicalize(path)
         .unwrap_or_else(|_| PathBuf::from(path))
         .to_string_lossy()
         .replace('\\', "/");

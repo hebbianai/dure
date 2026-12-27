@@ -10,6 +10,15 @@ use std::sync::{Mutex, MutexGuard};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// `path`, written as on Unix, as an absolute path of this system.
+pub(crate) fn absolute(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Environment variables set for one test. Dropping it restores their earlier
 /// values and then lets the next test change the environment. A test that
 /// needs several variables sets them in one call: a second guard in the same

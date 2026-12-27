@@ -275,3 +275,18 @@ it("refuses a changed conversation without moving its old draft into the new pre
 		log.mockRestore();
 	}
 });
+
+it("names the new window's Space with the pane's whole title", async () => {
+	const title = "Administrator: C:\\Windows\\system32\\cmd.exe - npm run dev";
+	source().getPanel(panelId)?.api.setTitle(`  ${title} `);
+	const settle = creation();
+	const pending = popOutPanels(sourceId, [panelId]);
+	try {
+		await vi.waitFor(() => expect(native.open).toHaveBeenCalledOnce());
+		expect(useStore.getState().spaces.map((space) => space.name)).toEqual(["Source", title]);
+		expect(native.open.mock.calls[0][1]).toBe(title);
+	} finally {
+		settle(false);
+		await pending;
+	}
+});
