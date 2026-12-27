@@ -599,8 +599,11 @@ pub fn activity_from_file(
 /// answers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ActivityPage {
-    /// The newest records, to the transcript's end.
+    /// The newest records, including a final record without a line break.
     Newest,
+    /// The newest records while the provider is writing. Like `After`, leave
+    /// an unfinished line for the next read, even if its JSON already parses.
+    Live,
     /// The records that end just before an earlier page's `older_cursor`.
     /// Pages are whole records and never overlap, so an older page joins the
     /// newer one exactly where it stopped. An older page's calls still say
@@ -625,8 +628,12 @@ pub fn activity_page_from_file(
     page: ActivityPage,
 ) -> Result<ProviderConversationActivity, String> {
     match page {
-        ActivityPage::Newest => {
-            activity_window(path, provider, conversation_id, Limits::NEWEST, None, 0)
+        ActivityPage::Newest | ActivityPage::Live => {
+            let limits = Limits {
+                live: page == ActivityPage::Live,
+                ..Limits::NEWEST
+            };
+            activity_window(path, provider, conversation_id, limits, None, 0)
         }
         ActivityPage::Before(before) => activity_window(
             path,
@@ -649,7 +656,10 @@ pub fn activity_page_from_file(
                 path,
                 provider,
                 conversation_id,
-                Limits::DEFAULT,
+                Limits {
+                    live: true,
+                    ..Limits::DEFAULT
+                },
                 None,
                 cursor.offset,
             )
@@ -749,6 +759,7 @@ fn follows_branch(provider: &str) -> bool {
 
 #[derive(Clone, Copy)]
 struct Limits {
+    live: bool,
     initial_prompt_at: Option<u64>,
     source: u64,
     output: usize,
@@ -759,6 +770,7 @@ struct Limits {
 
 impl Limits {
     const DEFAULT: Self = Self {
+        live: false,
         initial_prompt_at: None,
         source: MAX_TRANSCRIPT_SOURCE_BYTES,
         output: MAX_TRANSCRIPT_OUTPUT_BYTES,
@@ -879,6 +891,7 @@ fn read_window(
     parse: TurnParser,
     tool_events: Option<ToolEventParser>,
     Limits {
+        live,
         initial_prompt_at,
         source: source_limit,
         output: output_limit,
@@ -923,10 +936,8 @@ fn read_window(
         (0, &bytes[..])
     };
     let records_start = offset;
-    // Just past the last record with its line break: a record the provider
-    // is still writing has none yet, and the next read starts with it. A last
-    // record whole without one is read here, and no newer read can tell
-    // where it ends, so only a whole read follows it.
+    // A whole read may show a final record without a line break. Only
+    // another whole read can follow it without repeating that record.
     let mut whole_through = records_start;
     let mut unterminated_tail = false;
     // In a tree, only the conversation's branch: a branch left behind is no
@@ -955,6 +966,10 @@ fn read_window(
         let terminated = raw.last() == Some(&b'\n');
         if terminated {
             whole_through = offset;
+        } else if live && branch.is_none() && file.seekable_len().is_some() {
+            // Only the line break commits a live record. Stop before decoding
+            // so its text, tool events and final response all stay together.
+            break;
         }
         if branch
             .as_ref()

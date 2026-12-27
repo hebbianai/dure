@@ -321,6 +321,7 @@ pub fn run() {
     // As on the other desktops: main is a full window, and the quick message
     // box is the app's own.
     let builder = crate::full_window::configure(tauri::Builder::default());
+    let builder = crate::dictation::configure(builder);
     // And a window whose web process ended loads its page again.
     let builder = crate::webview_recovery::configure(builder);
     let app = crate::quick_message::configure(builder)
@@ -453,6 +454,11 @@ pub fn run() {
             crate::quick_message::capture::quick_message_capture_ask,
             crate::quick_message::capture::quick_message_capture_settings,
             crate::quick_message::capture::quick_message_capture_target,
+            crate::dictation::dictation_status,
+            crate::dictation::dictation_model_download,
+            crate::dictation::dictation_start,
+            crate::dictation::dictation_cancel,
+            crate::dictation::dictation_finish,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_file_as,
             crate::dropped_files::copy_file_as,
@@ -472,7 +478,12 @@ pub fn run() {
     crate::ssh::accepted::tell_windows_of_changes(app.handle());
     crate::ssh::route::tell_windows_of_learned_routes(app.handle());
     let mut durable_exit = crate::durable_window_exit::DurableWindowExitCoordinator::default();
-    app.run(move |app, event| durable_exit.handle(app, event));
+    app.run(move |app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            crate::dictation::end(app);
+        }
+        durable_exit.handle(app, event);
+    });
 }
 
 #[cfg(test)]
