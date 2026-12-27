@@ -179,7 +179,7 @@ function failedTurns(
     if (!reason) {
       const words = errorsBefore(items, index);
       const detail = words.map((error) => error.message).join("\n");
-      const presentation = { copy: "agentChat.status.turnFailed", detail: detail || null, recoveries: [] };
+      const presentation: TurnFailurePresentation = { copy: "agentChat.status.turnFailed", detail: detail || null, recoveries: [] };
       return [{ sequence: item.sequence, presentation, folded: words }];
     }
     const cause = (other: number) => {

@@ -6,6 +6,7 @@
  * capture time, or is not fresh comes back with observedAtSec null, so the
  * policy can distinguish observed headroom from an unobserved account. */
 
+import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
 import {
@@ -48,8 +49,17 @@ const UNREAD: AccountReading = {
 /** A login's limits as a reader of its host's usage caches served them: a
  * remote backend for one of its logins, or this computer's usage report for
  * one of its Claude or Codex accounts. */
-function loginReading(usage: RegisteredLoginUsage | null | undefined): AccountReading {
+function loginReading(
+	usage: RegisteredLoginUsage | null | undefined,
+	nowSec: number,
+	model: string | null,
+): AccountReading {
 	if (!usage) return UNREAD;
+	const nowMs = nowSec * 1000;
+	const limit = fullAccountWindow(usage, model, nowMs);
+	// A full window over every model stops the account, whatever its model.
+	const limitedModel = fullAccountWindow(usage, null, nowMs) ? undefined : limit?.scope;
+	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
 	return {
@@ -60,6 +70,8 @@ function loginReading(usage: RegisteredLoginUsage | null | undefined): AccountRe
 			seconds(usage.weekly?.resetsAtMs),
 		),
 		observedAtSec: seconds(usage.capturedAtMs),
+		...(limit && { full: limitedModel === undefined ? {} : { model: limitedModel } }),
+		...(modelWindows.length > 0 && { modelWindows }),
 	};
 }
 
@@ -73,14 +85,15 @@ const READINGS: Partial<
 			report: UsageRecentReport,
 			account: ObservedAccount,
 			nowSec: number,
+			model: string | null,
 		) => AccountReading
 	>
 > = {
-	claude: (report, account) =>
-		loginReading(accountLoginUsage(report.claudeLogins, account.id)),
-	codex: (report, account, nowSec) => {
+	claude: (report, account, nowSec, model) =>
+		loginReading(accountLoginUsage(report.claudeLogins, account.id), nowSec, model),
+	codex: (report, account, nowSec, model) => {
 		const login = accountLoginUsage(report.codexLogins, account.id);
-		const reading = loginReading(login);
+		const reading = loginReading(login, nowSec, model);
 		// A check that failed since, or is old, observed nothing current.
 		return accountCheckFreshness(accountUsageCheck(login), nowSec) === "fresh"
 			? reading
@@ -93,6 +106,8 @@ export function accountUsageObservations(
 	report: UsageRecentReport | undefined,
 	pool: readonly ObservedAccount[],
 	nowSec: number,
+	/** The model the agent runs, whose own limit may be full. */
+	model: string | null = null,
 ): AccountUsageObservation[] {
 	const read = READINGS[provider];
 	return pool.map((account) => ({
@@ -100,9 +115,9 @@ export function accountUsageObservations(
 		// A login with no folder here is used on another host: this
 		// computer's readings under the same ID describe another login.
 		...(account.dir === undefined
-			? loginReading(account.reading?.usage)
+			? loginReading(account.reading?.usage, nowSec, model)
 			: read && report
-				? read(report, account, nowSec)
+				? read(report, account, nowSec, model)
 				: UNREAD),
 	}));
 }

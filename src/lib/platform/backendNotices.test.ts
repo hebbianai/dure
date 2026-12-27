@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { LANGUAGES } from "@/locales/languages";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import { backendNotices } from "@/lib/platform/backendNotices";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -45,6 +46,17 @@ const outdated = (
 ): BackendStatus => ({ profileId, remote, kind: "outdated", reason, version });
 
 describe("backendNotices", () => {
+	it.each(LANGUAGES)("names Servers in both title bar links in $id", async ({ id }) => {
+		await ensureLangLoaded(id);
+		setLang(id);
+		const notices = noticesOf(null, [outdated("vm", "features")], previousBackendFixture());
+		expect(notices).toHaveLength(2);
+		for (const { action } of notices) {
+			expect(action?.settingsPage).toBe("backends");
+			expect(action?.hint).toContain(t("settings.nav.servers"));
+		}
+	});
+
 	it("shows nothing while the app matches and no backend is outdated", () => {
 		expect(noticesOf(null, [])).toEqual([]);
 		expect(
@@ -57,7 +69,7 @@ describe("backendNotices", () => {
 		).toEqual([]);
 	});
 
-	it("says why each outdated backend is and opens Settings → Backends", () => {
+	it("says why each outdated backend is and opens Settings → Servers", () => {
 		setLang("en");
 		const [notice] = noticesOf(compatibility("current"), [
 			outdated("build-vm", "features", "0.2.63"),
@@ -76,7 +88,7 @@ describe("backendNotices", () => {
 			tone: "warning",
 			action: {
 				settingsPage: "backends",
-				hint: "Click to see your backends.",
+				hint: "Click to open Servers.",
 			},
 		});
 	});
@@ -96,7 +108,7 @@ describe("backendNotices", () => {
 				tone: "warning",
 				action: {
 					settingsPage: "backends",
-					hint: "Click to see your backends.",
+					hint: "Click to open Servers.",
 				},
 			},
 		]);
