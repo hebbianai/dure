@@ -41,7 +41,9 @@ import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { Badge } from "@/components/ui/badge";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
+import { UntrustedProjectDialog } from "@/components/ssh/UntrustedProjectDialog";
 import { ErrorText } from "@/components/ui/error-text";
+import type { ProjectTrustRefusal } from "@/lib/spaces/projectAdd";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
@@ -597,6 +599,7 @@ export function AddRemoteProjectDialog({
     asked?: { target: string | undefined; syncInput: boolean };
   } | null>(null);
   const [history, setHistory] = useState<string[]>([]); // 방문 이력 (뒤로가기)
+  const [added, setAdded] = useState<{ project: Project; reason: ProjectTrustRefusal } | null>(null);
 
   const request = useRef(0);
   const pendingInput = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -668,8 +671,9 @@ export function AddRemoteProjectDialog({
     try {
       if (onChoosePath) onChoosePath(path, isRepo);
       else {
-        const project = await addServerProject(hostId, path);
-        onResolved?.(project);
+        const result = await addServerProject(hostId, path);
+        if (result.untrusted) return setAdded({ project: result.project, reason: result.untrusted });
+        onResolved?.(result.project);
       }
       onClose();
     } catch (e) {
@@ -712,6 +716,20 @@ export function AddRemoteProjectDialog({
       navigate(navItems[hi].target);
     }
   };
+
+  if (added) {
+    return (
+      <UntrustedProjectDialog
+        server={host?.name ?? hostId}
+        folder={added.project.path}
+        reason={added.reason}
+        onDone={() => {
+          onResolved?.(added.project);
+          onClose();
+        }}
+      />
+    );
+  }
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

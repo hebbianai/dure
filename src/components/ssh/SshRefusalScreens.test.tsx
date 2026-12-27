@@ -64,7 +64,7 @@ beforeEach(() => {
 	mocks.host = undefined;
 	mocks.typed.mockReset();
 	useStore.setState({ sshHosts: [HOST] });
-	mocks.ensure.mockReset().mockResolvedValue({ id: "p" });
+	mocks.ensure.mockReset().mockResolvedValue({ project: { id: "p" }, untrusted: null });
 	mocks.invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown>) => {
 		if (command === "app_caps") return { protocolVersion: 1, features: ["ssh.host-refusal-v1"] };
 		if (command === "ssh_host_refusal") {

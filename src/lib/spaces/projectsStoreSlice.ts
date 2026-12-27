@@ -10,11 +10,18 @@ import { reorder } from "@/lib/persistence/storeCollections";
 import {
 	createLocalProject,
 	inspectLocalProject,
+	type ProjectTrustRefusal,
 	projectAtPath,
 	repositoryOriginFacts,
 	trustAddedServerProject,
 } from "@/lib/spaces/projectAdd";
 import type { Project, SshHostConfig } from "@/types";
+
+export interface AddedServerProject {
+	readonly project: Project;
+	/** Why the server didn't take that the person trusts it, or null. */
+	readonly untrusted: ProjectTrustRefusal | null;
+}
 
 export interface ProjectsStoreSlice {
 	projects: Project[];
@@ -30,7 +37,7 @@ export interface ProjectsStoreSlice {
 	addRemoteProject: (hostId: string, path: string) => Promise<Project>;
 	/** The person added a folder on a server: its project, trusted there as
 	 * `addLocalProject` does here. Not for an agent or a Run, which only register. */
-	addServerProject: (hostId: string, path: string) => Promise<Project>;
+	addServerProject: (hostId: string, path: string) => Promise<AddedServerProject>;
 	/** The project for a folder an agent or a Run works in: the listed one as it
 	 * is, so starting an agent by folder never makes a duplicate, or else
 	 * registered. It is never trusted: only adding a location is that choice. */
@@ -106,8 +113,7 @@ export function createProjectsStoreSlice(
 
 		addServerProject: async (hostId, path) => {
 			const project = await get().ensureProjectForPath(path, hostId);
-			await trustAddedServerProject(project, get().sshHosts);
-			return project;
+			return { project, untrusted: await trustAddedServerProject(project, get().sshHosts) };
 		},
 
 		toggleProjectPin: (id) =>

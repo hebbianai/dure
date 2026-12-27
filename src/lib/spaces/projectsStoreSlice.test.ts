@@ -236,16 +236,29 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 	expect(trustServerProjectsMock).not.toHaveBeenCalled();
 
 	// Listed already or not, adding it is the person's choice.
-	expect(await host.state.addServerProject("box", "/srv/repo")).toBe(registered);
+	const trusted = { project: registered, untrusted: null };
+	expect(await host.state.addServerProject("box", "/srv/repo")).toEqual(trusted);
 	expect(trustServerProjectsMock.mock.calls).toEqual([["box-backend", ["/srv/repo"]]]);
 
-	// The project stays where nobody there can take the answer.
+	// The project stays where the answer isn't taken, and it is said why.
 	const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-	trustServerProjectsMock.mockRejectedValueOnce(new Error("folder_trust_other_app"));
-	expect(await host.state.addServerProject("box", "/srv/repo")).toBe(registered);
-	expect(logged).toHaveBeenCalledOnce();
+	for (const [code, untrusted] of [
+		["folder_trust_other_app", "other_app"],
+		["folder_trust_folder_shared", "shared_folder"],
+		["backend_transport_capability_missing", "older_server"],
+		["backend_transport_timeout", "failed"],
+	]) {
+		trustServerProjectsMock.mockRejectedValueOnce({ code });
+		expect(await host.state.addServerProject("box", "/srv/repo")).toEqual({
+			project: registered,
+			untrusted,
+		});
+	}
 	logged.mockRestore();
+
+	// A server without a Dure backend holds no start back.
+	trustServerProjectsMock.mockClear();
 	backendMock.mockResolvedValue(undefined);
-	expect(await host.state.addServerProject("box", "/srv/repo")).toBe(registered);
-	expect(trustServerProjectsMock).toHaveBeenCalledTimes(2);
+	expect(await host.state.addServerProject("box", "/srv/repo")).toEqual(trusted);
+	expect(trustServerProjectsMock).not.toHaveBeenCalled();
 });

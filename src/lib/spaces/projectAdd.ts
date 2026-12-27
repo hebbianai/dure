@@ -13,6 +13,7 @@ import {
 } from "@/lib/ipc";
 import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
 import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
+import { asRecord } from "@/lib/payloadGuards";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
 import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
 import type { Project, SshHostConfig } from "@/types";
@@ -206,20 +207,33 @@ export async function createLocalProject(path: string): Promise<Project> {
 	return project;
 }
 
+/** Why a server didn't take that the person trusts the folder they added. */
+export type ProjectTrustRefusal = "other_app" | "older_server" | "shared_folder" | "failed";
+
+const TRUST_REFUSALS: Readonly<Record<string, ProjectTrustRefusal>> = {
+	folder_trust_other_app: "other_app",
+	folder_trust_folder_shared: "shared_folder",
+	backend_transport_capability_missing: "older_server",
+};
+
 /**
  * The person added `project`, on a server: its backend is told that they trust
  * the folder, as `createLocalProject` does here. A server without a Dure backend
- * has none to tell. Best-effort too: where it fails, a start there asks.
+ * has none to tell. The project stays where it fails: a start there asks first,
+ * and the answer says why, so that the person hears of it now.
  */
 export async function trustAddedServerProject(
 	project: Project,
 	hosts: readonly SshHostConfig[],
-): Promise<void> {
-	if (project.sshHostId === undefined) return;
+): Promise<ProjectTrustRefusal | null> {
+	if (project.sshHostId === undefined) return null;
 	try {
 		const backend = await resolveSshHostDureBackendRouteAuthority(project.sshHostId, hosts);
 		if (backend) await trustServerProjects(backend.profileId, [project.path]);
+		return null;
 	} catch (error) {
 		console.error("[project trust]", project.sshHostId, error);
+		const code = asRecord(error)?.code;
+		return (typeof code === "string" ? TRUST_REFUSALS[code] : undefined) ?? "failed";
 	}
 }

@@ -657,7 +657,12 @@ async fn a_folder_no_project_may_be_is_left_out() {
     let folders = [home.to_str().unwrap(), open.to_str().unwrap(), &on.folder];
     let asked = json!([{ "project": on.folder, "folder": on.folder }]);
     assert_eq!(untrusted_folders(state, &folders).await, asked);
-    let given = trust_projects(state, 1, &folders, now());
+    // The app says why where that is the only reason (#4448).
+    let at = now();
+    let alone = trust_projects(state, 1, &folders[1..2], at - 1_000);
+    let refused = call(state, GIVE_PROJECTS, alone).await.unwrap_err();
+    assert_eq!(refused.code, "folder_trust_folder_shared");
+    let given = trust_projects(state, 1, &folders, at);
     let refused = call(state, GIVE_PROJECTS, given).await.unwrap_err();
     assert_eq!(refused.code, "folder_trust_not_written");
     assert_eq!(trusted(&on), [on.folder.as_str()]);

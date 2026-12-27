@@ -147,7 +147,7 @@ it("filters Windows paths, enters a folder, and registers the resolved directory
 		),
 	);
 	const project = { id: "chosen", path: "C:/Users/dev/Documents" };
-	mocks.addServerProject.mockResolvedValue(project);
+	mocks.addServerProject.mockResolvedValue({ project, untrusted: null });
 	const onResolved = vi.fn();
 	const onClose = vi.fn();
 	render(
@@ -209,7 +209,7 @@ it("can retry project registration without reloading a valid listing", async () 
 	mocks.invoke.mockResolvedValue(listing("/home/dev"));
 	mocks.addServerProject
 		.mockRejectedValueOnce(new Error("connection lost during registration"))
-		.mockResolvedValue({ id: "chosen" });
+		.mockResolvedValue({ project: { id: "chosen" }, untrusted: null });
 	const onClose = vi.fn();
 	render(<AddRemoteProjectDialog hostId="windows" onClose={onClose} />);
 	await tick();
@@ -223,6 +223,25 @@ it("can retry project registration without reloading a valid listing", async () 
 	);
 	await tick();
 	expect(mocks.addServerProject).toHaveBeenCalledTimes(2);
+	expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it("says why a server didn't take the trust, and goes on with the project (#4448)", async () => {
+	mocks.invoke.mockResolvedValue(listing("/srv/cedar"));
+	const project = { id: "chosen", path: "/srv/cedar" };
+	mocks.addServerProject.mockResolvedValue({ project, untrusted: "shared_folder" });
+	const onResolved = vi.fn();
+	const onClose = vi.fn();
+	render(<AddRemoteProjectDialog hostId="windows" onClose={onClose} onResolved={onResolved} />);
+	await tick();
+	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }));
+	await tick();
+	expect(screen.getByText(t("ssh.projectUntrusted.asksFirst"))).toBeTruthy();
+	expect(screen.getByText(/^Other accounts on .+ can change this folder/)).toBeTruthy();
+	expect(screen.getByText("/srv/cedar")).toBeTruthy();
+	expect(onClose).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
+	expect(onResolved).toHaveBeenCalledWith(project);
 	expect(onClose).toHaveBeenCalledTimes(1);
 });
 

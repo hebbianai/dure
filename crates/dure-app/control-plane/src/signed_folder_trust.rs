@@ -75,6 +75,9 @@ const NOT_GIVEN: &str = "folder_trust_not_given";
 const CHANGED: &str = "folder_trust_folder_changed";
 /// The provider's record couldn't be changed; the message says why.
 const NOT_WRITTEN: &str = "folder_trust_not_written";
+/// Others can write to the projects' folders, so none is trusted.
+const SHARED: &str = "folder_trust_folder_shared";
+const OTHERS_WRITE: &str = "others can write to the folder";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -338,7 +341,7 @@ fn project_folders(
     }
     let named = folders.into_iter().map(|folder| {
         if !only_the_user_writes(&folder, accounts) {
-            return Err("others can write to the folder".to_string());
+            return Err(OTHERS_WRITE.to_string());
         }
         let path = folder.into_os_string().into_string();
         path.map_err(|_| "the folder's path is not valid Unicode".to_string())
@@ -388,7 +391,7 @@ pub(crate) async fn give_projects(
             };
             let refused = folders.iter().filter_map(|chosen| {
                 let why = trust(chosen).err()?;
-                Some(format!("{chosen}: {why}"))
+                Some((chosen.clone(), why))
             });
             Ok(refused.collect::<Vec<_>>())
         })
@@ -397,7 +400,16 @@ pub(crate) async fn give_projects(
     if refused.is_empty() {
         return Ok(json!({ "schemaVersion": 1 }));
     }
-    Err(not_written(refused.join("; ")))
+    let shared = refused.iter().all(|(_, why)| why == OTHERS_WRITE);
+    let named = refused
+        .iter()
+        .map(|(folder, why)| format!("{folder}: {why}"));
+    let named = named.collect::<Vec<_>>().join("; ");
+    Err(if shared {
+        self::refused(SHARED, &named)
+    } else {
+        not_written(named)
+    })
 }
 
 /// Of the projects it is asked about, those a provider here would still ask
