@@ -219,7 +219,9 @@ export function deriveAttentionResolution(
     }
     if (nowMs !== undefined && next === "waiting" && tiers.continuesAtMs === undefined && faultHeld(tiers)) {
       faultsHeld.push(source.agentId);
-      recheckAt(Math.min(nowMs + FAULT_READ_MS, (sighting?.sinceMs ?? nowMs) + SIGN_OUT_RECOVERY_GRACE_MS));
+      recheckAt(nowMs + FAULT_READ_MS);
+      const graceEndsAtMs = (sighting?.sinceMs ?? nowMs) + SIGN_OUT_RECOVERY_GRACE_MS;
+      if (graceEndsAtMs > nowMs) recheckAt(graceEndsAtMs);
     }
     // A failure and an approval share the wait's lifetime. The original
     // display state above still decides what the notification says.
@@ -618,7 +620,6 @@ function pruneRemovedAgents(agents: readonly Agent[]): void {
   );
 }
 
-/** 감지자 설치 — 모든 창에서 1회 (dot/unread는 창별 스토어). 반환값으로 해제. */
 /** Asks the backends of these agents again what recovery does for them. */
 function readAgain(agentIds: readonly string[]): void {
   const { agents, projects } = useStore.getState();
@@ -628,6 +629,7 @@ function readAgain(agentIds: readonly string[]): void {
   for (const owner of new Set(owners)) if (owner) refreshAgentRecovery(owner);
 }
 
+/** 감지자 설치 — 모든 창에서 1회 (dot/unread는 창별 스토어). 반환값으로 해제. */
 export function installAgentAttentionWatch(): () => void {
   const previousDisplay = new Map<string, AgentDisplayState>();
   let approvalSignatures: ReadonlyMap<string, string> = new Map();

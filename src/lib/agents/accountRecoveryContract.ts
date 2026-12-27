@@ -532,14 +532,20 @@ export function parseRecoveryFaults(value: unknown): RecoveryFault[] | undefined
 	});
 }
 
-/** An Agent's error that nothing goes on after by itself. */
+/** How an Agent's error ended for its backend's recovery: the Agent was just
+ * told to go on and its turn has yet to start, nothing goes on after it by
+ * itself, or the person left the Agent stopped there, so it calls nobody. */
+type RecoveryFaultOutcome = "went_on" | "lasts" | "left";
+
+/** An Agent's error its backend's recovery is done with. */
 export interface RecoveryFaultOver {
 	readonly agentId: string;
 	readonly terminalEpoch: string;
 	readonly attentionId: string;
-	/** The person left it stopped, so it calls nobody. */
-	readonly left?: true;
+	readonly outcome: RecoveryFaultOutcome;
 }
+
+const FAULT_OUTCOMES: ReadonlySet<unknown> = new Set<RecoveryFaultOutcome>(["went_on", "lasts", "left"]);
 
 /** A backend's `faultsOver`, read as `parseRecoveryLimitsReached` reads its
  * list. */
@@ -552,7 +558,8 @@ export function parseRecoveryFaultsOver(value: unknown): RecoveryFaultOver[] | u
 			!over ||
 			!isDureDomainIdV1(over.agentId) ||
 			!nonEmptyString(over.terminalEpoch) ||
-			!nonEmptyString(over.attentionId)
+			!nonEmptyString(over.attentionId) ||
+			!FAULT_OUTCOMES.has(over.outcome)
 		)
 			return [];
 		return [
@@ -560,7 +567,7 @@ export function parseRecoveryFaultsOver(value: unknown): RecoveryFaultOver[] | u
 				agentId: over.agentId,
 				terminalEpoch: over.terminalEpoch,
 				attentionId: over.attentionId,
-				...(over.left === true ? { left: true } : {}),
+				outcome: over.outcome as RecoveryFaultOutcome,
 			},
 		];
 	});

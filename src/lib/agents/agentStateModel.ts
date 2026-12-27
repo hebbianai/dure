@@ -133,8 +133,8 @@ export interface AgentTierInputs {
     SignedOutSwitch,
     "terminalEpoch" | "movingAttentionId" | "stoppedAttentionId"
   >;
-  /** The error episode its backend last said nothing goes on after by itself;
-   * null when it named none, and absent for an agent whose passing faults its
+  /** The error episode its backend's recovery was last done with; null when it
+   * named none, and absent for an agent whose passing faults its
    * backend does not repair (#4529). */
   faultOver?: Omit<RecoveryFaultOver, "agentId"> | null;
   /** How long this window has watched the Host's current sign-out or failed
@@ -210,29 +210,36 @@ export function signOutRecovery({
   return episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
 }
 
-/** Whether the person left the agent stopped at the error it shows, so that
- * error calls nobody. */
-export function faultLeft({ hmux, faultOver }: AgentTierInputs): boolean {
-  return hmux?.attention === "error" && faultOver?.left === true && isOver(hmux, faultOver);
+/** What its backend said of the error the agent shows. */
+function faultOutcome({ hmux, faultOver }: AgentTierInputs): RecoveryFaultOver["outcome"] | undefined {
+  return faultOver && faultOver.terminalEpoch === hmux?.terminalEpoch && faultOver.attentionId === hmux?.attentionId
+    ? faultOver.outcome
+    : undefined;
 }
 
-function isOver(hmux: HmuxStateInput, over: AgentTierInputs["faultOver"]): boolean {
-  return over != null && over.terminalEpoch === hmux.terminalEpoch && over.attentionId === hmux.attentionId;
+/** Whether the person left the agent stopped at the error it shows, so that
+ * error calls nobody. */
+export function faultLeft(input: AgentTierInputs): boolean {
+  return input.hmux?.attention === "error" && faultOutcome(input) === "left";
 }
 
 /** Whether a failed turn waits for what the backend says of it: a fault that
  * passes goes on by itself (#4529), and only the provider's own records tell
  * it from an error that lasts. Until the backend said which, for the time a
- * sign-out gets too, the agent reads as waiting and nobody is called. */
-export function faultHeld({ hmux, faultOver, episodeAgeMs = 0 }: AgentTierInputs): boolean {
-  return (
-    hmux?.lifecycle === "running" &&
-    hmux.attention === "error" &&
-    hmux.turnFailure === "provider_error" &&
-    faultOver !== undefined &&
-    !isOver(hmux, faultOver) &&
-    episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS
-  );
+ * sign-out gets too, the agent reads as waiting and nobody is called; so it
+ * does from when it was told to go on until its turn starts. */
+export function faultHeld(input: AgentTierInputs): boolean {
+  const { hmux, faultOver, episodeAgeMs = 0 } = input;
+  if (
+    hmux?.lifecycle !== "running" ||
+    hmux.attention !== "error" ||
+    hmux.turnFailure !== "provider_error" ||
+    faultOver === undefined
+  ) {
+    return false;
+  }
+  const outcome = faultOutcome(input);
+  return outcome === "went_on" || (outcome === undefined && episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS);
 }
 
 /** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves

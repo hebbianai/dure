@@ -11,14 +11,15 @@
 use std::time::Duration;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentNativeRecoveryContinuationV1,
-    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentPassingFaultCauseV1,
-    AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _, AgentRecoveryWaitV1,
-    AgentRuntimeSelectionV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, DomainStoreErrorV1,
+    AGENT_RECOVERY_LEFT_STOPPED_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+    AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
+    AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _,
+    AgentRecoveryWaitV1, AgentRuntimeSelectionV1, AgentTurnFailureCauseV1,
+    AgentTurnFailureReasonV1, DomainStoreErrorV1,
 };
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
-use super::limit_episodes::AgentFaultOverV1;
+use super::limit_episodes::{AgentFaultOutcomeV1, AgentFaultOverV1};
 use super::{LimitDecisionV1, NativeObservationV1, unread};
 use crate::ServiceState;
 use crate::account_usage::BackendHttp;
@@ -70,7 +71,9 @@ pub(super) async fn observe(
             state.native_limits.forget(agent_id);
             state
                 .native_limits
-                .saw_fault(agent_id, epoch, attention_id, cause);
+                .note_fault(agent_id, epoch, attention_id, |fault| {
+                    fault.cause = Some(cause);
+                });
             let last_turn_finished_at_ms = match &conversation {
                 Some(conversation) => last_turn_finished_at(state, source, conversation).await,
                 None => None,
@@ -178,27 +181,35 @@ pub(crate) enum FaultCallV1 {
     Never,
 }
 
-/// Whether the error `record` was made for calls the person.
-fn call_after(
+/// What became of the error `record` was made for; none while it waits.
+fn outcome(
     state: &ServiceState,
     record: &AgentNativeRecoveryRecordV1,
     now_ms: i64,
-) -> FaultCallV1 {
+) -> Option<AgentFaultOutcomeV1> {
     match (&record.stopped, &record.continuation) {
-        (Some(AgentRecoveryStopV1::Superseded), _) => FaultCallV1::Never,
-        (Some(_), _) => FaultCallV1::Now,
+        (Some(AgentRecoveryStopV1::Failed { code }), _)
+            if code == AGENT_RECOVERY_LEFT_STOPPED_V1 =>
+        {
+            Some(AgentFaultOutcomeV1::Left)
+        }
+        (Some(_), _) => Some(AgentFaultOutcomeV1::Lasts),
         // The Host shows the error until the turn starts.
         (None, AgentNativeRecoveryContinuationV1::Delivered { .. }) => {
-            let went_on = state
+            let failure = &record.native_failure;
+            let starts = state
                 .native_limits
-                .went_on_at_ms(&record.agent_id, &record.native_failure);
-            if went_on.is_some_and(|at| now_ms.saturating_sub(at) < STARTS_WITHIN_MS) {
-                FaultCallV1::NotYet
+                .fault(&record.agent_id)
+                .filter(|fault| fault.is(&failure.terminal_epoch, &failure.attention_id))
+                .and_then(|fault| fault.went_on_at_ms)
+                .is_some_and(|at| now_ms.saturating_sub(at) < STARTS_WITHIN_MS);
+            Some(if starts {
+                AgentFaultOutcomeV1::WentOn
             } else {
-                FaultCallV1::Now
-            }
+                AgentFaultOutcomeV1::Lasts
+            })
         }
-        (None, _) => FaultCallV1::NotYet,
+        (None, _) => None,
     }
 }
 
@@ -217,7 +228,11 @@ pub(crate) async fn calls_person(
         return Ok(FaultCallV1::Now);
     }
     if let Some(record) = attempt_after(state, agent_id, terminal_epoch, attention_id).await? {
-        return Ok(call_after(state, &record, now_ms));
+        return Ok(match outcome(state, &record, now_ms) {
+            None | Some(AgentFaultOutcomeV1::WentOn) => FaultCallV1::NotYet,
+            Some(AgentFaultOutcomeV1::Lasts) => FaultCallV1::Now,
+            Some(AgentFaultOutcomeV1::Left) => FaultCallV1::Never,
+        });
     }
     let lasts = state.native_limits.over().iter().any(|over| {
         over.agent_id == *agent_id
@@ -231,39 +246,23 @@ pub(crate) async fn calls_person(
     })
 }
 
-/// The provider errors that wait for nothing any more, beside `waits`: the
-/// Agents just told to go on, whose Host shows the error until their turn
-/// starts, and the errors nothing goes on after.
-pub(crate) async fn settled(
+/// The latest error of each Agent that recovery is done with, beside the
+/// `waits` read before.
+pub(crate) async fn over(
     state: &ServiceState,
     waits: &[AgentRecoveryWaitV1],
     now_ms: i64,
-) -> Result<(Vec<AgentRecoveryWaitV1>, Vec<AgentFaultOverV1>), DomainStoreErrorV1> {
+) -> Result<Vec<AgentFaultOverV1>, DomainStoreErrorV1> {
     let mut over = state.native_limits.over();
-    let mut going_on = Vec::new();
     for record in state.store.settled_passing_faults().await? {
-        // It went on since `waits` was read.
-        if waits
-            .iter()
-            .any(|wait| wait.attempt_id == record.attempt_id)
-        {
+        let Some(outcome) = outcome(state, &record, now_ms) else {
             continue;
-        }
-        let call = call_after(state, &record, now_ms);
-        if call == FaultCallV1::NotYet {
-            going_on.push(AgentRecoveryWaitV1 {
-                agent_id: record.agent_id,
-                attempt_id: record.attempt_id,
-                resume_at_ms: record.resume_at_ms.unwrap_or(now_ms),
-                repairs_passing_fault: true,
-            });
-            continue;
-        }
+        };
         let settled = AgentFaultOverV1 {
             agent_id: record.agent_id,
             terminal_epoch: record.native_failure.terminal_epoch,
             attention_id: record.native_failure.attention_id,
-            left: call == FaultCallV1::Never,
+            outcome,
         };
         match over
             .iter_mut()
@@ -280,10 +279,9 @@ pub(crate) async fn settled(
     over.retain(|over| {
         !waits
             .iter()
-            .chain(&going_on)
             .any(|wait| wait.repairs_passing_fault && wait.agent_id == over.agent_id)
     });
-    Ok((going_on, over))
+    Ok(over)
 }
 
 /// A person chose for the Agent that waits in `attempt_id`: it goes on as

@@ -339,7 +339,7 @@ describe("deriveAttentionResolution", () => {
         faultOver: null,
         ...tiers,
       });
-    const over = { terminalEpoch: "epoch-1", attentionId: "cut-1" };
+    const over = { terminalEpoch: "epoch-1", attentionId: "cut-1", outcome: "lasts" as const };
     const look = (
       source: AgentAttentionSource,
       nowMs = 1_000,
@@ -378,7 +378,7 @@ describe("deriveAttentionResolution", () => {
     });
 
     it("shows the error the person left it stopped at, and calls nobody", () => {
-      const left = look(failed({ faultOver: { ...over, left: true } }), 2_000, look(failed()));
+      const left = look(failed({ faultOver: { ...over, outcome: "left" } }), 2_000, look(failed()));
       expect(left).toMatchObject({ displayStates: { a: "error" }, bumps: [] });
     });
 
@@ -398,6 +398,16 @@ describe("deriveAttentionResolution", () => {
       const waits = look(failed({ continuesAtMs: 60_000 }), 3_000, answered);
       expect(waits.displayStates.a).toBe("waiting");
       expect(look(failed({ faultOver: over }), 90_000, waits).bumps).toHaveLength(1);
+    });
+
+    it("calls nobody from when the agent was told to go on until its turn starts", () => {
+      const waits = look(failed({ continuesAtMs: 60_000 }), 60_000, look(failed()));
+      const told = look(failed({ faultOver: { ...over, outcome: "went_on" } }), 61_000, waits);
+      expect(told).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: ["a"] });
+      expect(told.recheckAtMs).toBe(66_000);
+      // Another error of that turn is its own.
+      const other = failed({ faultOver: { ...over, attentionId: "cut-0", outcome: "went_on" } }, "usage_limit");
+      expect(look(other, 62_000, told).displayStates.a).toBe("error");
     });
 
     it("holds an error whose backend has not answered for the agent yet", () => {

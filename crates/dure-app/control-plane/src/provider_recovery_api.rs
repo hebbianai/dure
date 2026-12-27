@@ -372,7 +372,7 @@ pub(crate) async fn invoke(
                 .await;
                 return Ok(json!({"schemaVersion": 1, "limit": limit}));
             }
-            let mut waits = state
+            let waits = state
                 .store
                 .agent_recovery_waits()
                 .await
@@ -425,16 +425,15 @@ pub(crate) async fn invoke(
                     json!({
                         "agentId": wait.agent_id,
                         "attemptId": wait.attempt_id,
-                        "cause": fault.map(|fault| fault.cause),
+                        "cause": fault.as_ref().and_then(|fault| fault.cause),
                         "unreached": fault.is_some_and(|fault| fault.unreached),
                     })
                 })
                 .collect();
-            let (going_on, faults_over) =
-                crate::agent_recovery::passing_fault::settled(state, &waits, observed_at_ms)
+            let faults_over =
+                crate::agent_recovery::passing_fault::over(state, &waits, observed_at_ms)
                     .await
                     .map_err(store_error)?;
-            waits.extend(going_on);
             let mut response = json!({
                 "schemaVersion": 1,
                 "faults": faults,

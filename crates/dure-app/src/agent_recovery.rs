@@ -498,6 +498,11 @@ pub struct AgentRecoveryPinV1 {
     pub chosen_at_ms: i64,
 }
 
+/// The code of the stop a person chose for an Agent that waited after a
+/// passing fault (#4529). Recovery supersedes attempts by itself, and an older
+/// backend reads no stop kind it doesn't know.
+pub const AGENT_RECOVERY_LEFT_STOPPED_V1: &str = "agent_recovery_left_stopped";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRecoveryStopV1 {

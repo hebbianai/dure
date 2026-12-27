@@ -297,7 +297,7 @@ describe("recovery waits", () => {
 
 	it("says which wait follows a passing fault, and which error is over (#4529)", () => {
 		const fault = { agentId: "a", attemptId: "attempt-1", cause: "overloaded" as const };
-		const over = { agentId: "b", terminalEpoch: "terminal-b", attentionId: "cut-1" };
+		const over = { agentId: "b", terminalEpoch: "terminal-b", attentionId: "cut-1", outcome: "lasts" as const };
 		const state = { agents: [terminal("a"), terminal("b"), terminal("c", "team")], projects: [project] };
 		const facts = mergeRecoveryWaits(
 			state,

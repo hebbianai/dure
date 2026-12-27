@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dure_app::{AgentIdV1, AgentNativeTurnFailureV1, AgentPassingFaultCauseV1};
+use dure_app::{AgentIdV1, AgentPassingFaultCauseV1};
 
 use crate::provider_login_observation::UsageCheckStampV1;
 
@@ -71,17 +71,27 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) resets_at_ms: i64,
 }
 
-/// An error episode nothing goes on after by itself, as
-/// `agent_recovery.waits` lists it: a client holds a new error back until
-/// recovery took it up, and one listed here needs no more holding.
+/// How an error episode ended for recovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentFaultOutcomeV1 {
+    /// The agent was just told to go on, and its turn has yet to start.
+    WentOn,
+    /// Nothing goes on after it by itself.
+    Lasts,
+    /// A person left the agent stopped there, so it calls nobody.
+    Left,
+}
+
+/// An error episode recovery is done with, as `agent_recovery.waits` lists
+/// it: a client holds a new error back until recovery took it up.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentFaultOverV1 {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) terminal_epoch: String,
     pub(crate) attention_id: String,
-    /// A person left it stopped, so it calls nobody.
-    pub(crate) left: bool,
+    pub(crate) outcome: AgentFaultOutcomeV1,
 }
 
 #[derive(Debug)]
@@ -126,16 +136,22 @@ pub(crate) struct LimitEpisodes {
 }
 
 /// A passing fault, as `agent_recovery.waits` names it beside its wait.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PassingFaultV1 {
     terminal_epoch: String,
     attention_id: String,
-    pub(crate) cause: AgentPassingFaultCauseV1,
+    pub(crate) cause: Option<AgentPassingFaultCauseV1>,
     /// The provider did not answer when the wait was over, so there is no
     /// time to name.
     pub(crate) unreached: bool,
     /// When the agent was told to go on.
-    went_on_at_ms: Option<i64>,
+    pub(super) went_on_at_ms: Option<i64>,
+}
+
+impl PassingFaultV1 {
+    pub(super) fn is(&self, terminal_epoch: &str, attention_id: &str) -> bool {
+        self.terminal_epoch == terminal_epoch && self.attention_id == attention_id
+    }
 }
 
 impl LimitEpisodes {
@@ -143,60 +159,28 @@ impl LimitEpisodes {
         self.faults.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Every look at the same fault keeps what the owner found out since.
-    pub(super) fn saw_fault(
+    /// Notes what the owner found out about the fault of this episode. What
+    /// it knew of an earlier one is dropped.
+    pub(super) fn note_fault(
         &self,
         agent_id: &AgentIdV1,
         terminal_epoch: &str,
         attention_id: &str,
-        cause: AgentPassingFaultCauseV1,
+        note: impl FnOnce(&mut PassingFaultV1),
     ) {
         let mut faults = self.faults();
-        if faults.get(agent_id).is_some_and(|fault| {
-            fault.terminal_epoch == terminal_epoch && fault.attention_id == attention_id
-        }) {
-            return;
-        }
-        faults.insert(
-            agent_id.clone(),
-            PassingFaultV1 {
+        let fault = faults.entry(agent_id.clone()).or_default();
+        if !fault.is(terminal_epoch, attention_id) {
+            *fault = PassingFaultV1 {
                 terminal_epoch: terminal_epoch.to_owned(),
                 attention_id: attention_id.to_owned(),
-                cause,
-                unreached: false,
-                went_on_at_ms: None,
-            },
-        );
-    }
-
-    /// The Agent was told to go on after its passing fault.
-    pub(super) fn went_on(&self, agent_id: &AgentIdV1, at_ms: i64) {
-        if let Some(fault) = self.faults().get_mut(agent_id) {
-            fault.went_on_at_ms = Some(at_ms);
+                ..PassingFaultV1::default()
+            };
         }
+        note(fault);
     }
 
-    /// When the Agent was told to go on after `failure`, by this process.
-    pub(super) fn went_on_at_ms(
-        &self,
-        agent_id: &AgentIdV1,
-        failure: &AgentNativeTurnFailureV1,
-    ) -> Option<i64> {
-        self.faults()
-            .get(agent_id)
-            .filter(|fault| {
-                fault.terminal_epoch == failure.terminal_epoch
-                    && fault.attention_id == failure.attention_id
-            })?
-            .went_on_at_ms
-    }
-
-    pub(super) fn provider_answered(&self, agent_id: &AgentIdV1, answered: bool) {
-        if let Some(fault) = self.faults().get_mut(agent_id) {
-            fault.unreached = !answered;
-        }
-    }
-
+    /// What this process knows of the Agent's last passing fault.
     pub(crate) fn fault(&self, agent_id: &AgentIdV1) -> Option<PassingFaultV1> {
         self.faults().get(agent_id).cloned()
     }
@@ -398,7 +382,7 @@ impl LimitEpisodes {
                 agent_id: agent_id.clone(),
                 terminal_epoch: decided.terminal_epoch.clone(),
                 attention_id: decided.attention_id.clone(),
-                left: false,
+                outcome: AgentFaultOutcomeV1::Lasts,
             })
             .collect()
     }

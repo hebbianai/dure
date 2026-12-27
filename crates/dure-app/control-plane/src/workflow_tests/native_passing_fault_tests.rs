@@ -73,9 +73,9 @@ async fn cut_off() -> Claude {
 }
 
 /// The Agent's error as `agent_recovery.waits` lists one that is over.
-fn over(claude: &Claude, attention: &str, left: bool) -> Value {
+fn over(claude: &Claude, attention: &str, outcome: &str) -> Value {
     json!({"agentId": claude.agent_id, "terminalEpoch": "g-terminal",
-        "attentionId": attention, "left": left})
+        "attentionId": attention, "outcome": outcome})
 }
 
 impl Claude {
@@ -204,9 +204,12 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     // The Host still shows the error until the prompt starts its turn, which
     // is no news for a minute.
     let lists = claude.waits().await;
-    assert_eq!(lists["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(lists["waits"], json!([]));
     assert_eq!(lists["faults"], json!([]));
-    assert_eq!(lists["faultsOver"], json!([]));
+    assert_eq!(
+        lists["faultsOver"],
+        json!([over(&claude, "cut-1", "went_on")])
+    );
     assert_eq!(
         claude.calls_after("cut-1", 90_000, 0).await,
         FaultCallV1::NotYet
@@ -321,7 +324,7 @@ async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
     // The screens hear it from the attempt, also after a restart.
     assert_eq!(
         claude.waits().await["faultsOver"],
-        json!([over(&claude, "cut-6", false)])
+        json!([over(&claude, "cut-6", "lasts")])
     );
     assert_eq!(claude.calls("cut-6", 0).await, FaultCallV1::Now);
 
@@ -378,7 +381,7 @@ async fn an_error_that_does_not_pass_or_is_old_is_left_to_a_person() {
         // The screens need not hold it back any longer.
         assert_eq!(
             claude.waits().await["faultsOver"],
-            json!([over(&claude, "cut-1", false)])
+            json!([over(&claude, "cut-1", "lasts")])
         );
         assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Now);
     }
@@ -462,7 +465,7 @@ async fn a_person_leaves_it_stopped() {
         assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
         let lists = claude.waits().await;
         assert_eq!(lists["waits"], json!([]));
-        assert_eq!(lists["faultsOver"], json!([over(&claude, "cut-1", true)]));
+        assert_eq!(lists["faultsOver"], json!([over(&claude, "cut-1", "left")]));
         assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
         // A Host pass, or a restart, forgets what is only in memory.
         claude
@@ -473,6 +476,43 @@ async fn a_person_leaves_it_stopped() {
     }
     assert!(claude.prompts.requests().is_empty());
     assert!(!claude.settle(&listed, true).await);
+}
+
+/// Recovery gives an attempt up by itself too, such as when the Host could not
+/// be read for a moment. Nobody chose that, so its error is news.
+#[tokio::test]
+async fn an_attempt_recovery_gave_up_calls_the_person() {
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let attempt_id = claude.attempts().await[0].attempt_id.clone();
+    claude
+        .state()
+        .store
+        .stop_agent_recovery(&attempt_id, &AgentRecoveryStopV1::Superseded)
+        .await
+        .unwrap();
+    assert_eq!(
+        claude.waits().await["faultsOver"],
+        json!([over(&claude, "cut-1", "lasts")])
+    );
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Now);
+}
+
+/// The backend restarted in an outage of more than an hour, and the agent then
+/// goes on: that is no news either.
+#[tokio::test]
+async fn an_agent_that_goes_on_after_a_long_outage_calls_nobody() {
+    let mut claude = cut_off().await;
+    claude.advance().await.unwrap();
+    claude.wait_was_over(61 * MINUTE_MS).await;
+    claude.record(&[api_error("server_error", None, 62 * MINUTE_MS)]);
+    claude.hosts.state.native_limits = Default::default();
+    network_is_gone();
+    claude.advance().await.unwrap();
+    assert_eq!(claude.waits().await["faults"][0]["unreached"], true);
+    tokio::spawn(answer_each(new_network().await));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::NotYet);
 }
 
 /// No phone is called for an error recovery has yet to take up, or goes on

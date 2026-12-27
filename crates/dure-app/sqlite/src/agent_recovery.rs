@@ -1633,7 +1633,9 @@ impl AgentRecoveryStore for SqliteDomainStore {
                     if go_on {
                         record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
                     } else {
-                        record.stopped = Some(AgentRecoveryStopV1::Superseded);
+                        record.stopped = Some(AgentRecoveryStopV1::Failed {
+                            code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
+                        });
                     }
                 }
                 _ => return Ok(false),

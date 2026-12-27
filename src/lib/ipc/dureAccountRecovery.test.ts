@@ -550,7 +550,7 @@ it("moves only an offered group on the exact generation that served it", async (
 /** #4529: beside the waits, and what the person chose for one of them. */
 it("lists the waits after a passing fault, and settles one", async () => {
 	const fault = { agentId: "agent-1", attemptId: "attempt-1" };
-	const over = { agentId: "agent-4", terminalEpoch: "terminal-epoch-4", attentionId: "attention-4" };
+	const over = { agentId: "agent-4", terminalEpoch: "terminal-epoch-4", attentionId: "attention-4", outcome: "lasts" };
 	const invoke = vi
 		.fn()
 		.mockResolvedValueOnce(
@@ -564,7 +564,8 @@ it("lists the waits after a passing fault, and settles one", async () => {
 					{ ...fault, agentId: "agent-3", cause: "maintenance" },
 					{ agentId: "agent-5" },
 				],
-				faultsOver: [{ ...over, left: false }, { ...over, agentId: "agent-6", left: true }, { agentId: "agent-7" }],
+				// One entry whose outcome this build doesn't know, and one it can't read.
+				faultsOver: [over, { ...over, agentId: "agent-6", outcome: "left" }, { ...over, outcome: "paused" }, { agentId: "agent-7" }],
 				faultProviders: ["claude"],
 			}),
 		)
@@ -577,7 +578,7 @@ it("lists the waits after a passing fault, and settles one", async () => {
 			{ ...fault, agentId: "agent-2", unreached: true },
 			{ ...fault, agentId: "agent-3" },
 		],
-		faultsOver: [over, { ...over, agentId: "agent-6", left: true }],
+		faultsOver: [over, { ...over, agentId: "agent-6", outcome: "left" }],
 		faultProviders: ["claude"],
 	});
 	await expect(client.settleFault(fault, false)).resolves.toBe(true);
