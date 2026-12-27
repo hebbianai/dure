@@ -103,7 +103,7 @@ pub(in crate::mobile_gateway) fn conversation_follow<W: Write>(
         FrameLimits::default().max_frame_bytes - ConversationFollowEvent::ENVELOPE_BYTES;
     let mut stream = FollowedStream::new(conversation, request.after.clone());
     let mut last_write = Instant::now();
-    watch::serve(&follow, FOLLOW_PACE, |signal| {
+    watch::serve_where_told(&follow, FOLLOW_PACE, |signal| {
         let observed = first.take().unwrap_or_else(&observe_now);
         let mut repeated = false;
         let step = stream.step(
@@ -131,12 +131,12 @@ pub(in crate::mobile_gateway) fn conversation_follow<W: Write>(
             && repeated
             && last_write.elapsed() < FOLLOW_PACE.quiet
         {
-            return Ok(());
+            return Ok(false);
         }
         write_event(output, &step.event)?;
         last_write = Instant::now();
         if step.goes_on {
-            Ok(())
+            Ok(true)
         } else {
             Err(std::io::Error::other("the follow ended"))
         }
