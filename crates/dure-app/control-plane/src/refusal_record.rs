@@ -1,5 +1,5 @@
-//! Refusals that no other record holds: a start that a check stopped before its
-//! first stage leaves no failure in the start's journal, so `dure diagnostics`
+//! Refusals that no other record holds: a start that a check stopped outside its
+//! stages leaves no failure in the start's journal, so `dure diagnostics`
 //! could not count it (#2891).
 //!
 //! One JSON line per refusal in `<backend>/logs/refusals.jsonl`: the time, the
@@ -18,7 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use dure_app::{AgentSpawnJournalStore as _, OperationIdV1};
+use dure_app::{
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _,
+    OperationIdV1,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -40,12 +43,21 @@ const KEPT_MS: i64 = 30 * DAY_MS;
 /// [`REASON_FAMILIES`]. Another is written as `other`.
 const REASONS: &[&str] = &[
     "backend_busy",
+    "backend_capability_required",
+    "conversation_resume_unsupported",
+    "effort_selection_unsupported",
+    "model_selection_unsupported",
+    "permission_mode_unsupported",
     "recovering",
+    "team_not_hosted",
+    "team_personal_unavailable",
     "team_storage_failed",
+    "workflow_provider_plan_invalid",
     "worktree_git_failed",
 ];
 /// How the backend's own codes for a start begin.
 const REASON_FAMILIES: &[&str] = &[
+    "agent_runtime_observation_",
     "agent_spawn_",
     "backend_project_",
     "backend_projects_",
@@ -55,6 +67,8 @@ const REASON_FAMILIES: &[&str] = &[
     "managed_provider_credential_",
     "provider_account_login_",
     "provider_credential_profile_",
+    "provider_executable_",
+    "provider_launch_defaults_",
     "provider_runtime_",
     "workspace_",
 ];
@@ -80,10 +94,14 @@ enum AskedBy {
 enum Stage {
     /// The backend took no start at all then.
     Admission,
+    /// Only a plan was asked for: by a preview, or as a start's first step.
+    Preview,
     /// No plan was made.
     Plan,
     /// The plan was there, and no stage of it had begun.
     Launch,
+    /// A stage had begun, and the journal doesn't say that it failed.
+    Begun,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,6 +124,7 @@ enum Request {
 /// A request to start an Agent, kept until its answer is known.
 pub(crate) struct AskedStart {
     request: Request,
+    plan_only: bool,
     since_ms: i64,
 }
 
@@ -126,6 +145,8 @@ impl AskedStart {
         };
         Some(Self {
             request,
+            plan_only: operation == "agent_spawn.preview"
+                || body.get("prepareOnly") == Some(&Value::Bool(true)),
             since_ms: now_ms().ok()?,
         })
     }
@@ -164,18 +185,22 @@ impl AskedStart {
             Request::Planned(operation) => state.store.agent_spawn_receipt(operation).await,
         }
         .ok()?;
-        // The plan is the journal's first event. A later one written since
-        // the request came is this try's, with its own reason.
         if receipt
             .as_ref()
-            .is_some_and(|run| run.last_sequence > 1 && run.updated_at_ms >= self.since_ms)
+            .is_some_and(|run| is_answered_by_journal(run, self.since_ms))
         {
             return None;
         }
         let stage = match reason.as_str() {
             "backend_busy" | "recovering" => Stage::Admission,
-            _ if receipt.is_some() => Stage::Launch,
-            _ => Stage::Plan,
+            _ if self.plan_only => Stage::Preview,
+            _ => receipt.as_ref().map_or(Stage::Plan, |run| {
+                if run.last_sequence == 1 {
+                    Stage::Launch
+                } else {
+                    Stage::Begun
+                }
+            }),
         };
         let (key, asked_by) = match self.request {
             Request::Key(key, asked_by) => (key, asked_by),
@@ -200,10 +225,19 @@ impl AskedStart {
     }
 }
 
-/// New makes keys of its own form, also where the person picked a parent. Any
-/// other start with a parent is an agent's.
+/// Whether the journal says all there is to say of a try since `since_ms`: its
+/// own failure, or that the Agent had started, or may have, before it. A replay
+/// refused then stopped no start.
+fn is_answered_by_journal(run: &AgentSpawnJournalReceiptV1, since_ms: i64) -> bool {
+    use AgentSpawnJournalStateV1::{PromptDeliveryUncertain, Succeeded};
+    matches!(run.state, Succeeded | PromptDeliveryUncertain)
+        || (run.failure_code().is_some() && run.updated_at_ms >= since_ms)
+}
+
+/// New and the desktop's Add agent make keys of their own form, also where the
+/// person picked a parent. Any other start with a parent is an agent's.
 fn asked_by(key: &str, has_parent: bool) -> AskedBy {
-    if agent_start::made_by_new(key) {
+    if agent_start::made_by_new(key) || key.starts_with("add-agent:") {
         AskedBy::Person
     } else if has_parent {
         AskedBy::Agent

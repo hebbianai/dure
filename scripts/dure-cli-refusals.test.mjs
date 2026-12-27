@@ -31,15 +31,16 @@ function store() {
   const db = new DatabaseSync(file);
   open.push(db);
   db.exec(`PRAGMA journal_mode = WAL;
-    CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, idempotency_key TEXT, state TEXT, last_sequence INTEGER, created_at_ms INTEGER);
+    CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, idempotency_key TEXT, state TEXT, last_sequence INTEGER, created_at_ms INTEGER, receipt_json TEXT);
     CREATE TABLE agent_spawn_events (operation_id TEXT, sequence INTEGER, body_json TEXT, recorded_at_ms INTEGER);
     CREATE TABLE agent_runtime_transitions (operation_id TEXT PRIMARY KEY, agent_id TEXT, state TEXT, record_json TEXT, created_at_ms INTEGER)`);
   return {
     file,
     db,
-    start(id, state, events, at = NOW - DAY) {
+    start(id, state, events, at = NOW - DAY, profile = "native_cli") {
       const all = [{ kind: "planned", plan: { agentId: "secret-agent" } }, ...events];
-      db.prepare("INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?, ?)").run(id, `key-${id}`, state, all.length, at);
+      db.prepare("INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, `key-${id}`, state, all.length, at, JSON.stringify({ plan: { launch: { interactionProfile: profile } } }));
       all.forEach((body, index) => db.prepare("INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?)")
         .run(id, index + 1, JSON.stringify(body), at));
     },
@@ -169,6 +170,24 @@ describe("counting starts refused before a record", () => {
     }]);
   });
 
+  it("takes a refused plan and the start it stopped for one refusal", async () => {
+    const records = store();
+    const link = refusalLink("new");
+    records.refusedBefore({ link, stage: "preview", at: NOW - DAY - 1 }, { link });
+    expect(await records.count()).toMatchObject({ blockedActions: 1, rawRefusals: 1, nextTry: tries({ notObserved: 1 }) });
+  });
+
+  it("counts no terminal plan that went on as a chat, and no retry of an older start as a new one", async () => {
+    const records = store();
+    const refused = { stage: "preview", reason: "provider_runtime_integration_unavailable" };
+    records.start("chat", "succeeded", [prepared, { kind: "succeeded" }], NOW - DAY, "structured_protocol");
+    records.start("older", "retry_required", [prepared], NOW - 31 * DAY);
+    records.refusedBefore({ ...refused, link: refusalLink("key-chat") }, { link: refusalLink("key-older") });
+    expect(await records.count()).toMatchObject({ blockedActions: 0, reliability: { eligible: 1, needsReview: 0 } });
+    records.refusedBefore({ ...refused, link: refusalLink("no-chat-either") });
+    expect(await records.count()).toMatchObject({ blockedActions: 1 });
+  });
+
   it("names lines it can't read and prints nothing from them", async () => {
     const records = store();
     records.refusedBefore("{", { link: "secret", reason: "Secret said /home/secret" }, { link: "secret", release: "secret" });
@@ -253,7 +272,7 @@ describe("a store that can't be counted", () => {
     const records = store();
     records.db.exec("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE");
     expect(await records.count({ timeout: 10 })).toMatchObject({ coverage: "unavailable", gaps: ["store_locked"] });
-    records.db.exec("INSERT INTO agent_spawn_receipts VALUES ('later', 'key-later', 'applying', 1, 0); COMMIT");
+    records.db.exec("INSERT INTO agent_spawn_receipts VALUES ('later', 'key-later', 'applying', 1, 0, '{}'); COMMIT");
     expect(await records.count()).toMatchObject({ coverage: "partial" });
   });
 

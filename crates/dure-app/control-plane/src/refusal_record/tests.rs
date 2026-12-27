@@ -91,7 +91,13 @@ fn a_reason_is_a_listed_code_and_never_other_text() {
         named("agent_spawn_project_not_found").as_deref(),
         Some("agent_spawn_project_not_found")
     );
-    assert_eq!(named("recovering").as_deref(), Some("recovering"));
+    for listed in [
+        "recovering",
+        "team_not_hosted",
+        "provider_launch_defaults_conflict",
+    ] {
+        assert_eq!(named(listed).as_deref(), Some(listed));
+    }
     for other in [
         "someone",
         "agent_spawn_/home/someone",
@@ -109,6 +115,10 @@ fn a_reason_is_a_listed_code_and_never_other_text() {
     assert_eq!(
         preflight("provider_runtime_integration_unavailable").as_deref(),
         Some("provider_runtime_integration_unavailable")
+    );
+    assert_eq!(
+        preflight("model_selection_unsupported").as_deref(),
+        Some("model_selection_unsupported")
     );
     assert_eq!(
         preflight("someone").as_deref(),

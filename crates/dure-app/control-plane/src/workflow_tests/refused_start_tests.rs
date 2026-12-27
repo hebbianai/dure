@@ -46,6 +46,10 @@ async fn only_a_start_that_leaves_no_journaled_failure_is_written_down() {
         .await
         .unwrap();
     let missing = json!({"kind": "project", "projectId": "secret-project"});
+    // The Agent runs already: this replay in other words stops no start.
+    let mut replay = body("press-fine", json!({"kind": "no_project"}));
+    replay["note"] = json!("Other words");
+    ask(&state, replay).await.unwrap_err();
     for _ in 0..2 {
         ask(&state, body("press-refused", missing.clone()))
             .await
@@ -62,4 +66,50 @@ async fn only_a_start_that_leaves_no_journaled_failure_is_written_down() {
         !text.contains("secret") && !text.contains("press-"),
         "{text}"
     );
+}
+
+/// A check can stop a start between the stages, or in one before the journal
+/// says that it failed. Only the plan was asked for first.
+#[tokio::test]
+async fn a_start_stopped_in_a_stage_without_a_journaled_failure_is_written_down() {
+    let (_root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed]).await;
+    let state = Arc::new(state);
+    let mut body = json!({"schemaVersion": 1, "idempotencyKey": "run-1", "note": "Work",
+        "providerId": "codex", "interactionPreference": "native_cli",
+        "place": {"kind": "no_project"}, "worktree": {"kind": "project_root"}, "prepareOnly": true});
+    ask(&state, body.clone()).await.unwrap();
+    let refused = Err(BackendDispatchError::from(
+        "provider_credential_profile_unavailable",
+    ));
+    AskedStart::of(agent_start::OPERATION, &body)
+        .unwrap()
+        .answered(&state, &refused);
+    assert_eq!(written(&state, 1).await[0]["stage"], "preview");
+
+    body["prepareOnly"] = json!(false);
+    let asked = AskedStart::of(agent_start::OPERATION, &body).unwrap();
+    let run = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("run-1")
+        .await
+        .unwrap()
+        .unwrap();
+    let dure_app::AgentSpawnRecoveryDirectiveV1::Continue {
+        stage,
+        next_attempt,
+    } = run.recovery
+    else {
+        panic!("a planned start goes on with its first stage")
+    };
+    agent_spawn_apply::prepare_stage(&state.store, &run, stage, next_attempt)
+        .await
+        .unwrap();
+    asked.answered(&state, &refused);
+    let lines = written(&state, 2).await;
+    assert_eq!(lines[1]["stage"], "begun", "{lines:?}");
+    assert_eq!(
+        lines[1]["reason"],
+        "provider_credential_profile_unavailable"
+    );
+    assert_eq!(lines[1]["askedBy"], "unknown");
 }

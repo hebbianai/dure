@@ -4,7 +4,7 @@
 // counts and codes, never an agent, an account, an ID, a path or message text.
 import { existsSync } from "node:fs";
 import { hasTable, inSnapshot, openStoreReadOnly, readTransitionRecord } from "./backend-records.mjs";
-import { readRefusedStarts, refusalLink } from "./refusal-records.mjs";
+import { fellBackToChat, readRefusedStarts, refusalLink } from "./refusal-records.mjs";
 import { waitsForPerson } from "./run-startup-gate.mjs";
 
 const WINDOW_DAYS = 30;
@@ -16,10 +16,13 @@ const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
 const DISCARDED = "agent_spawn_discarded";
 /** What the records can't say yet, so that nobody takes the counts for all. */
 const GAPS = [
-  // A refused send, attachment, connection or disabled button. A start stopped
-  // before its first stage has a record only from the release that began it.
+  // A refused send, attachment, connection or disabled button, and a request
+  // the backend refused before it read what it asks. A start stopped outside its
+  // stages has a record only from the release that began it.
   "refusals_before_a_record",
-  // Only refusals before the first stage name these two.
+  // Whether someone wanted the start, or only a look at its plan.
+  "refused_preview_or_start",
+  // Only refusals outside a start's stages name these two.
   "deciding_release",
   // Who asked, or took the next step: a person, an agent or Dure itself. A
   // kept sleep can also be a restart someone asked for.
@@ -64,7 +67,8 @@ function readStart(state, outcomes) {
 
 function readStarts(store, sinceMs, refusedBefore) {
   const receipts = store.prepare(`
-    SELECT operation_id, idempotency_key, state, last_sequence FROM agent_spawn_receipts WHERE created_at_ms >= ?
+    SELECT operation_id, idempotency_key, state, last_sequence, receipt_json ->> '$.plan.launch.interactionProfile' AS profile
+    FROM agent_spawn_receipts WHERE created_at_ms >= ?
   `).all(sinceMs);
   const outcomes = new Map(receipts.map((receipt) => [receipt.operation_id, []]));
   const events = store.prepare(`
@@ -81,12 +85,19 @@ function readStarts(store, sinceMs, refusedBefore) {
   const unplanned = new Map(refusedBefore);
   const starts = receipts.map((receipt) => {
     const link = refusalLink(receipt.idempotency_key);
-    const before = refusedBefore.get(link) ?? [];
+    const before = (refusedBefore.get(link) ?? [])
+      .filter((refusal) => !(receipt.profile === "structured_protocol" && fellBackToChat(refusal)));
     unplanned.delete(link);
     // Preview alone writes a receipt that holds only the plan.
     if (receipt.last_sequence === 1 && before.length === 0) return null;
     return readStart(receipt.state, [...outcomes.get(receipt.operation_id), ...before].sort((a, b) => a.at - b.at));
   });
+  // A start counts by when it was first asked for.
+  if (unplanned.size > 0) {
+    for (const { idempotency_key } of store.prepare("SELECT idempotency_key FROM agent_spawn_receipts WHERE created_at_ms < ?").iterate(sinceMs)) {
+      unplanned.delete(refusalLink(idempotency_key));
+    }
+  }
   return [...starts, ...[...unplanned.values()].map((refused) => readStart(null, refused))].filter(Boolean);
 }
 
