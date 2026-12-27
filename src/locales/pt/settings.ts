@@ -12,7 +12,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.serverMessages": "Permissões de mensagens do servidor",
 	"settings.recovery.moveUp": "Mover {account} para cima",
 	"settings.recovery.moveDown": "Mover {account} para baixo",
-	"settings.recovery.orderHint": "Contas com menor uso observado têm preferência. Esta ordem desempata e ordena contas com uso desconhecido. A recuperação automática para quando nenhuma conta permitida está disponível.",
+	"settings.recovery.orderHint": "Os novos agentes e a recuperação automática usam primeiro a conta cujo uso seria perdido mais cedo. Uma conta cujo limite semanal de um modelo acabou ainda vai primeiro para agentes com outros modelos. Esta ordem desempata e organiza contas com uso desconhecido. A recuperação automática para quando nenhuma conta permitida está disponível.",
 	"settings.recovery.title": "Recuperação automática de contas · Beta",
 	"settings.recovery.description": "Quando uma conversa atinge o limite de uso, o servidor muda para uma conta permitida e continua a mesma solicitação, mesmo com o Dure fechado.",
 	"settings.recovery.continueAfterReset": "Continuar quando o limite for redefinido",
