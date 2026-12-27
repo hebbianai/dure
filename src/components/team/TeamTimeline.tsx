@@ -70,6 +70,8 @@ export function TeamTimeline({
 	onOpenThread,
 	onLatestShown,
 	rowsAtEnd = false,
+	messageLineHeight,
+	groupedMessagePadding,
 	extra,
 }: {
 	conversation: ConversationKey;
@@ -81,6 +83,9 @@ export function TeamTimeline({
 	onLatestShown?: (shown: boolean) => void;
 	/** A few messages sit above the box they are answered in. */
 	rowsAtEnd?: boolean;
+	messageLineHeight?: number;
+	/** Extra space above a continuation, measured as part of the virtual row. */
+	groupedMessagePadding?: number;
 	/** Shown only while its message is among the rows, when it names one. */
 	extra?: TimelineExtraRow;
 }) {
@@ -234,6 +239,7 @@ export function TeamTimeline({
 						ref={highlighted && marked.focus ? focusMarked : undefined}
 						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
+						style={{ lineHeight: messageLineHeight, paddingTop: row.grouped ? groupedMessagePadding : undefined }}
 						className={
 							highlighted
 								? "rounded-md bg-glass-tint-selected/70 outline-none transition-colors"
@@ -253,7 +259,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked, messageLineHeight, groupedMessagePadding]);
 	// The lines before the first message stand above the list, not in it.
 	// The list keeps the row at its top where it is when rows come before
 	// it, and a day's line stays first when earlier messages of that day

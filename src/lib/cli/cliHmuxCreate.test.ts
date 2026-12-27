@@ -13,7 +13,10 @@ import type {
 	HmuxPaneDepartureReceipt,
 } from "@/lib/ipc";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
-import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
+import {
+	PaneCommandError,
+	spaceWindowOpeningError,
+} from "@/lib/workspace/pane/paneCommandError";
 
 const created = {
 	sessionId: "standalone-created",
@@ -245,6 +248,27 @@ describe("handleCliHmuxCreate", () => {
 		expect(run.createStandalone).not.toHaveBeenCalled();
 	});
 
+	it("answers with the reason the Space's own window was not reached", async () => {
+		const run = harness();
+		await expect(
+			handleCliHmuxCreate({ spaceId: "space-popout" }, "request-opening", {
+				...run.dependencies,
+				routeToSpaceOwner: vi.fn(async () => {
+					throw spaceWindowOpeningError("space-popout");
+				}),
+			}),
+		).resolves.toEqual({
+			ok: false,
+			error: {
+				code: "pane_not_found",
+				message:
+					"Space space-popout is still opening in its own window; run the command again",
+			},
+		});
+		expect(run.claim).toHaveBeenCalledOnce();
+		expect(run.createStandalone).not.toHaveBeenCalled();
+	});
+
 	it("creates once after the target window receives the routed request", async () => {
 		const source = harness();
 		let forwarded:
@@ -256,6 +280,9 @@ describe("handleCliHmuxCreate", () => {
 				{
 					currentWindowLabel: () => "main",
 					activeSpaceId: () => "space-active",
+					ownWindowLabel: () => undefined,
+					openOwnWindow: async () => undefined,
+					shownHere: async () => {},
 					resolveOwner: async () => "win-100-2",
 					forward: async (_windowLabel, routed) => {
 						forwarded = routed;

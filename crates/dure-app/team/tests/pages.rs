@@ -142,6 +142,7 @@ fn a_search_of_long_messages_holds_what_fits() {
     loop {
         let query = Query::Search {
             text: "word".to_string(),
+            kinds: Vec::new(),
             conversation: Some(conversation("general")),
             before,
             limit: MAX_PAGE,

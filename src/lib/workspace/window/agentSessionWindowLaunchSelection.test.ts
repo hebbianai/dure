@@ -88,6 +88,50 @@ afterEach(async () => {
 });
 
 describe("large window launch pills", () => {
+	it("keeps the current model and watches again only when its source reloads", async () => {
+		const { backend } = windows();
+		let ready: (label: unknown) => void = () => {};
+		const stopReady = vi.fn();
+		const send = vi.fn(async () => ({
+			kind: "launch_selection_watched", sequence: 10, presentation: presentation(),
+		}));
+		const seen = vi.fn();
+		const stop = agentSessionLaunchSelectionMirror(
+			{ sourceWindowLabel: SOURCE_WINDOW, paneId: PANE },
+			send,
+			{
+				...backend,
+				listenSourceReady: async (listener) => {
+					ready = listener;
+					return stopReady;
+				},
+			},
+		).watch(seen);
+		await settled();
+		expect(seen).toHaveBeenCalledExactlyOnceWith(presentation());
+		ready({ sourceWindowLabel: SOURCE_WINDOW });
+		ready("win-another-source");
+		expect(send).toHaveBeenCalledOnce();
+		let answer!: () => void;
+		const next = { kind: "launch_selection_watched", sequence: 11, presentation: presentation("gpt-5.5-mini") };
+		send.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(next); }));
+		ready(SOURCE_WINDOW);
+		expect(seen).toHaveBeenCalledExactlyOnceWith(presentation());
+		expect(send).toHaveBeenLastCalledWith({ action: "launch_selection", step: "watch" });
+		answer();
+		await settled();
+		expect(seen).toHaveBeenLastCalledWith(next.presentation);
+		// Re-registering the command listener can confirm the very same snapshot.
+		send.mockResolvedValueOnce(next);
+		ready(SOURCE_WINDOW);
+		expect(seen.mock.calls).toEqual([[presentation()], [next.presentation]]);
+		await settled();
+		expect(seen).toHaveBeenLastCalledWith(next.presentation);
+		expect(send).toHaveBeenCalledTimes(3);
+		stop();
+		expect(stopReady).toHaveBeenCalledOnce();
+	});
+
 	it("follow the source pane's presentation and run their commands there", async () => {
 		const { backend } = windows();
 		const first = surface("gpt-5.5");
