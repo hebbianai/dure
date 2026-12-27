@@ -106,14 +106,16 @@ pub trait RecordedConversations: Send + Sync {
 /// The chat-owned agents this box lists (#562).
 ///
 /// They are not Hmux sessions, so no census finds them: whoever keeps the
-/// agents names them. A phone reads and drives only an agent listed here.
+/// agents names them. A phone reads and drives only an agent listed here, and
+/// only reads one that [ended](ChatAgent::ended).
 pub trait ChatAgents: Send + Sync {
     /// Every chat-owned agent a phone may open, beside the sessions `layout`
     /// places, within `within`.
     fn list(&self, layout: &SidebarLayout, within: Duration) -> ListedChats;
 
     /// The agent with this id, within `within`: a listed one, or one that is
-    /// listed only while this host reaches it. An error is an agent that could
+    /// listed only while this host reaches it. One that
+    /// [ended](ChatAgent::ended) is only read. An error is an agent that could
     /// not be read, never one that is not there.
     fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String>;
 }

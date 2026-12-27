@@ -100,6 +100,43 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("the chat of an agent that ended, for reading only (#4607)", () => {
+  it("shows the conversation with its closing line and nothing that asks the agent for anything", async () => {
+    const closed = document.createElement("p");
+    closed.textContent = t("chat.ended");
+    const onRemove = vi.fn();
+    const { container, options } = open({
+      closed,
+      onRemove,
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+              { kind: "status", sequence: 2, state: "turn_failed", reason: "rate_limit" },
+            ],
+            latest: 2,
+            latest_failure: { sequence: 2, user_input: "Fix the build" },
+            pending: [{ kind: "permission", request_id: "request-1", tool_name: "Bash", summary: "ls" }] as never,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.textContent).toContain("Fix the build");
+    expect(container.textContent).toContain(t("chat.ended"));
+    expect(container.querySelector(".chat__composer")).toBeNull();
+    expect(container.querySelector(".agent-chat__stop")).toBeNull();
+    expect(container.querySelector(".agent-chat__card")).toBeNull();
+    // Its Remove is still offered; to send the message again is not.
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")].filter((button) => !button.hidden);
+    expect(buttons.map((button) => button.textContent)).toEqual([t("agentRemove.action")]);
+    buttons[0]!.click();
+    expect(onRemove).toHaveBeenCalledOnce();
+    expect(options.act).not.toHaveBeenCalled();
+  });
+});
+
 describe("the chat of a chat-owned agent", () => {
   it("draws messages and a tool by name and state", async () => {
     const { container } = open();

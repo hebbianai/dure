@@ -4,6 +4,8 @@ import { RESTING, workFixture } from "../qa/workFixture";
 import { hubSessionOrigin } from "./allSessions";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { agentWay } from "./homeListing";
+import { t } from "./i18n";
+import type { HubProbeSession } from "./ipc";
 import type { TalkController } from "./talkView";
 
 const made = vi.hoisted(() => ({
@@ -76,6 +78,30 @@ describe("the conversation on screen", () => {
 		screens.listed();
 		expect(button()).toBeNull();
 		screens.dispose();
+	});
+
+	it("opens a chat agent that ended with its cloud turn unconfirmed for reading only (#4607)", () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.length > 0)!;
+		const composer = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			// A chat row is always `ready`: only what it shows says that it ended.
+			const session = { ...hub.sessions[0]!, ready: true, lifecycle: "ready", agent_chat: true, presentation };
+			const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+			const screens = open();
+			const page = screens.render({ source, session }, vi.fn());
+			const drawn = { composer: page.querySelector(".chat__composer") !== null, closed: page.querySelector(".chat__closed")?.textContent };
+			screens.dispose();
+			return drawn;
+		};
+		// As the hub sends it.
+		expect(composer({ displayState: "exited", cloudTurnUnconfirmed: true, removable: true }))
+			.toEqual({ composer: false, closed: t("chat.ended") });
+		// A message still wakes one that rests, and reaches one that runs.
+		for (const takes of [
+			{ displayState: "exited", restingSinceMs: 1, cloudTurnUnconfirmed: true },
+			{ displayState: "working", cloudTurnUnconfirmed: true },
+			{ displayState: "exited" },
+		] as const) expect(composer(takes)).toEqual({ composer: true, closed: undefined });
 	});
 
 	it("tells the conversation whether its agent works, each time it is drawn", () => {

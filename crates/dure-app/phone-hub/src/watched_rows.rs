@@ -261,8 +261,9 @@ struct Held {
     /// The chat agents' rows, by Agent id, while a feed writes them.
     chats: HashMap<String, ChatRow>,
     /// The chat agents, ended ones too, whose last turn in a cloud ended in a
-    /// way the backend doesn't know, while a feed writes them.
-    unconfirmed: HashSet<String>,
+    /// way the backend doesn't know, while a feed writes them, and when each
+    /// one's row was last active.
+    unconfirmed: HashMap<String, Option<u64>>,
     /// The feeds that write the chat agents' rows now ([`Writer::bit`]).
     chat_writers: u8,
 }
@@ -534,8 +535,8 @@ impl WatchedRows {
     /// when its row was last active, if that could be read. Within one
     /// timeline the time never goes back, as on the desktop: a read that
     /// failed keeps the time read before. An agent whose provider exited is
-    /// let go, except for an unconfirmed cloud turn: its row shows nothing
-    /// else of it.
+    /// let go, except for an unconfirmed cloud turn and its time: its row
+    /// shows nothing else of it.
     pub fn chat_read(
         &self,
         agent_id: &str,
@@ -546,8 +547,8 @@ impl WatchedRows {
         let mut held = self.held();
         if !activity.cloud_turn_unconfirmed {
             held.unconfirmed.remove(agent_id);
-        } else if held.unconfirmed.len() < MAX_CHATS {
-            held.unconfirmed.insert(agent_id.to_owned());
+        } else if held.unconfirmed.len() < MAX_CHATS || held.unconfirmed.contains_key(agent_id) {
+            held.unconfirmed.insert(agent_id.to_owned(), activity_at_ms);
         }
         if reading.lifecycle == AgentRuntimeLifecycle::Exited {
             held.chats.remove(agent_id);
@@ -591,7 +592,14 @@ impl WatchedRows {
     pub fn chat_listed(&self, agents: &BTreeSet<String>) {
         let mut held = self.held();
         held.chats.retain(|agent, _| agents.contains(agent));
-        held.unconfirmed.retain(|agent| agents.contains(agent));
+        held.unconfirmed.retain(|agent, _| agents.contains(agent));
+    }
+
+    /// The chat agents, ended ones too, whose last turn in a cloud a feed told
+    /// as unconfirmed. None while no feed tells them.
+    #[must_use]
+    pub fn unconfirmed(&self) -> Vec<String> {
+        self.held().unconfirmed.keys().cloned().collect()
     }
 
     /// The agents whose rows the hub may serve now: those of the readings
@@ -618,7 +626,8 @@ impl WatchedRows {
     /// the count the feed told ([`read_of`]). Without a feed, or a row a
     /// feed did not tell, it is as the hub keeps it. Each row of this
     /// backend, one the screen holds too, says when its agent's last cloud
-    /// turn is unconfirmed.
+    /// turn is unconfirmed, and then has a time where nothing else gives it
+    /// one.
     pub fn serve_chats(
         &self,
         rows: &mut [HubChatSession],
@@ -635,10 +644,16 @@ impl WatchedRows {
             return;
         }
         for row in rows {
-            if row.runs_on.is_none() && held.unconfirmed.contains(&row.agent_id) {
-                row.presentation
-                    .get_or_insert_with(SessionPresentation::default)
-                    .cloud_turn_unconfirmed = Some(true);
+            if row.runs_on.is_none()
+                && let Some(active_at) = held.unconfirmed.get(&row.agent_id)
+            {
+                let presentation = row
+                    .presentation
+                    .get_or_insert_with(SessionPresentation::default);
+                presentation.cloud_turn_unconfirmed = Some(true);
+                if presentation.resting_since_ms.is_none() {
+                    presentation.activity_at = presentation.activity_at.or(*active_at);
+                }
             }
             if screen.holds(&row.agent_id) {
                 continue;

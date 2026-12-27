@@ -561,7 +561,7 @@ async fn activity(
 /// Whether the last cloud turn of an Agent that no runtime runs is
 /// unconfirmed. Read from the conversation as it is bound now, as the desktop
 /// reads it: what ended the Agent may have moved it to another runtime.
-async fn ended_cloud_turn_unconfirmed(
+pub(crate) async fn ended_cloud_turn_unconfirmed(
     store: &SqliteDomainStore,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, dure_app::DomainStoreErrorV1> {

@@ -859,6 +859,7 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
                     provider_id: OTHER.into(),
                     name: None,
                     rest: None,
+                    ended: false,
                 })
                 .collect(),
             unread: None,

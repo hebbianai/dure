@@ -16,9 +16,9 @@ import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT, restingAgentId, resumableAgentId } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
-import { createEndedChatView } from "./endedChatView";
+import { closedLine, createEndedChatView } from "./endedChatView";
 import { resumeAction, type ResumeNavigation } from "./sessionResume";
 import type { agentWay } from "./homeListing";
 import { t } from "./i18n";
@@ -168,6 +168,9 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      ...(chatForReading(session)
+        ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
+        : {}),
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }

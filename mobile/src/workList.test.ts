@@ -17,6 +17,7 @@ import {
 	searchWork,
 	type WorkItem,
 	type WorkList,
+	workItemAway,
 	workItemName,
 	workItemOpens,
 	workItems,
@@ -1093,6 +1094,33 @@ describe("Finished on the phone", () => {
 		expect(finished(settled)).toEqual(["Agent lead", "Agent worker", "Agent other"]);
 		for (const odd of [undefined, null, false, "true", 1, {}, []])
 			expect(finished(team({ cloudTurnUnconfirmed: odd }))).toEqual(finished(settled));
+	});
+
+	it("lists a stopped cloud agent as its computer sends it: not running, in place with its lead, no mark (#4607)", () => {
+		// `phone_list.rs` pins what the hub says of the row; with the app
+		// closed it names no project of its own.
+		const sent = (presentation: Record<string, unknown>) =>
+			agent("worker", "exited", { manager: "lead", patch: { agent_chat: true, chat_watch: true, mark_read: true, presentation } });
+		const list = project(
+			[
+				agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } }),
+				sent({ cloudTurnUnconfirmed: true, removable: true }),
+			],
+			[talk("lead", 5, "Done"), talk("worker", 6, "On it")],
+		);
+		const row = workItems(list).find((each) => each.view?.agentId === "agent-worker")!;
+		expect(finished(list)).toEqual([]);
+		expect(grouped(list)[0]).toEqual(["Atlas", "Agent lead", "Agent worker"]);
+		expect(row.waits).toBe(false);
+		expect(row.card).toBeUndefined();
+		expect(row.view?.need).toBeUndefined();
+		expect(list.waiting).toBe(0);
+		expect(workRowState(row.view!)).toBe("exited");
+		expect(workItemAway(row)?.kind).toBe("notRunning");
+		expect(workItemOpens(row)).toBeDefined();
+		// The next list comes without it, and its lead folds.
+		const gone = project([agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } })], [talk("lead", 5, "Done")]);
+		expect(finished(gone)).toEqual(["Agent lead"]);
 	});
 
 	it("leaves pinned, asking and unread rows with an unconfirmed cloud turn where they were", () => {
