@@ -193,9 +193,7 @@ impl<'a> SupportedOperation<'a> {
             selected,
             declared_form(self.capability, &selected.profile.expected.capabilities),
         )?;
-        // Account choice extends the start operation. The backend checks both.
-        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
-            let choice = launch_account_capability(body);
+        if let Some(choice) = launch_choice_capability(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
         }
