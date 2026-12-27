@@ -21,6 +21,7 @@ export function WorkCompaction({
 	if (target?.kind === "chat")
 		return (
 			<CompactionLine
+				indented
 				agentId={agent.id}
 				profile={profile}
 				provider={agent.provider}
@@ -37,5 +38,5 @@ export function WorkCompaction({
 			/>
 		);
 	if (!target || !runtime) return null;
-	return <NativeCompaction agent={agent} runtime={runtime} profile={profile} />;
+	return <NativeCompaction indented agent={agent} runtime={runtime} profile={profile} />;
 }

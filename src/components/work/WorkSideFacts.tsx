@@ -1,39 +1,23 @@
 import type { ReactNode } from "react";
-import {
-	CompactionSenders,
-	useCompaction,
-} from "@/components/agents/chat/CompactionLine";
-import { compactionDuration, loadSenders } from "@/lib/agents/compaction";
-import { t } from "@/lib/i18n";
+import { useCompaction } from "@/components/agents/chat/CompactionLine";
+import { compactionDuration, loadSenderRows } from "@/lib/agents/compaction";
+import { messageLang, t } from "@/lib/i18n";
 
 /** One fact: its name, and what it is at the row's end. A long one, such as
  * a branch, wraps whole and is never cut. */
 export function Fact({
 	label,
 	children,
-	detail,
 }: {
 	label: string;
 	children: ReactNode;
-	detail?: ReactNode;
 }) {
 	return (
-		<div
-			className={
-				detail
-					? "flex min-h-8 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 py-1 [contain:inline-size]"
-					: "flex min-h-8 items-center justify-between gap-6 py-1"
-			}
-		>
+		<div className="flex min-h-8 items-center justify-between gap-6 py-1">
 			<dt className="mr-auto shrink-0 text-muted-foreground">{label}</dt>
 			<dd className="m-0 flex min-w-0 justify-end text-right text-foreground [overflow-wrap:anywhere]">
 				{children}
 			</dd>
-			{detail && (
-				<dd className="m-0 min-w-0 max-w-full text-right text-meta text-pretty text-muted-foreground">
-					{detail}
-				</dd>
-			)}
 		</div>
 	);
 }
@@ -44,7 +28,6 @@ export function CompactionFacts(target: {
 }) {
 	const { fact } = useCompaction(target);
 	if (!fact) return null;
-	const sources = loadSenders(fact, "about");
 	return (
 		<>
 			{fact.todayCount > 0 && (
@@ -60,13 +43,24 @@ export function CompactionFacts(target: {
 				</Fact>
 			)}
 			{fact.messageCount !== undefined && (
-				<Fact
-					label={t("agents.compaction.messagesLabel")}
-					detail={sources && <CompactionSenders parts={sources} />}
-				>
+				<Fact label={t("agents.compaction.messagesLabel")}>
 					{fact.messageCount}
 				</Fact>
 			)}
+			{loadSenderRows(fact).map(({ label, count }, rank) => (
+				<div
+					key={rank}
+					className="flex items-baseline justify-between gap-6 py-0.5 text-meta text-muted-foreground"
+				>
+					<dt
+						lang={messageLang(label)}
+						className="min-w-0 text-pretty wrap-anywhere"
+					>
+						{label}
+					</dt>
+					<dd className="m-0 shrink-0 text-right tabular-nums">{count}</dd>
+				</div>
+			))}
 		</>
 	);
 }

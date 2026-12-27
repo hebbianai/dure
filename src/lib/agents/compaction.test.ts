@@ -1,7 +1,11 @@
 import { afterEach, expect, it } from "vitest";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { LANGUAGES } from "@/locales/languages";
-import { loadSentence, loadSenders as senderParts } from "./compaction";
+import {
+	loadSenderRows,
+	loadSentence,
+	loadSenders as senderParts,
+} from "./compaction";
 
 function loadSenders(fact: Parameters<typeof senderParts>[0]) {
 	return senderParts(fact)
@@ -101,13 +105,44 @@ it.each(LANGUAGES)(
 	},
 );
 
-it.each(LANGUAGES)("starts no row with a comma in $id", async ({ id }) => {
-	await ensureLangLoaded(id);
-	setLang(id);
-	for (const place of ["tooltip", "about"] as const)
-		for (const part of senderParts(fact, place) ?? [])
+it.each(LANGUAGES)(
+	"labels the remaining senders in About in $id",
+	async ({ id }) => {
+		await ensureLangLoaded(id);
+		setLang(id);
+		const senders = fact.senders.slice(0, 5);
+		const one = loadSenderRows({
+			...fact,
+			senders: senders.slice(0, 4),
+			messageCount: 34,
+		});
+		const two = loadSenderRows({ ...fact, senders, messageCount: 36 });
+		const unknown = loadSenderRows({ ...fact, senders, messageCount: 40 });
+		for (const rows of [one, two, unknown]) {
+			expect(rows).toHaveLength(4);
+			for (const { label } of rows)
+				expect(label).not.toMatch(/agents\.compaction|team\.personal|[{}]/);
+		}
+		expect(one[3].count).toBe(2);
+		expect(two[3].count).toBe(4);
+		expect(unknown[3].count).toBe(8);
+		const names = [two[1].label, one[3].label, two[3].label, unknown[3].label];
+		if (id === "en")
+			expect(names).toEqual(["You", "1 other", "2 others", "Others"]);
+		if (id === "ko")
+			expect(names).toEqual(["나", "그 외 1개", "그 외 2개", "그 외"]);
+	},
+);
+
+it.each(LANGUAGES)(
+	"starts no tooltip part with a comma in $id",
+	async ({ id }) => {
+		await ensureLangLoaded(id);
+		setLang(id);
+		for (const part of senderParts(fact) ?? [])
 			expect(part.text).not.toMatch(/^[,、，]/);
-});
+	},
+);
 
 it("does not describe the person as another agent when two agents sent more", () => {
 	expect(

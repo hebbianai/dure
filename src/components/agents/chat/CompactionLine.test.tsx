@@ -53,13 +53,16 @@ it.each([true, false])(
 		);
 		const input = screen.getByRole<HTMLTextAreaElement>("textbox");
 		fireEvent.change(input, { target: { value: "work in progress" } });
-		expect(
-			await screen.findByText(
-				/This agent spent .* of the last 3 hours compacting its conversation instead of working\./,
-			),
-		).toBeTruthy();
-		const action = screen.getByText(button);
-		const sentence = screen.getByText(/This agent spent/);
+		const sentence = await screen.findByText(/This agent spent/);
+		expect(sentence.textContent).toBe(
+			"This agent spent 1\u00a0h\u00a030\u00a0min of the last 3 hours compacting its conversation instead of working.",
+		);
+		expect(sentence.querySelector(".whitespace-nowrap")?.textContent).toBe(
+			"1\u00a0h\u00a030\u00a0min",
+		);
+		const action = screen.getByRole("button", { name: button });
+		expect(action.dataset.variant).toBe("outline");
+		expect(action.dataset.size).toBe("xs");
 		expect(sentence.contains(action)).toBe(false);
 		expect(action.parentElement?.classList.contains("flex-col")).toBe(true);
 		fireEvent.click(action);
@@ -86,6 +89,21 @@ it.each([true, false])(
 			).toBeTruthy();
 	},
 );
+
+it("aligns the chat pane notice with transcript text at both container widths", async () => {
+	vi.mocked(readCompaction).mockResolvedValue(facts);
+	render(
+		<ChatComposer
+			session={chatComposerSessionFixture("claude")}
+			disabled={false}
+		/>,
+	);
+	const line = (await screen.findByText(button)).closest(
+		'[data-slot="compaction-line"]',
+	);
+	expect(line?.classList.contains("pl-2.5")).toBe(true);
+	expect(line?.classList.contains("@2xl/chat:pl-4")).toBe(true);
+});
 
 it("hides for the episode and leaves the About row", async () => {
 	vi.mocked(readCompaction).mockResolvedValue(facts);
@@ -147,7 +165,11 @@ it("waits for the end of a terminal turn even after leaving Work", async () => {
 		});
 	activity("working");
 	const { unmount } = render(<WorkCompaction agent={agent} profile="local" />);
-	fireEvent.click(await screen.findByText(button));
+	const action = await screen.findByText(button);
+	const line = action.closest('[data-slot="compaction-line"]');
+	expect(line?.classList.contains("pl-8.5")).toBe(true);
+	expect(line?.classList.contains("@2xl/chat:pl-7.5")).toBe(true);
+	fireEvent.click(action);
 	fireEvent.click(screen.getByText("Compact"));
 	expect(sendNativeAgentPrompt).not.toHaveBeenCalled();
 	await screen.findByText("Starts when the agent finishes its current turn.");
@@ -304,8 +326,102 @@ it("keeps the rolling message fact when no compaction happened today", async () 
 		(await screen.findByText("Messages, last 3 hours")).nextElementSibling
 			?.textContent,
 	).toBe("2");
-	expect(screen.getByText("2 from Billing export")).toBeTruthy();
+	expect(
+		screen.getByText("Billing export").nextElementSibling?.textContent,
+	).toBe("2");
 	expect(screen.queryByText("Compacted today")).toBeNull();
+});
+
+const longSender =
+	"Billing export and reconciliation for international accounts";
+it.each([
+	{
+		kind: "three senders including the person and a long name",
+		senders: [
+			{ count: 19 },
+			{ name: longSender, count: 24 },
+			{ name: "ops", count: 9 },
+		],
+		rows: [
+			[longSender, "24"],
+			["You", "19"],
+			["ops", "9"],
+		],
+	},
+	{
+		kind: "five senders with the last two combined",
+		senders: [
+			{ name: "extra", count: 4 },
+			{ count: 19 },
+			{ name: "ops", count: 6 },
+			{ name: "billing", count: 18 },
+			{ name: "review", count: 5 },
+		],
+		rows: [
+			["You", "19"],
+			["billing", "18"],
+			["ops", "6"],
+			["2 others", "9"],
+		],
+	},
+	{
+		kind: "unknown and unregistered deliveries with the remaining sender",
+		senders: [
+			{ name: "billing", count: 24 },
+			{ name: "unregistered", count: 6 },
+			{ count: 10 },
+			{ name: "ops", count: 5 },
+			{ name: "review", count: 4 },
+		],
+		rows: [
+			["billing", "24"],
+			["You", "10"],
+			["ops", "5"],
+			["Others", "13"],
+		],
+	},
+	{ kind: "only unknown senders", senders: [], rows: [["Others", "52"]] },
+])("lists $kind below the About message total", async ({ senders, rows }) => {
+	vi.mocked(readCompaction).mockResolvedValue({
+		...facts,
+		messageCount: 52,
+		senders,
+	});
+	render(
+		<dl>
+			<CompactionFacts profile="local" agentId="agent-1" />
+		</dl>,
+	);
+	const total = (await screen.findByText("Messages, last 3 hours"))
+		.parentElement!;
+	expect(total.querySelector("dd")?.textContent).toBe("52");
+	const details = Array.from(total.parentElement!.children).slice(2);
+	expect(
+		details.map((row) => [
+			row.querySelector("dt")?.textContent,
+			row.querySelector("dd")?.textContent,
+		]),
+	).toEqual(rows);
+	for (const row of details) {
+		expect(row.classList.contains("text-meta")).toBe(true);
+		expect(row.querySelector("dt")?.classList.contains("wrap-anywhere")).toBe(
+			true,
+		);
+		expect(row.querySelector("dd")?.classList.contains("shrink-0")).toBe(true);
+	}
+});
+
+it("wraps a Korean sender by words even in an English window", async () => {
+	const name = "해외 거래처 결제 내역 내보내기 및 월별 청구서 검토";
+	vi.mocked(readCompaction).mockResolvedValue({
+		...facts,
+		messageCount: 7,
+		senders: [{ name, count: 7 }],
+	});
+	render(<CompactionFacts profile="local" agentId="agent-1" />);
+	const sender = await screen.findByText(name);
+	expect(sender.lang).toBe("ko");
+	expect(sender.nextElementSibling?.textContent).toBe("7");
 });
 
 it("shows a known zero message count without sender details", async () => {

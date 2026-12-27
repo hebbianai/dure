@@ -24,7 +24,8 @@ import {
 	onCompactionChange,
 	shortCompactCommand,
 } from "@/lib/agents/compaction";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { type CompactionV1, readCompaction } from "@/lib/ipc/dureCompaction";
 
 // The Work side can open the very same chat beside a direct conversation.
@@ -81,7 +82,7 @@ export function useCompaction({ agentId, profile }: Target) {
 	return { fact, hide };
 }
 
-export function CompactionSenders({
+function CompactionSenders({
 	parts,
 }: {
 	parts: NonNullable<ReturnType<typeof loadSenders>>;
@@ -104,21 +105,35 @@ export function CompactionSenders({
 	);
 }
 
+function CompactionTime({ seconds }: { seconds: number }) {
+	const [before, after] = tAround("agents.compaction.line", "duration");
+	return (
+		<>
+			{before}
+			<span className="whitespace-nowrap">{compactionDuration(seconds)}</span>
+			{after}
+		</>
+	);
+}
+
 export function NativeCompaction({
 	agent,
 	runtime,
 	profile,
 	disabled,
+	indented,
 }: {
 	agent: Agent;
 	runtime: HmuxAgentRuntimeState;
 	profile: string;
 	disabled?: boolean;
+	indented?: boolean;
 }) {
 	if (runtime.lifecycle !== "running") return null;
 	return (
 		<CompactionLine
 			key={JSON.stringify([runtime.terminalEpoch, agent.conversationId])}
+			indented={indented}
 			agentId={agent.id}
 			profile={profile}
 			provider={agent.provider}
@@ -139,11 +154,13 @@ export function CompactionLine({
 	busy,
 	send,
 	disabled,
+	indented,
 }: Target & {
 	provider?: string;
 	busy: boolean;
 	send?: (command: string) => Promise<unknown>;
 	disabled?: boolean;
+	indented?: boolean;
 }) {
 	const beside = useContext(CompactionInMainConversation);
 	const command = shortCompactCommand(provider);
@@ -178,35 +195,40 @@ export function CompactionLine({
 		}
 	};
 	return (
-		<WaitBar tone="quiet" slot="compaction-line">
+		<WaitBar tone="quiet" slot="compaction-line" indented={indented}>
 			<div className="flex min-w-0 flex-1 flex-col items-start self-center [overflow-wrap:anywhere]">
 				<Titled
 					size="sm"
-					title={sources && (
-						<span className="block max-w-[calc(100vw-2.5rem)] text-pretty">
-							<CompactionSenders parts={sources} />
-						</span>
-					)}
+					title={
+						sources && (
+							<span className="block max-w-[calc(100vw-2.5rem)] text-pretty">
+								<CompactionSenders parts={sources} />
+							</span>
+						)
+					}
 				>
 					<span
 						tabIndex={sources ? 0 : undefined}
-						className="rounded-sm text-pretty focus-visible:ring-2 focus-visible:ring-ring"
+						className="rounded-sm text-pretty focus-visible:ring-2 focus-visible:ring-ring [&:lang(zh)]:text-balance"
 					>
-						{load
-							? loadSentence(fact)
-							: waiting === episode && busy
-								? t("agents.compaction.waiting")
-								: t("agents.compaction.line", {
-										duration: compactionDuration(fact.figureSeconds),
-									})}
+						{load ? (
+							loadSentence(fact)
+						) : waiting === episode && busy ? (
+							t("agents.compaction.waiting")
+						) : (
+							<CompactionTime seconds={fact.figureSeconds} />
+						)}
 					</span>
 				</Titled>
 				{!load && failed && t("agents.nativeChat.error.unconfirmed")}
 				{!load && command && send && waiting !== episode && (
 					<Button
-						variant="link"
+						type="button"
+						variant="outline"
 						size="xs"
-						className="h-auto max-w-full whitespace-normal px-0 py-0 text-meta"
+						wrap
+						// Align the label, leaving 3px in the transcript gutter for the focus ring.
+						className={`${CHAT_QUIET_ACTION} mt-1 -ml-1.75 px-1.5`}
 						disabled={disabled || sending}
 						onClick={() => setAsking(episode)}
 					>

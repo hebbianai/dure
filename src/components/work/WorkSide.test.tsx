@@ -1129,7 +1129,12 @@ describe("WorkSide right panel", () => {
 		const messages = label.parentElement?.nextElementSibling;
 		expect(messages?.querySelector("dt")?.textContent).toBe("Messages, last 3 hours");
 		expect(messages?.querySelector("dd")?.textContent).toBe("52");
-		expect(messages?.textContent).toContain("33 from Billing export and 19 from you");
+		const billing = messages?.nextElementSibling;
+		expect(billing?.querySelector("dt")?.textContent).toBe("Billing export");
+		expect(billing?.querySelector("dd")?.textContent).toBe("33");
+		const person = billing?.nextElementSibling;
+		expect(person?.querySelector("dt")?.textContent).toBe("You");
+		expect(person?.querySelector("dd")?.textContent).toBe("19");
 	});
 
 	it("exposes Agent, Account, Runs on, Branch, Rename, Show in Space, and conditional Update in About", () => {
