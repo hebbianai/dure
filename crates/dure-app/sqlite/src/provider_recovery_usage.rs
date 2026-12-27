@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use dure_app::{
     AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1,
     DomainStoreErrorV1, ProviderAccountRoomV1, ProviderAccountWeekV1, ProviderCredentialProfileV1,
-    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1, ProviderRecoverySignedOutV1,
+    ProviderRecoveryUsageV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
