@@ -328,6 +328,8 @@ impl CodexCloud {
             branch,
             added,
             pushed: None,
+            unpushed: false,
+            forge: self.forge.clone(),
         };
         tokio::spawn(async move {
             let _finished = finished;
@@ -467,6 +469,9 @@ struct Turn {
     added: Option<AgentCloudPushRequestV1>,
     /// The commit its answer says that it pushed there.
     pushed: Option<String>,
+    /// Whether its last answer says that it left changes in the cloud.
+    unpushed: bool,
+    forge: Forge,
 }
 
 async fn append(
@@ -847,11 +852,20 @@ impl Turn {
                     if let Some(commit) = result::named_commit(text, &self.branch) {
                         self.pushed = Some(commit.to_owned());
                     }
+                    self.unpushed = result::says_unpushed(text);
                     self.message(text.into()).await?
                 }
                 Some(Event::Completed) if self.ack.is_none() => {
                     if let Some(commit) = self.pushed.take() {
                         self.bring_result(commit).await?;
+                    } else if self.unpushed {
+                        // Read again: it may have changed since the first message.
+                        let repository = cloud::repository::read(&self.cwd, &self.forge).await;
+                        let waiting = AgentCloudChangesWaitingV1 {
+                            branch: self.branch.clone(),
+                            repository: repository.seen_by,
+                        };
+                        self.append([waiting.into_body()]).await?;
                     }
                     return Ok(End::Completed);
                 }

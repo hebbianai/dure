@@ -23,8 +23,16 @@ pub(super) fn request(branch: &str, repository: &Repository) -> String {
         );
     }
     format!(
-        "Only publish what the user asks for. If the user asks you to push your changes, use the branch {branch} {place}, and never force a push. After a push, end your answer with this line, with the full commit ID that you pushed:\n{named}"
+        "Only publish what the user asks for. If the user asks you to push your changes, use the branch {branch} {place}, and never force a push. After a push, end your answer with this line, with the full commit ID that you pushed:\n{named}\nWhenever you changed files and didn't push them, end your answer with this line instead:\n{UNPUSHED}"
     )
+}
+
+const UNPUSHED: &str = "Changes not pushed.";
+
+/// Whether `answer` ends by saying that its changes are only in the cloud.
+pub(super) fn says_unpushed(answer: &str) -> bool {
+    let last = answer.lines().rfind(|line| !line.trim().is_empty());
+    last.is_some_and(|line| line.trim().trim_matches(['*', '`', '_', '-', ' ']) == UNPUSHED)
 }
 
 /// The commit that `answer` says is on `branch`.
@@ -68,4 +76,7 @@ fn an_answer_names_one_full_commit_on_its_own_branch() {
         None
     );
     assert_eq!(named_commit("Nothing to change.", branch), None);
+    assert!(says_unpushed("Fixed it.\n\n**Changes not pushed.**\n"));
+    assert!(!says_unpushed("Changes not pushed.\n\nThen I pushed them."));
+    assert!(!says_unpushed("Nothing to change."));
 }

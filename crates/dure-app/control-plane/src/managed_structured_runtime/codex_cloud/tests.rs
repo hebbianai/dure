@@ -941,3 +941,54 @@ echo '{{"type":"turn.failed","error":{{"message":"No capacity"}}}}'
         1
     );
 }
+
+/// Changes that a turn left in the cloud are the person's to bring here; a
+/// turn that pushed, or changed nothing, has nothing to ask about (#4429).
+#[tokio::test]
+async fn a_turn_that_left_its_changes_in_the_cloud_says_so() {
+    for (answer, waits) in [
+        ("Fixed.\\n\\nChanges not pushed.", true),
+        ("The tests already pass.", false),
+    ] {
+        let (temp, mut provider, binding) = client(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","phase":"final_answer","text":"{answer}"}}}}'
+echo '{{"type":"turn.completed"}}'
+"#
+        ))
+        .await;
+        for arguments in [
+            &["init", "-q", "."][..],
+            &["remote", "add", "origin", "git@github.com:sample/repo.git"],
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(temp.path())
+                .args(arguments)
+                .status();
+            assert!(status.unwrap().success());
+        }
+        let program = temp.path().join("gh");
+        write_fixture_executable(&program, "#!/bin/sh\necho public\n");
+        provider.forge = Forge::at(program);
+        let first = intent(&binding, "first");
+        provider
+            .service
+            .start_turn(&provider, &first, None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        let waiting = AgentCloudChangesWaitingV1 {
+            branch: cloud::result_branch(&binding),
+            repository: AgentCloudRepositoryV1::Public,
+        };
+        let said: Vec<_> = page
+            .rows
+            .iter()
+            .filter_map(|row| AgentCloudChangesWaitingV1::read(&row.item.body))
+            .collect();
+        assert_eq!(said, if waits { vec![waiting] } else { vec![] });
+        assert_eq!(cloud_results(&page), []);
+    }
+}
