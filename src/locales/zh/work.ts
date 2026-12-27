@@ -54,6 +54,7 @@ export const work: Record<string, string> = {
 	"work.conversations.files": "有文件",
 	"work.conversations.unread": "{count} 条未读",
 	"work.conversations.notSent": "有未发送的回复",
+	"work.conversations.deliveryUnconfirmed": "送达未确认",
 	"work.conversations.notRunning": "未在运行",
 	"work.conversations.notRunningMessageWaits": "未在运行 · 你的消息在等待",
 	"work.conversations.restingMessageWaits": "休息中 · 你的消息在等待",

@@ -455,6 +455,34 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(words("crashed")).toBe(t("agents.row.unexpectedExit"));
 	});
 
+	it("says that delivery was not confirmed where nobody knows whether its agent has the message, running or not (#4301)", () => {
+		const lost = { ...mine, messagesUnconfirmed: true as const };
+		rows([
+			["ended", "exited", 0, lost],
+			["idle", "waiting", 0, lost],
+			["waiting", "exited", 0, mine],
+		]);
+		render(<WorkConversationList />);
+		expect(words("ended")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(words("idle")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		// A message that only waits says so as before.
+		expect(words("waiting")).toBe(t("work.conversations.notRunningMessageWaits"));
+		// An ended agent still offers Resume, and no row says both.
+		expect(said("ended")).not.toContain(t("work.conversations.notRunningMessageWaits"));
+	});
+
+	it("says it for a screen reader on a row without its words", () => {
+		rows([["ended", "exited", 0, { ...mine, messagesUnconfirmed: true as const }]]);
+		act(() => useWorkListViewStore.setState({ showPreviews: false }));
+		try {
+			render(<WorkConversationList />);
+			expect(words("ended")).toBeUndefined();
+			expect(said("ended")).toContain(t("work.conversations.deliveryUnconfirmed"));
+		} finally {
+			act(() => useWorkListViewStore.setState({ showPreviews: true }));
+		}
+	});
+
 	it("keeps authorship but drops the wait after a queue withdrawal", () => {
 		const withdrawn = { ...mine, messagesWithdrawn: true as const };
 		useBackendCompatibilityStore.setState({ backends: [server("studio", "unreachable")] });

@@ -19,7 +19,7 @@ import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, readerMessageUnanswered, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
@@ -66,7 +66,9 @@ function useAgentWords(
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
 ): { words?: string; state?: string; ended?: true; resting?: true } {
-	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
+	// A message of which nobody knows whether it arrived waits for nothing:
+	// its row says that instead (`unconfirmed` below).
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !readerMessageUnconfirmed(row.direct);
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
@@ -192,13 +194,23 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 			: row.startWaits
 				? "work.conversations.notStartedMessageWaits"
 				: "work.conversations.notStarted";
+	// Nobody knows whether its agent has a message of the person's (#4301):
+	// the row waits for them and says why, in place of its agent's state.
+	const unconfirmed =
+		!failedStart &&
+		!folderWaits &&
+		row.direct !== undefined &&
+		readerMessageUnconfirmed(row.direct)
+			? t("work.conversations.deliveryUnconfirmed")
+			: undefined;
 	const words = failedStart
 		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: waitsForLead && !row.waits
-				? t("work.conversations.waitsForLead")
-				: (said.words ?? rowWords(row));
+			: (unconfirmed ??
+				(waitsForLead && !row.waits
+					? t("work.conversations.waitsForLead")
+					: (said.words ?? rowWords(row))));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -267,6 +279,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
+								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}

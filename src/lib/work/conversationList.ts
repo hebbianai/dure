@@ -6,7 +6,7 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
 import { pathBasename } from "@/lib/files/paths";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
-import { recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
+import { readerMessageUnconfirmed, recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
 import type { Provider } from "@/types";
@@ -57,7 +57,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	agent?: A;
 	direct?: D;
 	/** Something waits for the person: words not read yet, a question still
-	 * open, or a question or approval in the agent's own dialog. */
+	 * open, a question or approval in the agent's own dialog, or a message
+	 * of theirs of which nobody knows whether the agent has it (#4301). */
 	waits: boolean;
 	/** Its agent has not started: the person's message waits for another try
 	 * (#3532), or the start for their answer about its folder (#3460). Never
@@ -256,7 +257,8 @@ function row<A extends ListAgent, D extends ListDirect>(
 	direct: D | undefined,
 	startWaits = false,
 ): WorkConversationRow<A, D> {
-	const waits = startWaits || agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
+	const waits = startWaits || agent?.needsPerson === true
+		|| (direct !== undefined && (waitsForPerson(direct) || readerMessageUnconfirmed(direct)));
 	const atMs = direct?.newest.atMs;
 	return {
 		key,
