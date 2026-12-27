@@ -52,6 +52,11 @@ pub struct Recent {
     /// still queued for this conversation. The preview stays as written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub messages_withdrawn: bool,
+    /// The person's backend knows that the agent has all they wrote since
+    /// its last answer, besides what they withdrew: nothing of theirs still
+    /// waits for it, answered or not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub messages_received: bool,
     /// How many messages came after the reader's read mark.
     pub unread: u64,
     /// How many questions there wait for an answer, at most
@@ -199,6 +204,7 @@ impl Host<'_> {
             with,
             newest,
             messages_withdrawn: false,
+            messages_received: false,
             unread: listed.unread,
             asking,
             last_read_seq: listed.last_read_seq,
