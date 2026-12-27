@@ -668,7 +668,8 @@ agent in the app or run the Apply command in their own terminal. It is also
 refused while another Antigravity process runs on the account.
 
 ```sh
-dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace, agents
+dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]   # Claude and Codex calls and tokens per agent on this host, last 24h (1–720h)
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT --json  # preview only; ACCOUNT is a name or ID
 dure runs switch-account worker --account ACCOUNT --confirm-restart --json
