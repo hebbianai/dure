@@ -1,5 +1,9 @@
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import { createRunRequester, invalidRunReceipt } from "./dureAgentRun";
+import {
+	createRunRequester,
+	type DureAgentRunPermissionOverrideV1,
+	invalidRunReceipt,
+} from "./dureAgentRun";
 import type { DureBackendInvoke } from "./dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 
@@ -35,6 +39,18 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 				kind: "exact",
 				authority,
 			});
+		},
+		/** A person's new conversation has no setup command. Only ask for
+		 * a suggestion, without sending a note or reserving a login. */
+		suggestProvider(
+			permissionOverride: DureAgentRunPermissionOverrideV1,
+			authority: DureBackendRouteAuthorityV1,
+		) {
+			return request(
+				"agent_spawn.suggest_provider",
+				{ schemaVersion: 1, permissionOverride, hasSetupCommand: false },
+				{ kind: "exact", authority },
+			);
 		},
 		async suggestName(
 			note: string,
