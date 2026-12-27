@@ -35,9 +35,10 @@ describe("observedProviderExit", () => {
 		snapshot.place = { kind: "cloud" };
 		snapshot.binding.providerId = "codex";
 		expect(observedTurnCompleted(snapshot)).toBe(true);
-		for (const state of ["turn_failed", "turn_canceled", "turn_started"] as const) {
+		for (const state of ["turn_failed", "turn_started"] as const) {
 			expect(observedTurnCompleted(page([completed, lifecycle("next", 2, state)]))).toBe(false);
 		}
+		expect(observedTurnCompleted(page([completed, lifecycle("next", 2, "turn_canceled")]))).toBe("stopped");
 		const ready = lifecycle("ready", 3, "session_ready");
 		const exit = lifecycle("exit", 2, "session_exited");
 		expect(observedTurnCompleted(page([completed, exit, ready]))).toBe(true);

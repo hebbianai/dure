@@ -286,12 +286,12 @@ describe("Work conversations with an agent", () => {
 		expect(result.current.projected.finished).toHaveLength(1);
 	});
 
-	it("reads a long resting agent again after a failed read, and returns it when its turn was canceled", async () => {
+	it("reads a long resting agent again after a failed read, and returns it when its turn failed", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(100 * DAY);
 		const id = "unreadable-once";
 		chats(id);
-		listed.tail.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue(answer(id, "turn_canceled"));
+		listed.tail.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue(answer(id, "turn_failed"));
 		rest([id], 8 * DAY);
 		const { result } = renderHook(useList);
 		await act(async () => {});
@@ -315,7 +315,7 @@ describe("Work conversations with an agent", () => {
 		act(() => useAgentAttention.setState({ displayStates: { [id]: "exited" } }));
 		let release!: () => void;
 		const held = new Promise<void>((resolve) => { release = resolve; });
-		listed.tail.mockImplementation(async () => { await held; return answer(id, "turn_canceled"); });
+		listed.tail.mockImplementation(async () => { await held; return answer(id, "turn_failed"); });
 		const { result } = renderHook(useList);
 		expect(result.current.projected.finished).toHaveLength(0);
 		await act(async () => release());
