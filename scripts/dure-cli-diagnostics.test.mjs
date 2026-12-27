@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +14,11 @@ import {
   supportsHmuxCapability,
   versionReport,
 } from "../cli/lib/runtime-diagnostics.mjs";
+import {
+  createDureCliInstallerFixture,
+  dureCliInstallerFixtureEnvironment,
+  writeControlPlaneFixture,
+} from "./lib/dure-cli-install-test-fixture.mjs";
 import { dureCliVersionExpectation } from "./lib/dure-cli-version-test-fixture.mjs";
 import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
@@ -31,6 +36,75 @@ afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// V8 records the CLI's own calls separately from the launcher's mandatory verification.
+function runIdentityCommand(home, entry, args, environment, status = 0) {
+  const coverage = fs.mkdtempSync(path.join(home, "coverage-"));
+  const result = spawnSync(process.execPath, [entry, ...args], {
+    env: { ...environment, NODE_V8_COVERAGE: coverage },
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(status);
+  const diagnostics = fs.readdirSync(coverage)
+    .flatMap((name) => JSON.parse(fs.readFileSync(path.join(coverage, name), "utf8")).result)
+    .find(({ url }) => url.endsWith("/lib/runtime-diagnostics.mjs"));
+  const calls = Object.fromEntries(
+    diagnostics.functions.map(({ functionName, ranges }) => [functionName, ranges[0].count]),
+  );
+  const expected = args[0] === "diagnostics" ? 1 : 0;
+  expect.soft(calls, args.join(" ")).toMatchObject({
+    pathCommand: expected,
+    pathSelectsCli: expected,
+    inspectChannelLauncher: expected,
+  });
+  return result.stdout;
+}
+
+function identityFixture(layout) {
+  const home = temporaryDirectory("dure-cli-identity-");
+  const commandDirectory = path.join(home, "bin");
+  const environment = scriptTestEnvironment({
+    HOME: home,
+    DURE_HOME: path.join(home, ".dure"),
+    HMUX_DISCOVERY_ROOT: path.join(home, "discovery"),
+    DURE_APP_CHANNEL: "stable",
+    PATH: commandDirectory,
+  });
+  const script = path.resolve("cli/dure.mjs");
+  if (layout === "source") {
+    return { home, environment, entry: script, binary: fs.realpathSync(script), buildId: null, sourceRevision: null };
+  }
+
+  const repository = createDureCliInstallerFixture(home);
+  const root = path.join(home, "installed");
+  const executable = path.join(home, "dure-control-plane");
+  writeControlPlaneFixture(executable);
+  // Older installs bind the channel without recording a source revision.
+  const sourceRevision = layout === "legacy" ? null : "a".repeat(40);
+  execFileSync(process.execPath, ["scripts/install-dure-cli.mjs"], {
+    cwd: repository,
+    env: dureCliInstallerFixtureEnvironment(repository, {
+      ...environment,
+      PATH: process.env.PATH,
+      DURE_CLI_INSTALL_DIR: commandDirectory,
+      DURE_CLI_INSTALL_ROOT: root,
+      DURE_CONTROL_PLANE_BIN: executable,
+      DURE_HMUX_BIN: executable,
+      DURE_HMUX_RUNTIME_BIN: executable,
+      DURE_HMUX_BUILD_ID: "hmux-identity-test",
+      DURE_CLI_SOURCE_REVISION: sourceRevision ?? undefined,
+    }),
+    stdio: "pipe",
+  });
+  const version = fs.realpathSync(path.join(root, "current"));
+  const binary = path.join(version, "bin", "dure.mjs");
+  const command = path.join(commandDirectory, "dure");
+  const launcher = fs.realpathSync(command);
+  if (layout === "mismatched") fs.appendFileSync(launcher, "\n// different launcher\n");
+  if (layout === "missing") fs.unlinkSync(launcher);
+  const entry = layout === "missing" || layout === "mismatched" ? binary : command;
+  return { home, environment, entry, binary, buildId: path.basename(version), sourceRevision };
+}
 
 function response(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -664,6 +738,43 @@ describe("Dure runtime diagnostics", () => {
     expect(report.cli.freshness.state).toBe("unknown");
     expect(report.issues).not.toContain("cli_older_than_app");
   });
+
+  it.each(["source", "installed", "legacy", "mismatched", "missing"])(
+    "reserves PATH and launcher checks for diagnostics (%s)",
+    (layout) => {
+      const { home, environment, entry, binary, buildId, sourceRevision } = identityFixture(layout);
+      const run = (args, status) => runIdentityCommand(home, entry, args, environment, status);
+      const { packageVersion } = dureCliVersionExpectation(process.cwd());
+      const installation = layout === "source" ? "source" : "immutable";
+      expect(run(["--version"])).toBe(`dure ${packageVersion} (${buildId ?? "source"})\n`);
+      expect(run(["version", "--json"])).toBe(`${JSON.stringify({
+        schemaVersion: 1, command: "dure", packageVersion, buildId, sourceRevision, installation, binary,
+      })}\n`);
+
+      const matches = layout === "installed" || layout === "legacy";
+      const report = JSON.parse(run(["diagnostics", "--check", "--require", "path", "--json"], matches ? 0 : 1));
+      expect(report.cli.pathMatchesCurrent).toBe(matches);
+      expect(report.check.failed).toEqual(matches ? [] : ["path"]);
+      if (!matches) {
+        expect(report.issues).toContain("cli_path_mismatch");
+        expect(report.cli.channelLauncher).toBeNull();
+        expect(report.cli.pathCommand).toBe(layout === "mismatched" ? path.join(home, "bin", "dure") : null);
+      } else {
+        expect(report.cli.channelLauncher.buildId).toBe(buildId);
+      }
+
+      if (layout !== "source" && layout !== "installed") return;
+      const markdown = fs.readFileSync("cli/skills/dure/GUIDE.md", "utf8");
+      expect(run(["skills", "get", "dure"])).toBe(markdown);
+      expect(run(["skills", "get", "dure", "--json"])).toBe(`${JSON.stringify({
+        schemaVersion: 1, name: "dure", cli: { packageVersion, buildId }, markdown,
+      })}\n`);
+      expect(run(["skills", "list"])).toContain("Bundled skills:");
+      expect(run(["--help"])).toContain("dure client pane");
+      expect(JSON.parse(run(["providers", "capabilities", "--json"])).source)
+        .toMatchObject({ packageVersion, buildId, installation });
+    },
+  );
 
   it("supports version and offline JSON diagnostics without a registry", () => {
     const cliVersion = dureCliVersionExpectation(process.cwd());

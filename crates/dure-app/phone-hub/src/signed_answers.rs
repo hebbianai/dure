@@ -67,6 +67,19 @@ pub fn folder_trust_bytes(
     bytes
 }
 
+/// The person trusts `folders` as projects on `server`, for every provider that
+/// has a record there. Their number comes first, so that none reads as another
+/// part.
+#[must_use]
+pub fn project_trust_bytes(server: &str, folders: &[String], at_ms: u64) -> Vec<u8> {
+    let mut bytes = tagged(b"dure-project-trust:1\0", &[server]);
+    bytes.extend((folders.len() as u64).to_be_bytes());
+    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+    bytes.extend(tagged(b"", &folders));
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
 /// The person takes back the trust they gave at `given_at_ms`.
 #[must_use]
 pub fn folder_take_back_bytes(
@@ -134,7 +147,16 @@ mod tests {
             },
         ]
         .map(|other| folder_trust_bytes("host", "start", &other, 7));
-        let signed: std::collections::BTreeSet<_> = given.iter().chain(&others).collect();
-        assert_eq!(signed.len(), given.len() + others.len());
+        let projects = [
+            project_trust_bytes("host", &["/work/a".into()], 7),
+            project_trust_bytes("hosts", &["/work/a".into()], 7),
+            project_trust_bytes("host", &["/work/b".into()], 7),
+            project_trust_bytes("host", &["/work/a".into(), "/work/b".into()], 7),
+            project_trust_bytes("host", &["/work/a/work/b".into()], 7),
+            project_trust_bytes("host", &["/work/a".into()], 8),
+        ];
+        let all = || given.iter().chain(&others).chain(&projects);
+        let signed: std::collections::BTreeSet<_> = all().collect();
+        assert_eq!(signed.len(), all().count());
     }
 }

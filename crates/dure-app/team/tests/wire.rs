@@ -872,6 +872,7 @@ fn a_search_keeps_its_shape() {
     };
     let search = Query::Search {
         text: "plan".to_string(),
+        kinds: Vec::new(),
         conversation: Some(conversation("general")),
         before: Some(cursor),
         limit: 20,
@@ -892,11 +893,16 @@ fn a_search_keeps_its_shape() {
             .expect("decodes"),
         Query::Search {
             text: "plan".to_string(),
+            kinds: Vec::new(),
             conversation: None,
             before: None,
             limit: 20,
         }
     );
+    // In direct conversations alone.
+    let direct = json!({"read": "search", "text": "plan", "kinds": ["dm"], "limit": 20});
+    let asked: Query = serde_json::from_value(direct.clone()).expect("decodes");
+    assert_eq!(serde_json::to_value(&asked).expect("encodes"), direct);
 }
 
 #[test]

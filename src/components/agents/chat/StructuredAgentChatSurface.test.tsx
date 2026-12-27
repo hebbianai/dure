@@ -80,6 +80,7 @@ function session(
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn(async () => {}),
 		resendFailedTurn: vi.fn(async () => {}),
+		answerCloudQuestion: vi.fn(async () => {}),
 		retryTurn: vi.fn(async () => {}),
 		editRetryableTurn: vi.fn(async () => undefined),
 		answerPending: vi.fn(async () => {}),
