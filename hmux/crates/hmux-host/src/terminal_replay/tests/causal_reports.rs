@@ -1415,6 +1415,19 @@ fn first_causal_bootstrap_cannot_end_work_observed_before_it() {
     assert!(!replay.is_semantically_quiescent());
 }
 
+fn ordered_start() -> AgentStateReportObservation {
+    let mut start = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    start.causality = Some(AgentStateReportCausality {
+        sequence: 1,
+        work_id: None,
+    });
+    start
+}
+
 #[test]
 fn the_first_ordered_start_settles_startup_keys_but_not_a_persons_prompt() {
     let inserted = ControllerDraftEdit::inserted;
@@ -1433,17 +1446,8 @@ fn the_first_ordered_start_settles_startup_keys_but_not_a_persons_prompt() {
                 .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Unsettled)
                 .unwrap();
         }
-        let mut start = state_report(
-            AgentRuntimeActivity::Waiting,
-            AgentRuntimeAttention::None,
-            false,
-        );
-        start.causality = Some(AgentStateReportCausality {
-            sequence: 1,
-            work_id: None,
-        });
         replay
-            .apply_agent_state_report_with_identity(start, None)
+            .apply_agent_state_report_with_identity(ordered_start(), None)
             .unwrap();
         assert_eq!(replay.has_pending_controller_input(), pending);
         assert_eq!(
@@ -1452,6 +1456,49 @@ fn the_first_ordered_start_settles_startup_keys_but_not_a_persons_prompt() {
         );
         if !pending {
             assert!(replay.has_agent_runtime_state());
+        }
+    }
+}
+
+#[test]
+fn the_first_ordered_start_settles_an_answer_across_a_process_report_or_a_new_draft() {
+    use ControllerDraftEdit::{Erased, InsertedUncounted};
+    let read = ProgramStatusRead::Unsettled;
+    for later in [
+        None,
+        Some(ControllerDraftEdit::inserted("x")),
+        Some(InsertedUncounted),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::inserted("1"), read)
+            .unwrap();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+            .unwrap();
+        if let Some(edit) = later.clone() {
+            replay.record_controller_draft_edit(edit, read).unwrap();
+        } else {
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                    AgentRuntimeStateSource::ProcessLifecycle,
+                ))
+                .unwrap();
+        }
+        replay
+            .apply_agent_state_report_with_identity(ordered_start(), None)
+            .unwrap();
+        assert_eq!(replay.has_pending_controller_input(), later.is_some());
+        assert_eq!(replay.has_unsubmitted_controller_draft(), later.is_some());
+        assert_eq!(
+            replay.fresh_prompt_spent(&fresh_agent_prompt_target()),
+            later.is_some()
+        );
+        if matches!(later, Some(ControllerDraftEdit::Inserted(_))) {
+            replay
+                .record_controller_draft_edit(Erased(1), read)
+                .unwrap();
+            assert!(!replay.has_pending_controller_input());
         }
     }
 }

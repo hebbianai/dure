@@ -124,13 +124,16 @@ impl TerminalReplay {
         {
             return Ok(true);
         }
-        // Before the first state, the start itself settles keys that have
-        // not spent the fresh prompt. A standing line stays a draft
-        // (`finish_provider_start`). Otherwise bootstrap has no work
+        // The first start settles a startup answer even if process
+        // inspection or a new draft arrived since Enter. It has no work
         // identity to acknowledge a prompt or contradict established work.
-        let startup_keys = !self.has_agent_runtime_state()
+        let startup_keys = self.provider_start == ProviderStart::Unreported
+            && !self.provider_reports_turns()
             && self.input_before_provider_start
-            && !self.fresh_agent_prompt_consumed;
+            && matches!(
+                self.pending_controller_input.unacknowledged_submit(),
+                None | Some(SubmittedInput::DialogAnswer)
+            );
         Ok(
             (self.report_causality.is_none() || self.provider_start == ProviderStart::Unreported)
                 && (!self.has_pending_controller_input() || startup_keys)
