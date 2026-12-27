@@ -36,7 +36,8 @@
  *   computer took the answer and the agent works again.
  * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
  *   which the phone can send again; `asks-failed-refused`: that did not go;
- *   `asks-failed-signin`: on a sign-in; `asks-failed-cloud`: in Codex Cloud,
+ *   `asks-failed-signin`: on a sign-in; `asks-failed-limit`: on a usage
+ *   limit, with the account switch the computer offers; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
  *   terminal agent's.
@@ -425,6 +426,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed": ["error", true],
 	"asks-failed-refused": ["error", true],
 	"asks-failed-signin": ["error", true],
+	"asks-failed-limit": ["error", true],
 	"asks-failed-cloud": ["error", true],
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
@@ -435,6 +437,7 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed": { reason: "provider_error", error: "server_error", words: "socket hang up" },
 	"asks-failed-refused": { reason: "provider_error", error: "server_error", words: "socket hang up" },
 	"asks-failed-signin": { reason: "authentication_failed", error: "authentication_failed", words: "API Error: 401" },
+	"asks-failed-limit": { reason: "usage_limit", words: "You've hit your weekly limit" },
 	"asks-failed-cloud": { reason: "provider_error", code: "cloud_sign_in", words: "Sign in to Codex." },
 	"asks-failed-unknown": { reason: "provider_error", error: "unknown", words: "exit 1" },
 	"asks-failed-resting": { reason: "usage_limit", words: "You've hit your limit" },
@@ -529,6 +532,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
+				...(scene === "asks-failed-limit" ? { switchAccount: () => () => {} } : {}),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));

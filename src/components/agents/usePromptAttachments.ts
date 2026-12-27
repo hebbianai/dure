@@ -4,10 +4,14 @@ import {
 	type DraftFile,
 	type DroppedFilePayload,
 	describeExternalFileDropError,
+	draftFileBytes,
 	draftFilesToAdd,
+	externalFileDropErrorFromNative,
+	mediaTypeForFileName,
 	prepareDroppedFilePayloads,
 } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
+import { readClipboardFiles } from "@/lib/ipc";
 
 /** Own the capture lifetime of files picked, pasted or dropped on a prompt
  * (broughtFiles): each is read into the draft's files while its scope
@@ -35,17 +39,23 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	onReadyToSubmit?: () => void;
 	/** Whether the draft still takes a file read just now. Not said: it does. */
 	accepts?: () => boolean;
-	keep?: (payload: DroppedFilePayload, file: File) => Kept;
+	keep?: (
+		payload: DroppedFilePayload,
+		file: { readonly type: string; readonly size: number },
+	) => Kept;
 }) {
 	const capture = useRef<{ pending: number; submitRequested: boolean } | null>(null);
+	const lifecycle = useRef(0);
 	// The draft's files as of the latest render or add: a capture that
 	// settles after another one checks against both.
 	const latest = useRef(attachments);
 	latest.current = attachments;
 	const [, settle] = useState(0);
 	useEffect(() => {
+		lifecycle.current++;
 		capture.current = scope === null ? null : { pending: 0, submitRequested: false };
 		return () => {
+			lifecycle.current++;
 			capture.current = null;
 		};
 	}, [scope, unavailable]);
@@ -73,6 +83,47 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 				ticket.submitRequested = false;
 				ticket.pending--;
 				onError(describeExternalFileDropError(error, t));
+				settle((current) => current + 1);
+			},
+		);
+	}
+	function takeNativePaste() {
+		if (unavailable) {
+			const token = lifecycle.current;
+			void readClipboardFiles().then(
+				(payloads) => {
+					if (lifecycle.current === token && payloads.length > 0) onError(unavailable);
+				},
+				() => {
+					if (lifecycle.current === token) onError(unavailable);
+				},
+			);
+			return;
+		}
+		const ticket = capture.current;
+		if (!ticket) return;
+		ticket.pending++;
+		void readClipboardFiles().then(
+			(payloads) => {
+				if (capture.current !== ticket) return;
+				if (payloads.length > 0) {
+					add(
+						payloads.map((payload) =>
+							keep(payload, {
+								type: mediaTypeForFileName(payload.fileName),
+								size: draftFileBytes(payload),
+							}),
+						),
+					);
+				}
+				ticket.pending--;
+				settle((current) => current + 1);
+			},
+			(error) => {
+				if (capture.current !== ticket) return;
+				ticket.submitRequested = false;
+				ticket.pending--;
+				onError(describeExternalFileDropError(externalFileDropErrorFromNative(error), t));
 				settle((current) => current + 1);
 			},
 		);
@@ -131,6 +182,6 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 			};
 			return reading.then(settled, () => settled(null));
 		},
-		inputProps: broughtFiles<HTMLTextAreaElement>(take),
+		inputProps: broughtFiles<HTMLTextAreaElement>(take, takeNativePaste),
 	};
 }

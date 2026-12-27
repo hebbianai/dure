@@ -132,7 +132,8 @@ in one short Message: what happened, the pull requests its answer names and the 
 first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it
 in its Session's inbox and is woken; a Chat parent gets it as its next input.
 --notify chooses which of those reach the parent: all (default), attention (everything but
-finished turns) or none. all and attention need a parent; dure runs notify CHILD MODE changes it later.
+finished turns and the stop of a resting child) or none. all and attention need a parent;
+dure runs notify CHILD MODE changes it later.
 --ephemeral opts the Agent into automatic cleanup once all observed PRs for it merge and it is
 idle past the grace period (default 30m); workspaces, worktrees and conversation history are kept.
 dure runs lifecycle AGENT [ephemeral|persistent] inspects or changes it later.

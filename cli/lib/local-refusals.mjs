@@ -4,7 +4,7 @@
 // counts and codes, never an agent, an account, an ID, a path or message text.
 import { existsSync } from "node:fs";
 import { hasTable, inSnapshot, openStoreReadOnly, readTransitionRecord } from "./backend-records.mjs";
-import { fellBackToChat, readRefusedStarts, refusalLink } from "./refusal-records.mjs";
+import { fellBackToChat, readRefusals, refusalLink } from "./refusal-records.mjs";
 import { waitsForPerson } from "./run-startup-gate.mjs";
 
 const WINDOW_DAYS = 30;
@@ -14,20 +14,25 @@ const TEXT_ROWS = 8;
 const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
 /** What discarding a start writes as its last stage's failure (agent_spawn_discard.rs): no check stopped it. */
 const DISCARDED = "agent_spawn_discarded";
+/** The provider was asked and never confirmed the message (`agent_input_is_unconfirmed`). */
+const UNCONFIRMED = "agent_conversation_turn_unconfirmed";
 /** What the records can't say yet, so that nobody takes the counts for all. */
 const GAPS = [
-  // A refused send, attachment, connection or disabled button, and a request
-  // the backend refused before it read what it asks. A start stopped outside its
-  // stages has a record only from the release that began it.
+  // A refused attachment, connection or disabled button, a request the backend
+  // refused before it read what it asks, and a message that another part refused:
+  // the CLI, a phone's hub before it asked the backend, or the agent's provider. A start
+  // stopped outside its stages, and a message the backend refused, have a record
+  // only from the release that began it.
   "refusals_before_a_record",
   // Whether someone wanted the start, or only a look at its plan.
   "refused_preview_or_start",
-  // Only refusals outside a start's stages name these two.
+  // Only messages and refusals outside a start's stages name these two.
   "deciding_release",
   // Who asked, or took the next step: a person, an agent or Dure itself. A
   // kept sleep can also be a restart someone asked for.
   "request_origin",
-  // A wait for an idle agent can ask again under a new request key.
+  // A wait for an idle agent can ask again under a new request key, and a
+  // message sent again from the app's composer is a new message.
   "retries_under_a_new_request",
 ];
 
@@ -99,6 +104,48 @@ function readStarts(store, sinceMs, refusedBefore) {
     }
   }
   return [...starts, ...[...unplanned.values()].map((refused) => readStart(null, refused))].filter(Boolean);
+}
+
+/** What the store keeps of the messages with these links: the backend writes no refusal of one it holds already, so a later try got it there. */
+function readTakenMessages(store, links) {
+  const became = new Map();
+  if (links.size === 0 || !["agent_turn_effects", "agent_queued_turns"].every((name) => hasTable(store, name))) return became;
+  const keep = ({ session, id }, nextTry) => {
+    // A message queued after its provider refused it in a running turn has a second ID.
+    for (const own of new Set([id, id.replace(/-queued$/u, "")])) {
+      const link = refusalLink(`send\0${session}\0${own}`);
+      if (links.has(link)) became.set(link, nextTry);
+    }
+  };
+  for (const queued of store.prepare("SELECT interaction_session_id AS session, client_message_id AS id FROM agent_queued_turns").iterate()) {
+    keep(queued, "succeeded");
+  }
+  // The turn that took a message says more than the queue it waited in.
+  for (const turn of store.prepare(`
+    SELECT turn.interaction_session_id AS session, turn.client_message_id AS id, turn.state,
+      turn.provider_receipt_json ->> '$.errorCode' AS error_code, queued.client_message_id IS NOT NULL AS was_queued
+    FROM agent_turn_effects AS turn
+    LEFT JOIN agent_queued_turns AS queued USING (interaction_session_id, client_message_id)
+  `).iterate()) {
+    if (turn.state === "accepted") keep(turn, "succeeded");
+    else if (turn.state !== "failed" || turn.error_code === UNCONFIRMED) keep(turn, "unknown");
+    // Else its provider refused it, maybe before the backend did.
+    else if (turn.was_queued) keep(turn, "refused");
+  }
+  return became;
+}
+
+/** Refused messages as actions, each from its refusals in order. */
+function readSends(store, sends) {
+  const became = readTakenMessages(store, new Set(sends.map(([first]) => first.link).filter(Boolean)));
+  return sends.map((refusals) => {
+    const [first] = refusals;
+    return {
+      operation: "send", eligible: false, review: false, refusals: refusals.length,
+      reason: first.error_code, release: first.release, askedBy: first.askedBy,
+      nextTry: refusals.length > 1 ? "refused" : became.get(first.link) ?? "notObserved",
+    };
+  });
 }
 
 function transitionOperation({ record, intent, movesAccount }) {
@@ -230,11 +277,14 @@ export async function inspectLocalRefusals({ storePath, now = Date.now(), timeou
         WHERE created_at_ms >= ? ORDER BY created_at_ms, operation_id
       `).all(sinceMs).map(readTransition);
       const transitions = read.filter(Boolean);
-      const refusedStarts = readRefusedStarts(storePath, sinceMs);
+      const refused = readRefusals(storePath, sinceMs);
       return summarize({
-        actions: [...readStarts(store, sinceMs, refusedStarts.byLink), ...transitionActions(transitions)],
+        actions: [
+          ...readStarts(store, sinceMs, refused.starts), ...transitionActions(transitions),
+          ...readSends(store, refused.sends),
+        ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),
-        unreadable: read.length - transitions.length + refusedStarts.unreadable,
+        unreadable: read.length - transitions.length + refused.unreadable,
       });
     });
   } catch (error) {

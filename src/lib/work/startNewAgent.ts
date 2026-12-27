@@ -5,7 +5,11 @@ import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { newAgentFolder, startWorktree } from "./newAgentCheckout";
+import {
+	newAgentFolder,
+	separateStartedWorktreePath,
+	startWorktree,
+} from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -433,6 +437,29 @@ function placeOf(
 		: undefined;
 }
 
+function startedWorktreePath(
+	receipt: Record<string, unknown> | undefined,
+	planned: Record<string, unknown> | undefined,
+	place: string,
+	cloud: boolean,
+): string | undefined {
+	if (cloud) return undefined;
+	const worktree = asRecord(planned?.worktree);
+	if (worktree?.kind === "project_root" || worktree?.kind === "cloud") {
+		return undefined;
+	}
+	const registration = asRecord(receipt?.checkoutRegistration);
+	const regInstance = asRecord(registration?.instance);
+	const worktreeInstance = asRecord(worktree?.instance);
+	const candidate =
+		(typeof regInstance?.canonicalPath === "string" && regInstance.canonicalPath) ||
+		(typeof worktree?.checkoutPath === "string" && worktree.checkoutPath) ||
+		(typeof worktreeInstance?.canonicalPath === "string" &&
+			worktreeInstance.canonicalPath) ||
+		undefined;
+	return separateStartedWorktreePath({ place, worktreePath: candidate, cloud });
+}
+
 async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
@@ -508,6 +535,12 @@ async function completeStart(
 	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
+	const worktreePath = startedWorktreePath(
+		receipt,
+		planned,
+		place,
+		Boolean(request.cloud),
+	);
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
@@ -524,6 +557,8 @@ async function completeStart(
 		place: request.cloud
 			? cloudProvider(request.provider)?.name ?? request.provider
 			: place,
+		...(request.cloud ? { cloud: true as const } : {}),
+		...(worktreePath ? { worktreePath } : {}),
 	};
 }
 

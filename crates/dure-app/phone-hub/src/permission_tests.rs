@@ -15,7 +15,7 @@ use crate::conversation::{
 use crate::folder_questions::{
     AnsweringPhone, FolderAnswers, FolderQuestionState, FolderQuestions,
 };
-use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
+use crate::host::remote_box_fixtures::{RowsOnly, sessions_reaching};
 use crate::personal::PersonalBackend;
 use crate::roundtrip::Deliver;
 use crate::server::HubServices;

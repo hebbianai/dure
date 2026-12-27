@@ -18,6 +18,7 @@ import {
 	draftAt,
 	draftPlace,
 } from "@/lib/team/composerDrafts";
+import { chosenCheckout, newAgentFolder } from "@/lib/work/newAgentCheckout";
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
@@ -29,6 +30,7 @@ const fixture = vi.hoisted(() => ({
 	limited: false,
 	offline: false,
 	isRepo: true,
+	projects: [] as { id: string; name: string; path: string; kind: "local"; isRepo: boolean }[],
 	hosts: [] as { id: string; name: string }[],
 	providers: ["claude", "codex", "kimi"] as Provider[],
 	installed: [] as Provider[],
@@ -39,23 +41,32 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("./useWorkNew", async () => {
 	const { useWorkNewStore } = await import("@/lib/work/workNewStore");
+	const checkout = await import("@/lib/work/newAgentCheckout");
 	return {
-		useWorkNew: () => ({
-			...useWorkNewStore(),
-			projects: [],
-			hosts: fixture.hosts,
-			providers: fixture.providers,
-			installed: fixture.installed,
-			installedDetected: fixture.installedDetected,
-			firstLocalChatNoticeKey: fixture.firstLocalChatNoticeKey,
-			activeSpaceId: "space-1",
-			conversations: { rows: [] },
-			lead: fixture.lead,
-			limited: fixture.limited,
-			offline: fixture.offline,
-			isRepo: fixture.isRepo,
-			show: vi.fn(),
-		}),
+		useWorkNew: () => {
+			const store = useWorkNewStore();
+			const choices = store.choices!;
+			const project = fixture.projects.find((item) => item.id === choices.projectId);
+			return {
+				...store,
+				project,
+				projects: fixture.projects,
+				folder: checkout.newAgentFolder(choices, fixture.projects),
+				checkout: checkout.chosenCheckout(choices),
+				hosts: fixture.hosts,
+				providers: fixture.providers,
+				installed: fixture.installed,
+				installedDetected: fixture.installedDetected,
+				firstLocalChatNoticeKey: fixture.firstLocalChatNoticeKey,
+				activeSpaceId: "space-1",
+				conversations: { rows: [] },
+				lead: fixture.lead,
+				limited: fixture.limited,
+				offline: fixture.offline,
+				isRepo: fixture.isRepo,
+				show: vi.fn(),
+			};
+		},
 	};
 });
 vi.mock("./useWorkProviderInstall", () => ({
@@ -113,6 +124,7 @@ beforeEach(() => {
 	fixture.limited = false;
 	fixture.offline = false;
 	fixture.isRepo = true;
+	fixture.projects = [];
 	fixture.hosts = [];
 	fixture.providers = ["claude", "codex", "kimi"];
 	fixture.installed = [];
@@ -650,5 +662,69 @@ describe("N4: pre-send missing-CLI setup banner", () => {
 		expect(
 			document.querySelector('[data-slot="work-new-missing-provider"]'),
 		).toBeNull();
+	});
+});
+
+describe("N12: pre-launch isolated worktree cue", () => {
+	it("shows a calm inline worktree cue when a Git repository uses the default new worktree mode", () => {
+		fixture.projects = [
+			{ id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo: true },
+		];
+		fixture.isRepo = true;
+		useWorkNewStore.getState().change({ projectId: "cedar" });
+		render(<WorkNewComposer />);
+		const cue = document.querySelector('[data-slot="work-new-worktree-cue"]');
+		expect(cue?.textContent).toContain(t("work.new.isolatedWorktreeCue"));
+		expect(chosenCheckout(useWorkNewStore.getState().choices!)).toEqual({ kind: "new" });
+		expect(
+			newAgentFolder(useWorkNewStore.getState().choices!, fixture.projects)?.path,
+		).toBe("/work/cedar");
+	});
+
+	it("hides the worktree cue for no project, non-repositories, own checkout, existing worktree, or cloud", () => {
+		fixture.projects = [
+			{ id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo: true },
+		];
+		// No project selected
+		const view = render(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Non-repository folder
+		fixture.isRepo = false;
+		act(() => useWorkNewStore.getState().change({ folderPath: "/tmp/notes", folderIsRepo: false }));
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Project's own checkout
+		fixture.isRepo = true;
+		act(() =>
+			useWorkNewStore.getState().change({
+				projectId: "cedar",
+				folderPath: undefined,
+				checkouts: { cedar: { kind: "own" } },
+			}),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Existing worktree
+		act(() =>
+			useWorkNewStore.getState().change({
+				checkouts: { cedar: { kind: "existing", path: "/work/cedar/.worktrees/a", branch: "agent/a" } },
+			}),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Cloud destination
+		act(() =>
+			useWorkNewStore.getState().change({
+				provider: "claude",
+				cloud: { kind: "cloud" },
+				checkouts: { cedar: { kind: "new" } },
+			}),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
 	});
 });

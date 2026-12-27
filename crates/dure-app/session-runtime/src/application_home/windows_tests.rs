@@ -241,3 +241,26 @@ fn outside_the_profile_a_folder_another_account_owns_is_refused() {
         Err(ApplicationHomeError::ForeignOwner(_))
     ));
 }
+
+/// The names the CLI compares, in its own test
+/// (scripts/app-root-owner.test.mjs).
+#[test]
+fn the_profile_is_the_same_folder_in_any_case_and_with_a_long_path_prefix() {
+    let compared = |path: &str| as_compared(Path::new(path)).unwrap();
+    let profile = compared(r"C:\Users\élodie");
+    for same in [
+        r"C:\Users\ÉLODIE",
+        r"c:\USERS\Élodie",
+        r"\\?\C:\Users\élodie",
+    ] {
+        assert_eq!(compared(same), profile, "{same}");
+    }
+    for other in [r"D:\Users\élodie", r"C:\Users\elodie"] {
+        assert_ne!(compared(other), profile, "{other}");
+    }
+    assert_eq!(
+        compared(r"\\?\unc\server\share\me"),
+        compared(r"\\SERVER\share\me")
+    );
+    assert_ne!(compared(r"C:\Users\groß"), compared(r"C:\Users\gross"));
+}
