@@ -255,3 +255,129 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     assert!(details.get("nextRoomAtMs").is_none());
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
+
+/// Synthetic sign-in checks never prepare a login or run a provider.
+struct Checks {
+    missing: Option<&'static str>,
+    slow: Option<&'static str>,
+    paid: bool,
+}
+
+impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Checks {
+    fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        self.missing == Some(provider.as_str())
+    }
+
+    fn prepare(
+        &self,
+        _: &ProviderIdV1,
+        _: &Path,
+    ) -> Result<
+        dure_provider_profile::PreparedProviderProfileLaunch,
+        provider_credential_profile::ProviderCredentialLaunchFailureV1,
+    > {
+        panic!("preparation must not launch a provider")
+    }
+
+    fn observe_login(
+        &self,
+        provider: &ProviderIdV1,
+        _: Option<&Path>,
+        _: &[String],
+        now: i64,
+    ) -> crate::provider_login_observation::ProviderLoginObservationV1 {
+        let mut login = crate::provider_login_observation::ProviderLoginObservationV1 {
+            account: Some("fixture".into()),
+            pay_by_use: self.paid,
+            ..Default::default()
+        };
+        if provider.as_str() == "codex" {
+            login.usage.weekly = Some(dure_provider_profile::login_usage::UsageWindowV1 {
+                captured_at_ms: now,
+                used_percent: 10.0,
+                resets_at_ms: Some(now + 60_000),
+            });
+        }
+        login
+    }
+
+    fn login_signed_in<'a>(
+        &'a self,
+        provider: &'a ProviderIdV1,
+        _: &'a ProviderStateEnvironment,
+        _: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async move {
+            if self.slow == Some(provider.as_str()) {
+                std::future::pending::<()>().await;
+            }
+            Some(true)
+        })
+    }
+}
+
+#[tokio::test]
+async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_login() {
+    let (_root, mut state, runtime, _) = recovery_pool_fixture(&["east"], &[], |_, _| false).await;
+    let state = Arc::get_mut(&mut state).unwrap();
+    state.agent_providers = Arc::new(
+        provider_extension::test_local_agent_provider_registry_with_chat(&["codex", "claude"]),
+    );
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    for id in ["codex", "claude"] {
+        runtimes
+            .register(ProviderIdV1::new(id).unwrap(), runtime.clone())
+            .unwrap();
+    }
+    state.structured_runtimes = Arc::new(runtimes);
+    let _repo = super::super::child_result_delivery_tests::register_child_project(state).await;
+    let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities =
+        vec![crate::agent_start::CAPABILITY.into(), CAPABILITY.into()];
+    for (key, missing, slow, paid) in [
+        ("missing", Some("codex"), None, false),
+        ("quick", None, Some("claude"), false),
+        ("slow", Some("codex"), Some("claude"), false),
+        ("uncertain", None, Some("claude"), true),
+    ] {
+        state.credential_profiles = Arc::new(
+            provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+                state
+                    .descriptor
+                    .database_path
+                    .parent()
+                    .unwrap()
+                    .to_path_buf(),
+                state.store.clone(),
+                Arc::new(Checks {
+                    missing,
+                    slow,
+                    paid,
+                }),
+            ),
+        );
+        wire.body = json!({"schemaVersion":1,"idempotencyKey":key,"note":"Compare options",
+            "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+            "worktree":{"kind":"project_root"},"prepareOnly":true});
+        let answer = dispatch(state, &wire).await;
+        if paid {
+            assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
+            continue;
+        }
+        let answer = answer.unwrap();
+        let notice = &answer["providerNotice"];
+        if key == "quick" {
+            assert_eq!(notice["reason"], "room");
+            assert_eq!(
+                notice["leftOut"],
+                json!([{"providerId":"claude","executionProfile":{"kind":"provider_default"},"reason":"unconfirmed"}])
+            );
+        } else {
+            assert_eq!(answer["receipt"]["plan"]["request"]["providerId"], "claude");
+            assert_eq!(notice["reason"], "only_login");
+            assert!(notice.get("leftOut").is_none());
+        }
+    }
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}

@@ -123,6 +123,11 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
+    /// Only a confirmed missing program rules out an otherwise unknown login.
+    fn program_missing(&self, _provider: &ProviderIdV1) -> bool {
+        false
+    }
+
     /// How many process sessions run the provider on the account `folder`.
     fn sessions_on(
         &self,
@@ -321,6 +326,16 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        use crate::provider_executable::{
+            provider_executable_missing, resolve_provider_executable,
+        };
+        dure_provider_adapter::native_provider_preflight_plan(provider).is_some_and(|plan| {
+            resolve_provider_executable(&plan.executable)
+                .is_err_and(|error| provider_executable_missing(&error))
+        })
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.platform_home.as_deref()
     }
@@ -2125,6 +2140,10 @@ where
         provider_id: &ProviderIdV1,
     ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
         self.launch_preparer.usage_check_stamp(provider_id)
+    }
+
+    pub(crate) fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        self.launch_preparer.program_missing(provider)
     }
 
     /// Check the launch environment without preparing or copying any profile.

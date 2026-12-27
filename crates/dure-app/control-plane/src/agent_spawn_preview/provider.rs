@@ -59,19 +59,20 @@ pub(super) async fn choose(
     // provider's turn, or extend the deadline by the size of the list.
     let checks = candidates
         .iter_mut()
-        .map(|(candidate, account)| check(state, candidate, account.as_ref(), now));
+        .map(|(candidate, account)| check(state, candidate, account.as_ref(), now, deadline));
     let results = together(checks, deadline).await;
     let mut rooms = Vec::new();
     let mut choices = Vec::new();
     let mut logins = Vec::new();
+    let mut left_out = Vec::new();
     for (index, result) in results.into_iter().enumerate() {
         let (candidate, account) = &candidates[index];
         let mut detail = match result {
             Ok((room, notice)) => {
-                let reason = if notice["reason"] == "paid" {
-                    "paid"
-                } else {
-                    "unknown"
+                let reason = match notice["reason"].as_str() {
+                    Some("paid") => "paid",
+                    Some("unconfirmed") => "unconfirmed",
+                    _ => "unknown",
                 };
                 rooms.push(room);
                 choices.push((index, notice));
@@ -84,6 +85,9 @@ pub(super) async fn choose(
         if let Some(account) = account {
             detail["accountName"] = json!(account.name);
         }
+        if detail["reason"] == "unconfirmed" {
+            left_out.push(detail.clone());
+        }
         logins.push(detail);
     }
     let best = state
@@ -94,9 +98,12 @@ pub(super) async fn choose(
     let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
         return Err(no_room(logins, now));
     };
-    let (index, notice) = choices.swap_remove(index);
+    let (index, mut notice) = choices.swap_remove(index);
     *request = candidates.swap_remove(index).0;
     if fresh {
+        if !left_out.is_empty() {
+            notice["leftOut"] = json!(left_out);
+        }
         Ok(notice)
     } else {
         Ok(json!({"reason":"only_login","accountName":notice["accountName"]}))
@@ -118,7 +125,12 @@ async fn together<T>(
 fn sole_login(logins: &[Value]) -> bool {
     logins
         .iter()
-        .filter(|entry| entry["reason"] != "signed_out")
+        .filter(|entry| {
+            !matches!(
+                entry["reason"].as_str(),
+                Some("signed_out" | "not_installed")
+            )
+        })
         .count()
         == 1
 }
@@ -143,9 +155,13 @@ async fn check(
     candidate: &mut AgentSpawnPreviewIntentV1,
     account: Option<&ProviderRecoveryAccountV1>,
     now: i64,
+    deadline: Instant,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
     let provider = &candidate.provider_id;
     let profile = &candidate.execution_profile;
+    if state.credential_profiles.program_missing(provider) {
+        return Err(json!({"reason":"not_installed"}));
+    }
     let unconfirmed = || json!({"reason":"unconfirmed"});
     let signed_out = || json!({"reason":"signed_out"});
     let unsupported = || json!({"reason":"unsupported"});
@@ -160,12 +176,9 @@ async fn check(
     if login.signed_in == Some(false) {
         return Err(signed_out());
     }
-    let automatic_group = provider.as_str() == "antigravity" && candidate.model.is_none();
-    let model = candidate
-        .model
-        .as_ref()
-        .map(|m| m.as_str())
-        .or(automatic_group.then_some("gemini"));
+    let requested = candidate.model.as_ref().map(|m| m.as_str());
+    let model = quota_model(provider, requested)?;
+    let automatic_group = requested.is_none() && model.is_some();
     let room = included_room(provider, account, &login, model, now)?;
     if !automatic_group && !supported(state, candidate) {
         return Err(unsupported());
@@ -175,34 +188,79 @@ async fn check(
         .check_launch_links(provider, profile)
         .await
         .map_err(|_| unconfirmed())?;
-    match state
-        .credential_profiles
-        .launch_sign_in(provider, profile, now)
-        .await
-    {
-        Some(true) => (),
-        Some(false) => return Err(signed_out()),
-        None => {
-            let runtime = state
-                .structured_runtimes
-                .resolve(provider)
-                .ok_or_else(unconfirmed)?;
-            match runtime
-                .confirm_login(provider, profile, super::LOGIN_PROBE)
-                .await
-            {
-                Ok(true) => (),
-                Err(error) if error.code == "codex_app_server_credential_unavailable" => {
-                    return Err(signed_out());
-                }
-                _ => return Err(unconfirmed()),
+    let needs_catalog = model.is_some() || candidate.effort.is_some();
+    let mut timed_out = false;
+    let listing = if needs_catalog && provider.as_str() == "codex" {
+        let runtime = state
+            .structured_runtimes
+            .resolve(provider)
+            .ok_or_else(unconfirmed)?;
+        match timeout_at(deadline, runtime.login_catalog(provider, profile)).await {
+            Ok(Ok(Some(models))) => Some(provider_model_catalog::catalog_response(
+                models,
+                state.structured_runtimes.runtime_version(provider),
+            )),
+            Ok(Err(error)) if error.code == "codex_app_server_credential_unavailable" => {
+                return Err(signed_out());
+            }
+            Ok(_) => return Err(unconfirmed()),
+            Err(_) => {
+                timed_out = true;
+                None
             }
         }
-    }
-    if model.is_some() || candidate.effort.is_some() {
-        let catalog = catalog(state, candidate, account)
-            .await
-            .ok_or_else(unconfirmed)?;
+    } else {
+        let sign_in = async {
+            match state
+                .credential_profiles
+                .launch_sign_in(provider, profile, now)
+                .await
+            {
+                Some(true) => Ok(()),
+                Some(false) => Err(signed_out()),
+                None => {
+                    let runtime = state
+                        .structured_runtimes
+                        .resolve(provider)
+                        .ok_or_else(unconfirmed)?;
+                    match runtime
+                        .confirm_login(provider, profile, super::LOGIN_PROBE)
+                        .await
+                    {
+                        Ok(true) => Ok(()),
+                        Err(error) if error.code == "codex_app_server_credential_unavailable" => {
+                            Err(signed_out())
+                        }
+                        _ => Err(unconfirmed()),
+                    }
+                }
+            }
+        };
+        let listing = async {
+            if needs_catalog {
+                catalog(state, candidate, account)
+                    .await
+                    .map(Some)
+                    .ok_or_else(unconfirmed)
+            } else {
+                Ok(None)
+            }
+        };
+        let (sign_in, listing) =
+            tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
+        match sign_in {
+            Ok(result) => result?,
+            Err(_) => timed_out = true,
+        }
+        match listing {
+            Ok(result) => result?,
+            Err(_) => {
+                timed_out = true;
+                None
+            }
+        }
+    };
+    if let Some(catalog) = listing {
         let effort = candidate.effort.as_ref().map(|e| e.as_str());
         let chat = candidate.interaction_preference.is_none();
         if automatic_group {
@@ -216,7 +274,40 @@ async fn check(
             return Err(unsupported());
         }
     }
+    apply_timeout(room, timed_out, automatic_group)
+}
+
+fn apply_timeout(
+    mut room: (ProviderLaunchRoomV1, Value),
+    timed_out: bool,
+    automatic_group: bool,
+) -> Result<(ProviderLaunchRoomV1, Value), Value> {
+    if timed_out {
+        // A timeout is never evidence of sign-in or spare room. The ordinary
+        // start can still validate this exact login if no other is possible.
+        if automatic_group {
+            return Err(json!({"reason":"unconfirmed"}));
+        }
+        room.0.reading = None;
+        room.1["reason"] = json!("unconfirmed");
+    }
     Ok(room)
+}
+
+/// Automatic choices can spend only the Gemini allowance on Antigravity.
+/// An explicit service and model bypass the selector altogether.
+fn quota_model<'a>(
+    provider: &ProviderIdV1,
+    model: Option<&'a str>,
+) -> Result<Option<&'a str>, Value> {
+    if provider.as_str() != "antigravity" {
+        return Ok(model);
+    }
+    let model = model.unwrap_or("gemini");
+    if dure_app::quota_family_word(model).as_deref() != Some("gemini") {
+        return Err(json!({"reason":"unsupported"}));
+    }
+    Ok(Some(model))
 }
 
 fn gemini_model<'a>(catalog: &'a Value, effort: Option<&str>, chat: bool) -> Option<&'a str> {
@@ -568,6 +659,11 @@ mod tests {
         assert_eq!(model, Some("gemini-test"));
         assert_eq!(gemini_model(&catalog, Some("max"), true), None);
         let id = ProviderIdV1::new("antigravity").unwrap();
+        assert_eq!(quota_model(&id, None).unwrap(), Some("gemini"));
+        assert_eq!(quota_model(&id, model).unwrap(), model);
+        for other in ["claude-test", "gpt-test"] {
+            assert!(quota_model(&id, Some(other)).is_err());
+        }
         let group = |name: &str, used| GroupUsageWindowV1 {
             group: name.into(),
             window: "5h".into(),
@@ -583,6 +679,7 @@ mod tests {
                     assert_eq!(result.unwrap_err()["reason"], "limit");
                 } else {
                     let (room, notice) = result.unwrap();
+                    assert!(apply_timeout((room.clone(), notice.clone()), true, true).is_err());
                     assert_eq!(room.reading, Some((10.0, 100)));
                     assert_eq!(notice["window"], "5h");
                     assert_eq!(notice["leftPercent"], 90);
@@ -646,5 +743,9 @@ mod tests {
             assert!(!sole_login(&[paid.clone(), json!({"reason":reason})]));
         }
         assert!(sole_login(&[paid, json!({"reason":"signed_out"})]));
+        assert!(sole_login(&[
+            json!({"providerId":"claude","reason":"unknown"}),
+            json!({"providerId":"codex","reason":"not_installed"}),
+        ]));
     }
 }
