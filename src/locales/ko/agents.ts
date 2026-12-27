@@ -475,6 +475,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudContactLost.said": "Dure와 이 Codex Cloud 작업의 연결이 끊겼습니다. 에이전트는 클라우드에서 계속 작업 중일 수 있습니다.",
 	"agents.chat.cloudContactLost.check": "다시 요청하기 전에 Codex에서 스레드를 확인하세요.",
 	"agents.chat.cloudContactLost.startNew": "Dure가 이 스레드를 이어갈 수 없습니다. 계속하려면 새 에이전트를 시작하세요.",
+	"agents.chat.cloudPush.byDefault": "Dure가 변경 사항을 {branch} 브랜치에 푸시하도록 요청했습니다. 게시하지 말라고 한 작업은 제외됩니다.",
+	"agents.chat.cloudPush.asTold": "Dure가 작업에서 요청한 것만 {branch} 브랜치에 게시하도록 요청했습니다.",
 	"agents.chat.cloudResult.here": "변경 사항이 이 프로젝트의 {branch} 브랜치에 있습니다.",
 	"agents.chat.cloudResult.notFetched": "Dure가 변경 사항을 가져오지 못했습니다. origin에 {branch} 브랜치가 있는지 확인하세요.",
 	"agents.chat.cloudResult.different": "Dure가 변경 사항을 가져오지 않았습니다. origin의 {branch} 브랜치가 에이전트가 푸시했다고 한 내용과 다릅니다. 에이전트에게 확인을 요청하세요.",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readCloudResult } from "@/lib/agents/chat/cloudResult";
+import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
 
 const evidence = (value: unknown, namespace = "dure", kind = "cloud_result") =>
 	({ type: "provider_evidence", namespace, kind, value }) as const;
@@ -26,5 +26,17 @@ describe("readCloudResult", () => {
 		expect(readCloudResult(evidence({ ...value, state: "toString" }))).toBeUndefined();
 		expect(readCloudResult(evidence({ ...value, branch: "" }))).toBeUndefined();
 		expect(readCloudResult(evidence(null))).toBeUndefined();
+	});
+});
+
+describe("readCloudPushRequest", () => {
+	it("reads what Dure asked for, and nothing from other evidence", () => {
+		const branch = "codex/dure-1";
+		const read = (value: unknown, kind = "cloud_push_request") =>
+			readCloudPushRequest(evidence(value, "dure", kind))?.copy;
+		expect(read({ branch, byDefault: true })).toBe("agents.chat.cloudPush.byDefault");
+		expect(read({ branch, byDefault: false })).toBe("agents.chat.cloudPush.asTold");
+		expect(read({ branch })).toBeUndefined();
+		expect(read({ branch, byDefault: true }, "cloud_result")).toBeUndefined();
 	});
 });

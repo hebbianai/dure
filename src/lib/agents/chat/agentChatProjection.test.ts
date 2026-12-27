@@ -1170,6 +1170,16 @@ describe("agent chat projection", () => {
 			kind: "cloud_result",
 			value: { branch: "codex/dure-1", commit: "a", state: "here" },
 		};
+		const asked = row(3);
+		asked.item.body = {
+			type: "provider_evidence",
+			namespace: "dure",
+			kind: "cloud_push_request",
+			value: { branch: "codex/dure-1", byDefault: true },
+		};
+		// What Dure added to the message stays in the turn, right below it.
+		const [turn] = projectAgentChatTranscript([lifecycleRow(1, "turn_started", ids), row(2), asked]);
+		expect(turn?.kind === "turn" && turn.rows.map((shown) => shown.timeline)).toEqual([row(2), asked]);
 		const rows = [lifecycleRow(2, "turn_started", ids), row(3), result];
 		const kinds = (all: AgentTimelinePageV1["rows"]) =>
 			projectAgentChatTranscript(all).map((block) =>

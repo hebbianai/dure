@@ -37,6 +37,34 @@ pub struct AgentCloudResultV1 {
     pub state: AgentCloudResultStateV1,
 }
 
+pub const AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1: &str = "cloud_push_request";
+
+/// What Dure added to a cloud agent's first message about its changes. It
+/// stands in that turn, so nobody has to guess what the agent was told.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCloudPushRequestV1 {
+    pub branch: String,
+    /// Dure asked for a push unless the task says not to publish. Otherwise
+    /// it asked to publish only what the task asks for.
+    pub by_default: bool,
+}
+
+impl AgentCloudPushRequestV1 {
+    #[must_use]
+    pub fn into_body(self) -> AgentTimelineItemBodyV1 {
+        dure_evidence(AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1, self)
+    }
+}
+
+fn dure_evidence(kind: &str, value: impl Serialize) -> AgentTimelineItemBodyV1 {
+    AgentTimelineItemBodyV1::ProviderEvidence {
+        namespace: AGENT_DURE_EVIDENCE_NAMESPACE_V1.to_owned(),
+        kind: kind.to_owned(),
+        value: serde_json::to_value(value).unwrap_or_default(),
+    }
+}
+
 impl AgentCloudResultV1 {
     /// The result `body` holds; `None` for any other body.
     #[must_use]
@@ -59,11 +87,7 @@ impl AgentCloudResultV1 {
 
     #[must_use]
     pub fn into_body(self) -> AgentTimelineItemBodyV1 {
-        AgentTimelineItemBodyV1::ProviderEvidence {
-            namespace: AGENT_DURE_EVIDENCE_NAMESPACE_V1.to_owned(),
-            kind: AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1.to_owned(),
-            value: serde_json::to_value(self).unwrap_or_default(),
-        }
+        dure_evidence(AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, self)
     }
 
     /// What the agent that started this one hears.
@@ -94,6 +118,19 @@ impl AgentCloudResultV1 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_push_request_is_evidence_of_dures_own() {
+        let request = AgentCloudPushRequestV1 {
+            branch: "codex/dure-1".into(),
+            by_default: true,
+        };
+        assert_eq!(
+            serde_json::to_value(request.into_body()).unwrap(),
+            json!({"type":"provider_evidence","namespace":"dure","kind":"cloud_push_request",
+                "value":{"branch":"codex/dure-1","byDefault":true}})
+        );
+    }
 
     #[test]
     fn a_result_reads_only_from_dures_own_evidence() {

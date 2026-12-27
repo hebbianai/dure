@@ -415,7 +415,8 @@ pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, with
 
 mod cloud_result;
 pub use cloud_result::{
-    AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, AgentCloudResultStateV1, AgentCloudResultV1,
+    AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1, AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1,
+    AgentCloudPushRequestV1, AgentCloudResultStateV1, AgentCloudResultV1,
 };
 
 mod conversation_summary;

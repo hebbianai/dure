@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod repository;
 use dure_app::{
     AgentCloudResultV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
     AgentSpawnWorktreePolicyV1, structured_prompt_identity,
@@ -123,11 +124,12 @@ pub(super) async fn preflight(provider: &ManagedProviderExecutable) -> Result<()
 /// message about pushing its changes.
 #[cfg(test)]
 pub(crate) fn without_push_request(input: &str) -> String {
-    let (message, rest) = input
-        .split_once("\n\nWhenever you change files")
-        .expect("the first message asks for a push");
+    let (message, rest) = ["\n\nWhenever you change files", "\n\nOnly publish what"]
+        .iter()
+        .find_map(|request| input.split_once(request))
+        .expect("the first message says what to publish");
     let (_, later) = rest.split_once("at `COMMIT`").expect("its last line");
-    assert!(!later.contains("Whenever you change files"), "asked twice");
+    assert!(!later.contains("at `COMMIT`"), "said twice");
     format!("{message}{later}")
 }
 

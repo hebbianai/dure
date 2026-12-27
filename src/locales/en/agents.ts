@@ -477,6 +477,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.cloudContactLost.said": "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.",
 	"agents.chat.cloudContactLost.check": "Check the thread in Codex before asking again.",
 	"agents.chat.cloudContactLost.startNew": "Dure can't continue this thread. Start a new agent to go on.",
+	"agents.chat.cloudPush.byDefault": "Dure asked it to push its changes to {branch}, unless the task says not to publish them.",
+	"agents.chat.cloudPush.asTold": "Dure asked it to publish only what the task asks for, to {branch}.",
 	"agents.chat.cloudResult.here": "The changes are in this project, in branch {branch}.",
 	"agents.chat.cloudResult.notFetched": "Dure couldn't bring the changes here. Check whether origin has branch {branch}.",
 	"agents.chat.cloudResult.different": "Dure didn't take the changes: branch {branch} on origin isn't what the agent said it pushed. Ask the agent to check it.",

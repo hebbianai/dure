@@ -26,7 +26,8 @@ use crate::provider_turn_boundary::TurnBoundary;
 pub(super) mod catalog;
 mod events;
 mod result;
-use super::cloud;
+use super::cloud::{self, repository::Repository};
+use dure_source_control::forge::Forge;
 use events::{Event, Failure};
 
 // Allow a cold resume to start without letting a silent client hold the queue indefinitely.
@@ -143,6 +144,7 @@ pub(super) struct CodexCloud {
     environment_id: Option<String>,
     first_message: AgentClientMessageIdV1,
     service: Arc<AgentConversationService<SqliteDomainStore>>,
+    forge: Forge,
     active: Arc<Mutex<Clients>>,
     admission: Arc<Admission>,
 }
@@ -163,6 +165,7 @@ impl CodexCloud {
             environment_id,
             first_message,
             service,
+            forge: Forge::on_path(),
             active: Arc::default(),
             admission: Arc::default(),
         }
@@ -266,6 +269,19 @@ impl CodexCloud {
             }
             command => command?,
         };
+        let branch = cloud::result_branch(binding);
+        // The thread remembers what its first message says for every later one.
+        let (input, added) = if binding.provider_conversation_ref.is_none() {
+            let repository = cloud::repository::read(&self.cwd, &self.forge).await;
+            let request = result::request(&branch, &repository);
+            let added = AgentCloudPushRequestV1 {
+                branch: branch.clone(),
+                by_default: matches!(repository, Repository::Private(_)),
+            };
+            (format!("{}\n\n{request}", intent.input), Some(added))
+        } else {
+            (intent.input.clone(), None)
+        };
         let mut child = command
             .spawn()
             .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
@@ -299,12 +315,6 @@ impl CodexCloud {
         }
         drop(slot);
         let active = self.active.clone();
-        let branch = cloud::result_branch(binding);
-        let input = match binding.provider_conversation_ref {
-            // The thread remembers it for every later message.
-            None => format!("{}\n\n{}", intent.input, result::request(&branch)),
-            Some(_) => intent.input.clone(),
-        };
         let (ack, receipt) = oneshot::channel();
         let mut stream = Turn {
             turn,
@@ -316,6 +326,7 @@ impl CodexCloud {
             committed,
             cwd: self.cwd.clone(),
             branch,
+            added,
             pushed: None,
         };
         tokio::spawn(async move {
@@ -452,6 +463,8 @@ struct Turn {
     cwd: PathBuf,
     /// Where the agent was asked to push its changes.
     branch: String,
+    /// What Dure added to this message, until the conversation says so.
+    added: Option<AgentCloudPushRequestV1>,
     /// The commit its answer says that it pushed there.
     pushed: Option<String>,
 }
@@ -799,6 +812,9 @@ impl Turn {
                     }
                     if self.ack.is_some() {
                         self.take_over().await?;
+                        if let Some(added) = self.added.take() {
+                            self.append([added.into_body()]).await?;
+                        }
                         self.admission.started(self.turn.clone());
                         if let Some(ack) = self.ack.take() {
                             let _ = ack.send(Ok(json!({"started":true})));

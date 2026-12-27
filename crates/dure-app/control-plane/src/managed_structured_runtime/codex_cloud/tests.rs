@@ -148,7 +148,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
         format!(
             "hello first\n\n\n{}hello again\n",
-            result::request(&cloud::result_branch(&binding))
+            result::request(&cloud::result_branch(&binding), &Repository::Other(None))
         )
     );
 }
@@ -786,4 +786,113 @@ async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
             state: AgentCloudResultStateV1::NotFetched,
         }]
     );
+}
+
+/// The rule of #4429 for each repository: only a private one is asked for a
+/// push by default, and the conversation always says what Dure added.
+#[tokio::test]
+async fn only_a_private_repository_is_asked_for_a_push_by_default() {
+    let origin = Some("git@github.com:sample/repo.git");
+    let seen = || Repository::Other(Some("sample/repo".into()));
+    let private = || Repository::Private("sample/repo".into());
+    for (origin, gh, order, repository) in [
+        (origin, "echo private", "Fix it.", private()),
+        (origin, "echo private", "Fix it. Don't publish.", private()),
+        (origin, "echo public", "Fix it.", seen()),
+        (origin, "echo public", "Fix it and push it.", seen()),
+        (origin, "echo internal", "Fix it.", seen()),
+        (origin, "exit 1", "Fix it.", seen()),
+        (
+            Some("https://example.test/sample/repo"),
+            "echo private",
+            "Fix it.",
+            Repository::Other(None),
+        ),
+        (None, "echo private", "Fix it.", Repository::Other(None)),
+    ] {
+        let (temp, mut provider, binding) = client(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+        ))
+        .await;
+        let git = |arguments: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(temp.path())
+                .args(arguments)
+                .status();
+            assert!(status.unwrap().success(), "{arguments:?}");
+        };
+        git(&["init", "-q", "."]);
+        if let Some(origin) = origin {
+            git(&["remote", "add", "origin", origin]);
+        }
+        let program = temp.path().join("gh");
+        write_fixture_executable(
+            &program,
+            format!("#!/bin/sh\necho \"$*\" > gh.args\n{gh}\n"),
+        );
+        provider.forge = Forge::at(program);
+        let mut first = intent(&binding, "first");
+        first.input = order.into();
+        provider
+            .service
+            .start_turn(&provider, &first, None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+
+        let branch = cloud::result_branch(&binding);
+        let request = result::request(&branch, &repository);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+            format!("{order}\n\n{request}")
+        );
+        let by_default = matches!(repository, Repository::Private(_));
+        assert_eq!(
+            request.contains("unless the user says not to publish"),
+            by_default
+        );
+        assert_eq!(
+            request.contains("Only publish what the user asks for"),
+            !by_default
+        );
+        assert!(request.contains(&branch) && request.contains("never force a push"));
+        if repository != Repository::Other(None) {
+            assert!(request.contains("sample/repo"));
+            assert_eq!(
+                std::fs::read_to_string(temp.path().join("gh.args"))
+                    .unwrap()
+                    .trim(),
+                "api --hostname github.com repos/sample/repo --jq .visibility"
+            );
+        }
+        let added = AgentCloudPushRequestV1 { branch, by_default }.into_body();
+        assert_eq!(
+            page.rows
+                .iter()
+                .filter(|row| row.item.body == added)
+                .count(),
+            1
+        );
+        // It stands in the turn, before anything the agent says.
+        let at = |body: &dyn Fn(&AgentTimelineItemBodyV1) -> bool| {
+            page.rows
+                .iter()
+                .position(|row| body(&row.item.body))
+                .unwrap()
+        };
+        assert!(
+            at(&|body| *body == added)
+                > at(&|body| matches!(
+                    body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: AgentTimelineMessageRoleV1::User,
+                        ..
+                    }
+                ))
+        );
+    }
 }

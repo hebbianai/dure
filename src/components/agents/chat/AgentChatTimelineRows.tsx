@@ -10,7 +10,7 @@ import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
-import { ChatCloudResult } from "@/components/agents/chat/ChatCloudResult";
+import { ChatCloudBranch } from "@/components/agents/chat/ChatCloudBranch";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
@@ -63,7 +63,7 @@ import {
 	sessionExitDetail,
 	sessionHeldUntil,
 } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readCloudResult } from "@/lib/agents/chat/cloudResult";
+import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import {
 	type PlanStepState,
@@ -337,7 +337,10 @@ function TimelineRow({
 			return <HistoryBoundaryRow itemId={projected.timeline.item.itemId} />;
 		case "provider_evidence": {
 			const result = readCloudResult(body);
-			if (result) return <ChatCloudResult result={result} rowKey={projected.key} />;
+			if (result)
+				return <ChatCloudBranch says={result} attention={!result.here} rowKey={projected.key} />;
+			const asked = readCloudPushRequest(body);
+			if (asked) return <ChatCloudBranch says={asked} rowKey={projected.key} />;
 			const skipped = readSkippedHooks(body);
 			return skipped ? (
 				<ChatSkippedHooks skipped={skipped} rowKey={projected.key} />

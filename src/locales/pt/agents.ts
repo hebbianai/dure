@@ -475,6 +475,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudContactLost.said": "O Dure perdeu o contato com este turno do Codex Cloud. O agente ainda pode estar trabalhando na nuvem.",
 	"agents.chat.cloudContactLost.check": "Verifique a conversa no Codex antes de pedir de novo.",
 	"agents.chat.cloudContactLost.startNew": "O Dure não consegue continuar esta conversa. Inicie um novo agente para prosseguir.",
+	"agents.chat.cloudPush.byDefault": "O Dure pediu que ele envie as alterações para o branch {branch}, a menos que a tarefa diga para não publicá-las.",
+	"agents.chat.cloudPush.asTold": "O Dure pediu que ele publique apenas o que a tarefa pede, no branch {branch}.",
 	"agents.chat.cloudResult.here": "As alterações estão neste projeto, no branch {branch}.",
 	"agents.chat.cloudResult.notFetched": "O Dure não conseguiu trazer as alterações. Verifique se o branch {branch} existe no origin.",
 	"agents.chat.cloudResult.different": "O Dure não trouxe as alterações: o branch {branch} no origin não é o que o agente disse ter enviado. Peça ao agente para verificar.",

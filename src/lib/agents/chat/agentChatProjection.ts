@@ -6,7 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readCloudResult } from "@/lib/agents/chat/cloudResult";
+import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -400,7 +400,7 @@ function onlyItsMessage(
 ): boolean {
 	const held = rows
 		.map(({ timeline }) => timeline.item.body)
-		.filter(({ type }) => type !== "lifecycle");
+		.filter((body) => body.type !== "lifecycle" && !readCloudPushRequest(body));
 	return (
 		startedAtMs !== null &&
 		held.length === 1 &&
@@ -480,6 +480,8 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 		case "plan":
 		case "error":
 			return true;
+		case "provider_evidence":
+			return readCloudPushRequest(row.item.body) !== undefined;
 		default:
 			return false;
 	}
@@ -503,7 +505,8 @@ function standaloneBlocks(
  * conversation contract permits one active turn, so unkeyed rows between its
  * durable start and terminal lifecycle belong to that turn. Provider evidence
  * remains durable but is intentionally absent from the transcript, except for
- * the hooks that don't run now (`currentSkippedHooksRow`). */
+ * the hooks that don't run now (`currentSkippedHooksRow`) and what Dure says
+ * about a cloud agent's branch. */
 export function projectAgentChatTranscript(
 	journal: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
@@ -560,7 +563,7 @@ export function projectAgentChatTranscript(
 		}
 		// A queue's state row draws nothing: `showInputOnce` has read it.
 		if (
-			body.type === "provider_evidence" ||
+			(body.type === "provider_evidence" && !readCloudPushRequest(body)) ||
 			body.type === "queued_input" ||
 			summarized(row.item)
 		)

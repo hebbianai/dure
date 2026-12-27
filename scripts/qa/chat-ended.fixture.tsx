@@ -11,7 +11,8 @@
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
 // A cloud error code shows that failed turn. `cloud_refused_followup` also
 // gives the message back to the composer. `cloud_result_` and a state show where
-// the changes of a cloud agent's turn are. `-narrow` draws a narrow pane.
+// the changes of a cloud agent's turn are, and `cloud_push_` what Dure asked
+// it to do with them. `-narrow` draws a narrow pane.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -254,6 +255,24 @@ if (cloudResult) {
 		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
 	];
 }
+const cloudPush = scene.match(/^cloud_push_(default|task)$/)?.[1];
+if (cloudPush) {
+	SCENES[scene] = [
+		...unread.slice(0, 2),
+		row(
+			6,
+			{
+				type: "provider_evidence",
+				namespace: "dure",
+				kind: "cloud_push_request",
+				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", byDefault: cloudPush === "default" },
+			},
+			"qa-message",
+		),
+		row(7, { type: "message", role: "assistant", markdown: "The tests now run on Windows too: 212 pass." }, "qa-message"),
+		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
+	];
+}
 const hasTranscript = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
@@ -265,7 +284,7 @@ const base = qaChatSessionView({
 				? [...talk, ...SCENES[scene]]
 				: [...talk, exit],
 });
-if ((cloud || cloudResult) && base.page) {
+if ((cloud || cloudResult || cloudPush) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
 }
