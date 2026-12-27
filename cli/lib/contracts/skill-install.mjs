@@ -21,8 +21,9 @@ export const SKILL_RECEIPT_SCHEMA = 1;
  * Five states, in the order the settings page should trust them:
  *
  * - "missing"   — no file on disk, regardless of what a receipt says.
- * - "current"   — disk matches the receipt (or, with no receipt, matches the
- *   bundle directly — see below) and the receipt (if any) matches the bundle.
+ * - "current"   — disk matches the bundle, whatever the receipt says: an
+ *   install that was cut short leaves the receipt of the copy before. Also a
+ *   copy that a newer Dure installed: this CLI's is then the older one.
  * - "outdated"  — disk matches the receipt, but the bundle has moved on;
  *   installing again would be a same-content overwrite, so it's safe.
  * - "modified"  — disk no longer matches the receipt: the user edited their
@@ -40,11 +41,12 @@ export const SKILL_RECEIPT_SCHEMA = 1;
  * not nagged as unmanaged. Task 2 writes the receipt for that case silently
  * on next observation; this function only ever reports, never writes.
  */
-export function skillInstallState({ diskDigest, receiptDigest, bundleDigest }) {
+export function skillInstallState({ diskDigest, receiptDigest, bundleDigest, installedByNewer = false }) {
 	if (!diskDigest) return "missing";
-	if (!receiptDigest) return diskDigest === bundleDigest ? "current" : "unmanaged";
+	if (diskDigest === bundleDigest) return "current";
+	if (!receiptDigest) return "unmanaged";
 	if (diskDigest !== receiptDigest) return "modified";
-	return receiptDigest === bundleDigest ? "current" : "outdated";
+	return installedByNewer ? "current" : "outdated";
 }
 
 /**

@@ -879,6 +879,8 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    /// Progress probes run at most once a minute, independently of admissions.
+    schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,

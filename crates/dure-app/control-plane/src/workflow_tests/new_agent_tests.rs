@@ -176,6 +176,8 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
         .await
         .unwrap();
     assert_eq!(kept[0]["author"], json!(opened.person));
+    let row = &super::kept_notice_tests::recent(&state).await["items"][0];
+    assert_eq!(row["messagesReceived"], true, "{row}");
     assert!(
         opened
             .pending(&home, None, 20, Default::default())
