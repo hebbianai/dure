@@ -261,6 +261,7 @@ it.each([["runs", "show"], ["runtime", "get"]])(
     expect(applying).toContain("Finish: dure hmux rehost finish agent-1 --from-session runtime-native-1 " +
       "--workspace workspace-1 --operation-id held-1 --confirm-restart --backend fixture --json");
     expect(applying).not.toContain("Recover:");
+    if (action === "show") expect(applying).toContain("Switch account:");
     const report = JSON.parse(await read("--json"));
     expect((report.runtime ?? report.result).pendingNativeRehost).toEqual(runtime.pendingNativeRehost);
     expect(report.continuation.finish).toEqual(["hmux", "rehost", "finish", "agent-1", "--from-session",
@@ -270,7 +271,12 @@ it.each([["runs", "show"], ["runtime", "get"]])(
     runtime.pendingNativeRehost = { state: "unavailable" };
     const unknown = await read();
     expect(unknown).toContain("Restart status unavailable");
-    expect(unknown).not.toMatch(/: stable|: applying|Recover:|Finish:/u);
+    expect(unknown).toContain(": stable");
+    expect(unknown).not.toMatch(/: applying|Finish:/u);
+    if (action === "show") {
+      expect(unknown).toContain("Recover:");
+      expect(unknown).toContain("Switch account:");
+    }
     expect(nativeCalls()).toEqual([]);
   },
 );

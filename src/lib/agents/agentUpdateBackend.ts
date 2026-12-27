@@ -17,6 +17,7 @@ import {
 	followCommittedRuntime,
 	startStoppedAgentRuntime,
 } from "@/lib/agents/agentRuntimeStart";
+import { recordTerminalObservation } from "@/lib/agents/terminalLaunchPresentation";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
@@ -58,6 +59,22 @@ const CANNOT_RESTART: AgentUpdateRowState = {
 	cause: "cannot_restart",
 };
 
+function applyingRestart(
+	agentId: string,
+	observed: DureAgentRuntimeProjectionInspectResultV1,
+): AgentUpdateRowState | undefined {
+	if (observed.state !== "stable") return;
+	const state = useStore.getState();
+	if (observed.pendingNativeRehost || state.agentRuntimeLaunchPresentation[agentId]?.pendingNativeRehost) {
+		const agent = state.agents.find((one) => one.id === agentId);
+		const profile = runtimeProfileId(agentId);
+		if (profile) recordTerminalObservation(agent, profile, observed);
+	}
+	if (observed.pendingNativeRehost?.state === "applying") {
+		return { kind: "waiting", reason: null, message: t("agents.restart.restarting") };
+	}
+}
+
 /** What the agent reads as now, when no answer says for sure: the backend's
  * runtime decides (afterRestart). One that can't be read isn't known yet. */
 async function check(
@@ -73,6 +90,8 @@ async function check(
 	} catch {
 		return { kind: "checking", sourceRevision, message };
 	}
+	const applying = applyingRestart(agentId, observed);
+	if (applying) return applying;
 	const row = afterRestart(observed, sourceRevision, message);
 	if (row.kind === "updated" && observed.state === "stable") {
 		followCommittedRuntime(agentId, observed);
@@ -100,14 +119,10 @@ async function update({
 	const client = runtimeClient(agentId);
 	if (!client) return CANNOT_RESTART;
 	const source = await client.inspect(agentId);
-	if (source.state === "transitioning" || (source.state === "stable" && source.pendingNativeRehost)) {
-		return {
-			kind: "waiting",
-			reason: null,
-			message: source.state === "stable"
-				? t(source.pendingNativeRehost?.state === "applying" ? "agents.restart.restarting" : "common.unavailable")
-				: t("agents.update.changing"),
-		};
+	const applying = applyingRestart(agentId, source);
+	if (applying) return applying;
+	if (source.state === "transitioning") {
+		return { kind: "waiting", reason: null, message: t("agents.update.changing") };
 	}
 	if (source.state !== "stable") return afterRestart(source, null, "");
 	if (source.interactionProfile !== "native_cli") {

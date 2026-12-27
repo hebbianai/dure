@@ -173,7 +173,7 @@ export type PendingNativeRehost =
   | { readonly state: "applying"; readonly operationId: string }
   | { readonly state: "unavailable" };
 
-export function isPendingNativeRehost(value: unknown): value is PendingNativeRehost;
+export function parsePendingNativeRehost(value: unknown): PendingNativeRehost | undefined;
 
 export type RuntimeInspectionEnvelope =
   | (RuntimeTransitionEnvelope & {

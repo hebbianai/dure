@@ -1,4 +1,4 @@
-import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
+import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { Clock3 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
@@ -83,7 +83,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
-	const restart = useNativeRehostState(agent);
+	const restart = useNativeRehostApplying(agent);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
@@ -372,11 +372,10 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							>
 								{t("work.detail.showInSpace")}
 							</Button>
-							{restart ? (
-								<span role="status">
-									{t(restart === "applying" ? "agents.restart.restarting" : "common.unavailable")}
-								</span>
-							) : isStopped ? (
+							{restart && (
+								<span role="status">{t("agents.restart.restarting")}</span>
+							)}
+							{isStopped && !restart ? (
 								<Button
 									type="button"
 									variant="outline"

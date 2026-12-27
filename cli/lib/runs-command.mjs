@@ -783,9 +783,10 @@ function formatRun(report, reference, nowMs) {
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
+  const applying = runtime.pendingNativeRehost?.state === "applying";
   return withAgentId([
     ...(hasRuntime ? [
-      `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
+      `${reference.name}: ${applying ? "applying" : runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
@@ -803,9 +804,10 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
-      ...(runtime.pendingNativeRehost ? nativeRehostLines(report) : report.resumeRefusal ? [report.resumeRefusal.message] : [
+      ...nativeRehostLines(runtime.pendingNativeRehost, report.continuation),
+      ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
         `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-        `Recover: ${runCommandLine(reference, "resume")}`,
+        ...(applying ? [] : [`Recover: ${runCommandLine(reference, "resume")}`]),
       ]),
     ] : []),
   ], reference);

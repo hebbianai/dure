@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	act,
 	cleanup,
@@ -593,6 +595,41 @@ describe("NativeAgentPanel mount", () => {
 		expect(
 			screen.getByTestId("credential-switch").getAttribute("data-failure"),
 		).toBe("replacement failed");
+	});
+
+	it.each([true, false])("keeps terminal input live until exit with applying=%s", (applying) => {
+		const agent = mountedAgent(0);
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agent.id]: {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" },
+					pendingNativeRehost: applying
+						? { state: "applying", operationId: "held" }
+						: { state: "unavailable" },
+				},
+			},
+		});
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const view = render(<NativeAgentPanel {...props} />);
+		const terminal = screen.getByTestId("terminal-view");
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(false);
+		mocks.activity = "exited";
+		view.rerender(<NativeAgentPanel {...props} />);
+		expect(screen.getByTestId("terminal-view")).toBe(terminal);
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(true);
+		expect(mocks.terminalAttachRecovery?.transitioning).toBe(applying);
+		view.unmount();
+		useStore.setState({ agentRuntimeLaunchPresentation: {} });
 	});
 
 	it("disables terminal input on exit and restores it with the live lifecycle", () => {

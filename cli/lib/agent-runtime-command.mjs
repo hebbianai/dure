@@ -546,11 +546,14 @@ function formatLastWeek(week) {
     ? [`Last 7 days: ${counts[0]} rested · ${counts[1]} woken · ${counts[2]} failed to wake`] : [];
 }
 
-export function nativeRehostLines(report) {
-  const held = report.continuation;
-  return held?.finish
-    ? [`${held.onExecutionHost ? "Finish on the execution host" : "Finish"}: ${dureCommandLine(held.finish)}`]
-    : ["Restart status unavailable. Dure could not read the Hmux journal."];
+export function nativeRehostLines(restart, continuation) {
+  if (!restart) return [];
+  if (restart.state !== "applying") {
+    return ["Restart status unavailable. Dure could not read the Hmux journal."];
+  }
+  if (!continuation?.finish) return [];
+  const label = continuation.onExecutionHost ? "Finish on the execution host" : "Finish";
+  return [`${label}: ${dureCommandLine(continuation.finish)}`];
 }
 
 export function formatAgentRuntimeCommand(report, { registry } = {}) {
@@ -589,10 +592,12 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
-  const restart = report.result.pendingNativeRehost;
+  const restart = report.action === "get" ? report.result.pendingNativeRehost : undefined;
+  const state = restart?.state === "applying" ? "applying" :
+    restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable";
   const lines = [
-    `${label}: ${restart?.state ?? (restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable")}${profile ? ` (${profile})` : ""}`,
-    ...(restart ? nativeRehostLines(report) : []),
+    `${label}: ${state}${profile ? ` (${profile})` : ""}`,
+    ...nativeRehostLines(restart, report.continuation),
     ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),

@@ -291,7 +291,7 @@ impl CompletedRehosts {
 /// Publishes a rehost to the Agent its source belongs to. Production asks
 /// this backend; tests script the answer.
 pub(crate) trait RehostPublisher: Send + Sync {
-    /// A successful sweep can release readers without a journal read per Agent.
+    /// A sweep can release readers without a journal read per Agent.
     fn still_pending(&self, _pending: &HashSet<&str>) {}
 
     /// One this sweep ran to its receipt.
@@ -605,6 +605,18 @@ impl SweepReport {
     }
 }
 
+/// Release completed watches on every exit after the scan, even on error.
+struct SweepWatches<'a> {
+    publisher: &'a dyn RehostPublisher,
+    pending: HashSet<&'a str>,
+}
+
+impl Drop for SweepWatches<'_> {
+    fn drop(&mut self) {
+        self.publisher.still_pending(&self.pending);
+    }
+}
+
 /// One pass over every pending managed rehost in `discovery_root`.
 ///
 /// Journal reads, the runtime broker and expiry all block, so each runs on
@@ -630,12 +642,22 @@ pub(crate) async fn sweep(
         .as_millis()
         .try_into()
         .map_err(|_| "clock is out of range".to_string())?;
-    let operations = {
-        let root = discovery_root.clone();
-        tokio::task::spawn_blocking(move || managed_rehost_operations(&root))
-            .await
-            .map_err(|error| error.to_string())??
+    let root = discovery_root.clone();
+    let operations = tokio::task::spawn_blocking(move || managed_rehost_operations(&root))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+        // An unreadable scan cannot justify keeping recovery parked.
+        .inspect_err(|_| publisher.still_pending(&HashSet::new()))?;
+    // Include unvisited operations if expiry or resumption fails partway through.
+    let mut watches = SweepWatches {
+        publisher,
+        pending: operations
+            .pending
+            .iter()
+            .map(|op| op.operation_id.as_str())
+            .collect(),
     };
+    let pending = &mut watches.pending;
     let mut report = SweepReport::default();
     // Read only when an operation is old enough to ask about: it is a cold
     // scan of every edge this machine's rehosts ever made.
@@ -662,9 +684,7 @@ pub(crate) async fn sweep(
             HashMap::new()
         }
     };
-    let mut pending = HashSet::new();
     for operation in &operations.pending {
-        pending.insert(operation.operation_id.as_str());
         let mut retire = |expiry, cause| {
             if matches!(
                 expiry,
@@ -765,7 +785,6 @@ pub(crate) async fn sweep(
             }
         }
     }
-    publisher.still_pending(&pending);
     Ok(report)
 }
 

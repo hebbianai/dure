@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
 	act,
 	cleanup,
@@ -1167,6 +1168,37 @@ describe("WorkSide right panel", () => {
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(within(aside).queryByRole("button", { name: t("agents.update.open") })).toBeNull();
+	});
+
+	it.each([
+		[true, true], [true, false], [false, true], [false, false],
+	])("keeps Stop available with applying=%s and ended=%s", async (applying, ended) => {
+		const agent = agentA;
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agent.id]: {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" },
+					pendingNativeRehost: applying
+						? { state: "applying", operationId: "held" }
+						: { state: "unavailable" },
+				},
+			},
+		});
+		useAgentAttention.setState({ displayStates: { [agent.id]: ended ? "exited" : "waiting" } });
+		useWorkSideStore.getState().openTab(directRow(agent).key, "about");
+		renderConversation(directRow(agent));
+		const aside = within(screen.getByRole("complementary", { name: t("work.side.label") }));
+		// About can report a reservation beside Stop without covering a live pane.
+		expect(Boolean(aside.queryByText(t("agents.restart.restarting")))).toBe(applying);
+		const resume = aside.queryByRole("button", { name: t("common.resumeContinue") });
+		expect(Boolean(resume)).toBe(ended && !applying);
+		if (!resume) {
+			fireEvent.click(aside.getByRole("button", { name: t("work.side.about.stop") }));
+			await waitFor(() => expect(mocks.stopAndKeepAgent).toHaveBeenCalledOnce());
+		}
 	});
 
 	it("shows the claimed task summary, backend-owned Model and Effort rows without an open pane, immediate Stop when resting, confirm when working, and Resume after Stop", async () => {

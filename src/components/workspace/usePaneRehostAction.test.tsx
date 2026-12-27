@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
+import * as inspection from "@/lib/agents/agentRuntimeProjectionInspection";
 import * as refreshTiming from "@/lib/hmux/managed/managedRefreshTiming";
 import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
 import { projectAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeStoreProjector";
@@ -62,7 +63,7 @@ it("shows the backend restart and withdraws pane actions until the same selectio
 	const binding = managedBindingFixture();
 	const agent = agentFixture({ runtimeBinding: binding, conversationId: "conversation" });
 	const id = "agent:agent-1";
-	useStore.setState({ agents: [agent], agentRuntimeLaunchPresentation: {} });
+	useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" }, agentRuntimeLaunchPresentation: {} });
 	const read = {
 		routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", "local"),
 		selectionRevision: 1,
@@ -82,6 +83,9 @@ it("shows the backend restart and withdraws pane actions until the same selectio
 	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", {
 		...read, pendingNativeRehost: { state: "applying", operationId: "held-1" },
 	}));
+	expect(result.current.line).toBeNull();
+	expect(result.current.rehostBusy).toBe(true);
+	act(() => useStore.setState({ agentActivity: { [agent.id]: "exited" } }));
 	expect(result.current.line).toBe(t("agents.restart.restarting"));
 	expect(result.current.rehostBusy).toBe(true);
 	expect(result.current.rehostAvailable).toBe(false);
@@ -89,6 +93,15 @@ it("shows the backend restart and withdraws pane actions until the same selectio
 	for (const action of ["rehost", "refresh"] as const) {
 		expect(await invokePaneAction(id, action)).toMatchObject({ ok: false });
 	}
+	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", {
+		...read, pendingNativeRehost: { state: "unavailable" },
+	}));
+	expect(result.current.line).toBeNull();
+	expect(result.current.rehostBusy).toBe(false);
+	expect(result.current.refreshConversation).toBeDefined();
+	act(() => useStore.setState({ agentActivity: { [agent.id]: "waiting" } }));
+	expect(result.current.line).toBeNull();
+	expect(result.current.refreshConversation).toBeDefined();
 	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", read));
 	expect(result.current.line).toBeNull();
 	expect(result.current.refreshConversation).toBeDefined();
@@ -303,6 +316,42 @@ describe("Refresh failure toast", () => {
 				{ paneId: "agent:agent-1" },
 			),
 		);
+	});
+
+	it.each(["local", "ssh"] as const)("reads the same %s source immediately after a failed replacement", async (source) => {
+		const binding = source === "local" ? managedBindingFixture() : {
+			...managedBindingFixture(), source, hostId: "host-1", backendProfileId: "remote",
+			createIdempotencyKey: "create-1", commandBridgeNonce: "bridge-1",
+		};
+		const backendProfileId = source === "local" ? "local" : "remote";
+		const agent = agentFixture({ runtimeBinding: binding, conversationId: "exact-conversation" });
+		useStore.setState({ agents: [agent], agentRuntimeLaunchPresentation: {} });
+		const inspect = vi.spyOn(inspection, "inspectAgentRuntimeProjection").mockResolvedValue({
+			state: "stable", agentId: agent.id, interactionProfile: "native_cli",
+			routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", backendProfileId),
+			selectionRevision: 1, sessionId: binding.sessionId, workspaceId: binding.workspaceId,
+			launchSelection: { model: null, effort: null, permissionMode: "default" },
+			pendingNativeRehost: { state: "applying", operationId: "held" },
+		} as Awaited<ReturnType<typeof inspection.inspectAgentRuntimeProjection>>);
+		const request = source === "local" ? mocks.resume : mocks.rehost;
+		request.mockRejectedValueOnce(new Error("lost reply"));
+		const { result } = renderHook(() => usePaneRehostAction({
+			agent,
+			api: { id: "agent:agent-1" } as IDockviewPanelHeaderProps["api"],
+			commitWorkspaceLayout: undefined,
+			hmuxBinding: binding,
+			paneParamsRef: { current: { binding, sessionId: binding.sessionId } },
+		}));
+		await act(async () => {
+			if (source === "local") result.current.refreshConversation?.();
+			else result.current.rehostToCurrentBuild();
+		});
+		await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce());
+		expect(request).toHaveBeenCalledOnce();
+		expect(inspect).toHaveBeenCalledExactlyOnceWith({ agentId: agent.id, backendProfileId });
+		expect(result.current.refreshConversation).toBeUndefined();
+		expect(result.current.rehostAvailable).toBe(false);
+		expect(result.current.rehostBusy).toBe(true);
 	});
 
 	it("keeps the raw cause for any other Refresh failure", async () => {

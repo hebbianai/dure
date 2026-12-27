@@ -58,6 +58,13 @@ describe("shareLaunchPresentations", () => {
 	});
 	afterEach(() => stop());
 
+	it("keeps the launch settings when another window sends a newer restart state", () => {
+		const base = settings(2, "opus");
+		broadcast.hear?.("win-2", { agentId: "agent-1",
+			presentation: { ...base, pendingNativeRehost: { state: "future" } } });
+		expect(known()).toEqual({ ...base, pendingNativeRehost: { state: "unavailable" } });
+	});
+
 	it("shares and clears a restart without a selection revision change", () => {
 		const base = settings(2, "opus");
 		const pendingNativeRehost = { state: "applying", operationId: "held-1" };

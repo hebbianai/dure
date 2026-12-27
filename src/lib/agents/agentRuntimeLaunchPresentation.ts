@@ -16,14 +16,14 @@ export interface AgentRuntimeLaunchPresentation {
 }
 
 /** An old session or another backend with the same agent ID cannot hold this pane. */
-export function nativeRehostState(
+export function nativeRehostApplying(
 	agent: Agent,
 	presentation: AgentRuntimeLaunchPresentation | undefined,
 ) {
-	return presentation?.pendingNativeRehost &&
+	return (
+		presentation?.pendingNativeRehost?.state === "applying" &&
 		presentation.ownerKey === agentRuntimePresentationOwnerKey(agent)
-		? presentation.pendingNativeRehost.state
-		: undefined;
+	);
 }
 
 /** A backend selection revision is the sole ordering authority. The complete

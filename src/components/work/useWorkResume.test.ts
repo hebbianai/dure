@@ -63,6 +63,13 @@ describe("Resume away from an agent's own view (#3407)", () => {
 			pendingNativeRehost: { state: "applying", operationId: "held-1" },
 		}));
 		expect(result.current.resume).toBeUndefined();
+		act(() => projectAgentRuntimeAtRest(terminal.id, undefined, "local", {
+			routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", "local"),
+			selectionRevision: 1,
+			launchSelection: { model: null, effort: null, permissionMode: "default" },
+			pendingNativeRehost: { state: "unavailable" },
+		}));
+		expect(result.current.resume).toBeDefined();
 		act(() => useStore.setState({ agents: [], agentRuntimeLaunchPresentation: {} }));
 	});
 

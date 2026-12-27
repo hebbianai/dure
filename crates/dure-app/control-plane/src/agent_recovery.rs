@@ -849,9 +849,8 @@ async fn advance_locked(
             .await
             .map_err(|_| "agent_recovery_store_failed")?
         && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = *authority
-        && crate::managed_rehost_recovery::pending_native_rehost(state, &authority)
-            .await
-            .is_some()
+        && let Some(crate::managed_rehost_recovery::PendingNativeRehost::Applying { .. }) =
+            crate::managed_rehost_recovery::pending_native_rehost(state, &authority).await
     {
         state.rehost_watches.wait(&authority);
         return Ok(AgentRecoveryHoldV1::Owned);

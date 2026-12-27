@@ -763,12 +763,12 @@ it("shows a journaled restart until an announcement, without polling it", async 
 	runtime.stop();
 });
 
-it("records an unchanged answer as handled only after its bounded rereads", async () => {
+it.each([undefined, { state: "unavailable" }])("records an unchanged answer with restart %j as handled only after its bounded rereads", async (pendingNativeRehost) => {
 	vi.useFakeTimers();
 	const agent = nativeAgent();
 	setAgents([agent]);
 	const { inspect, projectRuntime, runtime } = harness();
-	inspect.mockResolvedValue(stableNative(agent));
+	inspect.mockResolvedValue({ ...stableNative(agent), pendingNativeRehost });
 
 	runtime.request({
 		agentId: agent.id,

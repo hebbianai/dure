@@ -663,3 +663,192 @@ async fn inspection_does_not_repair_a_missing_admission_lock() {
         json!({"state":"unavailable"})
     );
 }
+
+#[tokio::test]
+async fn inspection_has_one_deadline_even_when_only_the_exclusive_read_blocks() {
+    use std::os::fd::AsRawFd;
+    for mode in [libc::LOCK_SH, libc::LOCK_EX] {
+        let (_root, state, _, _) = fixture(Vec::new()).await;
+        bind(&state, "agent-current", CURRENT, 10).await;
+        select_native(&state, "agent-current").await;
+        let root = &state.hmux_identity.discovery_root;
+        strand(root, CURRENT);
+        let lock = std::fs::File::open(root.join(".recovery/journal_admission.lock")).unwrap();
+        // SAFETY: the open file owns the descriptor until the lock is dropped.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), mode) }, 0);
+        let read = tokio::time::timeout(
+            Duration::from_secs(2),
+            inspect_runtime(&state, "agent_runtime.inspect", "agent-current"),
+        )
+        .await;
+        drop(lock);
+        assert_eq!(
+            read.unwrap()["pendingNativeRehost"],
+            json!({"state":"unavailable"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn removal_forgets_a_wait_even_when_no_more_host_passes_list_the_agent() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-current", CURRENT, 10).await;
+    let agent_id = stop_and_keep(&state, "agent-current").await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    state.rehost_watches.wait(&authority);
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+    };
+    crate::agent_runtime_remove_apply::apply(&state, "remove-current", body)
+        .await
+        .unwrap();
+    assert_eq!(
+        state.rehost_watches.waiting(&agent_id, Some(&authority)),
+        None
+    );
+}
+
+struct Refusal(Option<PathBuf>);
+
+impl PendingRehostResumer for Refusal {
+    fn resume(&self, _: &PendingManagedRehostOperation) -> Result<(), ResumeFailure> {
+        if let Some(record) = &self.0 {
+            // The scan succeeded, but this operation can no longer be expired.
+            std::fs::write(record, "broken").unwrap();
+        }
+        Err(ResumeFailure {
+            code: "hmux_managed_rehost_unavailable".into(),
+            message: "source gone".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_expiry_error_on_b_still_releases_a() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-a", CURRENT, 10).await;
+    let agent = select_native(&state, "agent-a").await.agent_id;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let root = &state.hmux_identity.discovery_root;
+    let finish = start(root, CURRENT, "new-session");
+    let observed = inspect_runtime(&state, "agent_runtime.inspect", "agent-a").await;
+    assert_eq!(observed["pendingNativeRehost"]["state"], "applying");
+    state.rehost_watches.wait(&authority);
+    let completed = finish();
+    // B restarts A's successor. The store sees the same lineage, so it
+    // reaches the resumer before attempting expiry.
+    drop(reserve(root, ("new-session", CURRENT.1)));
+    let record = std::fs::read_dir(root.join(".recovery"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path != &completed
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("operation_")
+                && path.extension().is_some_and(|ext| ext == "json")
+        })
+        .unwrap();
+    let result = sweep(
+        root.clone(),
+        Arc::new(Refusal(Some(record))),
+        state.store.as_ref(),
+        &state,
+        &mut CompletedRehosts::default(),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(
+        result
+            .unwrap_err()
+            .contains("hmux_recovery_journal_invalid")
+    );
+    assert_eq!(
+        state.rehost_watches.waiting(&agent, Some(&authority)),
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn a_damaged_scan_does_not_park_a_previous_wait() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-a", CURRENT, 10).await;
+    let agent = select_native(&state, "agent-a").await.agent_id;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let root = &state.hmux_identity.discovery_root;
+    let finish = start(root, CURRENT, "new-session");
+    let observed = inspect_runtime(&state, "agent_runtime.inspect", "agent-a").await;
+    assert_eq!(observed["pendingNativeRehost"]["state"], "applying");
+    state.rehost_watches.wait(&authority);
+    std::fs::write(finish(), "broken").unwrap();
+    let result = sweep(
+        root.clone(),
+        Arc::new(Refusal(None)),
+        state.store.as_ref(),
+        &state,
+        &mut CompletedRehosts::default(),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        state.rehost_watches.waiting(&agent, Some(&authority)),
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_after_the_source_stopped_keeps_the_same_operation_for_finish() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-current", CURRENT, 10).await;
+    select_native(&state, "agent-current").await;
+    let root = &state.hmux_identity.discovery_root;
+    strand(root, CURRENT);
+    let held = pending_managed_rehost_operations(root).unwrap().remove(0);
+    for _ in 0..2 {
+        let report = sweep(
+            root.clone(),
+            Arc::new(Refusal(None)),
+            state.store.as_ref(),
+            &state,
+            &mut CompletedRehosts::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.retained, 1);
+        let read = inspect_runtime(&state, "agent_runtime.inspect", "agent-current").await;
+        assert_eq!(
+            read["pendingNativeRehost"],
+            json!({"state":"applying", "operationId":held.operation_id})
+        );
+    }
+    // A surviving reservation must not prevent admission of an explicit Stop.
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: AgentIdV1::new("agent-current").unwrap(),
+    };
+    let stop =
+        crate::agent_runtime_close_apply::prepare_close_intent(&state, "stop-current", &body)
+            .await
+            .unwrap();
+    assert_eq!(stop.source.agent_id, body.agent_id);
+}

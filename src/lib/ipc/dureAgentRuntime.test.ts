@@ -196,7 +196,7 @@ describe("Dure Agent runtime client", () => {
 		expect(invokeCommand).toHaveBeenCalledOnce();
 	});
 
-	it.each([{ state: "applying", operationId: "held-1" }, { state: "unavailable" }])(
+	it.each([{ state: "applying", operationId: "held-1" }, { state: "unavailable" }, { state: "future" }])(
 		"reads native restart status %j from the backend",
 		async (pendingNativeRehost) => {
 			const source = envelope();
@@ -211,7 +211,10 @@ describe("Dure Agent runtime client", () => {
 				},
 			});
 			const client = createDureAgentRuntimeClient({ invokeCommand });
-			await expect(client.inspect("agent-1")).resolves.toMatchObject({ pendingNativeRehost });
+			await expect(client.inspect("agent-1")).resolves.toMatchObject({
+				state: "stable",
+				pendingNativeRehost: pendingNativeRehost.state === "future" ? { state: "unavailable" } : pendingNativeRehost,
+			});
 		},
 	);
 

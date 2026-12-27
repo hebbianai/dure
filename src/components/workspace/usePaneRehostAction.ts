@@ -10,7 +10,7 @@ import { useCallback } from "react";
 import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
-import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
+import { refreshAfterFailedRehost, useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentUpdateStateValue } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
@@ -91,8 +91,8 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	hmuxBinding: TerminalPaneBindingV1 | undefined;
 	paneParamsRef: MutableRefObject<Params>;
 }): PaneRehostAction {
-	const restart = useNativeRehostState(agent);
-	const rehostBusy = usePaneActionPending(api.id, "rehost") || !!restart;
+	const restart = useNativeRehostApplying(agent);
+	const rehostBusy = usePaneActionPending(api.id, "rehost") || restart;
 	const localPaneRehost = agent
 		? undefined
 		: localHmuxRehostWorkflow(hmuxBinding);
@@ -183,7 +183,12 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 			if (!buildRehostSource) {
 				throw new Error("Hmux pane rehost action is unavailable");
 			}
-			await rehostPaneOnCurrentBuild(buildRehostSource, api.id);
+			try {
+				await rehostPaneOnCurrentBuild(buildRehostSource, api.id);
+			} catch (error) {
+				if (agent) refreshAfterFailedRehost(agent);
+				throw error;
+			}
 			return { outcome: "applied" };
 		},
 		[

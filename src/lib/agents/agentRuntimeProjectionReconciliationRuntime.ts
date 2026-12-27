@@ -385,9 +385,9 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 				source.backendProfileId,
 				observation,
 			);
-			// A journal answer is authoritative until the backend announces
-			// publication or expiry. Do not poll it on the retired Host's schedule.
-			return observation.pendingNativeRehost ? "settled" : "unchanged";
+			// Only a known restart replaces the retired Host's usual bounded
+			// checks with the backend announcement on publication or expiry.
+			return observation.pendingNativeRehost?.state === "applying" ? "settled" : "unchanged";
 		}
 		dependencies.project(source.agentId, observation);
 		return "settled";

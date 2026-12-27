@@ -652,6 +652,7 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
         let state = agy.state();
         let root = &state.hmux_identity.discovery_root;
         let source = ("g-session", "g-workspace");
+        let mut damaged = None;
         let finish = match outcome {
             Outcome::Expired => {
                 drop(reserve(root, source));
@@ -659,21 +660,40 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
             }
             Outcome::Finished => Some(start(root, source, "g-replacement")),
             Outcome::ReadableAgain => {
-                fs::write(root.join(".recovery"), "broken").unwrap();
+                // A different source has one corrupt journal record.
+                drop(reserve(root, ("other-session", "other-workspace")));
+                let record = fs::read_dir(root.join(".recovery"))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+                    .unwrap();
+                damaged = Some((record.clone(), fs::read(&record).unwrap()));
+                fs::write(record, "broken").unwrap();
                 None
             }
         };
         let mut sent = BTreeSet::new();
         assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        if let Some((path, bytes)) = damaged {
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            fs::write(path, bytes).unwrap();
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            continue;
+        }
         assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
         assert!(agy.attempts().await.is_empty());
         assert_eq!(agy.scan(&mut sent).await, NOBODY);
 
         if let Some(finish) = finish {
             finish();
-        }
-        if matches!(outcome, Outcome::ReadableAgain) {
-            fs::remove_file(root.join(".recovery")).unwrap();
         }
         let report = sweep(
             root.clone(),
