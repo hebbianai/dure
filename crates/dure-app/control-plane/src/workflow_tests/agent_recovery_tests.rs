@@ -4120,6 +4120,20 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
         &["acc-c", "acc-d", "acc-e"],
         &[],
         |state, home| {
+            state.credential_profiles = Arc::new(
+                provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+                    home.to_path_buf(),
+                    Arc::clone(&state.store),
+                    Arc::new(SignedOutProfiles {
+                        signed_out: vec!["claude-acc-d".into()],
+                        delegate:
+                            provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                                home.to_path_buf(),
+                                Some(home.to_path_buf()),
+                            ),
+                    }),
+                ),
+            );
             write_provider_login(home, "claude", None, "org-personal-a", "claude_max");
             write_provider_login(
                 home,
@@ -4142,14 +4156,13 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
                 "org-personal-e",
                 "claude_max",
             );
-            let _ = state;
             false
         },
         None,
     )
     .await;
-    // Mark acc-d as signed out (missing login file) and acc-e as full via
-    // stored usage telemetry (`provider_recovery_usage`).
+    // Mark acc-e as full via stored usage telemetry (`provider_recovery_usage`);
+    // acc-d is marked signed out by `SignedOutProfiles` above.
     let policy = state
         .store
         .provider_recovery_policy(&ProviderIdV1::new("claude").unwrap())
@@ -4171,13 +4184,6 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
         })
         .await
         .unwrap();
-    let accounts_dir = state
-        .descriptor
-        .database_path
-        .parent()
-        .unwrap()
-        .join("accounts");
-    fs::remove_file(accounts_dir.join("claude-acc-d/.claude.json")).unwrap();
     // Save policy via provider_recovery.put with group naming unlisted acc-b
     // alongside default, acc-d and acc-e -> must return a warning naming acc-b.
     let put = request_over_test_connection(
