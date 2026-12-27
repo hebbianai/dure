@@ -37,6 +37,7 @@ import {
 	managedBindingFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import type { Agent } from "@/types";
@@ -174,6 +175,15 @@ describe("Update agents", () => {
 		);
 		expect(screen.queryByRole("heading")).toBeNull();
 		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toEqual({ local: "0.2.150" });
+	});
+
+	it("says nothing of the local network where macOS doesn't guard it", async () => {
+		setDesktopPlatform("linux");
+		seed(["Builder"]);
+		renderCorner();
+
+		await screen.findByRole("button", { name: t("agents.update.open") });
+		expect(screen.queryByText(t("agents.update.cardLocalNetworkOne"))).toBeNull();
 	});
 
 	it("opens the list first, and restarts nothing until the person says so", async () => {
@@ -637,6 +647,27 @@ describe("Update agents after each update", () => {
 		).toEqual([true, false]);
 	});
 
+	it("says on a Mac what an agent it left to the person may lack, once only those are left (#4060)", async () => {
+		setDesktopPlatform("macos");
+		seed(["Builder"]);
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		let leaveToPerson: () => void = () => {};
+		vi.mocked(agentUpdateBackend.update).mockReturnValueOnce(
+			new Promise((resolve) => {
+				leaveToPerson = () =>
+					resolve({ kind: "waiting", reason: "scheduled_tasks", message: "" });
+			}),
+		);
+		renderAutomatic();
+
+		await waitFor(() => expect(autoTitle()).toBeTruthy());
+		expect(screen.queryByText(t("agents.update.cardLocalNetworkOne"))).toBeNull();
+		await act(async () => leaveToPerson());
+		expect(
+			await screen.findByText(t("agents.update.cardLocalNetworkOne")),
+		).toBeTruthy();
+	});
+
 	it("starts only once this computer's backend is known to wait for scheduled tasks", async () => {
 		seed(["Builder"]);
 		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
@@ -867,6 +898,21 @@ describe("Update agents for agents on servers", () => {
 				),
 			),
 		).toBeTruthy();
+	});
+
+	it("says on a Mac that its own agents may lack the local network until they restart, not a server's (#4060)", async () => {
+		setDesktopPlatform("macos");
+		const { builder } = seedServers();
+		renderAll();
+
+		expect(
+			within(await card(2)).getByText(t("agents.update.cardLocalNetworkMany")),
+		).toBeTruthy();
+
+		act(() => seedAgentHostBuild(builder, "0.2.153"));
+		expect(
+			within(await card(1)).queryByText(t("agents.update.cardLocalNetworkOne")),
+		).toBeNull();
 	});
 
 	it("remembers Not now on each backend: a server's later release brings the card back though this computer's is newer", async () => {

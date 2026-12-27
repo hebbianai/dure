@@ -12,14 +12,16 @@ pub(super) fn resolve(executable: &Path) -> Result<PathBuf, String> {
         .parent()
         .ok_or("hmux_discovery_worker_unavailable: desktop directory is unavailable")?;
     let worker = directory.join(format!("hmux-runtime{}", std::env::consts::EXE_SUFFIX));
-    // Only what ships with this desktop: its bundle, or else its own folder.
+    // Only what ships with this desktop: its macOS bundle, its Debian
+    // package's libraries, or else its own folder.
     let shipped = match directory.parent() {
-        Some(contents) if directory.ends_with("Contents/MacOS") => contents,
-        _ => directory,
+        Some(contents) if directory.ends_with("Contents/MacOS") => contents.to_path_buf(),
+        Some(prefix) if directory.ends_with("usr/bin") => prefix.join("lib"),
+        _ => directory.to_path_buf(),
     };
     let valid = worker.canonicalize().is_ok_and(|program| {
         use std::os::unix::fs::PermissionsExt;
-        program.starts_with(shipped)
+        (program.starts_with(&shipped) || program.starts_with(directory))
             && std::fs::metadata(&program).is_ok_and(|metadata| {
                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
             })
@@ -38,41 +40,43 @@ mod tests {
     use super::resolve;
 
     #[test]
-    fn a_bundled_reader_may_link_into_its_own_app_bundle_only() {
-        let root = tempfile::tempdir().unwrap();
-        let contents = root
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("Dure.app/Contents");
-        let programs = contents.join("Resources/resources/dure-cli/versions/1/bin");
-        std::fs::create_dir_all(&programs).unwrap();
-        std::fs::create_dir(contents.join("MacOS")).unwrap();
-        let executable = contents.join("MacOS/dure");
-        std::fs::write(&executable, "owned desktop path fixture").unwrap();
-        crate::fixture_executable::write_fixture_executable(
-            programs.join("hmux-runtime"),
-            "#!/bin/sh\nexit 0\n",
-        );
-        std::os::unix::fs::symlink(
-            "versions/1",
-            contents.join("Resources/resources/dure-cli/current"),
-        )
-        .unwrap();
-        let worker = contents.join("MacOS/hmux-runtime");
-        std::os::unix::fs::symlink(
-            "../Resources/resources/dure-cli/current/bin/hmux-runtime",
-            &worker,
-        )
-        .unwrap();
-        assert_eq!(resolve(&executable).unwrap(), worker);
+    fn a_bundled_reader_may_link_into_its_own_package_only() {
+        for (programs, payload, link) in [
+            (
+                "Dure.app/Contents/MacOS",
+                "Dure.app/Contents/Resources/resources/dure-cli",
+                "../Resources/resources/dure-cli/current/bin/hmux-runtime",
+            ),
+            (
+                "usr/bin",
+                "usr/lib/Dure/resources/dure-cli",
+                "../lib/Dure/resources/dure-cli/current/bin/hmux-runtime",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            let (programs, payload) = (base.join(programs), base.join(payload));
+            let runtime = payload.join("versions/1/bin/hmux-runtime");
+            std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&programs).unwrap();
+            let executable = programs.join("dure");
+            std::fs::write(&executable, "owned desktop path fixture").unwrap();
+            crate::fixture_executable::write_fixture_executable(&runtime, "#!/bin/sh\nexit 0\n");
+            std::os::unix::fs::symlink("versions/1", payload.join("current")).unwrap();
+            let worker = programs.join("hmux-runtime");
+            std::os::unix::fs::symlink(link, &worker).unwrap();
+            assert_eq!(resolve(&executable).unwrap(), worker);
 
-        let outside = root.path().join("hmux-runtime");
-        std::fs::rename(programs.join("hmux-runtime"), &outside).unwrap();
-        assert!(resolve(&executable).unwrap_err().contains("bundled reader"));
-        std::fs::remove_file(&worker).unwrap();
-        std::os::unix::fs::symlink(&outside, &worker).unwrap();
-        assert!(resolve(&executable).unwrap_err().contains("bundled reader"));
+            let outside = base.join("hmux-runtime");
+            std::fs::rename(&runtime, &outside).unwrap();
+            assert!(resolve(&executable).unwrap_err().contains("bundled reader"));
+            std::fs::remove_file(&worker).unwrap();
+            std::os::unix::fs::symlink(&outside, &worker).unwrap();
+            assert!(resolve(&executable).unwrap_err().contains("bundled reader"));
+            std::fs::remove_file(&worker).unwrap();
+            std::fs::rename(&outside, &worker).unwrap();
+            assert_eq!(resolve(&executable).unwrap(), worker);
+        }
     }
 
     #[test]

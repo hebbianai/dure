@@ -268,6 +268,7 @@ export function createHomeListing(
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,
+		readTalks: inbox.read,
 		dispose: () => {
 			stopMinutes?.();
 			ends?.dispose();

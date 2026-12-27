@@ -382,6 +382,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
         }
         runtimeWorkingDirectory={cwd}
         paneApi={props.api}
+        alertsWhileReleased
         onRemoteManagedStarted={(marker) =>
           void handleRemoteManagedStarted(marker)
         }

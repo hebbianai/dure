@@ -870,8 +870,30 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        self.service.cancel_queued_turn(request).await?;
-        Ok(())
+        self.withdraw(request).await.map(|_| ())
+    }
+
+    async fn withdraw(
+        &self,
+        request: &dure_app::AgentCancelQueuedTurnV1,
+    ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        // A replacement backend cannot inherit a live admission guard.
+        // Even while closing, the old provider can still be awaiting a reply.
+        Ok(self
+            .service
+            .cancel_queued_turn(request, &|binding| {
+                self.runtime_registry
+                    .for_stop(binding)
+                    .is_ok_and(|provider| {
+                        provider
+                            .admission(None)
+                            .is_some_and(crate::agent_conversation::Admission::awaiting_answer)
+                    })
+            })
+            .await?)
     }
 
     /// Delivers input this backend gives the agent itself (such as an inbox
@@ -1140,7 +1162,7 @@ where
     {
         let request: dure_app::AgentCancelQueuedTurnV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let receipt = self.service.cancel_queued_turn(&request).await?;
+        let receipt = self.withdraw(&request).await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 

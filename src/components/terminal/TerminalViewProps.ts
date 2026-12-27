@@ -34,6 +34,9 @@ export interface TerminalViewProps extends TerminalKillActionProps {
 	readonly inputDisabled?: boolean;
 	readonly paneApi?: IDockviewPanelProps["api"];
 	readonly onSplit?: (direction: "right" | "below") => void;
+	/** A free terminal: nothing else follows its session, so it goes on alerting
+	 * while its view is released. */
+	readonly alertsWhileReleased?: boolean;
 	readonly onRemoteManagedStarted?: (
 		marker: RemoteHmuxManagedStartedMarkerV1,
 	) => void;

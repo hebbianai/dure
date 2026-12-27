@@ -2833,7 +2833,7 @@ async function cmdEnvironmentDoctor(opts) {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
     dependencies: [
-      orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
+      await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
       await terminalLaunchIntegrationDependency(),
       claudeChatRuntime.claudeChatRuntimeDependency(
         await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),

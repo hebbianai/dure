@@ -2,6 +2,7 @@
 //! observes, so it can be ordered against a newer session of it (#2958).
 
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use std::time::Instant;
 
 fn conversation(id: &str) -> ProviderConversationIdentitySeed {
@@ -166,8 +167,8 @@ fn target_request(
     .unwrap()
 }
 
-/// Whether another thread takes the lock at `path` within two seconds. It
-/// lets the lock go at once.
+/// Whether another thread takes the lock at `path`, which it does unless
+/// someone keeps it. It lets the lock go at once.
 fn lock_is_free(path: &Path) -> bool {
     let path = path.to_path_buf();
     let (taken_tx, taken_rx) = mpsc::channel();
@@ -175,7 +176,7 @@ fn lock_is_free(path: &Path) -> bool {
         let _lock = acquire_shard_lock(&path).unwrap();
         let _ = taken_tx.send(());
     });
-    taken_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+    taken_rx.recv_timeout(STATE_WAIT).is_ok()
 }
 
 /// An older runtime rewrites session `n`'s create shard without the field it
@@ -776,7 +777,7 @@ fn both_files_share_one_lock_taken_before_any_record_lock() {
         retired_tx.send(()).unwrap();
         retirement
     });
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !conversation_writer_is_released(&ledger_record(root.path(), &identity(1))) {
         assert!(Instant::now() < deadline, "the record must retire");
         thread::sleep(Duration::from_millis(10));
