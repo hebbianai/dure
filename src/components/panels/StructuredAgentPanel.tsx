@@ -491,6 +491,7 @@ export function StructuredAgentPanel({
 			reconnecting: session.reconnecting,
 			activeTurn,
 			interrupting: session.interrupting,
+			stops: session.page?.stops,
 			// Same lock the chat surface passes as `disabled`.
 			locked: chatInputLocked,
 			accountMovesLocked,

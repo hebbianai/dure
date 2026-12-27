@@ -55,13 +55,10 @@ export type ContentBlock =
 const MAX_INLINE_DEPTH = 6;
 
 const LINK_SCHEME = /^(?:https?:\/\/[^\s/]|mailto:[^\s@/]+@[^\s@]+$)/i;
-/** The longest address that becomes a link; a longer one stays text. It
- * also bounds how far one place is read, so a body of near-links is still
- * read in one pass. */
+/** The longest address that becomes a link; a longer one stays text. */
 const MAX_LINK = 2048;
-/** Sticky: tried at one place, never searched for, and never read past one
- * character beyond the longest link. */
-const BARE_LINK = new RegExp(`(?:https?:\\/\\/|mailto:)[^\\s<>]{1,${MAX_LINK + 1}}`, "iy");
+/** Sticky: reject a third slash before scanning the rest of a web address. */
+const BARE_LINK = /(?:https?:\/\/(?!\/)|mailto:)[^\s<>]+/iy;
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?/;
 const MAX_HANDLE = 64;
 /** A fence: three or more backticks or tildes, then its info string. */
@@ -536,6 +533,10 @@ const DELIMITED = { "**": "strong", "~~": "strike", "*": "emphasis", _: "emphasi
 class InlineParser {
 	private readonly unclosed = new Map<string, number>();
 	private readonly text: string;
+	// Even nested runs visit positions in order. Remember the full boundaries
+	// and clip them to the current run only when using them.
+	private lineEnd = 0;
+	private bareEnd = 0;
 
 	constructor(text: string) {
 		this.text = text;
@@ -568,8 +569,11 @@ class InlineParser {
 				// on its line; a run with none stays the text it is.
 				let ticks = 1;
 				while (index + ticks < to && text[index + ticks] === "`") ticks += 1;
-				const lineEnd = text.indexOf("\n", index);
-				const end = lineEnd < 0 || lineEnd > to ? to : lineEnd;
+				if (index >= this.lineEnd) {
+					const newline = text.indexOf("\n", index);
+					this.lineEnd = newline < 0 ? text.length : newline;
+				}
+				const end = Math.min(to, this.lineEnd);
 				const run = "`".repeat(ticks);
 				const close = this.find(run, index + ticks, end, (at) => text[at - 1] !== "`" && text[at + ticks] !== "`");
 				flush();
@@ -607,7 +611,7 @@ class InlineParser {
 				}
 			}
 			if ((char === "h" || char === "H" || char === "m" || char === "M") && !WORD.test(text[index - 1] ?? " ")) {
-				const bare = bareLink(text, index, to);
+				const bare = this.bareLink(index, to);
 				if (bare) {
 					flush();
 					out.push({ type: "link", href: bare, children: [{ type: "text", text: bare }] });
@@ -690,6 +694,30 @@ class InlineParser {
 		};
 	}
 
+	/** Bare addresses stop at whitespace or an angle bracket. Reuse that
+	 * boundary even when only a later address fits the length limit. */
+	private bareLink(index: number, to: number): string | undefined {
+		if (index >= this.bareEnd) {
+			BARE_LINK.lastIndex = index;
+			if (!BARE_LINK.test(this.text)) return undefined;
+			this.bareEnd = BARE_LINK.lastIndex;
+		}
+		const end = Math.min(to, this.bareEnd);
+		if (end - index > MAX_LINK) return undefined;
+		const match = this.text.slice(index, end);
+		// A start inside a cached run hasn't had its scheme checked yet.
+		if (!isAllowedLink(match)) return undefined;
+		let link = match.replace(/[.,;:!?'"*_~]+$/, "");
+		if (link.endsWith(")")) {
+			let unmatched = count(link, ")") - count(link, "(");
+			while (unmatched > 0 && link.endsWith(")")) {
+				link = link.slice(0, -1);
+				unmatched -= 1;
+			}
+		}
+		return link === match || isAllowedLink(link) ? link : undefined;
+	}
+
 	/** A link's words: markup, never another link or a mention. */
 	private linkText(from: number, to: number, depth: number): ContentInline[] {
 		return flattenLinks(this.run(from, to, depth));
@@ -723,21 +751,6 @@ function codeSpan(text: string): string {
 
 function isHandleNeighbour(char: string | undefined): boolean {
 	return char !== undefined && (WORD.test(char) || char === "." || char === "-" || char === "@");
-}
-
-/** A bare web or mail address starting at `index`, without the
- * punctuation that ends the sentence around it. */
-function bareLink(text: string, index: number, to: number): string | undefined {
-	BARE_LINK.lastIndex = index;
-	const match = BARE_LINK.exec(text)?.[0].slice(0, to - index);
-	if (!match || match.length > MAX_LINK) return undefined;
-	let link = match.replace(/[.,;:!?'"*_~]+$/, "");
-	let unmatched = count(link, ")") - count(link, "(");
-	while (unmatched > 0 && link.endsWith(")")) {
-		link = link.slice(0, -1);
-		unmatched -= 1;
-	}
-	return isAllowedLink(link) ? link : undefined;
 }
 
 /** Where a bracketed link's address ends: the `)` that balances the ones
