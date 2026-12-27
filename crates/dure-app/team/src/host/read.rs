@@ -23,7 +23,8 @@ pub struct Listed {
     pub conversation: Conversation,
     /// The last message the reader has read, or zero.
     pub last_read_seq: u64,
-    /// How many messages came after it.
+    /// How many messages came after it. One with a newer version is not
+    /// counted: that version is what is left to read.
     pub unread: u64,
     /// How many of those name the reader, up to [`MAX_MENTIONS_COUNTED`].
     pub mentions: usize,
@@ -49,7 +50,10 @@ impl Host<'_> {
         // What retention removed unread is no longer there to read.
         let read_or_gone = last_read_seq.max(conversation.purged_through);
         Listed {
-            unread: conversation.last_seq.saturating_sub(read_or_gone),
+            unread: conversation
+                .last_seq
+                .saturating_sub(read_or_gone)
+                .saturating_sub(self.facts.replaced_after(&conversation.id, read_or_gone)),
             last_read_seq,
             mentions,
             notifications: self.facts.notification_pref(reader, Some(&conversation.id)),

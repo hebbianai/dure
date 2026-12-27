@@ -8,15 +8,12 @@
  * never holds a question: it goes out as before.
  */
 
-import { TEAM_CAPABILITY } from "./channel-command.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { workspaceOffers } from "./workspace-features.mjs";
 
 /** What a backend that keeps decisions lists in `team.status`
  *  (`CONVERSATIONS_DECISIONS` in crates/dure-app/team/src/host/feature.rs). */
 const DECISIONS_FEATURE = "conversations.decisions.v1";
-/** How long asking the backend what it keeps may take, before the question
- *  goes out as before. */
-const STATUS_DEADLINE_MS = 3_000;
 
 export const DECISIONS_HELP = `--permission marks a question with --option or --field that asks leave: to
 spend money, delete, publish, give access or sign in. The person answers it
@@ -44,16 +41,9 @@ export function decisionsReadFrom(values, ask) {
 
 /** Whether this host's backend keeps decisions, as its `team.status` says.
  *  Anything else, an error too, is no: the question goes out as before. */
-export async function decisionsOffered({ backend, requestBackend }) {
-  if (!backend?.profile?.expected?.capabilities?.includes(TEAM_CAPABILITY)) return false;
+export async function decisionsOffered(context) {
   try {
-    const status = await requestBackend(backend.profile, {
-      operation: "team.status",
-      body: { schemaVersion: 1 },
-      requiredCapabilities: [TEAM_CAPABILITY],
-    }, { ...backend.transportOptions, deadlineMs: STATUS_DEADLINE_MS });
-    const features = status?.result?.personal?.features;
-    return Array.isArray(features) && features.includes(DECISIONS_FEATURE);
+    return await workspaceOffers(DECISIONS_FEATURE, context);
   } catch {
     return false;
   }

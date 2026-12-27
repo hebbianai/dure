@@ -14,6 +14,7 @@ import {
 } from "react";
 import { EyeOff, GitBranch, Pin, ShieldCheck } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
+import { HoverFacts } from "@/components/ui/hover-facts";
 import { ProgramStatusNoticeBadge } from "@/components/agents/ProgramStatusBadge";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
@@ -258,15 +259,16 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
   const hasInfoLine =
     infoParts.length > 0 ||
     Boolean(recovery || space.hidden || space.notificationsMuted);
-  const description = [
-    space.title,
-    recovery,
-    ...infoParts.map((part) => part.text),
-    space.path,
-    space.cwd,
-  ]
-    .filter((part, index, all) => part && all.indexOf(part) === index)
-    .join(" · ");
+  const facts = [
+    ...new Set([
+      recovery,
+      ...infoParts.map((part) => part.text),
+      space.path,
+      space.cwd,
+    ]),
+  ].flatMap((text) =>
+    text && text !== space.title ? [{ id: text, label: text }] : [],
+  );
   const programBadge = space.programStatusKind && (
     <ProgramStatusNoticeBadge
       notice={{
@@ -427,8 +429,13 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
                 </span>
               </button>
             </TooltipTrigger>
-            <TooltipContent className="max-w-sm [overflow-wrap:anywhere]">
-              {description}
+            <TooltipContent
+              className="[overflow-wrap:anywhere]"
+              description={
+                facts.length > 0 ? <HoverFacts groups={[{ facts }]} /> : undefined
+              }
+            >
+              {space.title}
             </TooltipContent>
           </Tooltip>
           <SpacesRowTrailingMeta

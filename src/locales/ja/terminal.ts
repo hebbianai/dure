@@ -48,7 +48,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.resumeWithoutWorktree": "ワークツリーなしで再開",
 	"terminal.recovery.worktreeRecreateFailed": "ワークツリーを再作成できませんでした。他の項目は変更されていません。",
 	"terminal.retiredPane.title": "この pane は引退した legacy ターミナルのものです",
-	"terminal.retiredPane.body": "legacy PTY ランタイムは hmux セッションに置き換えられたため、このセッションには再接続できません。この pane を閉じて新しいターミナルを開いてください。",
+	"terminal.retiredPane.body": "以前のターミナルランタイムはサポート終了となったため、このセッションには再接続できません。このペインを閉じて新しいターミナルを開いてください。",
 	"terminal.chrome.kill": "終了",
 	"terminal.largeView.open": "大きなウインドウで開く",
 	"terminal.largeView.bringToFront": "大きなウインドウを手前に表示",

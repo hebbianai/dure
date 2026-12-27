@@ -122,3 +122,7 @@ UPDATE message SET secret_offer = '{"label":"Publishing","source":"computer"}' W
 
 -- step 17 -> 18
 UPDATE message SET secret_wait = '{"deadlineMs":1700000080000,"end":"used","endedAtMs":1700000045000}' WHERE conversation = 'conversation.id' AND seq = 1;
+
+-- step 18 -> 19
+UPDATE message SET replaces = '{"seq":1,"first":1,"earlier":1}' WHERE conversation = 'conversation.id' AND seq = 1;
+UPDATE message SET replaced_by = 2 WHERE conversation = 'conversation.id' AND seq = 1;

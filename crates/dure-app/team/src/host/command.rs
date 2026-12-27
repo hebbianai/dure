@@ -224,6 +224,11 @@ pub enum Command {
         /// the value's: its own text is empty.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<Box<Answers>>,
+        /// The agent's own message whose files these replace, in its direct
+        /// conversation with its person. One that was replaced already
+        /// stands for its newest version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<u64>,
         /// The author's signature. In a team organization every person's
         /// message has one, and an agent's has none.
         #[serde(flatten)]
@@ -543,6 +548,8 @@ pub enum Refusal {
     InvalidAsk(Why),
     /// What a message answers can't be answered so.
     InvalidAnswer(Why),
+    /// What a message would replace can't be replaced so.
+    InvalidReplacement(Why),
     /// What the person would keep can't be decided for a project: no
     /// question answered on its card, a permission, or one asked for no
     /// project.
@@ -758,6 +765,12 @@ pub enum Change {
         seq: u64,
         ask: Box<Ask>,
     },
+    /// Says which message is the next version of this one, or that none is.
+    SetReplacedBy {
+        conversation: ResourceId,
+        seq: u64,
+        by: Option<u64>,
+    },
     /// Takes away what the message said and whom it named, its reactions, its
     /// files with their bytes, what it asked or answered and the time it was
     /// sent, and marks it deleted ([`Message::empty`]). Its place stays, and
@@ -918,6 +931,8 @@ impl Change {
             | Self::RevokeRelation(_)
             // Where a question stands is one small mark on its message.
             | Self::SetAsk { .. }
+            // So is which version of it is the next.
+            | Self::SetReplacedBy { .. }
             | Self::DeleteMessage { .. }
             | Self::SettleDelivery { .. }
             | Self::SetNotifications { .. }

@@ -1,9 +1,9 @@
 export const hmux: Record<string, string> = {
 	"hmux.conversion.batchConfirm.deferredNote": " {n} sessões que não podem ser convertidas agora permanecerão inalteradas.",
-	"hmux.conversion.replacementStartFailed": "Não foi possível iniciar o replacement do Hmux",
+	"hmux.conversion.replacementStartFailed": "Não foi possível iniciar a sessão de substituição",
 	"hmux.remote.openFailed": "Não foi possível abrir uma sessão remota em {host}: {detail}",
-	"hmux.conversion.batchConfirm.message": "Converter {n} sessões para gerenciada. Cada provider será interrompido em sequência e retomará a mesma conversa em um novo terminal epoch. As posições dos painéis (pane) e os IDs de conversa serão preservados.{deferred} Continuar?",
-	"hmux.conversion.confirm.message": "Converter para {target} interrompe o provider atual e retoma a mesma conversa em um novo terminal epoch. A posição do painel (pane) e o ID da conversa são preservados, mas qualquer comando em execução é interrompido. Continuar?",
+	"hmux.conversion.batchConfirm.message": "Converter {n} sessões para gerenciada. Cada provedor será interrompido em sequência e retomará a mesma conversa em uma nova sessão de terminal. As posições dos painéis e os IDs de conversa serão preservados.{deferred} Continuar?",
+	"hmux.conversion.confirm.message": "Converter para {target} interrompe o provedor atual e retoma a mesma conversa em uma nova sessão de terminal. A posição do painel e o ID da conversa são preservados, mas qualquer comando em execução é interrompido. Continuar?",
 	"hmux.conversion.eligibility.projectAmbiguous": "Vários projetos possuem esta mesma pasta de trabalho, então não é possível converter.",
 	"hmux.conversion.target.managed": "sessão gerenciada",
 	"hmux.conversion.target.standalone": "sessão independente",
