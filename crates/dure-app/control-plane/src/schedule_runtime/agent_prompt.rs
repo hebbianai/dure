@@ -190,6 +190,14 @@ async fn give_up(
     match agent_inbox::withdraw(state, &prompt.agent_id, ids).await {
         Ok(None) => Prompt::Failed(why),
         Ok(Some(handed)) => handed.into(),
+        // The client needs the reason the schedule turned itself off,
+        // even when the withdrawn prompt may have reached the agent.
+        Err(error)
+            if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                && matches!(why, AGENT_ENDED | AGENT_NOT_FOUND) =>
+        {
+            Prompt::Failed(why)
+        }
         Err(error) => delivery_error(error),
     }
 }

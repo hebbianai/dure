@@ -27,10 +27,10 @@ use std::sync::{Mutex, PoisonError};
 use futures_util::future::BoxFuture;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
-    AgentSpawnParentV1, AgentStartCauseV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
-    RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
-    WorkflowSessionGenerationV1,
+    AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
+    AgentQueuedTurnStateV1, AgentRuntimeBindingAuthorityV1, AgentSpawnParentV1, AgentStartCauseV1,
+    AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1, RuntimeKindIdV1,
+    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
@@ -142,38 +142,48 @@ pub(crate) enum Handed {
 }
 
 impl Handed {
-    /// Where input stands that a conversation keeps; `None` for input it
-    /// keeps nothing of.
+    /// A dispatch starts the scheduled turn even if the provider never
+    /// confirms it. Only a withdrawal makes that uncertainty the result
+    /// of the handoff itself.
     async fn kept(
         state: &ServiceState,
-        session: &dure_app::AgentInteractionSessionIdV1,
-        input: &AgentClientMessageIdV1,
-    ) -> Result<Option<Self>, BackendDispatchError> {
-        use dure_app::{AgentInputReceiptV1, AgentQueuedTurnStateV1, AgentTurnEffectStateV1};
-
-        let kept = state
-            .agent_conversations
-            .kept(session, input)
-            .await
-            .map_err(|error| BackendDispatchError::from(error.code()))?;
+        agent: &AgentIdV1,
+        kept: &AgentInputReceiptV1,
+    ) -> Result<Self, BackendDispatchError> {
         Ok(match kept {
-            None => None,
-            Some(AgentInputReceiptV1::Queued { receipt }) => Some(match receipt.state {
+            AgentInputReceiptV1::Queued { receipt } => match receipt.state {
                 AgentQueuedTurnStateV1::Queued => Self::Waits,
                 AgentQueuedTurnStateV1::Dispatched => Self::Taken,
                 AgentQueuedTurnStateV1::Canceled => Self::Withdrawn,
-            }),
-            Some(AgentInputReceiptV1::Turn { receipt })
-                if receipt.state == AgentTurnEffectStateV1::Uncertain
-                    || dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()) =>
-            {
-                return Err(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into());
+            },
+            AgentInputReceiptV1::Turn { receipt } => {
+                let uncertain = receipt.state == dure_app::AgentTurnEffectStateV1::Uncertain
+                    || dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref());
+                if uncertain
+                    && state
+                        .store
+                        .agent_input_withdrawn(agent, &receipt.intent.client_message_id)
+                        .await
+                        .map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?
+                {
+                    return Err(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into());
+                }
+                Self::Taken
             }
-            // A turn its provider refused took it all the same: the
-            // conversation shows the Message and that failure.
-            Some(AgentInputReceiptV1::Turn { .. }) => Some(Self::Taken),
         })
     }
+}
+
+async fn kept_input(
+    state: &ServiceState,
+    session: &dure_app::AgentInteractionSessionIdV1,
+    input: &AgentClientMessageIdV1,
+) -> Result<Option<AgentInputReceiptV1>, BackendDispatchError> {
+    state
+        .agent_conversations
+        .kept(session, input)
+        .await
+        .map_err(|error| BackendDispatchError::from(error.code()))
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -350,6 +360,7 @@ impl AgentInbox {
     ) -> Result<Handed, BackendDispatchError> {
         let queued_in = match &self {
             Self::Conversation(binding) => Some((
+                binding.agent_id.clone(),
                 binding.interaction_session_id.clone(),
                 AgentClientMessageIdV1::new(message.ids.input_id.clone())
                     .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?,
@@ -357,13 +368,14 @@ impl AgentInbox {
             Self::Session(_) | Self::Terminal(_) | Self::Resting(_) => None,
         };
         self.deliver(state, message).await?;
-        let Some((conversation, input)) = queued_in else {
+        let Some((agent, conversation, input)) = queued_in else {
             return Ok(Handed::Taken);
         };
         // The conversation kept nothing of it: its sender hands it on again.
-        Handed::kept(state, &conversation, &input)
+        let kept = kept_input(state, &conversation, &input)
             .await?
-            .ok_or_else(|| RECIPIENT_UNAVAILABLE.into())
+            .ok_or(RECIPIENT_UNAVAILABLE)?;
+        Handed::kept(state, &agent, &kept).await
     }
 }
 
@@ -424,14 +436,19 @@ pub(crate) async fn withdraw(
     let input = AgentClientMessageIdV1::new(ids.input_id.clone())
         .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?;
     let session = binding.interaction_session_id;
-    let kept = Handed::kept(state, &session, &input).await?;
-    if kept != Some(Handed::Waits) {
-        return Ok(kept.filter(|handed| *handed != Handed::Withdrawn));
+    let Some(kept) = kept_input(state, &session, &input).await? else {
+        return Ok(None);
+    };
+    match Handed::kept(state, agent_id, &kept).await? {
+        Handed::Withdrawn => return Ok(None),
+        Handed::Taken => return Ok(Some(Handed::Taken)),
+        Handed::Waits => {}
     }
     let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
         schema_version: 1,
         interaction_session_id: session,
-        client_message_id: input,
+        // A busy cloud thread can leave the prompt waiting under its fallback ID.
+        client_message_id: kept.intent().client_message_id.clone(),
         notice_revision: None,
     };
     withdraw_queued(state, &withdrawal).await?;
@@ -450,14 +467,23 @@ pub(crate) async fn withdraw_queued(
         .cancel_queued(request)
         .await
         .map_err(|error| BackendDispatchError::from(error.code()))?;
-    match Handed::kept(
+    match kept_input(
         state,
         &request.interaction_session_id,
         &request.client_message_id,
     )
     .await?
     {
-        Some(Handed::Withdrawn) => Ok(()),
+        Some(AgentInputReceiptV1::Queued { receipt })
+            if receipt.state == AgentQueuedTurnStateV1::Canceled =>
+        {
+            Ok(())
+        }
+        // Cancellation succeeded. Inspection exposes a turn here only
+        // when that canceled input has an unconfirmed attempt.
+        Some(AgentInputReceiptV1::Turn { .. }) => {
+            Err(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into())
+        }
         _ => Err(RECIPIENT_UNAVAILABLE.into()),
     }
 }

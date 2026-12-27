@@ -508,7 +508,22 @@ async fn record_on(
     let token = match state {
         AgentQueuedTurnStateV1::Queued => "queued",
         AgentQueuedTurnStateV1::Dispatched => "dispatched",
-        AgentQueuedTurnStateV1::Canceled => "canceled",
+        AgentQueuedTurnStateV1::Canceled => {
+            // Neither a withdrawal nor a switch to a terminal can undo a
+            // cloud handoff. Keep the unknown outcome, but never rediscover
+            // this reservation as a live start after reattachment.
+            sqlx::query(
+                "UPDATE agent_turn_effects SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?3) \
+                 WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
+            )
+            .bind(intent.interaction_session_id.as_str())
+            .bind(intent.client_message_id.as_str())
+            .bind(at_ms)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("cancel_queued_turn", error))?;
+            "canceled"
+        }
     };
     let identity = format!(
         "{}:{}",
@@ -834,25 +849,13 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             )
             .await?
                 && effect.state == AgentTurnEffectStateV1::Prepared
+                && effect.intent.runtime == binding.runtime
+                && awaiting(&binding)
             {
-                if effect.intent.runtime == binding.runtime && awaiting(&binding) {
-                    return Err(conflict(
-                        &request.client_message_id,
-                        "the provider may already have taken this input",
-                    ));
-                }
-                // The backend restarted before reattachment. Keep the unknown
-                // outcome, but never rediscover this withdrawal as a live start.
-                sqlx::query(
-                    "UPDATE agent_turn_effects SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?3) \
-                     WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
-                )
-                .bind(request.interaction_session_id.as_str())
-                .bind(request.client_message_id.as_str())
-                .bind(at_ms)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| map_sqlx("cancel_queued_turn", error))?;
+                return Err(conflict(
+                    &request.client_message_id,
+                    "the provider may already have taken this input",
+                ));
             }
             // Withdrawn as it reads now, before what waits in it is heard.
             receipt.intent =
