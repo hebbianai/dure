@@ -213,6 +213,7 @@ pub(crate) fn existing_workspace_authority(
     Ok(authority)
 }
 
+#[cfg(test)]
 pub(crate) async fn preview(
     store: &SqliteDomainStore,
     agent_providers: &AgentProviderRegistry,

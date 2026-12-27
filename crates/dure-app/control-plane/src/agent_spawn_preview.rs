@@ -123,6 +123,7 @@ pub(crate) async fn preview_agent_spawn_at(
             .is_some_and(|path| !valid_project_path(path))
         || (incoming.parent_claim.is_some()
             && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
+        || (incoming.include_start_folder && resolved.is_some())
     {
         return Err("agent_spawn_request_invalid".into());
     }

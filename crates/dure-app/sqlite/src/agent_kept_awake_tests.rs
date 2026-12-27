@@ -176,7 +176,10 @@ async fn pull_request_following_is_off_after_migration_and_survives_a_restart() 
     }
     original.close().await;
     let migrated = SqliteDomainStore::open(&path).await.unwrap();
-    assert_eq!(migrated.schema_info().schema_version, 108);
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
     let a = agent("agent-a");
     assert!(!migrated.follows_checks(&a).await.unwrap());
     migrated.follow_checks(&a, true).await.unwrap();

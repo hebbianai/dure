@@ -1251,7 +1251,7 @@ export async function collectAgentSpawnQuery({
   const startedAt = Date.now();
   const extraRequestFields = previewExtraRequestFields(backend, {
     includePresentationProject,
-    includeStartFolder,
+    includeStartFolder: !newAgent && includeStartFolder === true,
   });
   // A backend that can't record that the name was given starts the Run all
   // the same; its Agent is then titled as one with a made-up name is.

@@ -103,7 +103,8 @@ export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
 export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
-    promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
+    promptDigest: _digest, includePresentationProject: _presentation,
+    includeStartFolder: _startFolder, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     ...(accountChoice ? { accountChoice } : {}),
     ...(unattended ? { unattended } : {}),

@@ -2,9 +2,9 @@
  * presentation identity (`agent_spawn.presentation_project.v1`) and the frozen
  * subfolder inside a checkout (`agent_spawn.start_folder.v1`). */
 
-export const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
+const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
   "agent_spawn.presentation_project.v1";
-export const AGENT_SPAWN_START_FOLDER_CAPABILITY = "agent_spawn.start_folder.v1";
+const AGENT_SPAWN_START_FOLDER_CAPABILITY = "agent_spawn.start_folder.v1";
 
 /** Capability-gated preview opt-in fields for a preview request. */
 export function previewExtraRequestFields(backend, { includePresentationProject, includeStartFolder }) {
