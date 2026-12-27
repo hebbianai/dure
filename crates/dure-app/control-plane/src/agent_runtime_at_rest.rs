@@ -45,12 +45,19 @@ struct Watched {
     rests: bool,
     /// A Chat, as its last look found it: the pass is not widened for it.
     chat: bool,
+    /// When this Agent's waiting change expires, so the loop wakes then
+    /// instead of waiting for the next 30-second tick.
+    deadline_ms: Option<i64>,
 }
 
 #[derive(Default)]
 struct WatchState {
     agents: BTreeMap<AgentIdV1, Watched>,
     due: BTreeSet<AgentIdV1>,
+    /// Ended change IDs whose Agent inbox has been notified (or found gone),
+    /// kept in memory to avoid repeating delivery on every tick while the
+    /// ended row remains for display; pruned when the row goes.
+    notified: BTreeSet<String>,
     /// What the last tick could not read, so each is said once.
     unread: Vec<String>,
 }
@@ -61,6 +68,7 @@ struct WatchState {
 pub(crate) struct AtRestWatch {
     state: Mutex<WatchState>,
     due: Notify,
+    deadline_changed: Notify,
 }
 
 impl AtRestWatch {
@@ -71,22 +79,62 @@ impl AtRestWatch {
     }
 
     /// Watches `agent_id`, whose change waits: a Chat or not, as it was
-    /// just found. No Host reading is kept of a Chat, also none from its
-    /// time as a terminal Agent: a tick settles a Chat's change, where a
-    /// reading at rest would have it tried anew each time.
-    pub(crate) fn watch(&self, agent_id: &AgentIdV1, chat: bool) {
-        let mut state = self.lock();
-        let state = &mut *state;
-        let watched = state.agents.entry(agent_id.clone()).or_default();
-        if chat {
-            *watched = Watched {
-                chat,
-                ..Watched::default()
-            };
-            state.due.remove(agent_id);
-        } else {
-            watched.chat = false;
+    /// just found, and its deadline when known. No Host reading is kept of a
+    /// Chat, also none from its time as a terminal Agent: a tick settles a
+    /// Chat's change, where a reading at rest would have it tried anew each
+    /// time.
+    pub(crate) fn watch(&self, agent_id: &AgentIdV1, chat: bool, deadline_ms: Option<i64>) {
+        let mut notify_deadline = false;
+        {
+            let mut state = self.lock();
+            let state = &mut *state;
+            let watched = state.agents.entry(agent_id.clone()).or_default();
+            let previous_deadline = watched.deadline_ms;
+            if chat {
+                *watched = Watched {
+                    chat,
+                    deadline_ms: deadline_ms.or(previous_deadline),
+                    ..Watched::default()
+                };
+                state.due.remove(agent_id);
+            } else {
+                watched.chat = false;
+                if deadline_ms.is_some() {
+                    watched.deadline_ms = deadline_ms;
+                }
+            }
+            notify_deadline = watched.deadline_ms != previous_deadline;
         }
+        if notify_deadline {
+            self.deadline_changed.notify_one();
+        }
+    }
+
+    /// Whether the ended change `change_id` has already been reported to its
+    /// Agent's inbox in this backend process.
+    pub(crate) fn was_notified(&self, change_id: &str) -> bool {
+        self.lock().notified.contains(change_id)
+    }
+
+    /// Records that the ended change `change_id` was reported to its Agent's
+    /// inbox (or that the Agent is gone for good).
+    pub(crate) fn mark_notified(&self, change_id: &str) {
+        self.lock().notified.insert(change_id.to_owned());
+    }
+
+    /// How long until the earliest watched waiting change expires, plus a
+    /// small margin so the clock is past the deadline when the loop wakes.
+    fn next_deadline_delay(&self, now_ms: i64) -> Option<Duration> {
+        let earliest = self
+            .lock()
+            .agents
+            .values()
+            .filter_map(|watched| watched.deadline_ms)
+            .min()?;
+        let wait_ms = u64::try_from(earliest.saturating_sub(now_ms).max(0))
+            .unwrap_or(u64::MAX)
+            .saturating_add(50);
+        Some(Duration::from_millis(wait_ms))
     }
 
     /// A look found that `agent_id`'s change no longer waits. Returns
@@ -97,22 +145,34 @@ impl AtRestWatch {
         state.agents.remove(agent_id).is_some()
     }
 
-    /// Sets the watch to the Agents whose change still waits, and marks due
-    /// the ones last read at rest. Returns the Agents no longer watched.
-    fn sync(&self, waiting: &BTreeSet<AgentIdV1>) -> Vec<AgentIdV1> {
+    /// Sets the watch to the Agents whose change still waits (with their
+    /// deadlines), prunes notified change IDs whose rows are gone, and marks
+    /// due the ones last read at rest. Returns the Agents no longer watched.
+    fn sync(
+        &self,
+        waiting: &BTreeMap<AgentIdV1, i64>,
+        active_change_ids: &BTreeSet<String>,
+    ) -> Vec<AgentIdV1> {
         let mut state = self.lock();
+        state
+            .notified
+            .retain(|change_id| active_change_ids.contains(change_id));
         let dropped: Vec<AgentIdV1> = state
             .agents
             .keys()
-            .filter(|agent_id| !waiting.contains(*agent_id))
+            .filter(|agent_id| !waiting.contains_key(*agent_id))
             .cloned()
             .collect();
         state
             .agents
-            .retain(|agent_id, _| waiting.contains(agent_id));
-        state.due.retain(|agent_id| waiting.contains(agent_id));
-        for agent_id in waiting {
-            state.agents.entry(agent_id.clone()).or_default();
+            .retain(|agent_id, _| waiting.contains_key(agent_id));
+        state.due.retain(|agent_id| waiting.contains_key(agent_id));
+        for (agent_id, deadline_ms) in waiting {
+            state
+                .agents
+                .entry(agent_id.clone())
+                .or_default()
+                .deadline_ms = Some(*deadline_ms);
         }
         let resting: Vec<AgentIdV1> = state
             .agents
@@ -246,9 +306,21 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
+        let next_deadline = state
+            .is_mutation_authority()
+            .then(|| now_ms().ok())
+            .flatten()
+            .and_then(|now| state.at_rest.next_deadline_delay(now));
         let tick = tokio::select! {
             _ = interval.tick() => true,
             () = state.at_rest.due.notified() => false,
+            () = state.at_rest.deadline_changed.notified() => continue,
+            _ = async {
+                match next_deadline {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
+            } => true,
         };
         if state.is_mutation_authority() {
             round(&state, tick).await;
@@ -286,14 +358,16 @@ pub(crate) async fn round(state: &ServiceState, tick: bool) {
             }
         }
         state.at_rest.says_unread(unread);
-        let waiting: BTreeSet<AgentIdV1> = held
+        let waiting: BTreeMap<AgentIdV1, i64> = held
             .iter()
             .filter(|change| change.waits_at(now))
-            .map(|change| change.agent_id.clone())
+            .map(|change| (change.agent_id.clone(), change.deadline_ms))
             .collect();
+        let active_change_ids: BTreeSet<String> =
+            held.iter().map(|change| change.change_id.clone()).collect();
         // A change whose deadline passed ends with nothing written, so its
         // clients are told here to read it again.
-        for agent_id in state.at_rest.sync(&waiting) {
+        for agent_id in state.at_rest.sync(&waiting, &active_change_ids) {
             crate::agent_runtime_changes::announce(state, &agent_id).await;
         }
         settle = held.into_iter().map(|change| change.agent_id).collect();
@@ -372,9 +446,9 @@ mod tests {
         let watch = Arc::new(AtRestWatch::default());
         let mut reader = watch.reader();
         // No Host reading shows a Chat's rest.
-        watch.watch(&AgentIdV1::new("chat-1").unwrap(), true);
+        watch.watch(&AgentIdV1::new("chat-1").unwrap(), true, None);
         assert!(!reader.widens(&hosts.state) && !reader.reads_working());
-        watch.watch(&AgentIdV1::new("terminal-1").unwrap(), false);
+        watch.watch(&AgentIdV1::new("terminal-1").unwrap(), false, None);
         assert!(reader.widens(&hosts.state) && reader.reads_working());
     }
 
@@ -386,16 +460,16 @@ mod tests {
         let watch = Arc::new(AtRestWatch::default());
         let mut reader = watch.reader();
         let mut pass = HostPass::default();
-        watch.watch(&agent, false);
+        watch.watch(&agent, false, Some(10_000));
         read(&hosts, &mut pass, &mut reader).await;
-        let waiting = BTreeSet::from([agent.clone()]);
-        assert_eq!(watch.take_due(), waiting);
-        assert!(watch.sync(&waiting).is_empty());
+        let waiting = BTreeMap::from([(agent.clone(), 10_000)]);
+        assert_eq!(watch.take_due(), BTreeSet::from([agent.clone()]));
+        assert!(watch.sync(&waiting, &BTreeSet::new()).is_empty());
 
         // It became a Chat and keeps a change again: a tick settles it, and
         // the old reading does not have it tried anew instead.
-        watch.watch(&agent, true);
-        assert!(watch.sync(&waiting).is_empty());
+        watch.watch(&agent, true, Some(10_000));
+        assert!(watch.sync(&waiting, &BTreeSet::new()).is_empty());
         assert!(watch.take_due().is_empty());
     }
 
@@ -410,7 +484,7 @@ mod tests {
         let mut reader = watch.reader();
         // Nothing waits: the pass is not widened for this reader.
         assert!(!reader.widens(&hosts.state));
-        watch.watch(&agent, false);
+        watch.watch(&agent, false, Some(20_000));
         assert!(reader.widens(&hosts.state) && reader.reads_working());
         let mut pass = HostPass::default();
 
@@ -428,9 +502,9 @@ mod tests {
         read(&hosts, &mut pass, &mut reader).await;
         assert!(watch.take_due().is_empty());
         // but each tick tries it again while the change waits.
-        let waiting = BTreeSet::from([agent.clone()]);
-        assert!(watch.sync(&waiting).is_empty());
-        assert_eq!(watch.take_due(), waiting);
+        let waiting = BTreeMap::from([(agent.clone(), 20_000)]);
+        assert!(watch.sync(&waiting, &BTreeSet::new()).is_empty());
+        assert_eq!(watch.take_due(), BTreeSet::from([agent.clone()]));
         // The Agent's session is the one a held prompt is asked about.
         let session = watch.lock().agents[&agent].session.clone().unwrap();
         assert_eq!(watch.agent_in(&session), Some(agent.clone()));
@@ -445,11 +519,11 @@ mod tests {
             ),
         );
         read(&hosts, &mut pass, &mut reader).await;
-        assert!(watch.sync(&waiting).is_empty());
+        assert!(watch.sync(&waiting, &BTreeSet::new()).is_empty());
         assert!(watch.take_due().is_empty());
 
         // The change is gone: the watch says who to tell, and lets go.
-        assert_eq!(watch.sync(&BTreeSet::new()), vec![agent]);
+        assert_eq!(watch.sync(&BTreeMap::new(), &BTreeSet::new()), vec![agent]);
         assert!(!reader.widens(&hosts.state));
     }
 

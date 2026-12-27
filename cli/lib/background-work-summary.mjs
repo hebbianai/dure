@@ -63,11 +63,12 @@ export const scheduledUntold = (receipt) => receipt?.scheduledBeforeRestart
   ? ["It had work scheduled for later, and the new session was not told: " +
     "ask it to check CronList and to set any ScheduleWakeup again."] : [];
 
-/** Text lines for a normalized summary. */
-export function formatBackgroundWork(work) {
+/** Text lines for a normalized summary. `includeScheduled` omits cron jobs
+ * when something else holds the session and they are not blockers (#4644). */
+export function formatBackgroundWork(work, { includeScheduled = true } = {}) {
   return [
     ...(work.items.length ? runningLines(work) : []),
-    ...(work.scheduled?.length ? scheduledLines(work.scheduled) : []),
+    ...(includeScheduled && work.scheduled?.length ? scheduledLines(work.scheduled) : []),
   ];
 }
 

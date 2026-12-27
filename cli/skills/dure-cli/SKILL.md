@@ -345,8 +345,9 @@ soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
 command waits for that. The app shows the switch as waiting. Stderr names what it
 waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
 switches later; only a command killed outright leaves it waiting until its timeout.
-It waits only for work the session reports, and it is refused inside the Agent it
-would switch. A preview says what already waits for the Agent; naming the account
+It waits only for work the session reports; run inside the Agent's own session,
+`--when-idle` schedules the switch for when the current turn ends and returns at
+once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:

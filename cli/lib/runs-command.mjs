@@ -201,8 +201,8 @@ Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends,
 A full window counts until it resets. The command names the limit and its reset
 before switching. Add --anyway to proceed.
 Claude's general limits alone never block a switch because extra usage may cover them.
-The check skips switches scheduled for later with --when-idle.
-A stopped agent switches immediately and is checked even with --when-idle.
+The check skips --when-idle waits from outside the session, and still runs for a
+stopped agent or a switch scheduled from inside the agent's own session.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs
@@ -249,9 +249,10 @@ it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then
 or later. Where it can't be taken back the command says that it still waits. Only
 a command that is killed outright leaves the switch waiting unsaid: until its
---timeout, or for as long as a change that replaced its own waits. It is refused
-inside the Agent it would switch, which cannot become idle while the command waits,
-and by a backend too old to keep a switch. An Agent that runs on the account already
+--timeout, or for as long as a change that replaced its own waits. Run from inside
+the Agent's own session, --when-idle schedules the switch for when this turn ends
+and returns at once (state scheduled), leaving it queued until --timeout or until
+taken back. It is refused by a backend too old to keep a switch. An Agent that runs on the account already
 is asked once, without waiting. So is one that another switch already holds: if
 the answer ends that switch the command waits after all, and if not it says how to
 cancel it.
@@ -557,7 +558,7 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
-        stay: opts.stay, anyway: opts.anyway,
+        stay: opts.stay, anyway: opts.anyway, environment,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
