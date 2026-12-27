@@ -9,7 +9,6 @@ export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/
 
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
-  scenes: ["en", "ko"],
   about: "Antigravity accounts with setup pending, complete and signed out",
 };
 
@@ -79,10 +78,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "accounts-setup": {
     ...accountsSetup,
+    scenes: ["en", "ko", "dialog"],
     viewport: { width: 720, height: 540 },
   },
   "accounts-setup-narrow": {
     ...accountsSetup,
+    scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
   },
   "markdown-svg": {

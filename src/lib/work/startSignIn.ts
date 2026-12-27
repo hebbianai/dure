@@ -1,6 +1,7 @@
-import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { observeBackendLogins, refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, signInTitle, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
+import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import { createRemoteHmuxShellSession } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
@@ -104,7 +105,14 @@ export async function openStartSignIn(action: Exclude<SignInAction, { kind: "bac
 	const commandLine = action.kind === "antigravity_setup"
 		? await antigravitySetupCommand(action.directory)
 		: action.command;
-	if (!commandLine) throw new Error(t("agents.accountCheck.loginUnreadable"));
+	if (!commandLine) {
+		if (action.kind === "antigravity_setup") {
+			// A login can change between displaying the row and opening its shell.
+			rereadLoginIdentity("antigravity", action.directory);
+			void refreshBackendLogins("local", "antigravity");
+		}
+		throw new Error(t("agents.accountCheck.loginUnreadable"));
+	}
 	const shell = await createHmuxStandaloneShellSession({ commandLine });
 	const { sessionId, workspaceId } = shell.created;
 	const end = () => hmux.terminateStandalone(sessionId, workspaceId);

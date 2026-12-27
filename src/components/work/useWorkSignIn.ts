@@ -14,6 +14,8 @@ interface WorkSignInTarget {
 	readonly action: SignInAction;
 	readonly label: string;
 	readonly title?: string;
+	/** Setup leaves the CLI running once the person has answered. */
+	readonly setup?: boolean;
 	/** Whose login a `backend` action signs in, as its dialog names it. */
 	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
@@ -32,6 +34,7 @@ export interface WorkSignIn {
 	readonly panel?: {
 		readonly attemptId: number;
 		readonly title: string;
+		readonly setup?: boolean;
 		readonly shell?: Shell;
 		/** Present once the terminal command exited non-zero and stays open to be read. */
 		readonly failed?: { readonly exitCode: number | null };
@@ -78,8 +81,9 @@ function end(attempt: Attempt | null) {
 	if (attempt?.signedIn) attempt.target.onSignedIn?.();
 	attempt?.dialogClosed?.(attempt.signedIn ?? false);
 	if (attempt?.shell) {
-		void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
-		attempt.target.onTerminalClose?.();
+		void attempt.shell.close()
+			.catch(() => showErrorToast(t("terminal.failure.unavailable")))
+			.finally(attempt.target.onTerminalClose);
 	}
 }
 
@@ -134,7 +138,8 @@ export function useWorkSignIn(
 		const attempt: Attempt = { id: attemptId, target, confirm };
 		current.current = attempt;
 		const { label, title = label } = target;
-		setPanel(inTerminal ? { attemptId, title } : undefined);
+		const starting = { attemptId, title, setup: target.setup };
+		setPanel(inTerminal ? starting : undefined);
 		setDialog(undefined);
 		try {
 			const checked = confirm ? await confirm() : target;
@@ -159,7 +164,7 @@ export function useWorkSignIn(
 				return false;
 			}
 			attempt.shell = shell;
-			setPanel({ attemptId, title, shell });
+			setPanel({ ...starting, shell });
 			return true;
 		} catch (cause) {
 			if (current.current !== attempt) return false;

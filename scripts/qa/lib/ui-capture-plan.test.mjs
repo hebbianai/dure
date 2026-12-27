@@ -65,12 +65,12 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
-  it("shows Antigravity setup in Accounts in both languages, widths and themes", () => {
+  it("shows setup and its terminal in both themes, including narrow French accounts", () => {
     for (const width of [720, 320]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
       expect(fixture?.viewport.width).toBe(width);
       expect(uiCaptureViews(fixture)).toEqual(
-        ["en", "ko"].flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+        (width === 320 ? ["en", "ko", "fr"] : ["en", "ko", "dialog"]).flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }
   });

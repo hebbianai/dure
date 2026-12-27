@@ -89,14 +89,18 @@ export function providerSignIn(
 			command: providerLoginCmd(provider, account, first),
 		},
 		onSignedIn,
+		onTerminalClose: !account && PROVIDERS[provider].accountsThroughDure
+			? () => void refreshBackendLogins("local", provider)
+			: undefined,
 	};
 }
 
 /** Only the default login runs plain agy. A named login must be resolved
  * locally by the same account adapter that signs it in. */
-export function antigravitySetup(name: string, account?: AccountProfile) {
+export function antigravitySetup(label: string, account?: AccountProfile) {
 	return {
-		label: `${t("settings.accounts.finishSetup")} · ${name}`,
+		label,
+		setup: true,
 		action: account
 			? { kind: "antigravity_setup" as const, directory: account.dir }
 			: { kind: "command" as const, command: providerLoginCmd("antigravity") },

@@ -1,8 +1,8 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.antigravityFirstSetup":
-		"設定 → アカウントで {account} の Antigravity 初期設定を完了して再試行するか、このエージェントを Chat で起動してください。",
+		"{account} の Antigravity の初期設定が完了していません。このアカウントでタスクなしのエージェントを起動し、ターミナルで質問に答えるか、このエージェントを Chat として起動してください。その後、もう一度お試しください。",
 	"ipc.dureRun.antigravityUnchanged":
-		"変更はありません。設定 → アカウントで {account} の Antigravity 初期設定を完了し、再試行してください。",
+		"変更はありません。{account} の Antigravity の初期設定が完了していません。このアカウントでタスクなしのエージェントを起動し、ターミナルで質問に答えてから、もう一度お試しください。",
 	"ipc.dureRun.antigravitySchedule": "Antigravity の初期設定が完了していません。",
 	"ipc.dureRun.antigravitySetupInTerminal":
 		"{account} の Antigravity の初期設定が完了していません。エージェントのターミナルで質問に答えてください。タスクは再送しないでください。",

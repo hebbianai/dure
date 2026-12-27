@@ -1,23 +1,32 @@
 import { createRoot } from "react-dom/client";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { BACKEND_FEATURES } from "@/lib/platform/backendCompatibility";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { servedLogin } from "@/test/loginUsageFixture";
 import "@/index.css";
 
-const lang = new URLSearchParams(location.search).get("scene") === "ko" ? "ko" : "en";
+const scene = new URLSearchParams(location.search).get("scene");
+const lang = scene === "ko" || scene === "fr" ? scene : "en";
 const provider = "antigravity";
 const accounts = ["ProductResearchAndDevelopmentInternational", "Personal", "Studio"].map((name, i) => ({
 	id: `account-${i}`, provider, name, dir: `/fixture/accounts/antigravity-${i}`,
 } as const));
 const authority = testDureBackendRouteAuthority("local", "one");
 const bridge = (window as unknown as {
-	__TAURI_INTERNALS__: { invoke(command: string, args?: { operation?: string; body?: { providerId?: string } }): Promise<unknown> };
+	__TAURI_INTERNALS__: { invoke(command: string, args?: { dir?: string; operation?: string; body?: { providerId?: string } }): Promise<unknown> };
 }).__TAURI_INTERNALS__;
 const canned = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args) => {
-	if (command === "account_login_identity") return { status: "authenticated", email: null, plan: null };
+	if (command === "app_caps") {
+		const caps = await canned(command, args) as { features: string[] };
+		return { ...caps, features: [...caps.features, BACKEND_FEATURES.hmuxStandaloneCommand] };
+	}
+	if (command === "account_login_identity") return { status: args?.dir ? "authenticated" : "unknown", email: null, plan: null };
+	if (command === "antigravity_setup_command") {
+		return args?.dir === accounts[0].dir ? `agy --gemini_dir ${args.dir}/.gemini` : null;
+	}
 	if (command !== "dure_backend_request" || args?.operation !== "provider_recovery.get" || args.body?.providerId !== provider)
 		return canned(command, args);
 	const now = Math.floor(Date.now() / 1000);
@@ -32,7 +41,7 @@ bridge.invoke = async (command, args) => {
 			profiles: accounts.map(({ id }) => ({
 				schemaVersion: 1, providerId: provider, referenceId: id, credentialGeneration: id,
 			})),
-			defaultFirstSetupOpen: false,
+			defaultFirstSetupOpen: scene === "fr",
 			logins: accounts.map(({ id }, i) => ({
 				credentialGeneration: id,
 				signedIn: i !== 2,
@@ -51,7 +60,18 @@ async function render() {
 	setLang(lang);
 	document.documentElement.lang = lang;
 	useStore.setState({ installedAgents: [provider], accounts, activeAccounts: { antigravity: accounts[1].id } });
-	createRoot(document.getElementById("root")!).render(
+	const root = document.getElementById("root")!;
+	if (scene === "dialog") {
+		// Open the real setup action once its login observation arrives.
+		const observer = new MutationObserver(() => {
+			const button = root.querySelector<HTMLButtonElement>('[data-provider="antigravity"] [role="radio"] button[aria-describedby]');
+			if (!button) return;
+			observer.disconnect();
+			button.click();
+		});
+		observer.observe(root, { childList: true, subtree: true });
+	}
+	createRoot(root).render(
 		<main className="p-4 text-foreground">
 			<AccountsPage />
 		</main>,

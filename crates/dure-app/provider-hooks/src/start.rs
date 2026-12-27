@@ -107,11 +107,6 @@ pub fn sign_in_missing(
 /// Whether agy still needs the person's first answers on this login.
 /// The launcher's invocation supplies both directories. Neither they nor
 /// the cache may redirect the read to another account.
-#[must_use]
-pub fn first_setup_open(provider_id: &str, directories: [&Path; 2], owner: Option<u32>) -> bool {
-    first_setup_status(provider_id, directories, owner) == Some(true)
-}
-
 /// Omit the answer when it cannot be read. The launch guard only
 /// refuses a known open setup.
 #[must_use]
@@ -200,7 +195,8 @@ mod tests {
         let cache = login.join("cache");
         let file = cache.join("onboarding.json");
         std::fs::create_dir_all(&login).unwrap();
-        let open = |provider, owner| first_setup_open(provider, [&gemini, &login], owner);
+        let open =
+            |provider, owner| first_setup_status(provider, [&gemini, &login], owner) == Some(true);
         let agy = || open("antigravity", None);
         assert!(agy(), "never opened");
         assert!(!open("claude", None));

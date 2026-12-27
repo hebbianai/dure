@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AccountsPage } from "./AccountsPage";
+import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -19,7 +20,9 @@ vi.mock("@/lib/toast", async (original) => ({
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
-	accountLoginIdentity: async () => ({ status: "authenticated" }),
+	accountLoginIdentity: async (id: string, dir?: string) => ({
+		status: id === provider && !dir ? systemIdentity : "authenticated",
+	}),
 	antigravitySetupCommand: mocks.setup,
 	appHomeInfo: async () => ({ appRoot: "/home/.dure" }),
 	createAccountDir: async () => ({ dir: "/home/.dure/accounts/antigravity-work", created: true }),
@@ -63,6 +66,7 @@ const finish = /Finish setup/;
 const note = /Finish Antigravity setup before starting a terminal agent with a task/;
 let open: boolean | undefined;
 let system: boolean | undefined;
+let systemIdentity: "unknown" | "authenticated";
 let signedIn: boolean;
 let registered: boolean;
 
@@ -70,6 +74,8 @@ beforeEach(() => {
 	setLang("en");
 	open = true;
 	system = false;
+	systemIdentity = "authenticated";
+	rereadLoginIdentity(provider, undefined);
 	signedIn = true;
 	registered = true;
 	useStore.setState({ accounts: [account], activeAccounts: {}, installedAgents: [provider] });
@@ -101,11 +107,15 @@ it.each(["exit", "close"])("opens just this login without a task and rereads set
 	button.focus();
 	fireEvent.click(button);
 	await screen.findByText("Exit agy");
+	const dialog = within(screen.getByRole("dialog"));
+	expect(dialog.getByText("Once you have answered the questions, close this window.")).toBeTruthy();
+	expect(dialog.queryByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeNull();
+	expect(dialog.getByRole("button", { name: t("common.done") })).toBeTruthy();
 	expect(mocks.setup).toHaveBeenCalledExactlyOnceWith(account.dir);
 	expect(mocks.shell).toHaveBeenCalledExactlyOnceWith({ commandLine: command });
 	expect(useStore.getState().activeAccounts.antigravity).toBeUndefined();
 	open = false;
-	fireEvent.click(screen.getByText(end === "exit" ? "Exit agy" : t("common.cancel")));
+	fireEvent.click(screen.getByText(end === "exit" ? "Exit agy" : t("common.done")));
 	await waitFor(() => expect(screen.queryByRole("button", { name: finish })).toBeNull());
 	expect(screen.queryByText(note)).toBeNull();
 });
@@ -155,17 +165,52 @@ it("explains setup on the server without offering a local terminal or automatic 
 });
 
 it("never falls back to the default when the selected login is no longer available", async () => {
-	mocks.setup.mockResolvedValueOnce(null);
+	mocks.setup.mockImplementationOnce(async () => {
+		signedIn = false;
+		return null;
+	});
 	render(<AccountsPage />);
 	fireEvent.click(await screen.findByRole("button", { name: /Finish setup.*Work/ }));
 	await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining(t("agents.accountCheck.loginUnreadable"))));
 	expect(mocks.shell).not.toHaveBeenCalled();
+	await screen.findByRole("button", { name: /Sign in.*Work/ });
+	expect(screen.queryByRole("button", { name: finish })).toBeNull();
 });
 
 it("says how to finish setup without a button when the CLI is unavailable", async () => {
 	useStore.setState({ installedAgents: [] });
 	render(<AccountsPage />);
-	await screen.findByText(/Check that agy can run here/);
+	await screen.findByText("Antigravity's command (agy) wasn't found on this computer. Install it to finish the setup.");
 	expect(screen.queryByRole("button", { name: finish })).toBeNull();
 	expect(mocks.shell).not.toHaveBeenCalled();
+});
+
+it("names sign-in on the default setup button when the login is unknown", async () => {
+	systemIdentity = "unknown";
+	system = true;
+	render(<AccountsPage />);
+	const button = await screen.findByRole("button", { name: /Sign in and finish setup.*System login/ });
+	expect(button.textContent).toBe("Sign in and finish setup");
+	fireEvent.click(button);
+	await screen.findByText("Exit agy");
+	expect(mocks.shell).toHaveBeenCalledExactlyOnceWith({ commandLine: "agy" });
+	expect(screen.getByText("Once you have answered the questions, close this window.")).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
+});
+
+it("rereads setup after signing in from the default login menu", async () => {
+	systemIdentity = "unknown";
+	open = false;
+	const { container } = render(<AccountsPage />);
+	const section = within(container.querySelector<HTMLElement>('[data-provider="antigravity"]')!);
+	const row = within(section.getByRole("radio", { name: t("agents.account.defaultCli") }));
+	const menu = await row.findByTitle(t("settings.accounts.actionsMenu"));
+	fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+	fireEvent.click(await screen.findByRole("menuitem", { name: t("agents.signIn.again") }));
+	await screen.findByText("Exit agy");
+	expect(screen.getByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeTruthy();
+	expect(screen.getByRole("button", { name: t("common.cancel") })).toBeTruthy();
+	system = true;
+	fireEvent.click(screen.getByText("Exit agy"));
+	await row.findByRole("button", { name: /Sign in and finish setup/ });
 });

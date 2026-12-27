@@ -728,6 +728,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.local.failed.cliMissing": "이 컴퓨터에서 {provider} CLI를 실행할 수 없습니다. 설치되어 있는지 확인하세요.",
 	"agents.signIn.local.failed.refused": "{provider}에 로그인하지 못했습니다.",
 	"agents.signIn.terminal.closesWhenFinished": "완료되면 자동으로 닫힙니다.",
+	"agents.signIn.terminal.closeAfterSetup": "질문에 답한 뒤 이 창을 닫으세요.",
 	"agents.signIn.terminal.exitedWithCode": "종료되었습니다 (종료 코드 {code}).",
 	"agents.signIn.terminal.exitedFailed": "명령이 예기치 않게 종료되었습니다.",
 	"agents.accountSharing.title": "{account} 계정으로 바꾸고 대화를 이어갈까요?",

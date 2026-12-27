@@ -72,7 +72,7 @@ interface AccountLogin {
 	/** Whether a launch on this computer finds the login signed in, as its
 	 * backend observed it; null or absent when that is not known. */
 	signedIn?: boolean | null;
-	setup?: { label: string; open: () => void } | "cli";
+	setup?: ((label: string) => void) | "cli";
 	onSignIn: () => void;
 	first?: boolean;
 }
@@ -92,7 +92,7 @@ function useAccountLoginParts(
 	usageNote?: AccountLogin["usageNote"];
 	signInNote?: ReactNode;
 	setupId?: string;
-	hasButton?: boolean;
+	hasSetupButton?: boolean;
 	menu?: ReactNode;
 } {
 	const descriptionId = useId();
@@ -103,7 +103,8 @@ function useAccountLoginParts(
 		onIdentity?.(account?.id ?? `system:${provider}`, refused);
 	}, [account?.id, provider, refused, onIdentity]);
 	const signedOut = !issue && (refused || signedIn === false);
-	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
+	const canSignInAgain = home !== undefined || (!account && PROVIDERS[provider].accountsThroughDure);
+	const actions = useAccountActions(home, name, !signedOut && canSignInAgain ? onSignIn : undefined, identity, items);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
 	const reserve = !detail && actions.pending && !actions.signInNote;
@@ -125,10 +126,16 @@ function useAccountLoginParts(
 			usageNote,
 			...actions,
 		};
+	const button = finish
+		? !account && identity?.status !== "authenticated" && signedIn !== true
+			? t("settings.accounts.signInAndFinishSetup")
+			: t("settings.accounts.finishSetup")
+		: t("common.login");
+	const label = finish ? `${button} · ${name}` : signInTitle(provider, name);
 	return {
 		...actions,
 		setupId,
-		hasButton: true,
+		hasSetupButton: !!finish,
 		usageNote: finish && usageNote,
 		desc: finish ? (
 			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -148,17 +155,18 @@ function useAccountLoginParts(
 				type="button"
 				size="xs"
 				variant={active && !finish ? "default" : "outline"}
-				className="shrink-0"
-				aria-label={finish?.label ?? signInTitle(provider, name)}
+				wrap={!!finish}
+				className={finish ? "max-w-[48cqw] text-center" : "shrink-0"}
+				aria-label={label}
 				aria-describedby={setupId}
 				onClick={(event) => {
 					// The row itself selects the account.
 					event.stopPropagation();
-					if (finish) finish.open();
+					if (finish) finish(label);
 					else onSignIn();
 				}}
 			>
-				{t(finish ? "settings.accounts.finishSetup" : "common.login")}
+				{button}
 			</Button>
 		),
 	};
@@ -192,13 +200,13 @@ function AccountRow({
 	note?: string;
 	editor?: ReactNode;
 }) {
-	const { desc, trailing, usageNote, signInNote, menu, setupId, hasButton } = useAccountLoginParts(login, active, items);
+	const { desc, trailing, usageNote, signInNote, menu, setupId, hasSetupButton } = useAccountLoginParts(login, active, items);
 	return (
 		<div
 			onClick={onSelect}
 			className={cn(
 				"grid w-full cursor-pointer items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2",
-				hasButton ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto] @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]",
+				hasSetupButton ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto] @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]",
 			)}
 			role="radio"
 			aria-checked={active}
@@ -230,7 +238,7 @@ function AccountRow({
 			</span>
 			<div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{editor ?? login.name}</div>
 			{desc && <div className="col-start-2 col-end-[-1] text-xs text-muted-foreground [overflow-wrap:anywhere]">{desc}</div>}
-			<div className={hasButton ? "col-start-3 row-start-1" : "col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end"}>{trailing}</div>
+			<div className={hasSetupButton ? "col-start-3 row-start-1" : "col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end"}>{trailing}</div>
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
 			<span
 				aria-hidden={menu ? undefined : true}
@@ -408,18 +416,14 @@ export function AccountsPage({
 	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
 	function renderProvider(provider: Provider) {
 		const manageable = supportsAccounts(provider);
-		const setupFor = (open: boolean | undefined, name: string, account?: AccountProfile) => {
+		const setupFor = (open: boolean | undefined, account?: AccountProfile): AccountLogin["setup"] => {
 			if (!open || !PROVIDERS[provider].accountsThroughDure) return;
 			const status = cli.status(provider).key;
 			if (status === "missing" || status === "unusable" || (status !== "installed" && !cli.installed.includes(provider)))
-				return "cli" as const;
-			const target = antigravitySetup(name, account);
-			return {
-				label: target.label,
-				open: () => {
-					setNewAccountId(undefined);
-					void terminal.open(target);
-				},
+				return "cli";
+			return (label) => {
+				setNewAccountId(undefined);
+				void terminal.open(antigravitySetup(label, account));
 			};
 		};
 		const activeId = activeAccounts[provider];
@@ -563,7 +567,7 @@ export function AccountsPage({
 									onIdentity,
 									usage: <AccountUsageSummary use={own} />,
 									usageNote: own?.note,
-									setup: setupFor(entry?.defaultFirstSetupOpen, system),
+									setup: setupFor(entry?.defaultFirstSetupOpen),
 									onSignIn: () => signIn(provider, system),
 								}}
 								onSelect={() => setActiveAccount(provider, undefined)}
@@ -615,7 +619,7 @@ export function AccountsPage({
 												onIdentity,
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
-												setup: setupFor(reading?.firstSetupOpen, a.name, a),
+												setup: setupFor(reading?.firstSetupOpen, a),
 												usage: <AccountUsageSummary use={use} />,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),

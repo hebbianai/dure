@@ -98,6 +98,7 @@ export function RecoveryRule({ state, expanded }: {
 	);
 	const hasAccounts = state.options.length > 0;
 	const canRecover = recoveryMovesAccounts(state.provider);
+	const noteClass = cn("text-meta text-muted-foreground", canRecover && "pl-5");
 	const rows = (
 		<>
 			{reset}
@@ -180,11 +181,11 @@ export function RecoveryRule({ state, expanded }: {
 									)}
 									{observation.usage?.note && (
 										<Titled title={observation.usage.note.hint}>
-											<span className="pl-5 text-meta text-muted-foreground">{observation.usage.note.label}</span>
+											<span className={noteClass}>{observation.usage.note.label}</span>
 										</Titled>
 									)}
 									{runningAgents.length > 0 && (
-										<span data-slot="recovery-account-running" className="pl-5 text-meta text-muted-foreground">
+										<span data-slot="recovery-account-running" className={noteClass}>
 											{t("settings.recovery.runningAgents", {
 												count: runningAgents.length,
 												names: formatRunningAgentNames(runningAgents),

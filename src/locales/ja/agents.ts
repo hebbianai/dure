@@ -729,6 +729,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.local.failed.cliMissing": "このコンピューターで {provider} を実行できません。インストールされているか確認してください。",
 	"agents.signIn.local.failed.refused": "{provider} にサインインできませんでした。",
 	"agents.signIn.terminal.closesWhenFinished": "完了すると自動的に閉じます。",
+	"agents.signIn.terminal.closeAfterSetup": "質問に答えたら、このウィンドウを閉じてください。",
 	"agents.signIn.terminal.exitedWithCode": "終了コード {code} で終了しました。",
 	"agents.signIn.terminal.exitedFailed": "コマンドが予期せず終了しました。",
 	"agents.accountSharing.title": "{account} に切り替えて会話を続けますか？",

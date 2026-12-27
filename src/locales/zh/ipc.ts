@@ -1,8 +1,8 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.antigravityFirstSetup":
-		"请在设置 → 账户中完成 {account} 的 Antigravity 初始设置后重试，或以 Chat 方式启动此智能体。",
+		"{account} 的 Antigravity 初始设置尚未完成。请用此账号启动一个没有任务的智能体，在其终端中回答问题，或以 Chat 模式启动此智能体。然后重试。",
 	"ipc.dureRun.antigravityUnchanged":
-		"未做任何更改。请在设置 → 账户中完成 {account} 的 Antigravity 初始设置后重试。",
+		"未做任何更改。{account} 的 Antigravity 初始设置尚未完成。请用此账号启动一个没有任务的智能体，在其终端中回答问题后重试。",
 	"ipc.dureRun.antigravitySchedule": "Antigravity 初始设置尚未完成。",
 	"ipc.dureRun.antigravitySetupInTerminal":
 		"{account} 的 Antigravity 初始设置尚未完成。请在智能体的终端中回答问题。请勿重新发送任务。",

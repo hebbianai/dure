@@ -1,8 +1,8 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.antigravityFirstSetup":
-		"Conclua a configuração do Antigravity para {account} em Configurações → Contas e tente de novo ou inicie este agente como Chat.",
+		"A configuração inicial do Antigravity ainda está pendente para {account}. Inicie um agente nessa conta sem tarefa e responda às perguntas no terminal dele ou inicie este agente como Chat. Depois, tente novamente.",
 	"ipc.dureRun.antigravityUnchanged":
-		"Nada mudou. Conclua a configuração do Antigravity para {account} em Configurações → Contas e tente de novo.",
+		"Nada mudou. A configuração inicial do Antigravity ainda está pendente para {account}. Inicie um agente nessa conta sem tarefa, responda às perguntas no terminal dele e tente novamente.",
 	"ipc.dureRun.antigravitySchedule": "A configuração inicial do Antigravity ainda está pendente.",
 	"ipc.dureRun.antigravitySetupInTerminal":
 		"A configuração inicial do Antigravity ainda está pendente para {account}. Responda às perguntas no terminal do agente. Não envie a tarefa novamente.",
