@@ -502,9 +502,8 @@ it("offers a move Dure couldn't tell of again, and a press that finds the agent 
 			conversationId: "codex-thread",
 			runtime: {},
 		});
-	const hook = renderHook(() =>
-		useUsageLimitHandoff(claudeInput("usage_limit", perform)),
-	);
+	const props = claudeInput("usage_limit", perform);
+	const hook = renderHook(() => useUsageLimitHandoff(props));
 	const offer = {
 		provider: "codex",
 		targetCredentialId: "account-next",
