@@ -107,11 +107,10 @@ pub(crate) enum SteerPolicy {
     /// itself. Whoever sent the message is shown that it may not have
     /// arrived, and decides.
     Direct,
-    /// Work queues a refusal but leaves an unconfirmed send to the person.
+    /// Work and queued sends retry a refusal but leave uncertainty to the sender.
     Work,
-    /// A refusal, so the input is queued again. Nobody would send Dure's own
-    /// input again, nor one that waited in the queue after its sender was
-    /// answered.
+    /// A refusal, so the input is queued again. Nobody would send Dure's
+    /// own input again.
     Background,
 }
 
@@ -868,9 +867,9 @@ where
         S: dure_app::AgentQueuedTurnStore,
     {
         if provider.steers()
-            && let Some(prepared) = self
+            && let Some(steer) = self
                 .store
-                .prepare_queued_agent_steer(
+                .claim_queued_agent_steer(
                     &binding.interaction_session_id,
                     &binding.runtime,
                     now_ms()?,
@@ -878,9 +877,12 @@ where
                 .await?
         {
             // Its sender was answered when it was queued, so nobody waits
-            // for this steer.
+            // for this steer. What someone sent is unconfirmed all the same:
+            // its provider may have taken it and is not given it twice, and
+            // the store says so under the message (#4301).
+            let policy = if steer.sent { Work } else { Background };
             return self
-                .execute_turn(provider, prepared, None, Steer(Background))
+                .execute_turn(provider, steer.effect, None, Steer(policy))
                 .await
                 .map(Some);
         }

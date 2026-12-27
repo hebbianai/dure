@@ -9,7 +9,7 @@
 use dure_app::{
     AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1, AgentProviderRuntimeFenceV1,
-    AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
+    AgentQueuedSteerV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
     AgentTimelineItemBodyV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
 };
 use sqlx::{SqliteConnection, SqlitePool};
@@ -117,7 +117,7 @@ pub(crate) async fn prepare(
     session: &AgentInteractionSessionIdV1,
     runtime: &AgentProviderRuntimeFenceV1,
     at_ms: i64,
-) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+) -> Result<Option<AgentQueuedSteerV1>, DomainStoreErrorV1> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -147,6 +147,8 @@ pub(crate) async fn prepare(
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown)
         }
     };
+    // Read before the claim, which drops the mark of what a client sent.
+    let (person, client) = sender_on(&mut tx, &queued.intent).await?;
     record_state_on(
         &mut tx,
         &binding,
@@ -155,11 +157,51 @@ pub(crate) async fn prepare(
         at_ms,
     )
     .await?;
-    let prepared = record_steer_intent_on(&mut tx, &intent, notice.as_ref()).await?;
+    // Nobody waits for this steer's answer. What the conversation says of
+    // an outcome nobody could confirm depends on who sent the input, so
+    // that mark stays until the outcome is recorded (#4301).
+    if client {
+        crate::agent_sent_inputs::record_on(&mut tx, &queued.intent).await?;
+    }
+    let effect = record_steer_intent_on(&mut tx, &intent, notice.as_ref()).await?;
     tx.commit()
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
-    Ok(Some(prepared))
+    let sent = person || client;
+    Ok(Some(AgentQueuedSteerV1 { effect, sent }))
+}
+
+/// Who sent `intent`'s input: whether the person did, and whether a
+/// client's request did, such as an agent's `dure send`. Both lookups use
+/// primary keys.
+async fn sender_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<(bool, bool), DomainStoreErrorV1> {
+    sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2), \
+         EXISTS(SELECT 1 FROM agent_sent_inputs \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(intent.client_message_id.as_str())
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_queued_input_sender", error))
+}
+
+/// Whether `intent` is a drain of input that someone sent. Its sender was
+/// answered when it was queued and does not wait for the steer's answer.
+pub(crate) async fn sent_drain_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    if drained_on(connection, intent).await?.is_none() {
+        return Ok(false);
+    }
+    let (person, client) = sender_on(connection, intent).await?;
+    Ok(person || client)
 }
 
 pub(crate) struct Candidate {
@@ -332,29 +374,25 @@ async fn copy_origin_on(
     Ok(())
 }
 
-/// Finishes a refused drain in the effect-completion transaction. A crash
-/// cannot leave input dispatched but with nowhere to retry it.
-pub(crate) async fn requeue_refused_on(
+/// The queue's record of `intent` when a running turn claimed it there and
+/// it joined that turn: a drain. `None` for input given to a turn directly,
+/// and for input that began a turn of its own.
+async fn drained_on(
     connection: &mut SqliteConnection,
-    background: bool,
-    binding: &AgentInteractionBindingV1,
-    effect: &AgentTurnEffectReceiptV1,
-    at_ms: i64,
-) -> Result<(), DomainStoreErrorV1> {
-    let intent = &effect.intent;
-    let queued = receipt_on(
+    intent: &AgentStartTurnIntentV1,
+) -> Result<Option<AgentQueuedTurnRecordV1>, DomainStoreErrorV1> {
+    let Some(queued) = receipt_on(
         connection,
         &intent.interaction_session_id,
         &intent.client_message_id,
     )
-    .await?;
-    let requested_at_ms = match queued {
-        Some(first) if first.state == AgentQueuedTurnStateV1::Dispatched => {
-            first.intent.requested_at_ms
-        }
-        None if background => intent.requested_at_ms,
-        _ => return Ok(()),
+    .await?
+    else {
+        return Ok(None);
     };
+    if queued.state != AgentQueuedTurnStateV1::Dispatched {
+        return Ok(None);
+    }
     // A caller may choose the same turn ID as the active turn. Its start
     // row, rather than an ID comparison, says whether this was a new turn.
     let started: bool = sqlx::query_scalar(
@@ -367,10 +405,25 @@ pub(crate) async fn requeue_refused_on(
     .bind(intent.client_message_id.as_str())
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("requeue_refused_steer", error))?;
-    if started {
-        return Ok(());
-    }
+    .map_err(|error| map_sqlx("read_drained_steer", error))?;
+    Ok((!started).then_some(queued))
+}
+
+/// Finishes a refused drain in the effect-completion transaction. A crash
+/// cannot leave input dispatched but with nowhere to retry it.
+pub(crate) async fn requeue_refused_on(
+    connection: &mut SqliteConnection,
+    background: bool,
+    binding: &AgentInteractionBindingV1,
+    effect: &AgentTurnEffectReceiptV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let intent = &effect.intent;
+    let requested_at_ms = match drained_on(connection, intent).await? {
+        Some(queued) => queued.intent.requested_at_ms,
+        None if background => intent.requested_at_ms,
+        None => return Ok(()),
+    };
     // It has waited since it was first queued.
     let queued = AgentStartTurnIntentV1 {
         requested_at_ms,

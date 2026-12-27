@@ -6,7 +6,7 @@
 
 use std::sync::mpsc;
 
-use hmux_client::FreshAgentPromptDelivery;
+use hmux_client::{FreshAgentPromptDelivery, FreshPromptLetGoReason, FreshPromptProjection};
 
 use super::*;
 
@@ -60,6 +60,30 @@ fn send_or_hold(
 
 fn received(fixture: &UnixAgentPromptFixture) -> String {
     fs::read_to_string(&fixture.received_prompt).unwrap_or_default()
+}
+
+/// Waits until the Host tells a new reader `expected` of the brief left with
+/// it.
+fn wait_for_fresh_prompt(
+    fixture: &UnixAgentPromptFixture,
+    expected: Option<FreshPromptProjection>,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let surface = fixture.surface();
+        let said = surface
+            .initial_agent_runtime_state()
+            .and_then(|state| state.fresh_prompt);
+        let _ = surface.detach();
+        if said == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Host says {said:?} of the brief instead of {expected:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A `dure send` from its own writer while the provider shows `what`, over
@@ -171,6 +195,7 @@ fn a_held_brief_outlasts_its_wait_and_is_written_once_the_dialog_closes() {
     fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
+    wait_for_fresh_prompt(&fixture, None);
     let mut surface = fixture.surface();
     let wait = Duration::from_secs(1);
     assert!(matches!(
@@ -190,6 +215,7 @@ fn a_held_brief_outlasts_its_wait_and_is_written_once_the_dialog_closes() {
     assert_eq!(other.delivery_state(), "not_written");
     let _ = surface.detach();
     assert_eq!(received(&fixture), "", "nothing is typed into the dialog");
+    wait_for_fresh_prompt(&fixture, Some(FreshPromptProjection::HELD));
 
     fs::write(fixture.marker("close"), b"").unwrap();
     wait_for_screen_text(
@@ -198,6 +224,7 @@ fn a_held_brief_outlasts_its_wait_and_is_written_once_the_dialog_closes() {
     );
     thread::sleep(Duration::from_millis(300));
     assert_eq!(received(&fixture), "the brief\n");
+    wait_for_fresh_prompt(&fixture, Some(FreshPromptProjection::WRITTEN));
     fixture.stop("held-dialog");
 }
 
@@ -331,5 +358,11 @@ fn the_persons_own_prompt_ends_a_held_brief_unwritten() {
     fixture.report_waiting_with_identity(None);
     thread::sleep(Duration::from_secs(1));
     assert_eq!(received(&fixture), "my own\n");
+    wait_for_fresh_prompt(
+        &fixture,
+        Some(FreshPromptProjection::let_go(
+            FreshPromptLetGoReason::PersonPrompt,
+        )),
+    );
     fixture.stop("held-person");
 }

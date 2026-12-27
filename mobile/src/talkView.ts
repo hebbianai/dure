@@ -132,6 +132,10 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["agent.question", "talk.delivery.question"],
 	["delivery.failed", "team.notDelivered.other"],
 	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
+	// A first prompt its agent never got (#4363).
+	["delivery.person_prompt", "team.notDelivered.personPrompt"],
+	["delivery.agent_exited", "team.notDelivered.agentExited"],
+	["delivery.write_failed", "team.notDelivered.writeFailed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */

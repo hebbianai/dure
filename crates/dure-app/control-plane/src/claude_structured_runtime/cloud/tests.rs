@@ -238,6 +238,7 @@ async fn launch_queue_reattach_and_confirm_only_a_new_github_result() {
         dir.path(),
         "gh",
         r#"
+case "$*" in *repos/sample/repo*) echo private; exit;; esac
 case "$*" in *"owner=sample"*"repo=repo"*"head=refs/heads/claude/dure-"*) ;; *) exit 2;; esac
 if [ -r /proc/$$/stat ]; then cut -d ' ' -f 19 /proc/$$/stat; else ps -o nice= -p $$; fi >> ../nice
 cat ../snapshot
@@ -292,8 +293,24 @@ fi
     let receipt = service.start_turn(&provider, &first, None).await.unwrap();
     assert_eq!(receipt.provider_receipt.unwrap()["delivery"], "sent");
     let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
-    assert!(launch.contains(&branch) && launch.contains(&first.input));
+    let asked = format!(
+        "commit them and push the commit to the branch {branch} of sample/repo. Push to no other branch, never force a push, and open a pull request only if the user asks for one. {PUSH_ONCE}\n\n{}\n",
+        first.input
+    );
+    assert!(launch.ends_with(&asked), "{launch}");
     let page = newest_page(&service, &binding).await;
+    // The conversation says what Dure added.
+    let added = AgentCloudPushRequestV1 {
+        branch: branch.clone(),
+        repository: AgentCloudRepositoryV1::Private,
+        allowed: false,
+    }
+    .into_body();
+    let says = |page: &AgentTimelinePageV1| {
+        let rows = page.rows.iter();
+        rows.filter(|row| row.item.body == added).count()
+    };
+    assert_eq!(says(&page), 1);
     assert_eq!(
         page.binding.provider_conversation_ref.as_deref(),
         Some("cse_fixture")
@@ -418,7 +435,9 @@ fi
         .await
         .unwrap();
     sleep(Duration::from_millis(250)).await;
-    assert!(newest_page(&service, &binding).await.active_turn.is_some());
+    let page = newest_page(&service, &binding).await;
+    assert!(page.active_turn.is_some());
+    assert_eq!(says(&page), 1);
     assert_eq!(
         fs::read_to_string(dir.path().join("launch")).unwrap(),
         launch
@@ -437,6 +456,63 @@ fi
         fs::read_to_string(dir.path().join("followups")).unwrap(),
         format!("{}{}{}", steer.input, again.input, lost.input)
     );
+}
+
+/// Claude may have started all the same, so the conversation says what it was
+/// told. Others see this repository, so that is no push by default.
+#[tokio::test]
+async fn an_unconfirmed_start_still_says_what_dure_added() {
+    let (dir, service, binding) = conversation_with_reference("claude", None).await;
+    let cwd = dir.path().join("repo");
+    let head = repo(&cwd);
+    snapshot(dir.path(), &head, "", None, false);
+    let forge = Forge::at(fixture(
+        dir.path(),
+        "gh",
+        r#"case "$*" in *repos/sample/repo*) echo public;; *) cat ../snapshot;; esac"#,
+    ));
+    let program = fixture(
+        dir.path(),
+        "claude",
+        r#"
+if [ "$1" = --help ]; then echo '--cloud [description|session_id|url]'; exit; fi
+shift 3
+printf '%s\n' "$2" > ../launch
+"#,
+    );
+    let journal = Journal::new(service.clone(), &binding).await.unwrap();
+    journal.start_session().await.unwrap();
+    let monitor = Monitor::new(journal, cwd, forge, &binding);
+    let branch = monitor.branch.clone();
+    let first = intent(&binding, "first");
+    let provider = ClaudeCloud {
+        program,
+        profiles: Arc::new(ProviderCredentialProfileRegistry::new(
+            dir.path().into(),
+            Arc::new(
+                SqliteDomainStore::open(dir.path().join("domain.sqlite"))
+                    .await
+                    .unwrap(),
+            ),
+        )),
+        first_message: first.client_message_id.clone(),
+        monitor: Mutex::new(monitor),
+    };
+    let _ = service.start_turn(&provider, &first, None).await;
+    let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
+    assert!(
+        launch.starts_with("Only publish what the user asks for."),
+        "{launch}"
+    );
+    let added = AgentCloudPushRequestV1 {
+        branch,
+        repository: AgentCloudRepositoryV1::Public,
+        allowed: false,
+    }
+    .into_body();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(page.binding.provider_conversation_ref, None);
+    assert!(page.rows.iter().any(|row| row.item.body == added));
 }
 
 /// A cloud Agent's next turn on an account the person forgot still runs on
