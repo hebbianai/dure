@@ -225,7 +225,7 @@
     "src/lib/ui/sashDragHighlight.test.ts": 2,
     "src/lib/ui/searchField.test.ts": 5,
     "src/lib/ui/stableRows.test.ts": 5,
-    "src/lib/usage/systemResources.test.ts": 7,
+    "src/lib/usage/systemResources.test.ts": 5,
     "src/lib/usage/usageAccounts.test.ts": 9,
     "src/lib/usage/usageMeter.test.ts": 3,
     "src/lib/utils.test.ts": 3,

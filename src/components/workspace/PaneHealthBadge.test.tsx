@@ -15,7 +15,15 @@ it.each([
 ] as const)(
 	"says %s in its text and first in its tooltip, so a header that shows only the glyph still says it",
 	async (chip, word, warns) => {
-		render(<PaneHealthBadge chip={chip} detail="web-dev · Hmux state" />);
+		render(
+			<PaneHealthBadge
+				chip={chip}
+				facts={[
+					{ id: "session", label: "web-dev" },
+					{ id: "epoch", label: "epoch", value: "1" },
+				]}
+			/>,
+		);
 
 		const text = screen.getByText(word);
 		// Hidden from sight in a narrow header, never from a screen reader.
@@ -24,6 +32,15 @@ it.each([
 		expect(
 			text.previousElementSibling?.classList.contains("text-status-error"),
 		).toBe(warns);
-		expect(await hoverHint(text)).toBe(`${word} · web-dev · Hmux state`);
+		await hoverHint(text);
+		const bubble = document.querySelector("[data-slot='tooltip-content']");
+		expect(
+			bubble?.querySelector("[data-slot='tooltip-label']")?.textContent,
+		).toBe(word);
+		expect(
+			[...(bubble?.querySelectorAll("[data-slot='hover-fact']") ?? [])].map(
+				(fact) => [...fact.children].map((part) => part.textContent),
+			),
+		).toEqual([["web-dev"], ["epoch", "1"]]);
 	},
 );

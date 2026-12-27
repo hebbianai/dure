@@ -14,7 +14,7 @@ use super::page::{Filling, page_limit};
 use super::read::Listed;
 use super::recent::{RecentCursor, RecentPage};
 use super::search::{Hits, SearchCursor, Wanted, search};
-use super::watch::{Watched, watch};
+use super::watch::{Event, Watched, watch};
 use super::{Among, Caller, Host, Refusal};
 use crate::conversation::{ConversationKind, Message, Range};
 use crate::decision::{Decision, MAX_DECISIONS, check_project};
@@ -181,6 +181,27 @@ pub enum Answer {
     /// An answer a newer host gave that this build does not know.
     #[serde(other)]
     Unknown,
+}
+
+impl Answer {
+    /// Every message it carries, whole.
+    pub fn messages_mut(&mut self) -> Vec<&mut Message> {
+        match self {
+            Self::Messages(page) => page.messages.iter_mut().collect(),
+            Self::Found(found) => found.hits.iter_mut().collect(),
+            Self::Watched(watched) => watched
+                .events
+                .iter_mut()
+                .filter_map(|event| match event {
+                    Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+                        Some(message)
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl Serialize for Answer {
