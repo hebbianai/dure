@@ -16,7 +16,7 @@ import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { needsPersonOnWork, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
-import { hiddenAt, rowChoices, type WorkListChoices } from "@/lib/work/workSections";
+import { hiddenAt, hiddenMessage, rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 
 type Snapshot = { inputs: readonly unknown[]; counted: TeamUnread };
@@ -128,7 +128,7 @@ function visibleLocalUnread(
 	const marks = new Set<string>();
 	for (const [row, mark] of Object.entries(hidden)) {
 		if (!row.startsWith(agentKey(LOCAL_BACKEND_PROFILE, "")) && !row.startsWith(`${LOCAL_BACKEND_PROFILE} `)) continue;
-		if (!attention.has(row)) marks.add(mark);
+		if (!attention.has(row)) marks.add(hiddenMessage(mark));
 	}
 	if (!marks.size) return team;
 	let agents = team.agents;

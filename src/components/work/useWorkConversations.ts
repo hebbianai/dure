@@ -108,6 +108,7 @@ export function useWorkConversations() {
 			direct.rows,
 			startedKey,
 			waitingStarts({ starts, waits }, direct.rows, agents),
+			starts,
 		);
 		baseCache = {
 			agents,

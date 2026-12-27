@@ -284,6 +284,20 @@ describe("a Work row whose agent never started (#3532)", () => {
 		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 	});
 
+	it("says that its folder wasn't trusted, without a sign that it waits (#4391)", () => {
+		listed.rows = [row("declined", 0), row("lost", 0)];
+		const ended = { onlyRemove: true } as FailedStart;
+		useFailedStarts.setState({ starts: new Map([["declined", { ...ended, folderDeclined: true }], ["lost", ended]]) });
+		render(<WorkConversationList />);
+		const words = screen.getByText(t("agents.startFailure.folderNotTrusted"));
+		expect(words.classList.contains("truncate")).toBe(false);
+		expect(words.classList.contains("text-muted-foreground")).toBe(true);
+		const button = words.closest("button") as HTMLButtonElement;
+		expect(button.textContent).toContain("declined");
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("neutral");
+		expect(screen.getByText(t("work.conversations.notStarted")).closest("button")?.textContent).toContain("lost");
+	});
+
 	it("says no message waits once nothing can go on with it", () => {
 		listed.rows = [row("lost", 0)];
 		useFailedStarts.setState({ starts: new Map([["lost", { onlyRemove: true } as FailedStart]]) });
