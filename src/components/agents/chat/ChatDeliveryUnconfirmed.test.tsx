@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
@@ -18,7 +18,19 @@ vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
 	ChatMarkdown: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
 }));
 
-afterEach(cleanup);
+beforeEach(() => {
+	// jsdom has no layout; expose a visible viewport to the real virtualizer.
+	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+		function (this: HTMLElement) {
+			return this.hasAttribute("data-index") ? 32 : 600;
+		},
+	);
+});
+
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+});
 
 type Body = AgentTimelineRowV1["item"]["body"];
 
