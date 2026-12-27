@@ -137,6 +137,15 @@ function renderCorner() {
 	);
 }
 
+const platformSpies: { mockRestore(): void }[] = [];
+/** The computer the app runs on, as the webview names it. */
+function onPlatform(identity: string) {
+	platformSpies.push(
+		vi.spyOn(navigator, "platform", "get").mockReturnValue(identity),
+		vi.spyOn(navigator, "userAgent", "get").mockReturnValue(identity),
+	);
+}
+
 beforeEach(() => {
 	useStore.setState(initial, true);
 	useAgentHostBuildStore.setState({ backends: {} });
@@ -148,6 +157,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	for (const spy of platformSpies.splice(0)) spy.mockRestore();
 	vi.mocked(agentUpdateBackend.update).mockReset();
 	vi.mocked(agentUpdateBackend.startAgain).mockReset();
 	vi.mocked(agentUpdateBackend.message).mockClear();
@@ -174,6 +184,15 @@ describe("Update agents", () => {
 		);
 		expect(screen.queryByRole("heading")).toBeNull();
 		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toEqual({ local: "0.2.150" });
+	});
+
+	it("says nothing of the local network where macOS doesn't guard it", async () => {
+		onPlatform("X11; Linux x86_64");
+		seed(["Builder"]);
+		renderCorner();
+
+		await screen.findByRole("button", { name: t("agents.update.open") });
+		expect(screen.queryByText(t("agents.update.cardLocalNetwork"))).toBeNull();
 	});
 
 	it("opens the list first, and restarts nothing until the person says so", async () => {
@@ -867,6 +886,21 @@ describe("Update agents for agents on servers", () => {
 				),
 			),
 		).toBeTruthy();
+	});
+
+	it("says on a Mac that its own agents may lack the local network until they restart, not a server's (#4060)", async () => {
+		onPlatform("Macintosh");
+		const { builder } = seedServers();
+		renderAll();
+
+		expect(
+			within(await card(2)).getByText(t("agents.update.cardLocalNetwork")),
+		).toBeTruthy();
+
+		act(() => seedAgentHostBuild(builder, "0.2.153"));
+		expect(
+			within(await card(1)).queryByText(t("agents.update.cardLocalNetwork")),
+		).toBeNull();
 	});
 
 	it("remembers Not now on each backend: a server's later release brings the card back though this computer's is newer", async () => {

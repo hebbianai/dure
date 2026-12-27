@@ -935,6 +935,7 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.needsBackend": "Precisa de um backend do Dure mais recente neste computador.",
 	"agents.update.cardBodyOneServer": "O Dure {version} está instalado em {server}, mas este agente começou antes dele e ainda não tem suas correções.",
 	"agents.update.cardBodyReleases": "Um Dure mais novo está instalado, mas estes agentes começaram antes dele e ainda não têm suas correções.",
+	"agents.update.cardLocalNetwork": "Além disso, o macOS pode impedir que os agentes neste Mac acessem a rede local até reiniciarem.",
 	"agents.update.lineReleases": "Cada agente reinicia no Dure instalado onde ele roda quando descansa, um de cada vez, e continua na mesma conversa. Conta, modelo e permissões continuam os mesmos.",
 	"agents.update.doneLineReleases": "Agora todos estão atualizados.",
 	"agents.update.settings.elsewhereDone": "Os agentes em outros lugares estão atualizados.",
