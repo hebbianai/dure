@@ -20,7 +20,10 @@ compile_error!("hebbian-process-sampler requires Unix or Windows process APIs");
 
 mod agents;
 mod census;
-#[cfg_attr(windows, path = "client/windows.rs")]
+#[cfg(unix)]
+mod client;
+#[cfg(windows)]
+#[path = "client/windows.rs"]
 mod client;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
