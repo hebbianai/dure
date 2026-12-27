@@ -9,7 +9,7 @@ use dure_app::{
     AgentRuntimeSelectionV1, AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1,
     AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPreviewIntentV1,
     AgentSpawnPromptDigestV1, AgentSpawnWorktreePolicyV1, AgentTimelineCursorV1,
-    AgentTimelineEpochV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
+    AgentTimelineEpochV1, AgentTimelineStore, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
     PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProviderIdV1, ProviderLaunchDefaultV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
     ProviderLaunchPermissionOverrideV1, ProviderPermissionModeV1, WorkflowPromptActivityFutureV1,
@@ -738,8 +738,70 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
         .await
         .unwrap();
-    let run = apply_codex(&store, request(), 1).await;
+    let run = apply_chat(&store, request(), 1).await;
     assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
+}
+
+/// While no runtime is registered (the backend just started, or attaching
+/// fails), where the conversation runs says whether its turn can be stopped.
+/// A Stop that can't happen is not kept: it would hold every later message
+/// back until the turn ended by itself (#4082).
+#[tokio::test]
+async fn only_a_claude_cloud_turn_has_no_stop_while_its_runtime_is_away() {
+    use crate::agent_conversation_api::{
+        AgentConversationApi, AgentConversationApiErrorV1, INTERRUPT_TURN_OPERATION,
+    };
+    let cloud = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: None,
+    };
+    for (provider, worktree, stops) in [
+        ("claude", cloud.clone(), false),
+        ("claude", AgentSpawnWorktreePolicyV1::ProjectRoot, true),
+        ("codex", cloud, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let mut intent = request();
+        intent.provider_id = ProviderIdV1::new(provider).unwrap();
+        intent.worktree = worktree;
+        let run = apply_chat(&store, intent, 1).await;
+        let binding = structured_binding(&run).unwrap();
+        let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+            Arc::clone(&store),
+        ));
+        service.create(binding).await.unwrap();
+        crate::timeline_bridge_test_support::leave_a_turn_running(&service, binding, "away").await;
+        let api = AgentConversationApi::new(service, Default::default());
+        assert_eq!(api.stops(binding).await.unwrap(), stops, "{provider}");
+
+        let stop = dure_app::AgentInterruptTurnRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: dure_app::AgentTurnIdV1::new("away-lost-turn").unwrap(),
+            client_message_id: dure_app::AgentClientMessageIdV1::new("away-lost-message").unwrap(),
+            interrupt_request_id: "stop".into(),
+            requested_at_ms: 2,
+        };
+        let answer = api
+            .dispatch(
+                INTERRUPT_TURN_OPERATION,
+                &serde_json::to_value(&stop).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(answer, Err(AgentConversationApiErrorV1::RuntimeUnavailable)),
+            "{provider}: {answer:?}"
+        );
+        // Recording it now says whether the refused Stop was kept.
+        let kept = !store.record_agent_turn_stop_asked(&stop).await.unwrap();
+        assert_eq!(kept, stops, "{provider}");
+    }
 }
 
 #[tokio::test]
@@ -772,7 +834,7 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
         intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
             environment_id: environment_id.map(str::to_owned),
         };
-        let run = apply_codex(&store, intent, index as i64 + 1).await;
+        let run = apply_chat(&store, intent, index as i64 + 1).await;
         assert!(store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
     }
     for (profile, project, expected) in [
@@ -810,12 +872,14 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
     );
 }
 
-async fn apply_codex(
+async fn apply_chat(
     store: &SqliteDomainStore,
     intent: AgentSpawnPreviewIntentV1,
     at: i64,
 ) -> AgentSpawnJournalReceiptV1 {
-    let providers = crate::provider_extension::test_codex_structured_agent_provider_registry();
+    let provider = intent.provider_id.clone();
+    let providers =
+        crate::provider_extension::test_structured_agent_provider_registry(provider.as_str());
     let planned = agent_spawn_api::preview(
         store,
         &providers,
@@ -832,7 +896,7 @@ async fn apply_codex(
         AgentSpawnLaunchPlanV1::StructuredProtocol
     ));
     let body = apply_body(&planned, "private prompt");
-    let launcher = FixtureStructuredLauncher::for_provider("codex");
+    let launcher = FixtureStructuredLauncher::for_provider(provider.as_str());
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
@@ -859,7 +923,7 @@ async fn apply_codex(
     assert_eq!(launcher.launch_calls.load(Ordering::SeqCst), 1);
     assert_eq!(launcher.prompt_calls.load(Ordering::SeqCst), 1);
     let binding = structured_binding(&succeeded).unwrap();
-    assert_eq!(binding.provider_id.as_str(), "codex");
+    assert_eq!(binding.provider_id, provider);
     assert_eq!(binding.agent_id, succeeded.plan.agent_id);
     succeeded
 }

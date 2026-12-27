@@ -2,8 +2,7 @@
 //! Keep the binding in the normal timeline and observe results on GitHub.
 use super::{ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeManager, open};
 use crate::agent_conversation::{
-    AgentConversationNotificationKindV1, AgentProviderCommandErrorV1 as CommandError,
-    AgentProviderCommandFuture, AgentProviderCommands,
+    AgentProviderCommandErrorV1 as CommandError, AgentProviderCommandFuture, AgentProviderCommands,
 };
 use crate::managed_structured_runtime::cloud as destination;
 use crate::provider_credential_profile::{
@@ -297,15 +296,6 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
             .runtime_registry
             .register(binding.clone(), Arc::new(commands))
             .map_err(|_| conflict())?;
-        // A client that read the conversation before this read no answer to
-        // whether its turn can be stopped.
-        let _ = self
-            .conversation_service
-            .publish_projection_change(
-                &binding.agent_id,
-                AgentConversationNotificationKindV1::Runtime,
-            )
-            .await;
         Ok(binding)
     }
 
@@ -337,6 +327,9 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         ))
     }
 }
+
+/// Claude's hosted sessions take no Stop.
+pub(crate) const STOPS: bool = false;
 
 struct ClaudeCloud {
     profiles: Arc<ProviderCredentialProfileRegistry<SqliteDomainStore>>,
@@ -457,7 +450,7 @@ impl AgentProviderCommands for ClaudeCloud {
         })
     }
     fn stops(&self) -> bool {
-        false
+        STOPS
     }
     fn interrupt_turn<'a>(
         &'a self,

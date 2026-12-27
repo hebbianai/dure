@@ -1252,14 +1252,39 @@ where
             Err(AgentConversationApiErrorV1::RuntimeUnavailable)
         ) {
             // No provider is there to ask. The Stop is the person's word for
-            // the turn all the same (#3633).
-            self.service.keep_stop_asked(&request).await;
+            // the turn all the same (#3633), where it can happen at all.
+            let binding = self
+                .service
+                .binding(&request.interaction_session_id)
+                .await?;
+            if let Some(binding) = binding
+                && self.stops(&binding).await?
+            {
+                self.service.keep_stop_asked(&request).await;
+            }
         }
         let receipt = self
             .service
             .interrupt_turn(commands?.as_ref(), &request)
             .await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
+    }
+
+    /// Whether a turn of `binding`'s agent can be stopped: its provider's own
+    /// answer ([`AgentProviderCommands::stops`]), or, while none is registered
+    /// (the backend just started, or attaching fails), what where the
+    /// conversation runs says.
+    pub(crate) async fn stops(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<bool, AgentConversationApiErrorV1> {
+        if let Ok(provider) = self.runtime_registry.for_stop(binding) {
+            return Ok(provider.stops());
+        }
+        Ok(
+            crate::managed_structured_runtime::cloud::stops(&binding.provider_id)
+                || !self.service.runs_in_cloud(&binding.agent_id).await?,
+        )
     }
 
     async fn commands(
@@ -1358,8 +1383,8 @@ async fn stream_subscription(
 
 // The page and binding have strict schemas shared by older clients. Keep
 // these optional hints beside the read, outside both contracts: where the
-// conversation runs, and that its provider has no Stop
-// ([`AgentProviderCommands::stops`]). A client offers Stop without the hint.
+// conversation runs, and that its turn can't be stopped
+// ([`AgentConversationApi::stops`]). A client offers Stop without the hint.
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
@@ -1378,11 +1403,7 @@ pub(crate) async fn project_hints(
     {
         result["place"] = json!({"kind":"cloud"});
     }
-    if state
-        .agent_conversation_runtimes
-        .for_stop(&binding)
-        .is_ok_and(|provider| !provider.stops())
-    {
+    if !state.agent_conversations.stops(&binding).await? {
         result["stops"] = json!(false);
     }
     Ok(())
