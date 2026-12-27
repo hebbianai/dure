@@ -6,12 +6,11 @@ import type { NamedChild, NamedChildren } from "@/lib/agents/agentManagerLinkSyn
 import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { listUnlistedAgent, type UnlistedAgentScope } from "@/lib/agents/unlistedAgentListing";
-import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { agentKey, directOfAgent } from "@/lib/work/conversationList";
 import { childNeedsSignIn } from "@/lib/work/startSignIn";
 import { type FailedStart, readStart } from "@/lib/work/failedStart";
-import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { startLoginAnswered, useFailedStarts } from "@/lib/work/failedStartStore";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 
@@ -142,9 +141,7 @@ export function installUnlistedManagerListing(
 				return true;
 			}
 			const answered = useFailedStarts.getState().answered.get(key);
-			if (!read.start.login || read.start.note ||
-				(answered && answered.operationId === read.start.operationId && answered.lastSequence === read.start.lastSequence &&
-					sameDureBackendRouteAuthority(answered.authority, read.start.authority))) {
+			if (!read.start.login || read.start.note || startLoginAnswered(read.start, answered)) {
 				clear(key);
 				return true;
 			}
