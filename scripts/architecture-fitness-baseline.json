@@ -114,7 +114,7 @@
     "src/components/settings/MobileConnectivityPage.test.tsx": 8,
     "src/components/settings/NotificationsPage.test.tsx": 6,
     "src/components/settings/NumberField.test.tsx": 8,
-    "src/components/settings/ProvidersPage.test.tsx": 6,
+    "src/components/settings/ProvidersPage.test.tsx": 4,
     "src/components/settings/ShortcutsPage.test.tsx": 6,
     "src/components/settings/StatsPage.test.tsx": 13,
     "src/components/settings/StoragePage.test.tsx": 4,

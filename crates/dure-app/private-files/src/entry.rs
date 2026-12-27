@@ -240,6 +240,13 @@ impl Entry {
         since_1970(self.facts.changed)
     }
 
+    /// [`Self::changed`] in milliseconds.
+    #[must_use]
+    pub fn changed_unix_ms(&self) -> i64 {
+        let (seconds, nanoseconds) = self.changed();
+        seconds * 1000 + nanoseconds / 1_000_000
+    }
+
     /// When its content was last written, in the same form.
     #[must_use]
     pub fn written(&self) -> (i64, i64) {
@@ -285,9 +292,19 @@ impl Entry {
 
     /// Whether its access list lets nobody else open it, whoever owns it.
     #[cfg(windows)]
-    pub(crate) fn kept_from_others(&self) -> bool {
+    #[must_use]
+    pub fn kept_from_others(&self) -> bool {
         use hmux_local_platform::private_storage::EntryAccess;
         self.facts.access == EntryAccess::OwnerOnly
+    }
+
+    /// Whether its access list lets another account read or change it, or what
+    /// is made in it, by the rule for a folder a person chose
+    /// (`WINDOWS_READ_OR_WRITE` in cli/lib/app-control-location.mjs).
+    #[cfg(windows)]
+    #[must_use]
+    pub fn others_may_open(&self) -> bool {
+        self.facts.others_may_open
     }
 
     /// What a person can do about an entry that is not [`Self::owner_only`],

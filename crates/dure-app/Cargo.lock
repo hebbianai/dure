@@ -1326,9 +1326,11 @@ dependencies = [
 name = "dure-session-runtime"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
+ "dure-private-files",
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",
