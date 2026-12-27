@@ -38,7 +38,7 @@ Depuis votre téléphone ou votre ordinateur, vers des agents sur cette machine 
 
 Claude Code, Codex, Gemini CLI et d'autres tournent côte à côte dans une même liste, chacun avec votre propre connexion. Ajoutez tous vos comptes Claude Code et Codex, choisissez-en un pour chaque agent et voyez ce qu'il reste de chaque limite. Quand un compte atteint sa limite, passez l'agent sur un autre : la même conversation continue. Dure peut faire ce changement pour vous (bêta).
 
-[Agents de programmation et comptes →](https://docs.dureai.dev/en/providers) · [Récupération automatique de compte](https://docs.dureai.dev/en/providers#read-usage-and-limits)
+[Agents de programmation et comptes →](https://docs.dureai.dev/en/providers) · [Récupération automatique des comptes · Beta](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
 ### Confiez du travail comme vous écrivez à une personne
 
@@ -87,7 +87,7 @@ Quittez Dure, mettez-le à jour ou perdez la fenêtre : les agents continuent de
 
 Dure est gratuit et open source sous licence Apache-2.0. Il exécute les outils en ligne de commande que vous avez déjà installés, avec vos propres abonnements. Aucun compte Dure à créer : l'accès aux modèles, l'usage et la facturation restent entre vous et vos fournisseurs.
 
-[Code source et licence](#périmètre-open-source) · [Confidentialité et télémétrie](https://docs.dureai.dev/en/privacy-and-telemetry)
+[Code source et licence](#périmètre-open-source) · [Confidentialité et données d’utilisation](https://docs.dureai.dev/en/privacy-and-telemetry)
 
 ### Et les terminaux sont à un clic
 
@@ -167,7 +167,7 @@ La licence du code n'inclut pas l'accès aux services exploités. Les clés de s
 Consultez le [guide de contribution](../../CONTRIBUTING.md) et le [code de conduite](../../CODE_OF_CONDUCT.md), ou [signalez un bug ou proposez une fonctionnalité](https://github.com/hebbianai/dure/issues/new/choose). Pour les vulnérabilités, utilisez le canal privé indiqué dans la [politique de sécurité](../../SECURITY.md). Les documents de contribution et de communauté sont actuellement disponibles en anglais.
 
 - **Notes de version:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **Confidentialité et télémétrie:** [Confidentialité et télémétrie](https://docs.dureai.dev/en/privacy-and-telemetry)
+- **Confidentialité et données d’utilisation:** [Confidentialité et données d’utilisation](https://docs.dureai.dev/en/privacy-and-telemetry)
 - **Communauté:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **Actualités:** [X · @hebbianai_](https://x.com/hebbianai_)
 

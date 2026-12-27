@@ -5,38 +5,40 @@ description: "Choose the Basic or Beta interface and find font, language, accoun
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-Open the gear in the sidebar for **Settings**. Choose **Basic** or **Beta** under **General → Interface mode**. Basic keeps the essential controls. Beta shows everything, including the **Terminal**, **Shortcuts**, **Data locations** and **macOS permissions** pages.
+Open **Settings** from the gear in the sidebar. Choose **Basic** or **Beta** under **Appearance & language → Interface mode**. Both modes show the same pages. Beta adds controls such as **Resource monitor**.
 
 ## Find the setting you need
 
 | Setting | Location |
 | --- | --- |
-| Basic or Beta interface | General |
-| Installed app version and update check | General |
-| Default provider and provider permission defaults | General |
-| Display language and editor auto-save | General |
-| Provider account profiles | AI provider accounts |
-| CLI detection and provider setup | Agent CLI |
-| Dure CLI and integration setup | Agent tooling |
-| Theme, color schemes, terminal font and line height | Appearance |
-| Top-bar usage indicators of each provider | Appearance → Status bar |
-| Agent alerts and sound | Notifications |
-| Activity and token usage from local provider logs | Stats and usage |
-| Anonymous usage data switch, diagnostics and feedback facts ([details](/en/privacy-and-telemetry)) | Privacy and telemetry |
+| Basic or Beta interface | Settings → Appearance & language → Interface mode |
+| Installed app version and update check | Settings → Storage & updates → App updates |
+| Default provider and provider permission defaults | Settings → Agents |
+| Display language | Settings → Appearance & language → Language |
+| Editor auto-save | Settings → Terminal & editor → Auto-save files |
+| Provider account profiles | Settings → Agents → AI provider accounts |
+| CLI detection and provider setup | Settings → Agents → Agent CLI |
+| Dure CLI and integration setup | Settings → Agents → Agent tooling |
+| Theme and color schemes | Settings → Appearance & language → Theme |
+| Terminal font and line height | Settings → Terminal & editor → Terminal font |
+| Top-bar usage indicators of each provider | Settings → Agents → Stats and usage → Status bar |
+| Agent alerts and sound | Settings → Notifications |
+| Activity and token usage from local provider logs | Settings → Agents → Stats and usage |
+| Anonymous usage data switch, diagnostics and feedback facts ([details](/en/privacy-and-telemetry)) | Settings → Privacy & permissions |
 
 ## Make terminal text comfortable
 
-Use **A-** and **A+** in the top bar for terminal font size. Under **Appearance → Terminal font**, choose the font, adjust its size and set **Line height**. The preview helps you judge the spacing before returning to work.
+Use **A-** and **A+** in the top bar for terminal font size. Under **Settings → Terminal & editor → Terminal font**, choose the font, adjust its size and set **Line height**. The preview helps you judge the spacing before returning to work.
 
-<Frame caption="Appearance settings with line height set to 1.35 and the terminal font preview.">
-  <ProductFigure scene="settings" locale="en" label="Appearance settings with line height set to 1.35 and the terminal font preview." />
+<Frame caption="Terminal font preview with line height set to 1.35.">
+  <ProductFigure scene="settings" locale="en" label="Terminal font preview with line height set to 1.35." />
 </Frame>
 
-These controls are available in Basic. Choose light, dark or system appearance and the corresponding workspace color scheme in the same page.
+These controls are available in Basic. Choose Light, Dark or System appearance and the corresponding workspace color scheme under **Appearance & language**.
 
 ## Language and notifications
 
-Choose the app language in **General**: English, Korean, Chinese, Japanese, Spanish, French or Portuguese. In **Notifications**, select the events and sounds that should get your attention, including how focused work is handled.
+Choose the app language in **Settings → Appearance & language → Language**: English, Korean, Chinese, Japanese, Spanish, French or Portuguese. In **Notifications**, select the events and sounds that should get your attention, including how focused work is handled.
 
 ## Use Dure from your phone
 
@@ -58,6 +60,6 @@ To end a phone's access, remove it under **Settings → Phone**; that also takes
 
 ## Updates and provider choices
 
-Use **General → Check for updates** to check for a newer Dure. Review and choose the offered download/installation actions; a check alone does not install or restart anything. Follow [Install and update Dure](/en/install) for older betas that require manual replacement.
+Use **Settings → Storage & updates → Check for updates** to check for a newer Dure. Review and choose the offered download/installation actions; a check alone does not install or restart anything. Follow [Install and update Dure](/en/install) for older betas that require manual replacement.
 
 Provider CLI updates and sign-in are separate from app updates. Use [coding agents and accounts](/en/providers) to select the provider/account, and choose permissions for the task rather than treating a workspace layout as a permission boundary.

@@ -3,7 +3,7 @@ title: "Privacy and usage data"
 description: "What Dure sends when you opt in to anonymous usage data, what it never sends, and how to turn it off."
 ---
 
-Dure sends nothing until you say so. On first launch the main window asks whether to share anonymous usage data; until you answer, and if you decline, no usage event leaves your machine. You can change your answer at any time under **Settings → Privacy and telemetry**.
+Dure sends nothing until you say so. On first launch the main window asks whether to share anonymous usage data; until you answer, and if you decline, no usage event leaves your machine. You can change your answer at any time under **Settings → Privacy & permissions**.
 
 ## What is sent when you opt in
 
@@ -30,7 +30,7 @@ File paths, repository, branch and worktree names, URLs, commit messages, prompt
 
 ## Turn it off
 
-- **Settings → Privacy and telemetry → Anonymous usage data**: turn the switch off. Dure tries to send one final `telemetry_opted_out` event, deletes the install id, and stops.
+- **Settings → Privacy & permissions → Anonymous usage data**: turn the switch off. Dure tries to send one final `telemetry_opted_out` event, deletes the install id, and stops.
 - Set `DO_NOT_TRACK=1` or `DURE_TELEMETRY_DISABLED=1` in the environment Dure starts from. Either overrides the switch without changing it; the Settings page names which one is in effect.
 - Continuous-integration environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `TRAVIS`, `BUILDKITE`, `JENKINS_URL`, `TEAMCITY_VERSION`) never send.
 

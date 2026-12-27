@@ -38,7 +38,7 @@ Do celular ou do desktop, para agentes neste computador e nos seus servidores.
 
 Claude Code, Codex, Gemini CLI e outros rodam lado a lado em uma única lista, cada um com o seu próprio login. Adicione todas as suas contas do Claude Code e do Codex, escolha uma para cada agente e veja quanto resta de cada limite. Quando uma conta atinge o limite, mova o agente para outra e a mesma conversa continua. O Dure pode fazer essa troca por você (beta).
 
-[Agentes de programação e contas →](https://docs.dureai.dev/en/providers) · [Recuperação automática de conta](https://docs.dureai.dev/en/providers#read-usage-and-limits)
+[Agentes de programação e contas →](https://docs.dureai.dev/en/providers) · [Recuperação automática de contas · Beta](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
 ### Passe trabalho como você escreve a uma pessoa
 
@@ -87,7 +87,7 @@ Feche o Dure, atualize-o ou perca a janela: os agentes continuam rodando, e o Du
 
 O Dure é gratuito e de código aberto sob a licença Apache-2.0. Ele roda as CLIs de agentes de programação que você já instalou, nas suas próprias assinaturas. Não há conta do Dure para criar: acesso aos modelos, uso e cobranças ficam entre você e seus provedores.
 
-[Código e licença](#escopo-do-código-aberto) · [Privacidade e telemetria](https://docs.dureai.dev/en/privacy-and-telemetry)
+[Código e licença](#escopo-do-código-aberto) · [Privacidade e dados de uso](https://docs.dureai.dev/en/privacy-and-telemetry)
 
 ### E os terminais estão a um clique
 
@@ -167,7 +167,7 @@ A licença do código não inclui acesso aos serviços operados. Chaves de assin
 Consulte o [guia de contribuição](../../CONTRIBUTING.md) e o [código de conduta](../../CODE_OF_CONDUCT.md), ou [relate um erro ou proponha uma funcionalidade](https://github.com/hebbianai/dure/issues/new/choose). Para vulnerabilidades, use o canal privado da [política de segurança](../../SECURITY.md). Os documentos de contribuição e comunidade estão disponíveis por enquanto em inglês.
 
 - **Notas de versão:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **Privacidade e telemetria:** [Privacidade e telemetria](https://docs.dureai.dev/en/privacy-and-telemetry)
+- **Privacidade e dados de uso:** [Privacidade e dados de uso](https://docs.dureai.dev/en/privacy-and-telemetry)
 - **Comunidade:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **Novidades:** [X · @hebbianai_](https://x.com/hebbianai_)
 

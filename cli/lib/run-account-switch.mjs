@@ -685,7 +685,7 @@ export async function collectRunAccountSwitch({
   const exitedAgain = restart.ok && await nativeTargetExited({
     receipt: restart.publicationResult?.receipt, command: native.command, run: native.run });
   const error = exitedAgain ? { code: "account_switch_target_exited",
-    message: "The provider exited again as it started on the new account. Check that account's sign-in in Dure's account settings, then resume." }
+    message: "The provider exited again as it started on the new account. Check that account's sign-in under Settings → Agents → AI provider accounts, then resume." }
     : restart.error;
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,

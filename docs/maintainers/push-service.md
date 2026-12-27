@@ -54,7 +54,7 @@ list keeps how each phone registers (`push_api` in `hub-devices.json`,
   that phone at any other service; only the phone's own sync registers it
   there). From the official service it is `service_outdated`. A `/v2/send` never falls back:
   its `404` ends the registration until the phone's next sync.
-- Settings → Mobile shows each phone's state from the device list
+- Settings → Phone shows each phone's state from the device list
   (`DeviceToken::alert_state`, `phone_hub.devices`' `alerts`): on, and in a
   V2 grant's last three days the date to open Dure on the phone by; paused
   until Dure opens on the phone (also a phone the service has not answered

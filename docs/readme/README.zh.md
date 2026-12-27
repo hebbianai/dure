@@ -38,7 +38,7 @@ Claude Code、Codex、Gemini CLI 等智能体，连同你的所有账号，尽�
 
 Claude Code、Codex、Gemini CLI 等在同一个列表中并排运行，全部使用你自己的登录。你可以添加自己所有的 Claude Code 和 Codex 账号，为每个智能体选一个，并查看每个账号的限额还剩多少。某个账号用到限额时，把智能体换到另一个账号，同一段对话继续进行。也可以让 Dure 替你切换（测试版）。
 
-[编程智能体与账号 →](https://docs.dureai.dev/cn/providers) · [自动账号恢复](https://docs.dureai.dev/cn/providers#查看使用量和限额)
+[编程智能体与账号 →](https://docs.dureai.dev/cn/providers) · [自动账户恢复 · Beta](https://docs.dureai.dev/cn/providers#查看使用量和限额)
 
 ### 像给人发消息一样交代工作
 
@@ -87,7 +87,7 @@ dure notify --file ./review.md "The README review is done. Two links are broken.
 
 Dure 免费，并以 Apache-2.0 许可开源。它运行你已经安装的编程智能体 CLI，使用你自己的订阅。无需注册 Dure 账号：模型访问、用量和费用都只在你和提供商之间。
 
-[源码与许可](#开源范围) · [隐私与遥测](https://docs.dureai.dev/cn/privacy-and-telemetry)
+[源码与许可](#开源范围) · [隐私与使用数据](https://docs.dureai.dev/cn/privacy-and-telemetry)
 
 ### 终端只需一次点击
 
@@ -167,7 +167,7 @@ Dure 名称、标志、应用图标以及社区构建与 Hebbian AI 官方构建
 请阅读[贡献指南](../../CONTRIBUTING.md)和[行为准则](../../CODE_OF_CONDUCT.md)，或[报告问题、提出功能建议](https://github.com/hebbianai/dure/issues/new/choose)。安全漏洞请通过[安全政策](../../SECURITY.md)中的私密渠道报告。贡献与社区文档目前以英语提供。
 
 - **发行说明:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **隐私与遥测:** [隐私与遥测](https://docs.dureai.dev/cn/privacy-and-telemetry)
+- **隐私与使用数据:** [隐私与使用数据](https://docs.dureai.dev/cn/privacy-and-telemetry)
 - **社区:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **动态:** [X · @hebbianai_](https://x.com/hebbianai_)
 

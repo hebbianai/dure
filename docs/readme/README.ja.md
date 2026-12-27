@@ -38,7 +38,7 @@ Claude Code、Codex、Gemini CLI など、すべてのエージェントとす�
 
 Claude Code、Codex、Gemini CLI などがひとつのリストに並んで動き、どれもあなた自身のログインを使います。Claude Code と Codex は持っているアカウントをすべて追加でき、エージェントごとに選べて、それぞれの上限までの残りも確認できます。あるアカウントが上限に達したら、エージェントを別のアカウントに移してください。同じ会話がそのまま続きます。この切り替えを Dure に任せることもできます（ベータ）。
 
-[コーディングエージェントとアカウント →](https://docs.dureai.dev/jp/providers) · [アカウントの自動復旧](https://docs.dureai.dev/jp/providers#使用量と上限を確認する)
+[コーディングエージェントとアカウント →](https://docs.dureai.dev/jp/providers) · [アカウントの自動復旧 · Beta](https://docs.dureai.dev/jp/providers#使用量と上限を確認する)
 
 ### 人にメッセージを送るように仕事を頼む
 
@@ -87,7 +87,7 @@ Dure を終了しても、アップデートしても、ウィンドウを閉じ
 
 Dure は無料で、Apache-2.0 のオープンソースです。インストール済みのコーディングエージェント CLI を、あなた自身のサブスクリプションで動かします。Dure のアカウントを作る必要はありません。モデルの利用、使用量、料金は、あなたとプロバイダーの間だけのものです。
 
-[ソースとライセンス](#オープンソースの範囲) · [プライバシーとテレメトリ](https://docs.dureai.dev/jp/privacy-and-telemetry)
+[ソースとライセンス](#オープンソースの範囲) · [プライバシーと使用データ](https://docs.dureai.dev/jp/privacy-and-telemetry)
 
 ### ターミナルはワンクリックで
 
@@ -167,7 +167,7 @@ Dure の名称、ロゴ、アプリアイコン、およびコミュニティビ
 [貢献ガイド](../../CONTRIBUTING.md)と[行動規範](../../CODE_OF_CONDUCT.md)をご確認ください。[不具合の報告や機能の提案](https://github.com/hebbianai/dure/issues/new/choose)も歓迎します。脆弱性は[セキュリティポリシー](../../SECURITY.md)に記載された非公開の窓口へご報告ください。貢献・運営に関する文書は現在英語で提供しています。
 
 - **リリースノート:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **プライバシーとテレメトリー:** [プライバシーとテレメトリー](https://docs.dureai.dev/jp/privacy-and-telemetry)
+- **プライバシーと使用データ:** [プライバシーと使用データ](https://docs.dureai.dev/jp/privacy-and-telemetry)
 - **コミュニティ:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **最新情報:** [X · @hebbianai_](https://x.com/hebbianai_)
 
