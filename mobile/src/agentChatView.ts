@@ -604,7 +604,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const presses = createRequestPresses();
   let cardsDrawn = "";
   const paintCards = () => {
-    const pending = fallback || options.closed ? [] : (timeline?.pending ?? []);
+    const pending = fallback ? [] : (timeline?.pending ?? []);
     const drawn = JSON.stringify([pending, answering, [...opened], pending.map((request) => options.refusals.of(request.request_id))]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;

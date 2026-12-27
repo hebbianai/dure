@@ -117,7 +117,6 @@ describe("the chat of an agent that ended, for reading only (#4607)", () => {
             ],
             latest: 2,
             latest_failure: { sequence: 2, user_input: "Fix the build" },
-            pending: [{ kind: "permission", request_id: "request-1", tool_name: "Bash", summary: "ls" }] as never,
           }),
         ),
       ),
@@ -134,6 +133,21 @@ describe("the chat of an agent that ended, for reading only (#4607)", () => {
     buttons[0]!.click();
     expect(onRemove).toHaveBeenCalledOnce();
     expect(options.act).not.toHaveBeenCalled();
+  });
+
+  it("shows a request, which its computer sends only once the agent runs again", async () => {
+    const { container } = open({
+      closed: document.createElement("p"),
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            pending: [{ kind: "permission", request_id: "request-1", tool_name: "Bash", summary: "ls" }] as never,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelector(".agent-chat__card")).not.toBeNull();
   });
 });
 

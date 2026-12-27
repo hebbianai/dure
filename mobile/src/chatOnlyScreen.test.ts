@@ -83,15 +83,18 @@ describe("the conversation on screen", () => {
 	it("opens a chat agent that ended with its cloud turn unconfirmed for reading only (#4607)", () => {
 		const listing = workFixture(false, Date.now(), RESTING);
 		const hub = listing.hubs.find((each) => each.sessions.length > 0)!;
-		const composer = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+		const drawn = (screens: ReturnType<typeof open>, presentation: NonNullable<HubProbeSession["presentation"]>) => {
 			// A chat row is always `ready`: only what it shows says that it ended.
 			const session = { ...hub.sessions[0]!, ready: true, lifecycle: "ready", agent_chat: true, presentation };
 			const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
-			const screens = open();
 			const page = screens.render({ source, session }, vi.fn());
-			const drawn = { composer: page.querySelector(".chat__composer") !== null, closed: page.querySelector(".chat__closed")?.textContent };
+			return { composer: page.querySelector(".chat__composer") !== null, closed: page.querySelector(".chat__closed")?.textContent };
+		};
+		const composer = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			const screens = open();
+			const shown = drawn(screens, presentation);
 			screens.dispose();
-			return drawn;
+			return shown;
 		};
 		// As the hub sends it.
 		expect(composer({ displayState: "exited", cloudTurnUnconfirmed: true, removable: true }))
@@ -102,6 +105,14 @@ describe("the conversation on screen", () => {
 			{ displayState: "working", cloudTurnUnconfirmed: true },
 			{ displayState: "exited" },
 		] as const) expect(composer(takes)).toEqual({ composer: true, closed: undefined });
+		// The same screen follows an agent that was started again. One that is
+		// stopped while its chat is open keeps what the person typed.
+		const screens = open();
+		const ended = { displayState: "exited", cloudTurnUnconfirmed: true } as const;
+		expect(drawn(screens, ended).composer).toBe(false);
+		expect(drawn(screens, { displayState: "working" })).toEqual({ composer: true, closed: undefined });
+		expect(drawn(screens, ended).composer).toBe(true);
+		screens.dispose();
 	});
 
 	it("tells the conversation whether its agent works, each time it is drawn", () => {
