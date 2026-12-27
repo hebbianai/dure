@@ -65,6 +65,10 @@ pub(super) fn policy_for(
     workflow_deadline: Duration,
 ) -> RequestExecutionPolicy {
     match operation {
+        crate::agent_spawn_preview::suggest::OPERATION => RequestExecutionPolicy {
+            response_deadline: request_deadline,
+            action: ResponseDeadlineAction::CancelWithClient,
+        },
         // Measuring every checkout's build output outlasts an ordinary request
         // on a busy host, and only one client at a time may ask for it.
         storage_api::INSPECT_OPERATION => RequestExecutionPolicy {
