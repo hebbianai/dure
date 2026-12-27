@@ -8,6 +8,8 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
@@ -128,7 +130,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
  * stopped it until that resets (#2170). */
 export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
   const limit =
-    presentation?.displayState === "error"
+    presentation && isFailedDisplayState(presentedDisplayState(presentation))
       ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
       : undefined;
   return limit ? `${limit} · ${place}` : place;
@@ -185,7 +187,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       ...(onRemove ? { onRemove } : {}),
       limitResetsAtMs: () => {
         const now = presentationNow(screen, deps);
-        return now?.displayState === "error" ? now.limitResetsAtMs : undefined;
+        return now && isFailedDisplayState(presentedDisplayState(now)) ? now.limitResetsAtMs : undefined;
       },
       ...(chatForReading(session)
         ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }

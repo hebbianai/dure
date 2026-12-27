@@ -309,7 +309,8 @@ describe("recovery waits", () => {
 			["team", report(lists([]), ["b"])],
 		]);
 		const facts = mergeRecoveryWaits(state, reports);
-		expect(facts.chatLimits).toEqual({ a: 50 });
+		// With the failure it is of, which alone may say its time (#4740).
+		expect(facts.chatLimits).toEqual({ a: limit("a", 50) });
 		expect(facts).not.toHaveProperty("limitsReached");
 	});
 
