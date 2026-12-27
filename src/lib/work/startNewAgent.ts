@@ -13,6 +13,7 @@ import {
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { placeStart } from "./startPlace";
 import { goOnHere } from "./goOnHere";
+import { unknownPlace } from "./startPlaceNotice";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -346,11 +347,11 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 			throw agentRunTransportError(cause);
 		});
 	const settled = await folderAnswered(attempt, call);
-	// Without an answer the start says what it knows, and stays kept.
-	const here = await goOnHere(attempt, settled, prepare).catch(() => "stays" as const);
+	// Without an answer Dure doesn't know that the cloud refused it.
+	const here = await goOnHere(attempt, settled, prepare).catch(() => undefined);
 	if (here && here !== "stays") return sendKept(here.request, here);
 	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
-	return completeStart(request, attempt.prepared, settled);
+	return completeStart(request, attempt.prepared, settled, !here && attempt.prepared.chosenPlace?.kind === "cloud");
 }
 
 /** How often New looks whether its start's folder question is answered. */
@@ -486,6 +487,8 @@ async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
 	call: DureBackendResponse,
+	/** Whether Dure chose the cloud and can't tell if it took the task. */
+	unknown = false,
 ): Promise<StartedNewAgent> {
 	const cloud = startCloud(request, start.chosenPlace);
 	const receipt = asRecord(call.result.receipt);
@@ -528,7 +531,11 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
-			throw stageFailed(failedStep(lifecycle.recovery, planned), details);
+			const step = failedStep(lifecycle.recovery, planned);
+			const sentence = unknown && step.stage === "structured_prompt_delivery"
+				? unknownPlace(request.provider, step.errorCode)
+				: undefined;
+			throw stageFailed(sentence ? { ...step, sentence } : step, details);
 		}
 		throw new DureAgentRunError(
 			lifecycle.recovery.errorCode ??

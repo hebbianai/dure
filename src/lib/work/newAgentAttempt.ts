@@ -10,7 +10,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
-import type { ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
+import { hereKey, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import { cloudProblem, keptPlace, sameCloudPlace, startCloud, type CloudPlace } from "./cloudPlace";
 import { validCheckouts, withCheckout } from "./newAgentCheckout";
 import { t } from "@/lib/i18n";
