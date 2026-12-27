@@ -92,7 +92,7 @@ pub(super) async fn choose(
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
     let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
-        return Err(no_room(logins));
+        return Err(no_room(logins, now));
     };
     let (index, notice) = choices.swap_remove(index);
     *request = candidates.swap_remove(index).0;
@@ -123,10 +123,11 @@ fn sole_login(logins: &[Value]) -> bool {
         == 1
 }
 
-fn no_room(logins: Vec<Value>) -> BackendDispatchError {
+fn no_room(logins: Vec<Value>, now: i64) -> BackendDispatchError {
     let next = logins
         .iter()
         .filter_map(|entry| entry["limit"]["resetsAtMs"].as_i64())
+        .filter(|at| *at > now)
         .min();
     let mut details = json!({"logins":logins});
     if let Some(next) = next {
@@ -355,11 +356,11 @@ fn included_room(
             .iter()
             .filter(|w| Some(w.group.as_str()) == group)
     };
-    if (!usage.quota_groups.is_empty() || !usage.group_windows.is_empty())
-        && group_windows().next().is_none()
-    {
-        windows.clear();
-    }
+    // Missing group evidence cannot erase a known global limit.
+    let missing_group = (provider.as_str() == "antigravity"
+        || !usage.quota_groups.is_empty()
+        || !usage.group_windows.is_empty())
+        && group_windows().next().is_none();
     // A separate limit doesn't identify its models. Never assume it cannot apply.
     for limit in &usage.separate_limits {
         windows.extend([limit.five_hour, limit.weekly].into_iter().flatten());
@@ -384,7 +385,7 @@ fn included_room(
     };
     if let Some(full) = windows
         .iter()
-        .filter(|w| w.used_percent >= 100.0)
+        .filter(|w| w.used_percent >= 100.0 && w.resets_at_ms.is_none_or(|at| at > now))
         .max_by_key(|w| w.resets_at_ms.unwrap_or(i64::MAX))
     {
         let limit = login
@@ -418,7 +419,7 @@ fn included_room(
         provider_id: provider.clone(),
         account: account.cloned(),
         reading: limiting
-            .filter(|_| subscription)
+            .filter(|_| subscription && !missing_group)
             .zip(windows.iter().map(|w| w.captured_at_ms).min())
             .map(|(window, at)| (window.used_percent, at)),
         week: login.week(&[model], now).or_else(|| {
@@ -550,11 +551,10 @@ mod tests {
         let (paid, notice) = room(&login, Some("small")).unwrap();
         assert!(paid.reading.is_none());
         assert_eq!(notice["reason"], "paid");
-        let error = no_room(vec![
-            full,
-            json!({"reason":"unknown"}),
-            json!({"reason":"paid"}),
-        ]);
+        let error = no_room(
+            vec![full, json!({"reason":"unknown"}), json!({"reason":"paid"})],
+            200,
+        );
         let details = error.details.unwrap();
         assert_eq!(details["logins"].as_array().unwrap().len(), 3);
         assert_eq!(details["nextRoomAtMs"], 300);
@@ -589,6 +589,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn provider_choice_missing_group_keeps_global_limit_and_expired_windows_never_set_retry() {
+        let id = ProviderIdV1::new("antigravity").unwrap();
+        let mut login = ProviderLoginObservationV1::default();
+        login.usage.quota_groups.push("Gemini Models".into());
+        let room = |login: &ProviderLoginObservationV1| {
+            included_room(&id, None, login, Some("gemini"), 200)
+        };
+        login.usage.weekly = Some(window(20.0));
+        assert!(room(&login).unwrap().0.reading.is_none());
+        login.usage.five_hour = Some(window(100.0));
+        let future = room(&login).unwrap_err();
+        assert_eq!(future["limit"]["window"], "5h");
+        login.usage.five_hour.as_mut().unwrap().resets_at_ms = Some(150);
+        let expired = room(&login).unwrap_err();
+        assert_eq!(expired["reason"], "unknown");
+        assert!(
+            no_room(vec![expired.clone()], 200)
+                .details
+                .unwrap()
+                .get("nextRoomAtMs")
+                .is_none()
+        );
+        let details = no_room(vec![expired, future], 200).details.unwrap();
+        assert_eq!(details["nextRoomAtMs"], 300);
+        login.usage.weekly = Some(window(100.0));
+        assert_eq!(room(&login).unwrap_err()["limit"]["window"], "weekly");
     }
 
     #[tokio::test]
