@@ -66,7 +66,7 @@ const AWAY_WORDS = {
  * the newest words (a working one's time in whole minutes), or `state` for
  * the row's accessible name alone. `stopped`: the words say why it
  * stopped, so a compact row, which shows none, says them there too.
- * `failed`: it rests after a turn that failed, so its mark is an error's. */
+ * `mark`: what its mark shows in place of its own session's activity. */
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
