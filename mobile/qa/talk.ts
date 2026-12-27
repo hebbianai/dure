@@ -489,6 +489,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
 	"asks-failed-terminal": ["error", true],
+	"asks-failed-terminal-limit": ["error", true],
 	"asks-failed-model": ["error", true],
 	"asks-failed-model-moving": ["error", true],
 	"asks-failed-model-failed": ["error", true],
@@ -542,6 +543,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	...(scene === "asks-options" ? { question_answer: true } : {}),
 	presentation: {
 		displayState: displayState as never,
+		...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" ? { atLimit: true as const } : {}),
 		activityAt: now - 2 * MINUTE,
 		projectName: "dure",
 		kind: "agent",
@@ -616,7 +618,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" || modelOffer ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer ? { switchAccount: () => () => {} } : {}),
 				modelOffer: createModelOfferPresses({
 					apply: async () => ({ applied: true, code: null }),
 					hubs: () => listing().hubs,
