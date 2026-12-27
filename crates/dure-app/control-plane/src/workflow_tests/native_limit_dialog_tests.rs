@@ -9,9 +9,9 @@
 use std::collections::BTreeSet;
 
 use dure_app::{
-    AgentNativeRecoveryRecordV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentTurnFailureReasonV1, ProviderCredentialProfileV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderCredentialProfileV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use serde_json::{Value, json};
 
@@ -573,4 +573,57 @@ async fn only_scheduled_prompts_after_a_dialog_are_not_read_as_its_turn() {
     claude.show(scheduled);
     assert_eq!(claude.scan(&mut sent).await, NOBODY);
     assert!(claude.attempts().await.is_empty());
+}
+
+/// An attempt held at Claude's limit, as one left before its switch was
+/// stored is, starts where the Host can't show the limit only while Claude
+/// stands at it: its limit message is the conversation's latest word, and
+/// the reading keeps the model waiting, as the switch's admission reads it.
+/// Otherwise it stays held, without a switch admission would refuse.
+#[tokio::test]
+async fn a_held_limit_attempt_starts_only_while_claude_stands_at_its_limit() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 30.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(working());
+    let now = now_ms().unwrap();
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "g-terminal".into(),
+        attention_id: "dialog-1".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    claude
+        .state()
+        .store
+        .prepare_agent_recovery(&claude.agent_id, now, Some((&failure).into()))
+        .await
+        .unwrap()
+        .unwrap();
+    let held = |attempts: Vec<AgentNativeRecoveryRecordV1>| {
+        let [attempt] = attempts.try_into().unwrap();
+        attempt.stopped.is_none()
+    };
+    // The reading has room.
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert!(held(claude.attempts().await));
+    // The person wrote: the message no longer stands.
+    claude.record(&[json!({"type": "user", "message": {"content": "go on"}})]);
+    claude.read_usage(1, &[(None, 100.0)]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert!(held(claude.attempts().await));
+    // Claude answered with its limit message again: it starts, and account
+    // B has no login on this host.
+    claude.record(&[limit_message("weekly")]);
+    assert_eq!(
+        claude.advance().await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    let [attempt] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert!(claude.prompts.requests().is_empty());
 }

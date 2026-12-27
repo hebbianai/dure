@@ -720,8 +720,10 @@ fn native_may_start(
 /// Whether Claude still stands at the limit an attempt moves it from
 /// (#2662), where the Host can't say so: in the failure's terminal it waits
 /// on another dialog, or reads the turn as working once the dialog was
-/// closed, and Claude's limit message is still the conversation's latest
-/// word. A person's prompt, or a turn, since ends it.
+/// closed, Claude's limit message is still the conversation's latest word,
+/// and the login's reading still keeps the conversation's model waiting, as
+/// the switch's admission reads it. A person's prompt, or a turn, since ends
+/// the message.
 async fn stands_at_claude_limit(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
@@ -744,6 +746,12 @@ async fn stands_at_claude_limit(
     agent_runtime_transition_apply::limit_message(state, selection, &conversation)
         .await
         .is_some()
+        && agent_runtime_transition_apply::native::login_reading_keeps_waiting(
+            state,
+            selection,
+            Some(&conversation),
+        )
+        .await
 }
 
 /// Whether the failure's own terminal rests, with nothing asked and nothing
