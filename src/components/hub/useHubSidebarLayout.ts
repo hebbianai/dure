@@ -57,6 +57,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
 	publishedWait,
@@ -69,7 +70,11 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	isFailedDisplayState,
+	presentedAgentDisplayState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -148,6 +153,8 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// The limit that stopped each Chat agent, said only while it stands on it.
 	const chatLimits = useAgentAttention((state) => state.chatLimits);
+	// The model each of those can go on with (#4621).
+	const modelOffers = useModelOffers();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -280,7 +287,12 @@ export function useHubSidebarLayoutForSpaces(
 			),
 			limitResetsAtMs:
 				recoveryLimits[agent.id]?.resetsAtMs ??
-				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
+				(isFailedDisplayState(stateOf(agent).displayState)
+					? chatLimits[agent.id]
+					: undefined),
+			goOnWithModel: isFailedDisplayState(stateOf(agent).displayState)
+				? modelOffers[agent.id]?.offer
+				: undefined,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
@@ -288,7 +300,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, chatLimits, modelOffers, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

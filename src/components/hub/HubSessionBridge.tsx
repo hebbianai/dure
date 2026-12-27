@@ -1,3 +1,4 @@
+import { HubModelOffers } from "@/components/hub/HubModelOffers";
 import { useHubFileDiff } from "@/components/hub/useHubFileDiff";
 import { useHubGitStatus } from "@/components/hub/useHubGitStatus";
 import { useHubSessionLocations } from "@/components/hub/useHubSessionLocations";
@@ -13,5 +14,5 @@ export function HubSessionBridge() {
 	const locations = useHubSessionLocations(spaces);
 	useHubGitStatus(locations);
 	useHubFileDiff(locations);
-	return null;
+	return <HubModelOffers />;
 }
