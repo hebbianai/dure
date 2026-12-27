@@ -40,6 +40,7 @@ import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integrat
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
+  cliScriptIdentity,
   createDiagnosticReport,
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
@@ -636,16 +637,14 @@ function managedReadCompatibilityMessage(inspection) {
   );
 }
 
-function currentCliIdentity() {
-  return inspectCliIdentity({
-    scriptPath: CLI_SCRIPT_PATH,
-    invocationPath: process.argv[1],
-    invokedAs: invokedCommand || CLI_COMMAND,
-  });
-}
+const cliInvocation = {
+  scriptPath: CLI_SCRIPT_PATH,
+  invocationPath: process.argv[1],
+  invokedAs: invokedCommand || CLI_COMMAND,
+};
 
 function cmdVersion(opts) {
-  const identity = currentCliIdentity();
+  const identity = cliScriptIdentity(cliInvocation);
   process.stdout.write(
     (opts.json ? JSON.stringify(versionReport(identity)) : formatVersion(identity)) + "\n",
   );
@@ -673,7 +672,7 @@ async function cmdDiagnostics(opts) {
       fail(error instanceof Error ? error.message : String(error));
     }
   }
-  const identity = currentCliIdentity();
+  const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
   const hub = await inspectLocalHub();
@@ -3028,10 +3027,9 @@ function cmdSkills(opts) {
       skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
       return;
     }
-    const { packageVersion, buildId } = currentCliIdentity();
-    process.stdout.write(opts.json
-      ? `${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`
-      : markdown);
+    if (!opts.json) return process.stdout.write(markdown);
+    const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
+    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }
   if (sub === "list") {
