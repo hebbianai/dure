@@ -6,6 +6,7 @@
     "apiVersion": "dure.control-plane-identity/v1",
     "kind": "dure.control_plane.identity",
     "capabilities": [
+      "agent_conversation.activity.compaction.v1",
       "agent_conversation.activity.since.v1",
       "agent_conversation.activity.v1",
       "agent_conversation.activity.wait.v1",
@@ -114,6 +115,7 @@
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
       "agent_spawn.start.v1",
+      "agent_spawn.unattended.v1",
       "backend.connection.persistent",
       "backend.subscription.alive.v1",
       "backend.release.v1",

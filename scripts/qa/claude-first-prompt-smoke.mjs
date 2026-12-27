@@ -26,6 +26,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
+import { executeAtTerminal } from "./lib/at-terminal.mjs";
 import { startClaudeLoginStandin } from "./lib/claude-login-standin.mjs";
 import { replyClaudeMessage } from "./lib/claude-messages-reply.mjs";
 import { until } from "./lib/until.mjs";
@@ -130,8 +131,9 @@ for (const project of Object.values(projects)) {
 
 const execute = promisify(execFile);
 const cli = path.join(repository, "cli/dure.mjs");
-async function dure(...args) {
-  const { stdout } = await execute(process.execPath, [cli, ...args, "--json"],
+const dure = (...args) => runDure(execute, args);
+async function runDure(runs, args) {
+  const { stdout } = await runs(process.execPath, [cli, ...args, "--json"],
     { env: environment, cwd: root, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 })
     .catch((error) => {
       if (error.stdout?.trim().startsWith("{")) return { stdout: error.stdout };
@@ -191,9 +193,10 @@ async function start(name, { project, account, permission }) {
   const briefPath = path.join(root, `brief-${name}.txt`);
   fs.writeFileSync(briefPath, brief, { mode: 0o600 });
   const started = Date.now();
-  const run = await dure("run", "--project", path.basename(project), "--runtime", "terminal",
+  // A person starts each, so Claude asks what it asks once.
+  const run = await runDure(executeAtTerminal, ["run", "--project", path.basename(project), "--runtime", "terminal",
     ...(account === "default" ? ["--provider", "claude", "--account", "default"] : ["--account", `claude-${account}`]), "--no-parent", "--name", `qa-${name}`,
-    ...(permission ? ["--permission-override", permission] : []), "--prompt-file", briefPath);
+    ...(permission ? ["--permission-override", permission] : []), "--prompt-file", briefPath]);
   const summary = run.summary ?? {};
   agents.push(summary.agentId);
   return { marker, started, summary, sessionId: summary.sessionId, workspaceId: summary.workspaceId,

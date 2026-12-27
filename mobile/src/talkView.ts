@@ -21,7 +21,7 @@ import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredRec
 
 import "./talkView.css";
 import { programReport } from "@/lib/agents/programStatus";
-import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
+import { followWorkingMinutes, isCompacting, type LiveTurn, sameTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
@@ -343,7 +343,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		last: boolean,
 		next?: TeamMessage,
 	): { lines: readonly CaptionLine[]; waiting: boolean } {
-		const lines = delivery.lines(message);
+		const lines = delivery.lines(message, isCompacting(works) ? agent?.principal : undefined);
 		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
@@ -499,13 +499,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			// The status is a live region. Leave its loader and unchanged words
 			// mounted when a different row or just the program's report changed.
 			const words = status.querySelector<HTMLElement>(".working-turn");
-			if (!drawnTurn || !words) {
+			if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs) {
 				status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
 			} else {
 				if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
 					if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
 					else status.prepend(loader(12));
-					if (words.firstChild) words.firstChild.nodeValue = stateWords("working", turn);
+					if (words.firstChild && turn.compactingSinceMs === undefined) words.firstChild.nodeValue = stateWords("working", turn);
 				}
 				if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
 					setWorkingTime(words, turn);
@@ -858,16 +858,16 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		agentWorks(now) {
 			if (works === now) return;
-			if (typeof works === "object" && typeof now === "object" &&
-				works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
-				works.programReport === now.programReport) {
+			if (typeof works === "object" && typeof now === "object" && sameTurn(works, now)) {
 				if (works.turnClock !== now.turnClock) {
 					works = now;
 					if (drawnTurn) paintStatus();
 				}
 				return;
 			}
+			const wasCompacting = isCompacting(works);
 			works = now;
+			if (wasCompacting !== isCompacting(works) && hasDeliveryWait(pages?.messages ?? [])) paintRows();
 			paintStatus();
 			frame.followEnd();
 		},

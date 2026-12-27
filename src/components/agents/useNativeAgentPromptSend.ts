@@ -3,6 +3,7 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { useStartCurrentBackend } from "@/components/agents/useStartCurrentBackend";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { useBackendFailureContext } from "@/lib/agents/chat/backendFailure";
@@ -123,6 +124,7 @@ export function useNativeAgentPromptSend({
 		);
 	}, [seenUnconfirmed]);
 
+	const limitReached = useAgentAttention((s) => s.recoveryLimits[agent.id]);
 	const composer = nativeAgentChatComposerState({
 		runtime,
 		state,
@@ -130,6 +132,7 @@ export function useNativeAgentPromptSend({
 		pending: livePending,
 		inputWhileWorking,
 		requestAnswersHere,
+		limitReached,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
 	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
