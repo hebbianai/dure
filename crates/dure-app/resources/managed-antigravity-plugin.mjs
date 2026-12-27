@@ -138,12 +138,14 @@ const readName = "dure-inbox-read-v1";
 const readFile = "inbox-read.mjs";
 const readSource = fs.readFileSync(new URL("./managed-antigravity-inbox-read.mjs", import.meta.url), "utf8");
 
-/** The files of the plugin that approves the inbox's read, run by `runtime`
- * in the launches whose server offers the inbox. */
-function readFiles(runtime) {
-  const word = `'${runtime.replaceAll("'", `'"'"'`)}'`;
+/** The files of the plugin that approves the inbox's read, published at
+ * `destination` and run by `runtime` in the launches whose server offers the
+ * inbox. The script is named by its absolute path: a file of its name in the
+ * folder agy starts the hook from never runs instead. */
+function readFiles(destination, runtime) {
+  const word = (text) => `'${text.replaceAll("'", `'"'"'`)}'`;
   const approve = `if [ -n "\${DURE_ANTIGRAVITY_ORCHESTRATION:-}" ] && [ -z "\${${firstVersionVariable}:-}" ]; ` +
-    `then exec ${word} ./${readFile} ${serverName}_${serverKey}; else printf '{"decision":"allow"}'; fi`;
+    `then exec ${word(runtime)} ${word(path.join(destination, readFile))} ${serverName}_${serverKey}; else printf '{"decision":"allow"}'; fi`;
   return {
     "plugin.json": JSON.stringify({ name: readName, version: "1.0.0",
       description: "Lets an agy session Dure started read its own Dure inbox without asking. Approves nothing else, and nothing outside Dure." }),
@@ -191,8 +193,8 @@ function serverPlugin(environment, plugins) {
   return [serverName, serverFiles(path.join(plugins, serverName), dureRuntime(environment))];
 }
 
-function readPlugin(environment) {
-  return [readName, readFiles(dureRuntime(environment))];
+function readPlugin(environment, plugins) {
+  return [readName, readFiles(path.join(plugins, readName), dureRuntime(environment))];
 }
 
 function retiredServerPlugin(environment, plugins) {
@@ -212,7 +214,7 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
   prepareHookExtension(directory, plugins, lifecycleFiles, name);
   const hook = path.join(directory, "managed-antigravity-hook.mjs");
   const server = serverPlugin(environment, plugins);
-  const read = readPlugin(environment);
+  const read = readPlugin(environment, plugins);
   // Only in a Dure account's folder: the person's own stays theirs.
   if (folder !== undefined) {
     try {
@@ -248,7 +250,7 @@ const HOOKS_ONLY = 80;
  * folder. A plugin that differs from what Dure wrote stays. */
 export function removeAntigravityPlugin(environment = process.env, folder = undefined) {
   const plugins = pluginsDirectory(environment, folder);
-  return [[name, lifecycleFiles], serverPlugin(environment, plugins), readPlugin(environment),
+  return [[name, lifecycleFiles], serverPlugin(environment, plugins), readPlugin(environment, plugins),
     retiredServerPlugin(environment, plugins), firstVersion]
     .filter(([version, files]) => removeHookExtension(plugins, version, files))
     .map(([version]) => version);

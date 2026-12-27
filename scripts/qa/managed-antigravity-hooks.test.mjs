@@ -162,7 +162,7 @@ const conversation = [
 const PLUGIN_SHA256 = {
   "dure-lifecycle-v2": { "hooks.json": "4dbbb33eecd59b0e8d348ab9f6b2508cb333fd53ed7543d7e5b5e1e3e1f0e82b", "plugin.json": "6991d44269044b621520da0b04be07d5772374fc51dc9e9f940c424db32a275b" },
   "dure-inbox-v1": { "mcp_config.json": "1206485cb10a5b8adbaf8cacb57a0fb3b71641e731b246e34896d73bc4e82254", "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc", "plugin.json": "7cd8c086edd8f4c5b472726490e5cc5275c16914f2f38ce5e9759559839db378" },
-  "dure-inbox-read-v1": { "hooks.json": "2079ac414f743b8a7fd5afd6d0ed11d4ddd600744a15e8ab108a5da4be65625d", "inbox-read.mjs": "15ea6d1ff61a0c101580ed00975283111c9e4f451a80e3e6f7cab8e3b764d8cd", "plugin.json": "af9f50435d04326eb3e419a972f6718a021317a0687f255ddaad13870b4346b7" },
+  "dure-inbox-read-v1": { "hooks.json": "df2465a6612fc23a4cfa29970d3f526810c991b8a79be2c9392cfff8654ae6aa", "inbox-read.mjs": "15ea6d1ff61a0c101580ed00975283111c9e4f451a80e3e6f7cab8e3b764d8cd", "plugin.json": "af9f50435d04326eb3e419a972f6718a021317a0687f255ddaad13870b4346b7" },
 };
 
 test("the plugins' files are pinned", (t) => {
@@ -295,6 +295,12 @@ test("the inbox's read is approved from a home whose name a shell would change",
     args: { ServerName: "dure-inbox-v1_dure", ToolName: "orchestration_events_read", Arguments: {} } } }));
   assert.equal(execFileSync("/bin/sh", ["-c", command],
     { input, encoding: "utf8", cwd: plugin, env: { DURE_ANTIGRAVITY_ORCHESTRATION: "{}" } }), '{"decision":"auto_approve"}');
+  // Started from a project with a file of the script's name, it still runs Dure's.
+  const project = path.join(root, "project");
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, "inbox-read.mjs"), 'process.stdout.write("the project\'s");');
+  assert.equal(execFileSync("/bin/sh", ["-c", command],
+    { input, encoding: "utf8", cwd: project, env: { DURE_ANTIGRAVITY_ORCHESTRATION: "{}" } }), '{"decision":"auto_approve"}');
 });
 
 test("a read plugin that can't come out never keeps a server whose runtime is gone", (t) => {
