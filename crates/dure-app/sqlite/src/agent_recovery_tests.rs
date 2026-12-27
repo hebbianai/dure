@@ -433,6 +433,63 @@ async fn a_refused_follow_up_that_waits_again_goes_before_the_recovery() {
     );
 }
 
+/// A wait for the reset outlives a turn the provider began by itself, after
+/// which the failure is no longer the conversation's newest turn. The
+/// recovery reads its failure's message again all the same: a follow-up that
+/// was refused meanwhile is not what it sends (#4399).
+#[tokio::test]
+async fn a_wait_that_outlived_a_turn_the_provider_began_sends_no_refused_follow_up() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("outlived.sqlite"), continue_policy()).await;
+    let follow_up = super::failure::follow_up(150);
+    super::failure::steer_from_queue(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![
+                reset_evidence(1, start_turn().client_message_id.as_str(), 10_000),
+                super::failure::failure_row(2, Some("usage_limit")),
+            ],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, follow_up.input);
+    let resume_at_ms = record.resume_at_ms.unwrap();
+    super::failure::refused(&store, &follow_up).await;
+    super::failure::take_back(&store, &follow_up).await;
+    let own = |item_id: &str, state| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new("own-turn").unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new("own-turn").unwrap()),
+        provider_message_id: None,
+        body: AgentTimelineItemBodyV1::Lifecycle {
+            state,
+            detail: None,
+        },
+        created_at_ms: 260,
+    };
+    let started = AgentTimelineMutationV1::StartTurn {
+        item: own("own-started", AgentTimelineLifecycleStateV1::TurnStarted),
+    };
+    let ended = AgentTimelineMutationV1::Append {
+        item: own("own-ended", AgentTimelineLifecycleStateV1::TurnCompleted),
+    };
+    for (sequence, mutation) in [(2, started), (3, ended)] {
+        store
+            .apply_agent_provider_event(&provider_event(sequence, vec![mutation]))
+            .await
+            .unwrap();
+    }
+    assert_eq!(tail(&store).await.latest_failure, None);
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, resume_at_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
+}
+
 #[tokio::test]
 async fn an_intervening_manual_switch_to_the_same_account_does_not_authorize_resend() {
     let root = TempDir::new().unwrap();
@@ -868,34 +925,6 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             tail(&store).await.latest_failure.unwrap().user_input,
             late.then(|| follow_up.input.clone())
         );
-        if late {
-            // The goal's turn has no message of its own. Once its follow-up
-            // is refused the failure names none, and what would go on is the
-            // goal, not a message: this recovery stops, and resends nothing.
-            let record = prepare(&store).await;
-            assert_eq!(record.input, follow_up.input);
-            super::failure::refused(&store, &follow_up).await;
-            super::failure::take_back(&store, &follow_up).await;
-            switch(&store, &record, &record.attempt_id).await;
-            assert!(
-                store
-                    .prepare_agent_recovery_turn(&record.attempt_id, 400)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(
-                store
-                    .agent_recovery(&record.attempt_id)
-                    .await
-                    .unwrap()
-                    .and_then(AgentRecoveryAttemptV1::into_conversation)
-                    .unwrap()
-                    .stopped,
-                Some(AgentRecoveryStopV1::Superseded)
-            );
-            continue;
-        }
         if pause_before_failure {
             assert!(
                 store
@@ -909,11 +938,22 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             continue;
         }
         let record = prepare(&store).await;
-        assert_eq!(record.input, request.intent.input);
+        let mut held = record.failure.clone();
+        if late {
+            // The follow-up was the failed turn's only message. Once it is
+            // refused the failure names none, and the recovery gives the
+            // agent the goal's own input, as when the refusal came first.
+            assert_eq!(record.input, follow_up.input);
+            super::failure::refused(&store, &follow_up).await;
+            super::failure::take_back(&store, &follow_up).await;
+            held.user_input = None;
+        } else {
+            assert_eq!(record.input, request.intent.input);
+        }
         switch(&store, &record, &record.attempt_id).await;
         assert_eq!(
             tail(&store).await.latest_failure,
-            Some(record.failure.clone()),
+            Some(held),
             "replacement must preserve a turn-ID-only terminal failure"
         );
         let resumed = store
@@ -921,6 +961,7 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(resumed.intent.input, request.intent.input);
         assert!(
             tail(&store)
                 .await
