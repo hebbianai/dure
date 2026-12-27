@@ -74,7 +74,7 @@ export function useEndedSessionRecovery(
 	const panelId = paneId ?? `agent:${agent.id}`;
 	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
 	const restingSinceMs = useAgentAttention((state) => state.restingSince[agent.id]);
-	const restart = useFinishAgentRestart(agent);
+	const restart = useFinishAgentRestart(agent, paneId);
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",

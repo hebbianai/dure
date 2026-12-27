@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
+import { usePaneRehostAction } from "@/components/workspace/usePaneRehostAction";
 import { AgentPanel } from "@/components/panels/AgentPanel";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { t } from "@/lib/i18n";
@@ -169,7 +170,7 @@ describe("AgentPanel", () => {
 		expect(screen.getByText(t("common.unavailable"))).toBeTruthy();
 	});
 
-	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable", "skew", "busy", "ssh-busy", "in-flight"] as const)(
+	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable", "refresh-unavailable", "skew", "busy", "ssh-busy", "in-flight"] as const)(
 		"after 30 seconds a dead Host offers only its own operation, freshly read as %s",
 		async (answer) => {
 			const initial = useStore.getState();
@@ -213,6 +214,7 @@ describe("AgentPanel", () => {
 					changed: { ...pending, operationId: "held-2" },
 					recent: { ...pending, startedAtMs: Date.now() },
 					unavailable: { state: "unavailable" },
+					"refresh-unavailable": { state: "unavailable" },
 				}[answer];
 				const inspect = vi.fn().mockResolvedValue({
 					...presentation,
@@ -271,7 +273,19 @@ describe("AgentPanel", () => {
 				act(() => { vi.advanceTimersByTime(1); });
 				const button = screen.getByRole("button", { name });
 				expect(inspect).not.toHaveBeenCalled();
-				if (answer === "in-flight") {
+				if (answer === "refresh-unavailable") {
+					const pane = renderHook(() => usePaneRehostAction({
+						agent,
+						api: props().api,
+						commitWorkspaceLayout: undefined,
+						hmuxBinding: agent.runtimeBinding,
+						paneParamsRef: { current: { sessionId: agent.sessionId, binding: agent.runtimeBinding } },
+					}));
+					await act(async () => { pane.result.current.refreshConversation?.(); });
+					expect(warning).toHaveBeenCalledExactlyOnceWith(
+						t("workspace.refresh.success"), { paneId: props().api.id },
+					);
+				} else if (answer === "in-flight") {
 					const gate = deferred<unknown>();
 					const read = inspect.getMockImplementation()!;
 					inspect.mockReturnValueOnce(gate.promise);
@@ -306,12 +320,14 @@ describe("AgentPanel", () => {
 				} else {
 					expect(remoteFinish).not.toHaveBeenCalled();
 				}
-				if (answer === "same" || answer === "skew" || answer === "in-flight") {
+				const localFinish = answer === "same" || answer === "skew" ||
+					answer === "in-flight" || answer === "refresh-unavailable";
+				if (localFinish) {
 					expect(finish).toHaveBeenCalledExactlyOnceWith({
 						recoveryId: "held-1", sessionId: "session-1", workspaceId: "workspace-1",
 					});
 				}
-				if (answer === "same" || ssh || answer === "skew" || answer === "in-flight") {
+				if (localFinish || ssh) {
 					expect(publish).toHaveBeenCalledExactlyOnceWith({
 						agentId: agent.id, operationId: "held-1", routeAuthority,
 						sourceSessionId: "session-1", sourceWorkspaceId: "workspace-1",
@@ -321,8 +337,12 @@ describe("AgentPanel", () => {
 					expect(finish).not.toHaveBeenCalled();
 					expect(publish).not.toHaveBeenCalled();
 					if (answer === "recent") expect(screen.queryByRole("button", { name })).toBeNull();
+					if (answer === "cleared" || answer === "changed") {
+						expect(warning).not.toHaveBeenCalled();
+						expect(error).not.toHaveBeenCalled();
+					}
 					if (answer === "unavailable") {
-						expect(warning).toHaveBeenCalledWith(t("common.unverified"));
+						expect(warning).toHaveBeenCalledWith(t("common.unverified"), { paneId: props().api.id });
 						expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
 					}
 					expect(useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost)

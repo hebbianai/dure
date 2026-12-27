@@ -115,15 +115,14 @@ export async function finishManagedAgentRehost(
 				projectAgentRuntimeTransition(agentId, observed, profileId);
 				return "changed" as const;
 			}
-			// A failed check on a press cannot retire the operation the
-			// person asked to finish. Leave that exact retry available.
-			if (pending?.state === "unavailable") return "unchecked" as const;
-			recordTerminalObservation(source, profileId, observed);
-			if (
-				pending?.operationId !== operationId ||
-				routeAuthority.target.source !== binding.source
-			)
+			if (routeAuthority.target.source !== binding.source)
 				return "changed" as const;
+			// Refresh can ask Hmux about this exact operation even when a
+			// damaged record prevents the journal scan. Keep Restart cautious.
+			if (pending?.state === "unavailable")
+				return action === "refresh" ? held : ("unchecked" as const);
+			recordTerminalObservation(source, profileId, observed);
+			if (pending?.operationId !== operationId) return "changed" as const;
 			return pending;
 		};
 		const pending = await read();

@@ -24,7 +24,7 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const historyActionLease = useAgentConversationHistoryActionLease();
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
-	const finish = useFinishAgentRestart(agent);
+	const finish = useFinishAgentRestart(agent, props.api.id);
 	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id);
 	useFollowConversationInPane(agent, props);
 	if (!agent) {

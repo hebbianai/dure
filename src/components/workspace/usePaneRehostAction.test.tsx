@@ -10,6 +10,8 @@ import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
 import { projectAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeStoreProjector";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { t } from "@/lib/i18n";
+import { dismissToast, showToast, subscribeToast, type ToastItem } from "@/lib/toast";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import * as runtime from "@/lib/ipc/dureAgentRuntime";
 import { hmux } from "@/lib/ipc/hmux";
 import { invokePaneAction } from "@/lib/workspace/pane/paneActionRegistry";
@@ -49,14 +51,18 @@ vi.mock("@/lib/workspace/pane/paneHmuxRehostAction", () => ({
 	localHmuxRehostWorkflow: vi.fn(),
 	executeLocalHmuxPaneRehost: vi.fn(),
 }));
-vi.mock("@/lib/toast", () => ({
-	showToast: vi.fn(),
-	showErrorToast: mocks.error,
-}));
+vi.mock("@/lib/toast", async (original) => {
+	const toast = await original<typeof import("@/lib/toast")>();
+	return { ...toast, showToast: vi.fn(toast.showToast), showErrorToast: mocks.error };
+});
+
+let stack: readonly ToastItem[] = [];
+subscribeToast((items) => { stack = items; });
 
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => {
 	cleanup();
+	for (const item of stack) dismissToast(item.id);
 	vi.restoreAllMocks();
 	useStore.setState({ agents: [], agentRuntimeLaunchPresentation: {} });
 });
@@ -124,6 +130,86 @@ it("keeps menu and named Refresh on the exact operation through the first 30 sec
 	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", read));
 	expect(result.current.line).toBeNull();
 	expect(result.current.refreshConversation).toBeDefined();
+});
+
+describe("Refresh during a held restart", () => {
+	const id = "agent:agent-1";
+	function held(answer: "cleared" | "moved" | "another" | "busy") {
+		const binding = managedBindingFixture();
+		const agent = agentFixture({ runtimeBinding: binding, conversationId: "conversation" });
+		const shown = applyingRestartFixture(agent);
+		useStore.setState({ agents: [agent], agentRuntimeLaunchPresentation: shown });
+		const inspectExact = vi.fn().mockImplementation(async () => {
+			if (answer === "moved") {
+				useStore.setState({
+					agents: [{ ...agent, sessionId: "next", runtimeBinding: { ...binding, sessionId: "next" } }],
+					agentRuntimeLaunchPresentation: {},
+				});
+			}
+			return {
+				...shown[agent.id],
+				state: "stable",
+				agentId: agent.id,
+				interactionProfile: "native_cli",
+				sessionId: binding.sessionId,
+				workspaceId: binding.workspaceId,
+				pendingNativeRehost: answer === "busy" ? shown[agent.id]?.pendingNativeRehost
+					: answer === "another" ? { state: "applying", operationId: "another" } : undefined,
+			};
+		});
+		vi.spyOn(runtime, "createDureAgentRuntimeClient").mockReturnValue({
+			...runtime.createDureAgentRuntimeClient(),
+			inspectExact,
+		});
+		const reconcile = vi.spyOn(hmux, "reconcileManagedRecovery").mockRejectedValue("hmux_recovery_busy: locked");
+		const { result } = renderHook(() => usePaneRehostAction({
+			agent,
+			api: { id } as IDockviewPanelHeaderProps["api"],
+			commitWorkspaceLayout: undefined,
+			hmuxBinding: binding,
+			paneParamsRef: { current: { binding, sessionId: binding.sessionId } },
+		}));
+		return { agent, result, reconcile };
+	}
+
+	it("falls through silently to ordinary Refresh when the same session is clear", async () => {
+		const { agent, result, reconcile } = held("cleared");
+		await act(async () => { result.current.refreshConversation?.(); });
+		expect(mocks.resume).toHaveBeenCalledExactlyOnceWith(agent.id, id, "conversation", undefined);
+		expect(reconcile).not.toHaveBeenCalled();
+		expect(showToast).not.toHaveBeenCalled();
+		expect(mocks.error).not.toHaveBeenCalled();
+	});
+
+	it.each(["moved", "another"] as const)("leaves Refresh unchanged and silent for %s", async (answer) => {
+		const { reconcile } = held(answer);
+		await act(async () => {
+			expect(await invokePaneAction(id, "refresh")).toMatchObject({ ok: true, result: { outcome: "unchanged" } });
+		});
+		expect(reconcile).not.toHaveBeenCalled();
+		expect(mocks.resume).not.toHaveBeenCalled();
+		expect(showToast).not.toHaveBeenCalled();
+		expect(mocks.error).not.toHaveBeenCalled();
+	});
+
+	it("returns pending without a notice for a named CLI or agent Refresh", async () => {
+		const { reconcile } = held("busy");
+		await act(async () => {
+			expect(await invokePaneAction(id, "refresh")).toMatchObject({ ok: true, result: { outcome: "pending" } });
+		});
+		expect(reconcile).toHaveBeenCalledOnce();
+		expect(showToast).not.toHaveBeenCalled();
+		expect(mocks.error).not.toHaveBeenCalled();
+	});
+
+	it("keeps one notice in the pane for repeated UI Refresh presses", async () => {
+		const { result } = held("busy");
+		await act(async () => { result.current.refreshConversation?.(); });
+		await act(async () => { result.current.refreshConversation?.(); });
+		expect(stack).toEqual([
+			expect.objectContaining({ text: t("agents.restart.restarting"), paneId: id }),
+		]);
+	});
 });
 
 describe("exact Refresh recovery", () => {

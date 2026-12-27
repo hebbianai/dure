@@ -10,13 +10,23 @@ import { dismissToast, showErrorToast, showToast } from "@/lib/toast";
 /** What was last said of each agent's restart, and the toast that says it. */
 const said = new Map<string, { id: number; text: string }>();
 
-function say(agentId: string, text: string, state: AgentUpdateRowState): void {
+export function sayRestart(
+	agentId: string,
+	text: string,
+	paneId?: string,
+	failed = false,
+): void {
 	const before = said.get(agentId);
 	if (before) dismissToast(before.id);
+	const report = failed ? showErrorToast : showToast;
+	const id = paneId ? report(text, { paneId }) : report(text);
+	said.set(agentId, { id, text });
+}
+
+function say(agentId: string, text: string, state: AgentUpdateRowState): void {
 	const failed = state.kind === "refused" || state.kind === "start_failed";
-	const id = failed ? showErrorToast(text) : showToast(text);
+	sayRestart(agentId, text, undefined, failed);
 	if (state.kind === "updated") said.delete(agentId);
-	else said.set(agentId, { id, text });
 }
 
 /** The person asked for the restart: says what it waits for, in place of what

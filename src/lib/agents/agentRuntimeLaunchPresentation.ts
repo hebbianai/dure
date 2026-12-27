@@ -63,7 +63,7 @@ export function projectAgentRuntimeLaunchPresentation(
 	const next = incoming.pendingNativeRehost;
 	if (next?.state === "applying") {
 		const continuing =
-			sameRoute &&
+			current &&
 			incoming.ownerKey === current.ownerKey &&
 			before?.state === "applying" &&
 			before.operationId === next.operationId;

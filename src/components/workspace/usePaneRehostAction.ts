@@ -12,6 +12,7 @@ import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction"
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { refreshAfterFailedRehost } from "@/lib/agents/terminalLaunchPresentation";
+import { sayRestart } from "@/lib/agents/agentRestartToast";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentUpdateStateValue } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
@@ -143,13 +144,20 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 		async (
 			action: "rehost" | "refresh" = "rehost",
 			diagnostics?: ManagedCreateDiagnostics,
+			reportRefresh?: (outcome: PaneActionExecution["outcome"]) => void,
 		): Promise<PaneActionExecution> => {
 			// Both entry points replace the Host and share one pane progress owner.
 			if (action === "refresh") {
 				if (restart) {
 					const result = await restart.refresh();
-					if (result === "applied") return { outcome: "applied" };
-					return { outcome: result === "changed" ? "unchanged" : "pending" };
+					if (result) {
+						reportRefresh?.(result.outcome);
+						return result;
+					}
+					// The held operation cleared on this same session. Honor
+					// Refresh normally, without announcing the stale operation.
+					if (!refreshAvailable || !conversationId || runRestarts)
+						return { outcome: "unchanged" };
 				}
 				if (!refreshAvailable || !agent || !conversationId) {
 					throw new Error("managed exact resume launch target is unavailable");
@@ -162,6 +170,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 						diagnostics,
 					),
 				);
+				if (!restart) reportRefresh?.("applied");
 				return { outcome: "applied" };
 			}
 			if (handoff) {
@@ -207,6 +216,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 			localPaneRehost,
 			persistLocalRehostParameters,
 			refreshAvailable,
+			runRestarts,
 			restart,
 			handoff,
 		],
@@ -226,26 +236,31 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 					);
 					return;
 				}
-				const result = await executeRehost(action);
-				if (result.outcome !== "applied") return;
-				showToast(
-					action === "refresh"
-						? t("workspace.refresh.success")
-						: t("workspace.rehost.success"),
-					{ paneId: api.id },
-				);
+				if (action === "refresh") {
+					await executeRehost(action, undefined, (outcome) => {
+						if (outcome === "unchanged" || !agent) return;
+						const text = outcome === "pending"
+							? t("agents.restart.restarting")
+							: t("workspace.refresh.success");
+						if (restart) sayRestart(agent.id, text, api.id);
+						else showToast(text, { paneId: api.id });
+					});
+					return;
+				}
+				await executeRehost(action);
+				showToast(t("workspace.rehost.success"), { paneId: api.id });
 			} catch (error) {
 				// Refresh already has an exact conversation target. A failed launch
 				// does not invalidate that choice or request another history picker.
-				showErrorToast(
-					action === "refresh"
-						? refreshFailureMessage(error)
-						: t("workspace.rehost.failed", { error: String(error) }),
-					{ paneId: api.id },
-				);
+				const message = action === "refresh"
+					? refreshFailureMessage(error)
+					: t("workspace.rehost.failed", { error: String(error) });
+				if (action === "refresh" && restart && agent)
+					sayRestart(agent.id, message, api.id, true);
+				else showErrorToast(message, { paneId: api.id });
 			}
 		},
-		[api.id, executeRehost, handoff],
+		[agent, api.id, executeRehost, handoff, restart],
 	);
 
 	const rehostAvailable =
