@@ -46,6 +46,9 @@
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
  *   terminal agent's.
+ * - `goes-on`: it goes on by itself after a passing fault (#4529);
+ *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
+ *   cause its computer doesn't know.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -478,6 +481,9 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
 	"asks-failed-terminal": ["error", true],
+	"goes-on": ["waiting", true],
+	"goes-on-unreached": ["waiting", true],
+	"goes-on-unknown": ["waiting", true],
 };
 /** How the turn of each `asks-failed` scene ended, as its timeline says. */
 const FAILED: Record<string, { readonly reason: string; readonly error?: string; readonly code?: string; readonly words: string }> = {
@@ -517,6 +523,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
+		...(scene.startsWith("goes-on") ? { recoveryFault: scene === "goes-on-unknown" ? {} : { cause: "connection_lost" } } : {}),
+		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",

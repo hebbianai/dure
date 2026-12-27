@@ -402,6 +402,69 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
     assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 55_000), 0);
 }
 
+/// An agent that waits to go on after a passing fault reads waiting, with why
+/// it was cut off and, unless it waits for the provider, when it goes on
+/// (#4529). Only the row of an agent whose recovery was read does so.
+#[test]
+fn a_wait_after_a_passing_fault_is_served_as_a_quiet_row() {
+    let rows = Rows::new();
+    let mut failed = reading(EPOCH, "waiting", "error", 0);
+    failed.turn_failure = Some(hmux_session_protocol::AgentTurnFailure::ProviderError);
+    rows.read("a", 1, failed, T0);
+    let serve = |provider: &str, now_ms: u64, recovery: &Recovery| {
+        let mut listed = vec![row("a")];
+        listed[0].provider_id = provider.into();
+        rows.rows.serve(
+            &mut listed,
+            &rows.layout.get_with_screen().1,
+            now_ms,
+            true,
+            recovery,
+            None,
+        );
+        let shown = listed.remove(0).presentation.unwrap();
+        (
+            shown.display_state.unwrap(),
+            shown.continues_at_ms,
+            shown.recovery_fault,
+        )
+    };
+    let fault = SessionRecoveryFault {
+        cause: Some("overloaded".into()),
+    };
+    let waits = Recovery {
+        continues_at_ms: [(agent("a"), T0 + 15_000)].into(),
+        faults: Some(crate::watched_rows::Faults {
+            waits: [(agent("a"), fault.clone())].into(),
+            over: HashMap::new(),
+        }),
+        ..Recovery::default()
+    };
+    assert_eq!(
+        serve("claude", T0, &waits),
+        ("waiting".into(), Some(T0 + 15_000), Some(fault.clone()))
+    );
+    let unreached = Recovery {
+        continues_at_ms: HashMap::new(),
+        ..waits
+    };
+    assert_eq!(
+        serve("claude", T0, &unreached),
+        ("waiting".into(), None, Some(fault))
+    );
+
+    let undecided = Recovery {
+        faults: Some(crate::watched_rows::Faults::default()),
+        ..Recovery::default()
+    };
+    let state = |provider, now_ms, recovery| serve(provider, now_ms, recovery).0;
+    assert_eq!(state("claude", T0 + 1_000, &undecided), "waiting");
+    // A provider whose faults recovery cannot tell apart, and recovery that
+    // could not be read, hold nothing back.
+    assert_eq!(state("codex", T0 + 1_000, &undecided), "error");
+    assert_eq!(state("claude", T0 + 1_000, &Recovery::default()), "error");
+}
+
 /// When recovery continues the agent after its usage limit resets is served
 /// beside its state, as the desktop's screen publishes it: only on the row
 /// of that agent, only with states, and never on a row the screen holds.

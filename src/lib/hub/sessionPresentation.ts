@@ -1,5 +1,5 @@
 import type { AgentNow } from "@/lib/work/agentNow";
-import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
@@ -90,6 +90,11 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** Beside a wait to go on by itself after a passing fault (#4529), and why
+	 * the turn was cut off, where that is known. Without `continuesAtMs` it
+	 * waits for the provider to answer. A word on the wire; absent otherwise
+	 * and from older computers. */
+	readonly recoveryFault?: { readonly cause?: string };
 	/** When the Agent's model group's usage limit resets while recovery is off
 	 * and nothing continues it by itself (`agent_recovery.waits`'s
 	 * `limitsReached`). Shown on the phone only while in the future. Absent
@@ -179,6 +184,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly notificationsMuted?: boolean;
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
+	readonly fault?: RecoveryFault;
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: number;
@@ -249,7 +255,9 @@ export function sessionPresentation(
 		...(relation?.managerSessionId
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
-		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		// Its next look at a provider that doesn't answer is no time it goes on at.
+		...(row.continuesAtMs === undefined || row.fault?.unreached ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.fault ? { recoveryFault: row.fault.cause ? { cause: row.fault.cause } : {} } : {}),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
 		...(row.stoppedAtMs === undefined ? {} : { stoppedAtMs: row.stoppedAtMs }),

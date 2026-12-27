@@ -342,6 +342,12 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// Beside a wait to go on by itself after a passing fault (#4529): the
+    /// Agent then reads `waiting`, and without `continues_at_ms` it waits for
+    /// the provider to answer. Absent otherwise and from older computers; an
+    /// older phone ignores it and shows the plain wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_fault: Option<SessionRecoveryFault>,
     /// When the Agent's model group's usage limit resets, in Unix
     /// milliseconds, while recovery is off and nothing continues it by itself
     /// (`agent_recovery.waits`'s `limitsReached`). The phone shows it only
@@ -496,6 +502,18 @@ pub struct SessionPresentation {
     /// Absent or false from older computers; an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removable: bool,
+}
+
+/// The passing fault an Agent goes on after by itself
+/// (`SessionPresentation::recovery_fault`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRecoveryFault {
+    /// Why the turn was cut off: `connection_lost`, `overloaded` or
+    /// `server_error`. A word, since a phone may meet a newer computer's.
+    /// Absent when the computer doesn't know it, as after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 /// How far the person has read an agent's turns, in the count its runtime
@@ -1598,6 +1616,37 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.signed_out, None);
+    }
+
+    /// A wait after a passing fault travels beside the waiting state older
+    /// phones show, under the names the phone's shared presentation type
+    /// reads.
+    #[test]
+    fn a_recovery_fault_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("waiting".into()),
+            recovery_fault: Some(SessionRecoveryFault {
+                cause: Some("overloaded".into()),
+            }),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "waiting", "recoveryFault": { "cause": "overloaded" } })
+        );
+        let unknown: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"waiting","recoveryFault":{}}"#).unwrap();
+        assert_eq!(
+            unknown.recovery_fault,
+            Some(SessionRecoveryFault::default())
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"waiting"}"#).unwrap();
+        assert_eq!(older.recovery_fault, None);
     }
 
     /// A move to another account travels beside the connecting state older

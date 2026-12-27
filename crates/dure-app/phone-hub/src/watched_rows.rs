@@ -44,9 +44,11 @@ use crate::seats::SessionKey;
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
+    SessionRecoveryFault,
 };
 use dure_hub_protocol::push::PushId;
 use dure_hub_protocol::question::SessionQuestion;
+use dure_provider_profile::transcript::writes_api_errors;
 use hmux_session_protocol::{
     AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle,
     is_program_status_format_char,
@@ -190,14 +192,26 @@ impl Rest {
 pub struct Recovery {
     /// Where recovery moves an expired sign-in to another account.
     pub sign_out_moves: HashMap<String, row_state::SignOutMove>,
-    /// When the same account continues the Agent after its usage limit
-    /// resets, in Unix milliseconds, while recovery waits for that.
+    /// When recovery continues the Agent by itself, in Unix milliseconds:
+    /// after its usage limit resets, or after a passing fault, unless that
+    /// waits for the provider to answer.
     pub continues_at_ms: HashMap<String, u64>,
+    /// What it does after faults that pass; none when it could not be read.
+    pub faults: Option<Faults>,
     /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
     /// listing says it.
     pub resting_sessions: HashMap<SessionKey, Rest>,
     /// The Agents whose open request is still their lead's to answer (#4149).
     pub wait_for_leads: HashSet<String>,
+}
+
+/// Recovery's records of the passing faults it goes on after (#4529), by
+/// Agent id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// The Agents that wait to go on.
+    pub waits: HashMap<String, SessionRecoveryFault>,
+    pub over: HashMap<String, row_state::FaultOver>,
 }
 
 impl Recovery {
@@ -662,7 +676,7 @@ impl WatchedRows {
             let Some(chat) = held.chats.get(&row.agent_id) else {
                 continue;
             };
-            let shows = row_state::shows(&chat.reading, None);
+            let shows = row_state::shows(&chat.reading, None, None);
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
@@ -783,13 +797,22 @@ impl WatchedRows {
             if !states {
                 continue;
             }
-            let sign_out = recovery.sign_out_moves.get(&watched.agent_id).map(|move_| {
-                (
-                    move_,
-                    held.wait_age(&row.session_id, &watched.reading, now_ms),
-                )
+            let age_ms = held.wait_age(&row.session_id, &watched.reading, now_ms);
+            let sign_out = recovery
+                .sign_out_moves
+                .get(&watched.agent_id)
+                .map(|move_| (move_, age_ms));
+            let faults = recovery
+                .faults
+                .as_ref()
+                .filter(|_| writes_api_errors(&row.provider_id));
+            let waits = faults.and_then(|faults| faults.waits.get(&watched.agent_id));
+            let fault = faults.map(|faults| row_state::Fault {
+                waits: waits.is_some(),
+                over: faults.over.get(&watched.agent_id),
+                age_ms,
             });
-            let shows = row_state::shows(&watched.reading, sign_out);
+            let shows = row_state::shows(&watched.reading, sign_out, fault);
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
             presentation.signed_out = shows.signed_out.then_some(true);
@@ -803,6 +826,7 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            presentation.recovery_fault = waits.cloned();
             presentation.waits_for_lead =
                 recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.

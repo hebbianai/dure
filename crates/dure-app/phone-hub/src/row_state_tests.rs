@@ -30,7 +30,17 @@ struct Case {
     name: String,
     #[serde(default)]
     sign_out_move: Option<SignOutMove>,
+    #[serde(default)]
+    fault: Option<Recorded>,
     steps: Vec<Step>,
+}
+
+/// Recovery's record of a passing fault.
+#[derive(Deserialize)]
+struct Recorded {
+    waits: bool,
+    #[serde(default)]
+    over: Option<FaultOver>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +49,8 @@ struct Step {
     reading: serde_json::Value,
     #[serde(default)]
     sign_out_age_ms: u64,
+    #[serde(default)]
+    fault_age_ms: u64,
     shows: Expected,
 }
 
@@ -78,7 +90,12 @@ fn a_row_shows_what_the_shared_table_says() {
                 .sign_out_move
                 .as_ref()
                 .map(|move_| (move_, step.sign_out_age_ms));
-            let shown = shows(&reading, sign_out);
+            let fault = case.fault.as_ref().map(|fault| Fault {
+                waits: fault.waits,
+                over: fault.over.as_ref(),
+                age_ms: step.fault_age_ms,
+            });
+            let shown = shows(&reading, sign_out, fault);
             let told = Expected {
                 display_state: shown.display_state.as_str().to_owned(),
                 signed_out: shown.signed_out,
@@ -145,7 +162,7 @@ fn unreadable_held_messages_cost_nothing_else() {
     }))
     .unwrap();
     assert_eq!(reading.held_prompts, None);
-    let shown = shows(&reading, None);
+    let shown = shows(&reading, None, None);
     assert_eq!(shown.display_state, RowState::Input);
     assert_eq!(shown.held_prompts, None);
 }
@@ -189,7 +206,7 @@ fn a_chat_row_shows_what_the_shared_table_says() {
     assert!(vectors.chat_cases.len() >= 4);
     for case in vectors.chat_cases {
         for (number, step) in case.steps.iter().enumerate() {
-            let shown = shows(&chat_reading(&step.activity), None);
+            let shown = shows(&chat_reading(&step.activity), None, None);
             assert!(
                 !shown.signed_out && !shown.switching_account && !shown.terminal_dialog,
                 "{}, step {number}: a chat agent has no Host wait",

@@ -141,6 +141,21 @@ it("carries the backend's recovery wait only while one is known", () => {
 	);
 });
 
+it("carries a wait after a passing fault with its cause, and no time while the provider doesn't answer", () => {
+	const wait = { kind: "agent", displayState: "waiting", continuesAtMs: 1_700_000_600_000 } as const;
+	const fault = { agentId: "agent-1", attemptId: "attempt-1", cause: "overloaded" } as const;
+	expect(sessionPresentation({ ...wait, fault })).toMatchObject({
+		continuesAtMs: 1_700_000_600_000,
+		recoveryFault: { cause: "overloaded" },
+	});
+	const unreached = JSON.parse(
+		JSON.stringify(sessionPresentation({ ...wait, fault: { agentId: "agent-1", attemptId: "attempt-1", unreached: true } })),
+	);
+	expect(unreached.recoveryFault).toEqual({});
+	expect(unreached).not.toHaveProperty("continuesAtMs");
+	expect(sessionPresentation(wait)).not.toHaveProperty("recoveryFault");
+});
+
 it("carries a reached usage limit only while one is known", () => {
 	expect(
 		sessionPresentation({ kind: "agent", displayState: "error", limitResetsAtMs: 1_700_000_900_000 }),

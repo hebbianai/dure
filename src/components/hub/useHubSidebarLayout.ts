@@ -142,6 +142,7 @@ export function useHubSidebarLayoutForSpaces(
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	const recoveryFaults = useAgentAttention((state) => state.recoveryFaults);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// Since when each agent rests (#3928), beside what its session does.
@@ -268,6 +269,7 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
+			fault: recoveryFaults[agent.id],
 			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
@@ -276,7 +278,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

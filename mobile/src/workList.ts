@@ -51,6 +51,7 @@ import { accountId, type HeldAccounts } from "./hostAccounts";
 import { agentPlace, isServer } from "./personalPlaces";
 import {
 	type HomeRow,
+	goesOnAfterFault,
 	homeRowDisplayState,
 	homeRows,
 	markedAgentId,
@@ -443,8 +444,8 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 				? undefined
 				: view.switchingAccount
 					? { kind: "responding", display: "connecting", switchingAccount: true }
-					: continues !== undefined && continues > nowMs
-						? { kind: "continues", atMs: continues }
+					: goesOnAfterFault(view, nowMs) || (continues !== undefined && continues > nowMs)
+						? { kind: "continues", atMs: continues ?? nowMs }
 						: undefined;
 	const said = rowAgentNow(now, {
 		words: true,

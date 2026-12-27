@@ -61,6 +61,9 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;
+	/** That it goes on by itself after a fault that passes (#4529), as its
+	 * computer says, and why it was cut off (`goesOnAfterFault`). */
+	readonly recoveryFault?: SessionPresentation["recoveryFault"];
 	/** When the agent's model group's usage limit resets while recovery is off
 	 * and nothing continues it by itself (#2170). */
 	readonly limitResetsAtMs?: number;
@@ -384,6 +387,15 @@ export function homeRowDisplayState(
 		reportedDisplayState(view) ??
 		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
 	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
+}
+
+/** That the row's agent goes on by itself after a fault that passes (#4529),
+ * with why it was cut off, and when. Without a time it goes on once its
+ * provider answers: a time that has passed says no more. */
+export function goesOnAfterFault(view: HomeRow, nowMs: number): { readonly cause?: string; readonly atMs?: number } | undefined {
+	const { recoveryFault, continuesAtMs } = view;
+	if (!recoveryFault || !view.row.source.reachable || homeRowDisplayState(view) !== "waiting") return undefined;
+	return { ...recoveryFault, ...(continuesAtMs !== undefined && continuesAtMs > nowMs ? { atMs: continuesAtMs } : {}) };
 }
 
 /**
