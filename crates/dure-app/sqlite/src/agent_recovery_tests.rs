@@ -948,6 +948,55 @@ async fn an_account_a_recovery_is_about_to_use_counts_as_taken() {
     );
 }
 
+/// A start counts from its plan on, before its Agent has a login. A receipt
+/// that can't be read leaves the choice without the count.
+#[tokio::test]
+async fn a_planned_start_counts_and_one_that_cannot_be_read_stops_no_choice() {
+    use crate::agent_spawn_tests::{planned, spawn_draft};
+    use dure_app::{AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1};
+
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("planned.sqlite")).await;
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let project = AgentSpawnWorktreePolicyV1::ProjectRoot;
+    let mut draft = spawn_draft("start", "start", false, "starting-agent", project);
+    draft.request.provider_id = policy().provider_id;
+    draft.request.execution_profile = b.execution_profile();
+    let plan = dure_app::create_agent_spawn_plan_v1(draft).unwrap();
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+    let now = 1_000 * HOUR_MS;
+    let week = Some((100, false));
+    let rooms = [room(b, 10.0, week, now), room(c, 20.0, week, now)];
+    let other = AgentIdV1::new("another-agent").unwrap();
+    for (change, expected) in [
+        ("created_at_ms = 3600000001", c),
+        ("created_at_ms = 3599999999", b),
+        ("created_at_ms = 3600000001, state = 'failed'", b),
+        ("state = 'planned'", c),
+        (
+            "receipt_json = json_remove(receipt_json, '$.plan.agentId')",
+            b,
+        ),
+        ("receipt_json = 'not JSON'", b),
+    ] {
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE agent_spawn_receipts SET {change}"
+        )))
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            ranked(&store, &rooms, Some(&other), now).await,
+            expected.profile.reference_id,
+            "{change}"
+        );
+    }
+}
+
 /// A move counts from when it began until the account's next reading. What
 /// changes the selection later but keeps the login, such as a restart, doesn't
 /// count.

@@ -392,9 +392,10 @@ impl UsableAccounts<'_> {
             entry.week = entry.week.or(whole_week);
         }
         let arrivals = match (&run, oldest_reading) {
-            (Some(run), Some(since)) => {
-                Arrivals::read_on(connection, provider, since, run.agent()).await?
-            }
+            // A record that can't be read must not keep an Agent at its limit.
+            (Some(run), Some(since)) => Arrivals::read_on(connection, provider, since, run.agent())
+                .await
+                .unwrap_or_default(),
             _ => Arrivals::default(),
         };
         let parent = match run {
@@ -513,7 +514,7 @@ impl Arrivals {
         Ok(Self(
             rows.into_iter()
                 .filter_map(|row| {
-                    let agent: String = row.get("agent_id");
+                    let agent = row.get::<Option<String>, _>("agent_id")?;
                     let login = accounts.login(&AgentExecutionProfileV1::CredentialReference {
                         // The provider's default login names no account.
                         reference_id: row.get::<Option<String>, _>("reference_id")?,
