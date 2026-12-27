@@ -63,9 +63,12 @@ pub(crate) struct Launch<'a> {
 pub(crate) enum Need<'a> {
     Start(Launch<'a>),
     /// An Agent to be offered another account, and the limit it is stopped at.
+    /// With `offered` the choice was made: that account is the answer while it
+    /// may still be used, however another would rank by now.
     Move {
         agent: &'a dure_app::AgentIdV1,
         limit: Option<crate::provider_login_observation::MoveWindow<'a>>,
+        offered: Option<&'a dure_app::ProviderCredentialProfileV1>,
     },
 }
 
@@ -226,9 +229,13 @@ pub(crate) async fn candidate(
     now: i64,
     need: Need<'_>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
-    let (launch, matching, run) = match need {
-        Need::Start(launch) => (Some(launch), None, AccountRun::Launch(launch.request)),
-        Need::Move { agent, limit } => (None, limit, AccountRun::Agent(agent)),
+    let (launch, matching, offered, run) = match need {
+        Need::Start(launch) => (Some(launch), None, None, AccountRun::Launch(launch.request)),
+        Need::Move {
+            agent,
+            limit,
+            offered,
+        } => (None, limit, offered, AccountRun::Agent(agent)),
     };
     let cloud_root = launch.and_then(|launch| {
         matches!(
@@ -238,13 +245,18 @@ pub(crate) async fn candidate(
         .then_some(launch.root)
     });
     let may_stay = launch.is_some_and(|launch| launch.may_stay);
-    let policy = state
+    let mut policy = state
         .store
         .provider_recovery_policy(provider)
         .await
         .ok()??;
     if !policy.enabled || !policy.shares(source) {
         return None;
+    }
+    if let Some(offered) = offered {
+        policy
+            .accounts
+            .retain(|account| account.profile == *offered);
     }
     let mut pool = if launch.is_none() {
         // Offering a move must not reconcile or update the recovery journal.

@@ -4638,6 +4638,102 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
     );
 }
 
+/// One press moves the whole group to the account it named, though each agent
+/// that arrives there leaves less room for the next one. A busy one is offered
+/// the same account again.
+#[tokio::test]
+async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
+    let now = now_ms().unwrap() / 1000;
+    for one_busy in [false, true] {
+        let (_root, state, runtime, first) =
+            recovery_pool_fixture(&["home", "studio"], &[], |state, home| {
+                logins_signed_in(state, home);
+                let usage = |id: Option<&str>, used: f64| {
+                    json!({
+                        "credentialId": id, "capturedAt": now-10, "attemptedAt": now-10,
+                        "error": null, "rateLimits": [{"limitId":"codex", "usedPercent":used,
+                            "resetsAt":now+600, "usedPercentWeekly":used.min(40.0),
+                            "weeklyResetsAt":now+22*3600}]
+                    })
+                };
+                fs::write(
+                    home.join("codex-usage-snapshots.json"),
+                    json!({"schemaVersion":1, "snapshots":[
+                        usage(None, 100.0), usage(Some("home"), 30.0), usage(Some("studio"), 32.0)
+                    ]})
+                    .to_string(),
+                )
+                .unwrap();
+                false
+            })
+            .await;
+        let mut agents = vec![first];
+        for id in ["second", "third"] {
+            let agent = AgentIdV1::new(id).unwrap();
+            let provider_id = ProviderIdV1::new("codex").unwrap();
+            state
+                .store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent.clone(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: provider_id.clone(),
+                    display_name: id.into(),
+                    created_at_ms: 2,
+                    updated_at_ms: 2,
+                })
+                .await
+                .unwrap();
+            let (_, binding) = initialize_structured_source_as(
+                &state,
+                agent.clone(),
+                provider_id,
+                Some(id),
+                None,
+                AgentExecutionProfileV1::ProviderDefault,
+                &format!("{id}-conversation"),
+            )
+            .await;
+            runtime
+                .registry
+                .register(binding.clone(), runtime.commands.clone())
+                .unwrap();
+            fail_chat(&state, binding, None, now_ms().unwrap()).await;
+            agents.push(agent);
+        }
+        let moves = &state.limit_moves;
+        for agent in &agents {
+            moves.remember(agent, &AgentExecutionProfileV1::ProviderDefault);
+        }
+        moves.observe_failed_chats(&state, &agents).await;
+        let offers = moves.list(&state, now_ms().unwrap()).await;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0]["limit"]["count"], 3);
+        assert_eq!(offers[0]["target"], "Shared account home");
+        let busy = if one_busy {
+            Some(state.agent_operations.acquire(&agents[2]).await)
+        } else {
+            None
+        };
+        let press = json!({"schemaVersion":1, "limitMove":offers[0]["id"]});
+        let result = moves.apply(&state, &press).await.unwrap();
+        let moved = if one_busy { 2 } else { 3 };
+        assert_eq!(result["moved"], moved, "{result}");
+        for agent in &agents[..moved] {
+            assert_eq!(selected_reference(&state, agent).await, "home");
+        }
+        if one_busy {
+            drop(busy);
+            let again = moves.list(&state, now_ms().unwrap()).await;
+            assert_eq!(again[0]["id"], result["retryOfferId"]);
+            assert_eq!(again[0]["target"], "Shared account home");
+            let press = json!({"schemaVersion":1, "limitMove":again[0]["id"]});
+            let result = moves.apply(&state, &press).await.unwrap();
+            assert_eq!(result["moved"], 1, "{result}");
+            assert_eq!(selected_reference(&state, &agents[2]).await, "home");
+        }
+    }
+}
+
 /// A group that names the default login doesn't say whose login that is. While
 /// it has room, a start from the phone leaves it only when its plan is known.
 #[tokio::test]

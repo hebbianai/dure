@@ -129,7 +129,11 @@ async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCr
             .await
             .and_then(|login| login.launch_limit(model, now));
         let limit = window.as_ref().map(|window| (window, &models[..]));
-        let need = Need::Move { agent, limit };
+        let need = Need::Move {
+            agent,
+            limit,
+            offered: None,
+        };
         candidate(state, provider, login, model, now, need).await
     };
     tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
