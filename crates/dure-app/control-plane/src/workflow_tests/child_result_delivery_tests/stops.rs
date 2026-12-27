@@ -1079,10 +1079,10 @@ async fn a_parents_own_stop_while_working_or_waiting_for_answer_still_reaches_pa
             let mut chat = finish_chat_turn(&mut state, agent).await;
             let mut items = Vec::new();
             for state_kind in lifecycles {
-                items.push(chat.lifecycle("mid", *state_kind));
+                items.push(chat.lifecycle("mid", state_kind.clone()));
             }
             if let Some(kind) = request_kind {
-                items.push(chat.ask("req-1", *kind));
+                items.push(chat.ask("req-1", kind.clone()));
             }
             chat.commit(&state, items).await;
 
@@ -1143,8 +1143,8 @@ async fn a_terminal_parents_own_stop_via_session_claim_is_quiet_under_all() {
             "agentId": agent,
             "caller": {
                 "session": {
-                    "sessionId": context.session_id,
-                    "workspaceId": context.workspace_id,
+                    "sessionId": PARENT_SESSION,
+                    "workspaceId": PARENT_WORKSPACE,
                 }
             },
         }),
