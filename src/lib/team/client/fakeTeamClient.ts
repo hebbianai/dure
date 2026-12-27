@@ -372,6 +372,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			}
 			// A personal workspace's list: a team host has no such feature.
 			case "recent":
+			case "direct_with":
 				return refused("feature_missing");
 			case "timeline":
 			case "thread":

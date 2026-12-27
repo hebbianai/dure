@@ -34,8 +34,8 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
 | Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
-| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
-| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
+| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | CI |
+| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | CI |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
@@ -571,8 +571,8 @@ Hmux links the Ghostty VT core from a proof, which
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
 target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
 and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
-same bytes; the proof script pins those bytes, so either host refuses a proof
-with others. That is enough to test Hmux and to build the Linux desktop supply.
+same bytes; the proof script pins those bytes, so either host builds a proof
+with others once more and refuses it if it differs again. That is enough to test Hmux and to build the Linux desktop supply.
 The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
 executable:
 
