@@ -501,9 +501,9 @@ function TurnFooter({
 			>
 				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0 text-status-warn" />
 				<div className="min-w-0">
-					<span data-selectable className="break-words text-pretty">
+					<p data-selectable className="break-words text-pretty">
 						{t(failure.asks)}
-					</span>
+					</p>
 					<ChatTurnFailureActions failure={failure}>
 						<Button
 							type="button"
