@@ -118,13 +118,18 @@ pub fn replace_catalog_profiles(root: &Path, profiles: Vec<Value>) {
     std::fs::rename(temporary, root.join("backend-profiles.json")).unwrap();
 }
 
-pub fn local_profile(socket_path: &Path) -> Value {
+/// `address` is a socket's path, and on Windows a pipe's name.
+pub fn local_profile(address: &Path) -> Value {
+    #[cfg(unix)]
+    let endpoint = json!({ "kind": "unix_socket", "path": address });
+    #[cfg(windows)]
+    let endpoint = json!({ "kind": "windows_named_pipe", "name": address });
     json!({
         "id": "local",
         "default": true,
         "transport": {
             "kind": "local",
-            "endpoint": { "kind": "unix_socket", "path": socket_path }
+            "endpoint": endpoint
         },
         "auth": { "kind": "peer" },
         "trust": { "kind": "local_peer" },

@@ -720,8 +720,8 @@ impl Turn {
             _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
             End::Failed(failure) => failure,
             End::Unrecorded => {
-                let reason = "Dure could not record the output of Codex CLI.";
-                return self.lost_client(client, reason).await;
+                let cause = CodexCloudContactLostV1::UNRECORDED;
+                return self.lost_client(client, cause).await;
             }
             End::Disconnected(error) if self.ack.is_some() => {
                 self.or_wait(error.unwrap_or_else(diagnostic))

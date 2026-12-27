@@ -207,7 +207,7 @@ const edits = [
 	{
 		name: "permission",
 		trigger: "agents.chat.permissionLabel",
-		choice: "Bypass approvals",
+		choice: "Don't ask",
 	},
 ] as const;
 afterEach(cleanup);
@@ -244,7 +244,7 @@ describe("runtime setting refusal through the mounted controls", () => {
 					name: t("agents.chat.permissionLabel"),
 				}),
 			);
-			fireEvent.click(screen.getByRole("option", { name: "Bypass approvals" }));
+			fireEvent.click(screen.getByRole("option", { name: "Don't ask" }));
 			await waitFor(() =>
 				expect(screen.getByRole("alert").textContent).toBe(t(words)),
 			);

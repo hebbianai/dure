@@ -107,6 +107,7 @@ const RELEASE_TOOLING_FILES = new Set([
   "cli/lib/deb-archive.mjs",
   "cli/lib/fd-verified-read.mjs",
   "cli/lib/older-readers.mjs",
+  "cli/lib/owner-file.mjs",
   "cli/lib/package-version.mjs",
 ]);
 

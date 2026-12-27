@@ -1096,7 +1096,7 @@ fn backend_with_page(
 
 #[test]
 fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
-    let cause = "Dure restarted while the turn was running.";
+    let cause = dure_app::CodexCloudContactLostV1::RESTARTED;
     for (lost, next) in [
         (
             dure_app::CodexCloudContactLostV1::new(cause, true),
