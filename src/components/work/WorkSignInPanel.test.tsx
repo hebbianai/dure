@@ -13,7 +13,7 @@ it.each([true, false])("explains when to close the terminal and offers the right
 	setLang("en");
 	const onClose = vi.fn();
 	render(<SignInTerminalFooter setup={setup} failed={undefined} onRetry={vi.fn()} onClose={onClose} variant="dialog" />);
-	const manual = "Once you have answered the questions, close this window.";
+	const manual = "When you've answered its questions, choose Done.";
 	const automatic = t("agents.signIn.terminal.closesWhenFinished");
 	expect(screen.getByText(setup ? manual : automatic)).toBeTruthy();
 	expect(screen.queryByText(setup ? automatic : manual)).toBeNull();
