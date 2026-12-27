@@ -1102,9 +1102,19 @@ impl TerminalReplay {
     /// that key is then no answer of the same dialog
     /// (`dialog_awaits_its_answer`): text is the person's own, and an Enter
     /// after keys the Host can not count is a prompt (`submitted_input`).
+    /// That holds until the provider acknowledges the key. From then on
+    /// nothing tells the answered dialog from the prompt behind it, so being
+    /// quiet proves nothing until the program reports its next dialog.
     #[must_use]
     pub fn read_without_settling(&self, now: Instant) -> ProgramStatusRead {
-        if self.program_reports_blocked() && self.output_applied(ProgramStatusRead::Unsettled, now)
+        let answer_acknowledged = !self.program_status.dialog_unanswered()
+            && self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_none();
+        if self.program_reports_blocked()
+            && !answer_acknowledged
+            && self.output_applied(ProgramStatusRead::Unsettled, now)
         {
             ProgramStatusRead::Settled
         } else {
