@@ -179,6 +179,7 @@ impl TerminalReplay {
                 self.submit_note = self.submit_note_from_here(pressed_at, write, now);
                 return;
             }
+            let program_rests = self.program_rests();
             match &mut self.submit_note {
                 Some(SubmitNote {
                     standing:
@@ -194,7 +195,7 @@ impl TerminalReplay {
                     standing: Standing::InDialog { left_at },
                     ..
                 }) if answers_dialog => *left_at = None,
-                None if write == Some(SubmitWrite::Resubmit) && self.program_rests() => {
+                None if write == Some(SubmitWrite::Resubmit) && program_rests => {
                     self.submit_note = Some(SubmitNote {
                         busy_reports: self.program_status.busy_reports(),
                         at: now,
