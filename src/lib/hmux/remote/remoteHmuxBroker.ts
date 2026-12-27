@@ -128,6 +128,8 @@ export interface RemoteHmuxManagedCreateReceiptV1 {
 	bridgeNonce: string;
 	outcome: "created" | "reused";
 	initialPromptAccepted?: boolean;
+	/** The server's Hmux was too old to say what the conversation ran on. */
+	settingsNotKept?: true;
 	session: RemoteHmuxCatalogSessionV1 & {
 		sessionClass: "managed";
 	};
@@ -178,6 +180,8 @@ export interface RemoteHmuxManagedRehostReceiptV1 {
 	conversationId: string | null;
 	launchReference?: string;
 	replayed: boolean;
+	/** As on a create's receipt. */
+	settingsNotKept?: true;
 	sourceStopReceipt: {
 		stopId: string;
 		sessionId: string;
@@ -500,6 +504,8 @@ function parseRemoteHmuxManagedCreateReceiptV1(
 			(receipt.outcome === "created" || receipt.outcome === "reused") &&
 			(receipt.initialPromptAccepted === undefined ||
 				typeof receipt.initialPromptAccepted === "boolean") &&
+			(receipt.settingsNotKept === undefined ||
+				receipt.settingsNotKept === true) &&
 			(state === "advanced"
 				? session.sessionId !== expected.sessionId
 				: session.sessionId === expected.sessionId) &&
@@ -517,6 +523,7 @@ function parseRemoteHmuxManagedCreateReceiptV1(
 		...(receipt.initialPromptAccepted === true
 			? { initialPromptAccepted: true }
 			: {}),
+		...(receipt.settingsNotKept === true ? { settingsNotKept: true } : {}),
 		session,
 	};
 }
@@ -617,6 +624,8 @@ export function isRemoteHmuxManagedRehostReceiptV1(
 		(receipt.launchReference === undefined ||
 			safeOpaqueId(receipt.launchReference)) &&
 		typeof receipt.replayed === "boolean" &&
+		(receipt.settingsNotKept === undefined ||
+			receipt.settingsNotKept === true) &&
 		source.stopId === `managed_rehost_stop_${expected.operationId}` &&
 		source.sessionId === expected.sourceSessionId &&
 		source.workspaceId === expected.sourceWorkspaceId &&
@@ -646,6 +655,7 @@ export function isRemoteHmuxManagedRehostReceiptV1(
 			"conversationId",
 			"launchReference",
 			"replayed",
+			"settingsNotKept",
 			"sourceStopReceipt",
 			"replacement",
 		])

@@ -974,6 +974,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "再起動を完了",
 	"agents.restart.checkFailed": "Dure は再起動がまだ進行中かどうかを確認できませんでした。もう一度お試しください。",
 	"agents.restart.finishFailed": "再起動を完了できませんでした: {error}",
+	"agents.restart.settingsNotKept": "{name} のモデルと推論の強さが引き継がれていない可能性があります。このサーバーの Dure では読み取れません。続ける前に確認してください。",
 	"agents.keepAwake.on": "休止させない",
 	"agents.keepAwake.off": "休止を許可",
 	"agents.keepAwake.failed": "{name} を休止させるかどうかを変更できませんでした。もう一度お試しください。",
@@ -1051,5 +1052,7 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "バックグラウンド作業を終えるよう依頼しました。終わるまで待ちます。",
 	"agents.update.state.tryingAgain": "再起動が拒否されました。もう一度試します。",
 	"agents.update.state.updatedUntold": "更新済み。バックグラウンド作業を再開するよう Dure が伝えます。",
+	"agents.update.hideProgress": "進捗を隠す",
+	"agents.update.goesOn": "更新はこのまま続きます。",
 	"agents.remove.keptFolder": "フォルダーは残ります: {path}",
 };

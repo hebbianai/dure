@@ -90,14 +90,22 @@ export interface CompactUsageIndicator {
 }
 
 /** DesktopBar의 compact usage ring 파생값. 상단은 위험도만 빠르게 알리고,
- *  정상 구간의 정확한 수치와 reset/token 정보는 tooltip/popover에 남긴다. */
-export function compactUsageIndicator(pct: number | null): CompactUsageIndicator {
+ *  정상 구간의 정확한 수치와 reset/token 정보는 tooltip/popover에 남긴다.
+ *  `partialLimitReached` flags that another independent quota pool is
+ *  exhausted while at least one pool still has room, so the warning tone and
+ *  percentage stay visible even below 60%. */
+export function compactUsageIndicator(
+  pct: number | null,
+  options?: { partialLimitReached?: boolean },
+): CompactUsageIndicator {
   if (pct == null || !Number.isFinite(pct)) {
     return { pct: null, level: "unknown", showLabel: false };
   }
   const clamped = Math.min(100, Math.max(0, pct));
   if (clamped >= DANGER_USAGE_PCT) return { pct: clamped, level: "danger", showLabel: true };
-  if (clamped >= 60) return { pct: clamped, level: "warning", showLabel: true };
+  if (clamped >= 60 || options?.partialLimitReached) {
+    return { pct: clamped, level: "warning", showLabel: true };
+  }
   return { pct: clamped, level: "normal", showLabel: false };
 }
 
@@ -217,6 +225,45 @@ export function highestPct(meters: readonly CodexMeter[]): number | null {
       meter.pct == null ? highest : Math.max(highest ?? meter.pct, meter.pct),
     null,
   );
+}
+
+function finiteMax(
+  a: number | null | undefined,
+  b: number | null | undefined,
+): number | null {
+  const aOk = a != null && Number.isFinite(a);
+  const bOk = b != null && Number.isFinite(b);
+  if (aOk && bOk) return Math.max(a, b);
+  return aOk ? a : bOk ? b : null;
+}
+
+/** Ring summary for a provider whose quotas are independent per-model pools
+ *  with no shared overall budget (such as Antigravity). Each pool's usage is
+ *  the peak across its windows. When some pools are exhausted while at least
+ *  one pool still has room, report the highest available pool's peak with
+ *  `partialLimitReached: true` instead of a solid 100% danger ring. */
+export function independentPoolUsage(meters: readonly NamedLimitMeter[]): {
+  pct: number | null;
+  partialLimitReached: boolean;
+} {
+  const poolPeaks = new Map<string, number>();
+  for (const meter of meters) {
+    const peak = finiteMax(meter.pct, meter.weeklyPct);
+    if (peak == null) continue;
+    const pool = meter.limitName ?? meter.limitId;
+    const prev = poolPeaks.get(pool);
+    poolPeaks.set(pool, prev == null ? peak : Math.max(prev, peak));
+  }
+  const peaks = [...poolPeaks.values()];
+  if (peaks.length === 0) {
+    return { pct: null, partialLimitReached: false };
+  }
+  const available = peaks.filter((peak) => !limitReached(peak));
+  const someExhausted = available.length < peaks.length;
+  if (someExhausted && available.length > 0) {
+    return { pct: Math.max(...available), partialLimitReached: true };
+  }
+  return { pct: Math.max(...peaks), partialLimitReached: false };
 }
 
 /** Claude: statusLine 수집기 캐시의 실측 %가 있으면 Codex와 같은 의미의 미터.
