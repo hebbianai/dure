@@ -152,17 +152,9 @@ async fn goes_on_with(
     body: &AgentRuntimeTransitionApplyBodyV1,
     now_ms: i64,
 ) -> Result<Option<AgentTurnFailureReasonV1>, String> {
-    let Row::Change(held) = row else {
+    let Some(from) = wish_kept_by(row, body, now_ms) else {
         return Ok(None);
     };
-    let same_model = held.choice.model.as_ref().is_some_and(|pick| {
-        body.target_launch_selection
-            .as_ref()
-            .is_some_and(|launch| launch.model == pick.id)
-    });
-    if !held.waits_at(now_ms) || !same_model || held.goes_on_from.is_none() {
-        return Ok(None);
-    }
     let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
         selection,
         authority,
@@ -170,22 +162,43 @@ async fn goes_on_with(
     else {
         return Ok(None);
     };
-    Ok(still_stands(state, &selection, &authority, held).await)
+    Ok(still_stands(state, &selection, &authority, Some(from)).await)
 }
 
-/// The limit `change` tells its Agent to go on from, while the Agent still
-/// stands at the stop its person saw. The stop's ID says so, also once the
-/// limit itself was reset.
+/// The stop the change `row` holds goes on from, where `body` replaces that
+/// change and keeps its model: a pick beside it, or a part taken back. It
+/// stays that stop, whatever the Agent stands at by now.
+fn wish_kept_by<'a>(
+    row: &'a Row,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    now_ms: i64,
+) -> Option<&'a str> {
+    let Row::Change(held) = row else {
+        return None;
+    };
+    let model = held.choice.model.as_ref()?;
+    let keeps_model = body
+        .target_launch_selection
+        .as_ref()
+        .is_some_and(|launch| launch.model == model.id);
+    held.goes_on_from
+        .as_deref()
+        .filter(|_| keeps_model && held.waits_at(now_ms))
+}
+
+/// The limit an Agent is told to go on from, while it still stands at `from`,
+/// the stop its person saw. The stop's ID says so, also once the limit itself
+/// was reset.
 async fn still_stands(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
-    change: &AgentRuntimeAtRestChangeV1,
+    from: Option<&str>,
 ) -> Option<AgentTurnFailureReasonV1> {
-    let from = change.goes_on_from.as_ref()?;
+    let from = from?;
     standing_stop(state, source, authority)
         .await
-        .filter(|stop| stop.id == *from)
+        .filter(|stop| stop.id == from)
         .map(|_| AgentTurnFailureReasonV1::UsageLimit)
 }
 
@@ -438,8 +451,9 @@ struct AskedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     within_ms: Option<i64>,
     /// Once the change applied, the Agent is told to go on from the limit it
-    /// stands at now (#4621). A backend that takes the field declares
-    /// `agent_runtime.transition.at_rest.goes_on.v1`.
+    /// stands at now (#4621). A request that keeps the model of the change it
+    /// replaces keeps that change's wish without it. A backend that takes the
+    /// field declares `agent_runtime.transition.at_rest.goes_on.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     goes_on: bool,
 }
@@ -616,6 +630,10 @@ pub(crate) async fn ask(
         Some(row) => goes_on_with(state, row, &body, asked_at).await?,
         None => None,
     };
+    let kept_wish = row
+        .as_ref()
+        .and_then(|row| wish_kept_by(row, &body, asked_at))
+        .map(str::to_owned);
     let at_rest = AtRest {
         agreed: row
             .as_ref()
@@ -637,7 +655,7 @@ pub(crate) async fn ask(
     let goes_on_from = if asked.goes_on {
         limit_stood_at(state, &agent_id).await?
     } else {
-        None
+        kept_wish
     };
     let kept = match apply_marked(
         state,
@@ -976,7 +994,7 @@ async fn look_locked(
         Err(cause) => return end(state, &change, &cause).await,
     };
     let in_terminal = without_the_move(&source, &change, &body);
-    let goes_on = still_stands(state, &source, &authority, &change).await;
+    let goes_on = still_stands(state, &source, &authority, change.goes_on_from.as_deref()).await;
     let mut tried = request(state, &change, body, goes_on).await;
     // Prompts scheduled for later hold the move into Chat where a terminal's
     // change goes ahead, also at its account's limit. They hold the move,

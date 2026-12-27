@@ -196,8 +196,9 @@ export function waitingChangeRequest(
 			? waits
 			: undefined;
 	const update = edit.settings === "drop" ? undefined : edit.settings;
-	// The wish belongs to the model it was asked with: another pick ends it.
-	const goesOn = update ? edit.goesOn : waitingSettings?.goesOnFrom !== undefined || undefined;
+	// Only a press asks for it. Its backend keeps one that waits already for as
+	// long as the model stays.
+	const goesOn = update && edit.goesOn;
 	return {
 		targetInteractionProfile: chat ? "structured_protocol" : "preserve",
 		...(account && { account }),

@@ -1052,9 +1052,27 @@ async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
     assert_eq!(goes_on["atRest"]["goesOnFrom"], stop_id, "{goes_on}");
     assert_eq!(
         held(state, agent_id).await.unwrap().goes_on_from,
-        Some(stop_id)
+        Some(stop_id.clone())
     );
     assert_eq!(look(state, agent_id).await, Tried::Waits);
+    // Its person writes to it, it stops at the limit again, and then they edit
+    // the change. The wish stays with the stop it was made at.
+    works(&claude.hmux, &claude.source);
+    state_reporter::report_turn_failure(
+        &claude.hmux,
+        &claude.source,
+        Some(AgentTurnFailure::RateLimit),
+    );
+    assert_ne!(stands_at(&claude.hmux, &claude.source), stop_id);
+    let edited = ask(
+        state,
+        "limit-model-edited",
+        &same_account,
+        json!({"replaces": goes_on["atRest"]["changeId"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited["atRest"]["goesOnFrom"], stop_id, "{edited}");
     assert!(
         claude
             .hmux

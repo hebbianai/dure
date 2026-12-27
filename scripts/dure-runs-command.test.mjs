@@ -4195,10 +4195,6 @@ describe("Run account switching", () => {
       targetLaunchSelection: { model: "opus", permissionMode: f.runtime.receipt.permissionMode } });
     expect(kept.asks[0].body).not.toHaveProperty("targetExecutionProfile");
     expect(formatRunsCommand(applied)).toContain("without restarting.");
-    // The wish to go on with that model stays with it (#4621).
-    kept.change = { ...waits, goesOnFrom: "epoch-1:stop-1" };
-    await collectRunsCommand({ ...f, opts });
-    expect(kept.asks.at(-1).body.atRest).toEqual({ replaces: "held-1", goesOn: true });
     // The Agent rests by now: its backend makes the model change at once.
     kept.change = waits;
     const answer = f.requestBackend.getMockImplementation();

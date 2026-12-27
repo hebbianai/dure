@@ -213,7 +213,7 @@ describe("one request for everything that is to wait (#3902)", () => {
 		});
 	});
 
-	it("keeps the wish to go on with the model it was asked with, and no other (#4621)", () => {
+	it("asks for the wish to go on with its press only: the backend keeps one that waits (#4621)", () => {
 		const settings = (base: object) => ({ ...base, model: "neon" }) as never;
 		expect(waitingChangeRequest(undefined, { settings, goesOn: true }).goesOn).toBe(true);
 		const waits = agentWaitingChange({
@@ -226,9 +226,9 @@ describe("one request for everything that is to wait (#3902)", () => {
 				goesOnFrom: "epoch-1:stop-1",
 			},
 		});
-		expect(waitingChangeRequest(waits, { account: { id: "work" } }).goesOn).toBe(true);
-		expect(waitingChangeRequest(waits, { settings })).not.toHaveProperty("goesOn");
-		expect(waitingChangeRequest(waits, { settings: "drop" })).not.toHaveProperty("goesOn");
+		for (const edit of [{ account: { id: "work" } }, { settings }, { settings: "drop" as const }]) {
+			expect(waitingChangeRequest(waits, edit).goesOn).toBeUndefined();
+		}
 	});
 
 	it("takes one part out by building the request without it", () => {

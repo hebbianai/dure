@@ -500,7 +500,10 @@ export function ChatTurnFailureActions({
 			className="mt-1.5 flex basis-full flex-wrap items-center gap-1.5"
 		>
 			{notes.map((note) => (
-				<span key={note}>{note}</span>
+				// What a change waits for is a sentence: the buttons start below it.
+				<span key={note} className={cn(note === withModel?.waits && "basis-full")}>
+					{note}
+				</span>
 			))}
 			{actions.map((action: RecoveryAction & { readonly kind: string }) => (
 				<Button
