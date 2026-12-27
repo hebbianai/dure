@@ -1,7 +1,7 @@
 // 이미지 pane 본문 — 줌/팬. 판정은 src/lib/imageZoom.ts (VS Code 관례:
 // ⌘/Ctrl+휠·핀치 줌, 일반 휠 팬, 더블클릭 맞춤↔100%, 버튼 이산 스텝).
 import { Maximize, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/components/ui/icon-button";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
@@ -44,18 +44,23 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 	const pendingAnchorRef = useRef<ZoomAnchor | null>(null);
 	const [zoom, setZoom] = useState<ZoomState>("fit");
 	const [natural, setNatural] = useState<{ w: number; h: number }>();
+	const [fitWidth, setFitWidth] = useState(0);
+	const zoomed = typeof zoom === "number";
+	useLayoutEffect(() => {
+		const image = imageRef.current;
+		if (zoomed || !image || !natural) return;
+		// Fit changes with the pane even when the image and zoom state stay put.
+		const measure = () => setFitWidth(image.clientWidth);
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(image);
+		return () => observer.disconnect();
+	}, [zoomed, natural]);
 
-	/** The scale the picture shows at now, so a zoom from fit starts where
-	 * the picture is. In fit it is the picture's laid-out width over its
-	 * own: what the CSS fitted, padding and all, never larger than 1. */
-	const currentScale = () => {
-		if (typeof zoom === "number") return zoom;
-		const shown = imageRef.current?.clientWidth;
-		if (!shown || !natural?.w) return 1;
-		return shown / natural.w;
-	};
+	const fitScale = fitWidth && natural?.w ? fitWidth / natural.w : 1;
+	const scale = zoomed ? zoom : fitScale;
 
-	const applyZoom = (next: ZoomState | ((previous: ZoomState) => ZoomState)) => {
+	const applyZoom = useCallback((next: ZoomState | ((previous: ZoomState) => ZoomState)) => {
 		setZoom((previous) => {
 			const resolved = typeof next === "function" ? next(previous) : next;
 			const container = containerRef.current;
@@ -69,10 +74,9 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 			}
 			return resolved;
 		});
-	};
+	}, []);
 
-	// React의 위임 wheel 리스너는 preventDefault를 보장하지 않는다 —
-	// 핀치 줌이 페이지 줌으로 새지 않게 non-passive로 직접 단다.
+	// Keep the non-passive listener in place throughout a pinch gesture.
 	useEffect(() => {
 		const container = containerRef.current;
 		if (!container) return;
@@ -80,17 +84,15 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 			if (!(event.ctrlKey || event.metaKey)) return;
 			event.preventDefault();
 			applyZoom((previous) => {
-				const base =
-					typeof previous === "number" ? previous : currentScale();
+				const base = typeof previous === "number" ? previous : fitScale;
 				return wheelZoom(base, event.deltaY);
 			});
 		};
 		container.addEventListener("wheel", onWheel, { passive: false });
 		return () => container.removeEventListener("wheel", onWheel);
-	});
+	}, [applyZoom, fitScale]);
 
-	const zoomed = typeof zoom === "number";
-	const percent = Math.round(currentScale() * 100);
+	const percent = Math.round(scale * 100);
 
 	useLayoutEffect(() => {
 		const container = containerRef.current;
@@ -140,7 +142,7 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 			<div className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-md border border-glass-pane-border bg-glass-pane/(--glass-toolbar-alpha) px-1 py-0.5 shadow-pane-light backdrop-blur">
 				<ToolbarButton
 					label={t("panels.imageViewer.zoomOut")}
-					onClick={() => applyZoom(stepZoom(currentScale(), -1))}
+					onClick={() => applyZoom(stepZoom(scale, -1))}
 				>
 					<ZoomOut className="size-3.5" />
 				</ToolbarButton>
@@ -155,7 +157,7 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 				</Titled>
 				<ToolbarButton
 					label={t("panels.imageViewer.zoomIn")}
-					onClick={() => applyZoom(stepZoom(currentScale(), 1))}
+					onClick={() => applyZoom(stepZoom(scale, 1))}
 				>
 					<ZoomIn className="size-3.5" />
 				</ToolbarButton>
