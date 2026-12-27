@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::recovery_journal::managed_create_ledger::{
@@ -32,16 +32,57 @@ pub async fn reconcile_managed_close(
     Ok(receipt)
 }
 
+/// What a creation that failed before it completed leaves behind.
+#[derive(Clone, Copy)]
+pub(super) enum AbandonedCreation {
+    /// Nothing launches this identity again: close it and release its claim.
+    Close,
+    /// The next Refresh of the same source derives this same target. Closing
+    /// it would refuse that Refresh for good, so it keeps its claim and can
+    /// still take a successor. Removing its checkout closes it.
+    KeepForRefresh,
+    /// Its checkout is being removed. Failed Refreshes can have left successors
+    /// that never completed either, so close the newest one: then nothing of
+    /// the chain launches again and the claim is released.
+    CloseChain,
+}
+
 enum Cleanup {
     None,
     OwnClaim,
     Retired(ManagedCreateSuccessorChain),
 }
 
+/// The newest successor of an abandoned creation, once that successor was
+/// abandoned too or its launch started and may turn out to be. One that
+/// completed, or is only prepared, keeps its chain open.
+fn newest_abandoned_successor(
+    root: &Path,
+    reconcile: &ManagedCreateReconcileRequest,
+) -> Result<Option<ManagedCreateReconcileRequest>, SessionCheckoutError> {
+    use ManagedCreateReconcileLedgerState as State;
+    let (ManagedCreateSuccessorChainResolution::Pending { chain }
+    | ManagedCreateSuccessorChainResolution::TerminalWithoutSuccessor { chain, .. }) =
+        resolve_successor_chain(root, reconcile).map_err(ManagedCreateAdmissionError::Ledger)?
+    else {
+        return Ok(None);
+    };
+    let newest = chain.effective();
+    let abandoned = newest != reconcile
+        && matches!(
+            reconcile_identity(root, newest).map_err(ManagedCreateAdmissionError::Ledger)?,
+            State::AbandonedBeforeCompletion
+                | State::SpawnReserved { .. }
+                | State::LaunchReleased { .. }
+        );
+    Ok(abandoned.then(|| newest.clone()))
+}
+
 pub(super) async fn reconcile_creation(
     store: SqliteDomainStore,
     namespace: String,
     reconcile: ManagedCreateReconcileRequest,
+    abandoned: AbandonedCreation,
     reconciler: impl FnOnce() -> Result<ManagedSessionCreateReconciler, SessionCheckoutError>
     + Send
     + 'static,
@@ -54,6 +95,7 @@ pub(super) async fn reconcile_creation(
     );
     let root = PathBuf::from(&namespace);
     let cleanup = tokio::task::spawn_blocking(move || {
+        let mut closing = reconcile.clone();
         // The ledger, not which caller failed or survived, owns the outcome.
         // A root's checkout claim may cover a successor. Follow only existing
         // lineage to finish an already-approved stop, never admit another stop.
@@ -73,7 +115,16 @@ pub(super) async fn reconcile_creation(
             }
             ManagedCreateReconcileLedgerState::SpawnReserved { .. }
             | ManagedCreateReconcileLedgerState::LaunchReleased { .. } => Some(reconcile.clone()),
-            ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion => None,
+            ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion => {
+                let newest = match abandoned {
+                    AbandonedCreation::CloseChain => newest_abandoned_successor(&root, &reconcile)?,
+                    AbandonedCreation::Close | AbandonedCreation::KeepForRefresh => None,
+                };
+                if let Some(newest) = &newest {
+                    closing = newest.clone();
+                }
+                newest
+            }
             ManagedCreateReconcileLedgerState::NotFound
             | ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(_)
             | ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(_)
@@ -88,9 +139,13 @@ pub(super) async fn reconcile_creation(
         if let Some(chain) = closed_retired_chain(&root, &reconcile)? {
             return Ok(Cleanup::Retired(chain));
         }
+        if matches!(abandoned, AbandonedCreation::KeepForRefresh) {
+            return Ok(Cleanup::None);
+        }
         // Reconciliation owns process-absence proof. Only exact abandoned-slot
-        // closure grants compensation, never an already-admitted successor.
-        Ok::<_, SessionCheckoutError>(if close_abandoned_create(&root, &reconcile)? {
+        // closure grants compensation, never an already-admitted successor
+        // that may still run.
+        Ok::<_, SessionCheckoutError>(if close_abandoned_create(&root, &closing)? {
             Cleanup::OwnClaim
         } else {
             Cleanup::None

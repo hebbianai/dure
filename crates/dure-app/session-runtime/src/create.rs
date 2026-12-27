@@ -19,7 +19,7 @@ use hmux_client::{
     ManagedCreateRequest, ManagedSessionCreator,
 };
 
-use crate::{CheckoutSessionRuntime, SessionCheckoutError, managed_identity};
+use crate::{AbandonedCreation, CheckoutSessionRuntime, SessionCheckoutError, managed_identity};
 
 impl CheckoutSessionRuntime {
     /// Reserve first, retain the exact resource, then let the runtime create.
@@ -28,9 +28,13 @@ impl CheckoutSessionRuntime {
         &self,
         request: ManagedCreateRequest,
     ) -> Result<CreatedManagedSession, SessionCheckoutError> {
-        self.execute_create(request, None, false, |creator, request| {
-            creator.create(request)
-        })
+        self.execute_create(
+            request,
+            None,
+            false,
+            AbandonedCreation::Close,
+            |creator, request| creator.create(request),
+        )
         .await
     }
 
@@ -40,9 +44,13 @@ impl CheckoutSessionRuntime {
         &self,
         request: ManagedCreateRequest,
     ) -> Result<ManagedCreateAdvanceResolution, SessionCheckoutError> {
-        self.execute_create(request, None, true, |creator, request| {
-            creator.create_or_reconcile_and_advance(request)
-        })
+        self.execute_create(
+            request,
+            None,
+            true,
+            AbandonedCreation::Close,
+            |creator, request| creator.create_or_reconcile_and_advance(request),
+        )
         .await
     }
 
@@ -60,8 +68,10 @@ impl CheckoutSessionRuntime {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, E>> + Send,
     {
-        self.execute_retained(request, None, true, move |_| launch())
-            .await
+        self.execute_retained(request, None, true, AbandonedCreation::Close, move |_| {
+            launch()
+        })
+        .await
     }
 
     /// Keep the checkout on this root while Hmux allocates and reconciles its
@@ -72,9 +82,13 @@ impl CheckoutSessionRuntime {
         source_binding: Option<SessionCheckoutBindingV1>,
         request: ManagedCreateRequest,
     ) -> Result<ManagedCreateAdvanceResolution, SessionCheckoutError> {
-        self.execute_create(request, source_binding, false, |creator, request| {
-            creator.create_or_reconcile_and_advance(request)
-        })
+        self.execute_create(
+            request,
+            source_binding,
+            false,
+            AbandonedCreation::Close,
+            |creator, request| creator.create_or_reconcile_and_advance(request),
+        )
         .await
     }
 
@@ -83,6 +97,7 @@ impl CheckoutSessionRuntime {
         request: ManagedCreateRequest,
         source_binding: Option<SessionCheckoutBindingV1>,
         advance: bool,
+        abandoned: AbandonedCreation,
         launch: F,
     ) -> Result<T, SessionCheckoutError>
     where
@@ -96,6 +111,7 @@ impl CheckoutSessionRuntime {
             request,
             source_binding,
             advance,
+            abandoned,
             move |prepared| async move {
                 Ok(tokio::task::spawn_blocking(move || launch(creator, prepared)).await??)
             },
@@ -108,6 +124,7 @@ impl CheckoutSessionRuntime {
         request: ManagedCreateRequest,
         source_binding: Option<SessionCheckoutBindingV1>,
         advance: bool,
+        abandoned: AbandonedCreation,
         launch: F,
     ) -> Result<T, E>
     where
@@ -148,7 +165,7 @@ impl CheckoutSessionRuntime {
             }
             .await;
             if created.is_err() {
-                runtime.reconcile_creation(reconcile).await?;
+                runtime.reconcile_creation(reconcile, abandoned).await?;
             }
             created
         })

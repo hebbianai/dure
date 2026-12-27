@@ -9,8 +9,8 @@ use hmux_client::{
 };
 
 use crate::{
-    CheckoutSessionRuntime, SessionCheckoutError, cleanup::finish_retired_checkout,
-    managed_identity,
+    AbandonedCreation, CheckoutSessionRuntime, SessionCheckoutError,
+    cleanup::finish_retired_checkout, managed_identity,
 };
 
 mod legacy;
@@ -134,9 +134,13 @@ impl CheckoutSessionRuntime {
             }
             observe("checkout.independent.start");
             let resolution = runtime
-                .execute_create(target, None, true, move |creator, _| {
-                    creator.replace_current_and_advance(source_request)
-                })
+                .execute_create(
+                    target,
+                    None,
+                    true,
+                    AbandonedCreation::KeepForRefresh,
+                    move |creator, _| creator.replace_current_and_advance(source_request),
+                )
                 .await?;
             observe("checkout.independent.ready");
             if matches!(

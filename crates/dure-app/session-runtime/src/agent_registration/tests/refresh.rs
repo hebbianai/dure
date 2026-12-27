@@ -1,6 +1,7 @@
 use super::*;
 use hmux_client::{CreatedManagedSession, ManagedCreateAdvanceResolution};
 use hmux_client::{LocalProcessGenerationStatus, probe_local_process_generation};
+mod corrected;
 mod legacy;
 mod lookup;
 mod removal;
