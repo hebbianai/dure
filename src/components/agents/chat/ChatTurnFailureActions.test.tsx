@@ -176,7 +176,7 @@ describe("a failed turn's actions", () => {
 				recovery={recovery}
 			/>,
 		);
-		const footer = document.querySelector("[data-agent-turn-footer]");
+		const footer = document.querySelector("[data-agent-failed-turn]");
 		const switchTo = button(
 			t("agents.chat.recovery.switchTo", { name: "work" }),
 		);
@@ -319,7 +319,7 @@ describe("a failed turn's actions", () => {
 		]);
 	});
 
-	it("offer sign-in and switch for an expired sign-in, and nothing for a generic failure", () => {
+	it("offer sign-in and switch for an expired sign-in, and only Go on for a generic failure", () => {
 		const recovery = recoveryHandlers();
 		render(
 			<AgentChatSurface
@@ -339,7 +339,9 @@ describe("a failed turn's actions", () => {
 				recovery={recovery}
 			/>,
 		);
-		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+		expect(
+			[...document.querySelectorAll("[data-turn-failure-actions] button")].map((action) => action.textContent),
+		).toEqual([t("agents.chat.recovery.goOn")]);
 	});
 
 	it("keep managing accounts as the way on where the pane can't sign the login in", () => {
@@ -603,6 +605,44 @@ describe("a failed turn's actions", () => {
 			}),
 		);
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+	});
+
+	it("stand in one box with the provider's words once, and Go on where nothing else can be pressed", () => {
+		const words = "stream disconnected before completion";
+		const rows = failedTurns({ reason: "provider_error", words });
+		const said = rows[rows.length - 2]!.item;
+		// Codex and the agents behind ACP name the failure's reason, or their own
+		// error, as the row's code.
+		said.body = { type: "error", code: "codex_app_server_error", message: words };
+		const value = failedSession(rows);
+		const view = render(<AgentChatSurface session={value} />);
+		const box = document.querySelector("[data-agent-failed-turn]");
+		expect(screen.getAllByText(words)).toHaveLength(1);
+		expect(box?.contains(screen.getByText(words))).toBe(true);
+		expect(document.querySelector("[data-slot=alert]")).toBeNull();
+		const goOn = button(t("agents.chat.recovery.goOn"));
+		expect(box?.contains(goOn)).toBe(true);
+		fireEvent.click(goOn!);
+		expect(value.resendFailedTurn).toHaveBeenCalledExactlyOnceWith(t("agents.chat.recovery.goOnMessage"));
+		view.rerender(
+			<AgentChatSurface session={{ ...value, resentFailureItemId: value.page!.latestFailure!.itemId }} />,
+		);
+		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
+	});
+
+	it("leave Go on out where the message can be sent again or an account switched", () => {
+		render(<AgentChatSurface session={failedSession(failedTurns({ reason: "provider_error", cause: overloaded }))} />);
+		expect(button(t("common.retry"))).toBeTruthy();
+		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
+		cleanup();
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{ manageAccounts: vi.fn() }}
+			/>,
+		);
+		expect(document.querySelector("[data-slot=chat-failed-turn] [data-tone=attention]")).toBeTruthy();
+		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
 	});
 
 	it("offer nothing more once a move to another account answered the failure", () => {

@@ -41,6 +41,7 @@ import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
+	onlyGoesOn,
 	presentTurnFailure,
 	stoppedAtLimit,
 	stoppedByLimit,
@@ -205,7 +206,7 @@ function ChatAgentFailedTurn({
 	// Nothing else to press: the pane knows no way on, or the message can't be
 	// sent again, as when the answer broke off midway.
 	const stuck =
-		(reason.recoveries.length === 0 || (!resends && reason.recoveries.every((way) => way === "retry"))) &&
+		onlyGoesOn(reason.recoveries, resends) &&
 		failure.itemId !== session.resentFailureItemId &&
 		session.queuedMessages.length === 0;
 	// A conversation too long for its model would stop at once again.

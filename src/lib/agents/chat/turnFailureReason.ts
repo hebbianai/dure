@@ -207,6 +207,12 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	},
 ];
 
+/** Whether a failed turn leaves nothing to press but Go on: no way on is
+ * known, or only its message to send again, which can't be (`resends`). */
+export function onlyGoesOn(recoveries: readonly TurnFailureRecovery[], resends: boolean): boolean {
+	return recoveries.every((way) => way === "retry" && !resends);
+}
+
 function causeDetail(
 	cause: TurnFailureCause | undefined,
 	reason: TurnFailureReason,

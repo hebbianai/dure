@@ -14,6 +14,7 @@ import type {
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import {
 	type FailureLimit,
+	onlyGoesOn,
 	stoppedByLimit,
 	type TurnFailurePresentation,
 	type TurnFailureRecovery,
@@ -100,6 +101,8 @@ interface ChatTurnFailureSurface {
 	readonly sendAgainFor: string | undefined;
 	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 	readonly goOn: ChatGoOn | undefined;
+	/** Its latest failed turn stands in a box among the messages. */
+	readonly boxed: boolean;
 }
 
 /** Tells the agent to go on from where it stopped (#4550). */
@@ -132,6 +135,7 @@ export function ChatTurnFailureSurfaceProvider({
 	openModelPicker,
 	resend,
 	goOn,
+	boxed = false,
 	sendAgainFor,
 	sendAgain,
 	children,
@@ -142,6 +146,7 @@ export function ChatTurnFailureSurfaceProvider({
 	openModelPicker?: () => void;
 	resend?: () => void;
 	goOn?: ChatGoOn;
+	boxed?: boolean;
 	sendAgainFor?: string;
 	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
@@ -150,8 +155,8 @@ export function ChatTurnFailureSurfaceProvider({
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain }),
-		[recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain],
+		() => ({ recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -187,6 +192,25 @@ export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 	return failure && limit
 		? { ...failure, ...stoppedByLimit(failure, limit, currentLang()) }
 		: failure;
+}
+
+/** The latest failed turn as the box of an agent's own Chat holds it, with Go
+ * on where there is nothing else to press; none where the surface draws no
+ * box. */
+export function useBoxedTurnFailure(
+	failure: (TurnFailurePresentation & { readonly failedAtMs: number }) | undefined,
+): (TurnFailurePresentation & { readonly failedAtMs?: number }) | undefined {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	if (!failure || !surface?.boxed) return undefined;
+	const { failedAtMs, ...said } = failure;
+	return {
+		...said,
+		// One time is enough: when it goes on, else when it stopped.
+		...(surface.recovery?.limit?.resetsAtMs === undefined && { failedAtMs }),
+		...(onlyGoesOn(said.recoveries, surface.resend !== undefined) && {
+			recoveries: [...said.recoveries, "go_on" as const],
+		}),
+	};
 }
 
 /** What a failed turn's sentence leaves out, on a line of its own; the
