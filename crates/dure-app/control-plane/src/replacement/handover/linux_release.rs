@@ -85,7 +85,7 @@ mod tests {
         let manifest = root.join("install.json");
         let signature = root.join("install.json.sig");
         let key = PublicKey::from_base64(KEY).unwrap();
-        let check = |key| verify_manifest(&root, File::open(&program).unwrap(), key);
+        let check = |key: &PublicKey| verify_manifest(&root, File::open(&program).unwrap(), key);
         fs::write(&program, "backend").unwrap();
         fs::write(&manifest, MANIFEST).unwrap();
         assert_eq!(check(&key), None);
