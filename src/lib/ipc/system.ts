@@ -128,6 +128,10 @@ export interface AccountLoginIdentity {
 export const accountLoginIdentity = (provider: Provider, dir?: string) =>
 	invokePageRead<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
+/** Local app settings only. A remote login is never checked here. */
+export const codexSignInWarning = (dir: string | null) =>
+	invoke<"keyring" | "auto" | null>("codex_sign_in_warning", { dir });
+
 /** One account the app's periodic account usage check reads. A null
  * credential is the provider's default login (never Antigravity's). */
 export interface AccountUsageProfileInput {
