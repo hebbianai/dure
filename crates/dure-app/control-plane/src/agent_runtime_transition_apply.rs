@@ -58,6 +58,7 @@ mod replacement;
 pub(super) use replacement::retry_parked_chat;
 pub(super) mod schedule_notice;
 mod session_settings;
+pub(crate) use session_settings::limit_message;
 pub(super) mod source_background_work;
 mod successor_prompt;
 pub(crate) use provider_handover::newest_step;

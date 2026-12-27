@@ -1415,6 +1415,8 @@ mod tests {
     use crate::recovery_journal::{
         self, RecoveryIdentity, RecoveryReservationState, request_fingerprint,
     };
+    #[cfg(unix)]
+    use crate::state_wait::STATE_WAIT;
     use hmux_host::local_discovery::{
         ClaimLinkage, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ExitedManifest,
         HostLifetimeIdentity, LifetimeLock, LocalEndpoint, LocalEndpointKind, ManifestCommon,
@@ -1759,7 +1761,7 @@ mod tests {
             if let Some(mut leader) = self.leader.take() {
                 let _ = leader.wait();
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + STATE_WAIT;
             while Instant::now() < deadline
                 && matches!(
                     probe_local_process_generation(&self.descendant_process),
@@ -1773,7 +1775,7 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_for_fixture_pid(path: &Path) -> u32 {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             if let Ok(process_id) = fs::read_to_string(path)
                 .map(|value| value.trim().to_string())

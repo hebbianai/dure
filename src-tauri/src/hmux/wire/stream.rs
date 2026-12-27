@@ -47,10 +47,17 @@ pub(crate) struct StructuredTerminalAttachFailure {
 
 impl StructuredTerminalAttachFailure {
     pub(crate) fn adapter(code: &'static str, message: impl Into<String>) -> Self {
+        // Whatever attached the surface before is letting go of it: a pane
+        // that turns between its terminal and what stands for it, for one.
+        let retry_directive = if code == "hmux_structured_attach_conflict" {
+            RetryDirective::RetryAfterResync
+        } else {
+            RetryDirective::Never
+        };
         Self {
             code: code.into(),
             message: message.into(),
-            retry_directive: RetryDirective::Never,
+            retry_directive,
         }
     }
 }

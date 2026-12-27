@@ -2258,10 +2258,9 @@ mod tests {
                 RequestedTerminalSurfaceAccess::Writer,
             )
             .expect_err("an attachment asked for before the page ended must not be registered");
-        assert_eq!(
-            serde_json::to_value(&late).unwrap()["code"],
-            "hmux_structured_attach_conflict"
-        );
+        let late = serde_json::to_value(&late).unwrap();
+        assert_eq!(late["code"], "hmux_structured_attach_conflict");
+        assert_eq!(late["retryDirective"], "retry_after_resync");
         let observer_four = "windows-adapter-observer-4".to_string();
         cleanup.observer_ids.push(observer_four.clone());
         let after_the_end = state
