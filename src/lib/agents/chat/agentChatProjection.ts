@@ -63,6 +63,10 @@ export interface AgentChatProjectedRow {
 	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
 	 * messages were. */
 	queuedAgain?: number;
+	/** The row is a cloud turn whose lost answer Dure asks for: whether that
+	 * answer came, or won't. Absent while Dure still tries, and for every
+	 * other row. */
+	lostAnswer?: "arrived" | "missed";
 }
 
 export type AgentChatRowSegment =
@@ -487,15 +491,52 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 	}
 }
 
+/** What became of Dure's question for the answer of the lost turn `lost`,
+ * read from the rows after it: the input whose ID names that row
+ * (`CODEX_CLOUD_ANSWER_INPUT_PREFIX` in dure-app), also under the second ID
+ * Dure queues input again with. */
+function lostAnswer(
+	journal: readonly AgentTimelineRowV1[],
+	lost: AgentTimelineRowV1,
+): AgentChatProjectedRow["lostAnswer"] {
+	if (!cloudContactLost(lost.item.body)?.followed) return undefined;
+	const id = `cloud-answer-${lost.item.itemId}`;
+	let asked = false;
+	let turn: string | null = null;
+	let became: AgentChatProjectedRow["lostAnswer"];
+	for (const { item } of journal.slice(journal.indexOf(lost) + 1)) {
+		const { body } = item;
+		const starts = body.type === "lifecycle" && body.state === "turn_started";
+		if (item.clientMessageId !== id && item.clientMessageId !== `${id}-queued`) {
+			// Another turn began, and nobody asks after that.
+			if (starts && !asked) return "missed";
+			if (turn === null || item.turnId !== turn) continue;
+		}
+		if (body.type === "queued_input") {
+			asked = true;
+			became = body.state === "canceled" ? "missed" : undefined;
+		} else if (starts) {
+			asked = true;
+			turn = item.turnId;
+			became = undefined;
+		} else if (body.type === "lifecycle") {
+			if (body.state === "turn_completed") became = "arrived";
+			else if (body.state === "turn_failed" || body.state === "turn_canceled" || cloudContactLost(body))
+				became = "missed";
+		}
+	}
+	return became;
+}
+
 /** `row` as a notice of its own, outside any turn. */
 function standaloneBlocks(
 	row: AgentTimelineRowV1,
-	queuedAgain?: number,
+	more?: Pick<AgentChatProjectedRow, "queuedAgain" | "lostAnswer">,
 ): AgentChatStandaloneRowBlock[] {
 	return foldToolSnapshots([row]).map((projected) => ({
 		kind: "row",
 		key: `standalone:${projected.key}`,
-		row: queuedAgain ? { ...projected, queuedAgain } : projected,
+		row: { ...projected, ...more },
 		partial: false,
 	}));
 }
@@ -547,7 +588,7 @@ export function projectAgentChatTranscript(
 		const queuedAgain = queuedAgainRows.get(row.item.itemId);
 		if (queuedAgain) {
 			flushPartialRows();
-			blocks.push(...standaloneBlocks(row, queuedAgain));
+			blocks.push(...standaloneBlocks(row, { queuedAgain }));
 			partialAnchor = timelineRevision(row);
 			continue;
 		}
@@ -651,7 +692,8 @@ export function projectAgentChatTranscript(
 				body.type !== "lifecycle" ||
 				presentLifecycleRow(body.state, body.detail).kind !== "hidden"
 			) {
-				blocks.push(...standaloneBlocks(row));
+				const became = lostAnswer(journal, row);
+				blocks.push(...standaloneBlocks(row, became && { lostAnswer: became }));
 			}
 			// The page can begin after everything else of the result's turn.
 			placeCloudResult();

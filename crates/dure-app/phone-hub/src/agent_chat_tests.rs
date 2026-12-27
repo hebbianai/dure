@@ -1095,19 +1095,23 @@ fn backend_with_page(
 
 #[test]
 fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
-    for (resumable, next) in [
-        (true, "Check the thread in Codex before asking again."),
-        (false, "Start a new agent to go on."),
+    let cause = "Dure restarted while the turn was running.";
+    for (lost, next) in [
+        (
+            dure_app::CodexCloudContactLostV1::new(cause, true),
+            " Check the thread in Codex before asking again.",
+        ),
+        (
+            dure_app::CodexCloudContactLostV1::new(cause, false),
+            " Dure can't continue this thread. Start a new agent to go on.",
+        ),
+        (dure_app::CodexCloudContactLostV1::followed(cause), ""),
     ] {
-        client_loss_crosses(resumable, next);
+        client_loss_crosses(&lost, next);
     }
 }
 
-fn client_loss_crosses(resumable: bool, next: &str) {
-    let lost = dure_app::CodexCloudContactLostV1::new(
-        "Dure restarted while the turn was running.",
-        resumable,
-    );
+fn client_loss_crosses(lost: &dure_app::CodexCloudContactLostV1, next: &str) {
     let mut read = page(false);
     read["page"]["binding"]["providerId"] = json!("codex");
     read["page"]["rows"] = json!([
@@ -1119,7 +1123,7 @@ fn client_loss_crosses(resumable: bool, next: &str) {
             10,
             "message-a",
             json!({"type":"lifecycle","state":"session_exited",
-            "detail":serde_json::to_string(&lost).unwrap()})
+            "detail":serde_json::to_string(lost).unwrap()})
         ),
     ]);
     let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
@@ -1129,7 +1133,7 @@ fn client_loss_crosses(resumable: bool, next: &str) {
         matches!(timeline.items.as_slice(), [
         AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
         AgentChatItem::Error { sequence: 10, message: shown, .. }
-    ] if *shown == format!("{} {}", dure_app::CODEX_CLOUD_CONTACT_LOST, lost.next_step()) && shown.ends_with(next)),
+    ] if *shown == format!("{}{next}", dure_app::CODEX_CLOUD_CONTACT_LOST)),
         "{:?}",
         timeline.items
     );

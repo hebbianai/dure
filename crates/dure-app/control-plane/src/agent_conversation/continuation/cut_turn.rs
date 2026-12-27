@@ -48,7 +48,7 @@
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentQueuedInputRouteV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentNoticeV1, AgentQueuedInputRouteV1,
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
     AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
@@ -132,7 +132,10 @@ pub(super) async fn tell(
     let Some(cut) = cut_to_tell(&state.store, binding, now).await? else {
         return Ok(false);
     };
+    // Given with the messages of the turn, it shows as those.
+    let plain = cut.input_id.clone();
     let (input_id, markdown) = cut.input();
+    let chat_notice = (input_id == plain).then(AgentNoticeV1::cut_turn);
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -145,7 +148,7 @@ pub(super) async fn tell(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice: None,
+                chat_notice,
             },
         )
         .await
@@ -210,7 +213,11 @@ pub(crate) async fn ask_for_lost_answer(
     state
         .agent_conversations
         .service()
-        .enqueue_turn(&intent, None, AgentQueuedInputRouteV1::First)
+        .enqueue_turn(
+            &intent,
+            None,
+            AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
         .await
         .map_err(|_| failed())?;
     Ok(Some(until))

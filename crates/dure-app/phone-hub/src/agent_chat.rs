@@ -1012,11 +1012,7 @@ fn project(
         if let Some(lost) = row.item.codex_cloud_client_exit(&binding.provider_id) {
             items.push(AgentChatItem::Error {
                 sequence: at,
-                message: format!(
-                    "{} {}",
-                    dure_app::CODEX_CLOUD_CONTACT_LOST,
-                    lost.next_step()
-                ),
+                message: lost.line(),
                 code: None,
                 client_message_id: prompt,
             });
@@ -1484,8 +1480,10 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
             stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
             summary: notice.summary.clone()?,
         },
-        AgentNoticeKindV1::Unknown => AgentChatItemNotice::Other {
-            summary: notice.summary.clone()?,
-        },
+        AgentNoticeKindV1::LostAnswer | AgentNoticeKindV1::CutTurn | AgentNoticeKindV1::Unknown => {
+            AgentChatItemNotice::Other {
+                summary: notice.summary.clone()?,
+            }
+        }
     })
 }

@@ -437,7 +437,10 @@ async fn keep_notice_on(
         AgentNoticeKindV1::ChildResults => {
             crate::child_result_refused::requeue_on(connection, session, first, input, at_ms).await
         }
-        AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::AccountMove => {
+        AgentNoticeKindV1::RemoteMessage
+        | AgentNoticeKindV1::AccountMove
+        | AgentNoticeKindV1::LostAnswer
+        | AgentNoticeKindV1::CutTurn => {
             crate::remote_message_notices::put_on(connection, session, input, notice).await
         }
         AgentNoticeKindV1::Unknown => Ok(()),

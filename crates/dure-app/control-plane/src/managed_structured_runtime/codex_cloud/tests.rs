@@ -238,7 +238,7 @@ echo '{{"type":"turn.started"}}'
             text.contains(reason) && text.contains("may still be working"),
             "{text}"
         );
-        assert!(text.contains("Dure will try to get its answer."));
+        assert!(!text.contains("Check the thread in Codex"));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
             cloud::without_push_request(

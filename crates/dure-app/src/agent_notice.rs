@@ -44,6 +44,11 @@ pub enum AgentNoticeKindV1 {
     /// a stop ended (#2790). It names no account; only the provider, when
     /// the move went on with another one (#2857).
     AccountMove,
+    /// Dure asks a cloud agent to repeat the answer of a turn it lost
+    /// contact with (#4436).
+    LostAnswer,
+    /// Dure tells the agent that its last turn was cut off (#3099).
+    CutTurn,
     /// A kind a newer Dure wrote, read as a plain notice with its summary.
     #[serde(other)]
     Unknown,
@@ -62,7 +67,9 @@ impl AgentNoticeKindV1 {
         match self {
             Self::ChildResults => 8,
             Self::RemoteMessage => 9,
-            Self::AccountMove | Self::Unknown => AGENT_NOTICE_SUMMARY_READ_VERSION,
+            Self::AccountMove | Self::LostAnswer | Self::CutTurn | Self::Unknown => {
+                AGENT_NOTICE_SUMMARY_READ_VERSION
+            }
         }
     }
 
@@ -272,6 +279,31 @@ impl AgentNoticeV1 {
         .summarized()
     }
 
+    /// Dure's question for the answer of a lost cloud turn.
+    #[must_use]
+    pub fn lost_answer() -> Self {
+        Self::plain(AgentNoticeKindV1::LostAnswer, "lost-answer")
+    }
+
+    /// That the agent's last turn was cut off.
+    #[must_use]
+    pub fn cut_turn() -> Self {
+        Self::plain(AgentNoticeKindV1::CutTurn, "cut-turn")
+    }
+
+    fn plain(kind: AgentNoticeKindV1, revision: &str) -> Self {
+        Self {
+            kind,
+            parts: Vec::new(),
+            revision: revision.into(),
+            sender: None,
+            stopped_by: None,
+            provider: None,
+            summary: None,
+        }
+        .summarized()
+    }
+
     /// The notice with the summary it is stored with.
     #[must_use]
     fn summarized(mut self) -> Self {
@@ -321,6 +353,12 @@ impl AgentNoticeV1 {
                     }
                     _ => format!("Moved to {to}. The agent continues."),
                 }
+            }
+            AgentNoticeKindV1::LostAnswer => {
+                "Dure asked the agent to repeat its lost answer.".into()
+            }
+            AgentNoticeKindV1::CutTurn => {
+                "Dure told the agent that its last turn was cut off.".into()
             }
             AgentNoticeKindV1::Unknown => {
                 "A newer Dure wrote a line here that this version can't show.".into()
@@ -380,11 +418,13 @@ impl AgentNoticeV1 {
             (AgentNoticeKindV1::RemoteMessage, Some(sender)) if self.parts.is_empty() => {
                 sender.validate()
             }
-            (AgentNoticeKindV1::AccountMove | AgentNoticeKindV1::Unknown, None)
-                if self.parts.is_empty() =>
-            {
-                Ok(())
-            }
+            (
+                AgentNoticeKindV1::AccountMove
+                | AgentNoticeKindV1::LostAnswer
+                | AgentNoticeKindV1::CutTurn
+                | AgentNoticeKindV1::Unknown,
+                None,
+            ) if self.parts.is_empty() => Ok(()),
             _ => invalid("notice", "holds what its kind doesn't"),
         }
     }
@@ -461,6 +501,24 @@ mod tests {
         let mut unnamed = notice(1);
         unnamed.parts[0].name.clear();
         assert!(unnamed.validate().is_err());
+    }
+
+    #[test]
+    fn what_dure_asks_or_tells_an_agent_is_stored_with_its_sentence() {
+        for (notice, kind) in [
+            (AgentNoticeV1::lost_answer(), "lost_answer"),
+            (AgentNoticeV1::cut_turn(), "cut_turn"),
+        ] {
+            notice.validate_written().unwrap();
+            let wire = serde_json::to_value(&notice).unwrap();
+            assert_eq!(wire["kind"], kind);
+            assert_eq!(
+                serde_json::from_value::<AgentNoticeV1>(wire).unwrap(),
+                notice
+            );
+            assert_eq!(notice.clone().for_read(9), None);
+            assert_eq!(notice.clone().for_read(10), Some(notice));
+        }
     }
 
     fn sender(remote: Option<(&str, &str, Option<&str>)>) -> AgentNoticeSenderV1 {

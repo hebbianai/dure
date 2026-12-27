@@ -98,6 +98,19 @@ describe("Dure's notice", () => {
 		).toBeTruthy();
 	});
 
+	it.each([
+		["lost_answer", "lostAnswer"],
+		["cut_turn", "cutTurn"],
+	] as const)("says in Dure's line what it asked or told the agent, and what it will, for %s (#4436)", (kind, copy) => {
+		const notice = { kind, revision: "one" };
+		render(<ChatNotice notice={notice} markdown="Repeat your final answer." rowKey="row-asked" />);
+		expect(screen.getByText(t(`agents.chat.notice.${copy}.given`))).toBeTruthy();
+		cleanup();
+		render(<QueuedNotice notice={notice} preview="Repeat your final answer." onDismiss={() => {}} />);
+		expect(screen.getByText(t(`agents.chat.notice.${copy}.waiting`))).toBeTruthy();
+		expect(screen.queryByText("Repeat your final answer.")).toBeNull();
+	});
+
 	it("names the provider a move went on with, and no account", () => {
 		render(
 			<ChatNotice

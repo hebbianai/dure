@@ -929,7 +929,11 @@ pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
 impl CodexCloudContactLostV1 {
     #[must_use]
     pub fn new(cause: &str, resumable: bool) -> Self {
-        let next = Self::next(resumable, false);
+        let next = if resumable {
+            "Check the thread in Codex before asking again."
+        } else {
+            "Dure can't continue this thread. Start a new agent to go on."
+        };
         Self {
             kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
@@ -939,33 +943,22 @@ impl CodexCloudContactLostV1 {
         }
     }
 
-    /// The loss of a turn the cloud took, whose answer Dure asks for.
+    /// The loss of a turn the cloud took, whose answer Dure asks for. Its
+    /// words stay true whatever comes of that: Dure's question and the
+    /// answer say it in rows of their own.
     #[must_use]
     pub fn followed(cause: &str) -> Self {
         Self {
-            reason: format!(
-                "{CODEX_CLOUD_CONTACT_LOST} {cause} {}",
-                Self::next(true, true)
-            ),
+            reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause}"),
             followed: true,
             ..Self::new(cause, true)
         }
     }
 
-    /// What happens next, or what the person can do now.
+    /// The loss in a line, without its cause.
     #[must_use]
-    pub fn next_step(&self) -> &'static str {
-        Self::next(self.resumable, self.followed)
-    }
-
-    fn next(resumable: bool, followed: bool) -> &'static str {
-        if followed {
-            "Dure will try to get its answer."
-        } else if resumable {
-            "Check the thread in Codex before asking again."
-        } else {
-            "Dure can't continue this thread. Start a new agent to go on."
-        }
+    pub fn line(&self) -> String {
+        self.reason.replacen(&format!(" {}", self.cause), "", 1)
     }
 }
 

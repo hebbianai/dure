@@ -13,7 +13,8 @@
 // gives the message back to the composer. `cloud_result_` and a state show where
 // the changes of a cloud agent's turn are, and `cloud_push_` what Dure asked
 // it to do with them. `cloud_lost` is a cloud turn that lost its connection,
-// whose answer Dure asks for, `cloud_answered` the same Chat once it came.
+// whose answer Dure asks for, `cloud_answered` the same Chat once it came
+// and `cloud_unanswered` once Dure took its question back.
 // `-narrow` draws a narrow pane, and `-ko` reads in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
@@ -280,7 +281,8 @@ if (cloudPush) {
 }
 const ASKED =
 	"Dure lost its connection to your last turn, so your answer did not arrive here. Repeat your final answer of that turn word for word, with the line that names your pushed commit if it had one. Do no new work. If that turn did not finish, say briefly what is done and what is left.";
-const lost = scene === "cloud_lost" || scene === "cloud_answered";
+const LOST_ANSWER = { kind: "lost_answer", revision: "lost-answer" } as const;
+const lost = scene === "cloud_lost" || scene === "cloud_answered" || scene === "cloud_unanswered";
 if (lost) {
 	const cause = "Dure restarted while the turn was running.";
 	SCENES.cloud_lost = [
@@ -301,19 +303,23 @@ if (lost) {
 			"qa-message",
 		),
 		row(7, { type: "lifecycle", state: "session_ready", detail: null }, "qa-message"),
-		row(8, { type: "queued_input", state: "queued" }, "cloud-answer-qa"),
+		row(8, { type: "queued_input", state: "queued" }, "cloud-answer-qa-6"),
+	];
+	SCENES.cloud_unanswered = [
+		...SCENES.cloud_lost,
+		row(9, { type: "queued_input", state: "canceled" }, "cloud-answer-qa-6"),
 	];
 	SCENES.cloud_answered = [
 		...SCENES.cloud_lost,
-		row(9, { type: "queued_input", state: "dispatched" }, "cloud-answer-qa"),
-		row(10, { type: "lifecycle", state: "turn_started", detail: null }, "cloud-answer-qa"),
-		row(11, { type: "message", role: "user", markdown: ASKED }, "cloud-answer-qa"),
+		row(9, { type: "queued_input", state: "dispatched" }, "cloud-answer-qa-6"),
+		row(10, { type: "lifecycle", state: "turn_started", detail: null }, "cloud-answer-qa-6"),
+		row(11, { type: "notice", notice: LOST_ANSWER, markdown: ASKED }, "cloud-answer-qa-6"),
 		row(
 			12,
 			{ type: "message", role: "assistant", markdown: "They pass on Windows too: 212 tests." },
-			"cloud-answer-qa",
+			"cloud-answer-qa-6",
 		),
-		row(13, { type: "lifecycle", state: "turn_completed", detail: null }, "cloud-answer-qa"),
+		row(13, { type: "lifecycle", state: "turn_completed", detail: null }, "cloud-answer-qa-6"),
 	];
 }
 const hasTranscript = Object.hasOwn(SCENES, scene);
@@ -355,6 +361,7 @@ function EndedChat() {
 						clientMessageId: `queued-${at}`,
 						sequence: at + 1,
 						preview,
+						...(preview === ASKED && { notice: LOST_ANSWER }),
 					})),
 					...(scene === "starting" && { startingForInput: true }),
 					...(waits && {

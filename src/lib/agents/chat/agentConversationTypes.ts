@@ -151,6 +151,14 @@ export interface AgentAccountMoveNoticeV1 {
 	revision: string;
 }
 
+/** What Dure asked or told the agent by itself, in one sentence of the
+ * app's: to repeat the answer of a cloud turn Dure lost contact with
+ * (#4436), or that its last turn was cut off (#3099). */
+export interface AgentPlainNoticeV1 {
+	kind: "lost_answer" | "cut_turn";
+	revision: string;
+}
+
 /** A notice of a kind this app doesn't know, which a later backend wrote:
  * what it says, in the backend's one English sentence. */
 export interface AgentOtherNoticeV1 {
@@ -165,6 +173,7 @@ export type AgentNoticeV1 =
 	| AgentChildResultsNoticeV1
 	| AgentRemoteMessageNoticeV1
 	| AgentAccountMoveNoticeV1
+	| AgentPlainNoticeV1
 	| AgentOtherNoticeV1;
 
 export type AgentTimelineItemBodyV1 =

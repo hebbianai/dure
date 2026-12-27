@@ -18,7 +18,9 @@ function noticeGivenAgain(body) {
 		body.type === "notice" &&
 		(body.notice.kind === "remote_message" ||
 			body.notice.kind === "child_results" ||
-			body.notice.kind === "account_move")
+			body.notice.kind === "account_move" ||
+			body.notice.kind === "lost_answer" ||
+			body.notice.kind === "cut_turn")
 	);
 }
 

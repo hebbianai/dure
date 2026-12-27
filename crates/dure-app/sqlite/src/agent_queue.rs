@@ -932,7 +932,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     "this input already has a turn effect",
                 ));
             }
-            let place = if matches!(route, AgentQueuedInputRouteV1::First) {
+            let place = if matches!(route, AgentQueuedInputRouteV1::First(_)) {
                 place_before_all_on(&mut tx, &intent.interaction_session_id).await?
             } else {
                 None
@@ -954,7 +954,8 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         crate::agent_sent_inputs::record_on(&mut tx, intent).await?;
                     }
                 }
-                AgentQueuedInputRouteV1::Backend(Some(notice)) => {
+                AgentQueuedInputRouteV1::Backend(Some(notice))
+                | AgentQueuedInputRouteV1::First(notice) => {
                     crate::remote_message_notices::put_on(
                         &mut tx,
                         &intent.interaction_session_id,
@@ -963,7 +964,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     )
                     .await?;
                 }
-                AgentQueuedInputRouteV1::Backend(None) | AgentQueuedInputRouteV1::First => {}
+                AgentQueuedInputRouteV1::Backend(None) => {}
             }
             tx.commit()
                 .await

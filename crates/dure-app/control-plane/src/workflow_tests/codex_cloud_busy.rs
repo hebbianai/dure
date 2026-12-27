@@ -313,6 +313,16 @@ async fn hear_the_answer(chat: &Cloud) {
     assert!(reading.activity.quiescent);
     let heard = chat.read("heard");
     assert_eq!(heard.matches("Repeat your final answer").count(), 1);
+    // It reads as Dure's, never as the person's message.
+    let page = chat.page().await;
+    let asked = page.rows.iter().filter_map(|row| match &row.item.body {
+        Body::Notice { notice, .. } => Some(notice.kind),
+        _ => None,
+    });
+    assert_eq!(
+        asked.collect::<Vec<_>>(),
+        [dure_app::AgentNoticeKindV1::LostAnswer]
+    );
     chat.step().await;
     chat.idle().await;
     assert_eq!(chat.read("heard"), heard, "it is asked once");

@@ -224,7 +224,7 @@ pub enum AgentQueuedInputRouteV1<'a> {
     Backend(Option<&'a crate::AgentNoticeV1>),
     /// The backend's question for the answer of a cloud turn it lost: ahead
     /// of all that waits, which was sent behind that turn (#4436).
-    First,
+    First(&'a crate::AgentNoticeV1),
 }
 
 /// What has to happen before one input can run. No conversation content
