@@ -1125,7 +1125,7 @@ describe("WorkSide right panel", () => {
 		const branch = within(aside).getByText("agent/login-fix").closest("dd");
 		expect(label.tagName).toBe("DT");
 		expect(branch?.parentElement?.nextElementSibling).toBe(label.parentElement);
-		expect(label.parentElement?.querySelector("dd")?.textContent).toBe("17 times · 1 h 37 min");
+		expect(label.parentElement?.querySelector("dd")?.textContent).toBe("17 times · 1\u00a0h\u00a037\u00a0min");
 		const messages = label.parentElement?.nextElementSibling;
 		expect(messages?.querySelector("dt")?.textContent).toBe("Messages, last 3 hours");
 		expect(messages?.querySelector("dd")?.textContent).toBe("52");

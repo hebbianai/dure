@@ -75,7 +75,7 @@ it.each(LANGUAGES)(
 					toldAgent: true,
 				}),
 			).toBe(
-				"이 에이전트는 최근 3시간 동안 14번, 모두 1시간 12분 동안 압축했습니다. Dure가 일부 작업을 넘기도록 제안했습니다.",
+				"이 에이전트는 최근 3시간 동안 14번, 모두 1시간\u00a012분 동안 압축했습니다. Dure가 일부 작업을 넘기도록 제안했습니다.",
 			);
 			expect(
 				loadSenders({
@@ -100,6 +100,14 @@ it.each(LANGUAGES)(
 		}
 	},
 );
+
+it.each(LANGUAGES)("starts no row with a comma in $id", async ({ id }) => {
+	await ensureLangLoaded(id);
+	setLang(id);
+	for (const place of ["tooltip", "about"] as const)
+		for (const part of senderParts(fact, place) ?? [])
+			expect(part.text).not.toMatch(/^[,、，]/);
+});
 
 it("does not describe the person as another agent when two agents sent more", () => {
 	expect(
