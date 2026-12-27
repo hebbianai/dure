@@ -373,7 +373,12 @@ packages carry no programs for SSH Hosts, only the size and SHA-256 of each
 own, as `Dure_host-tools_X.Y.Z_<platform>.tar.gz`, one for each of three
 platforms, and the app downloads the one of its own version when a Host first
 needs it. The build, the draft, `verify` and `publish` each stop when an archive
-is missing or holds other programs than the app lists. Never remove these files
+is missing or holds other programs than the app lists. The draft, `verify` and
+`publish` compare the lists in both Debian packages too, and `linux-sign`
+compares each AppImage's list with its Debian package's before it signs them.
+The Mac programs are no longer inside the notarized app, so the build, and
+`verify` on a Mac, check them for Developer ID, the hardened runtime, a
+timestamp and no entitlements. Never remove these files
 from a published release: apps of that version still ask for them. A build
 without the release workflow carries the programs it staged.
 
