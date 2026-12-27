@@ -932,11 +932,10 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
 
 /// A provider that keeps a server running in a process session of its own, as
 /// a script started in the background, and a helper in the provider's.
-#[cfg(target_os = "linux")]
 const PROVIDER_WITH_A_SERVER: &str = r#"#!/bin/sh
 folder="${0%/*}"
 if [ ! -f "$folder/server.pid" ]; then
-    setsid sleep 631 &
+    perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 631 &
     echo "$!" > "$folder/server.next"
     sleep 632 &
     echo "$!" > "$folder/helper.pid"
@@ -949,7 +948,6 @@ exec sleep 300
 /// server its provider had started running, and the new session is told of it
 /// by process ID and program, not of the helper that ended with the provider
 /// (#4681).
-#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_hmux() {

@@ -30,6 +30,7 @@ use hebbian_process_sampler::{
     ProcessRecord, SharedProcessSampler, process_has_ended, process_start_time,
 };
 use hmux_client::LocalSessionCatalog;
+use tokio::time::Instant;
 
 use super::ServiceState;
 use super::source_background_work::MAX_RESTART_ATTEMPTS;
@@ -177,14 +178,51 @@ fn program_of(command: &str) -> String {
 
 /// Notes what runs under `provider`, right before the stop `operation` makes
 /// of it. A reading that fails or takes too long is noted as such: the stop
-/// goes on.
-pub(super) async fn note(state: &ServiceState, operation: &OperationIdV1, provider: Option<u32>) {
-    match provider {
-        Some(provider) => {
-            let noted = read(move || read_own_sessions(provider)).await;
-            state.left_work.keep(operation, noted);
+/// goes on. False after such a reading.
+pub(super) async fn note(
+    state: &ServiceState,
+    operation: &OperationIdV1,
+    provider: Option<u32>,
+) -> bool {
+    let Some(provider) = provider else {
+        state.left_work.keep_unseen(operation);
+        return true;
+    };
+    let noted = read(move || read_own_sessions(provider)).await;
+    let answered = noted.is_some();
+    state.left_work.keep(operation, noted);
+    answered
+}
+
+/// The notes of a stop that is tried until `deadline`, one for each state
+/// `F` of the source it is tried at.
+pub(super) struct TriedStop<F> {
+    /// Moved by the time the notes take: they cost the stop none of its own.
+    pub(super) deadline: Instant,
+    noted_at: Option<F>,
+    /// A reading failed, so no other try waits for one.
+    unreadable: bool,
+}
+
+impl<F: Clone + PartialEq> TriedStop<F> {
+    pub(super) fn until(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            noted_at: None,
+            unreadable: false,
         }
-        None => state.left_work.keep_unseen(operation),
+    }
+
+    /// Has `note` taken where this try finds the source in another state
+    /// than the last.
+    pub(super) async fn note(&mut self, state: &F, note: impl Future<Output = bool>) {
+        if self.unreadable || self.noted_at.as_ref() == Some(state) {
+            return;
+        }
+        let began = Instant::now();
+        self.unreadable = !note.await;
+        self.deadline += began.elapsed();
+        self.noted_at = Some(state.clone());
     }
 }
 
@@ -519,9 +557,33 @@ mod tests {
         assert_eq!(notes.of(&operation), Some(None));
     }
 
+    /// A slow reading costs the stop none of its time, and one that failed
+    /// is not tried again.
+    #[tokio::test(start_paused = true)]
+    async fn a_note_takes_none_of_the_stops_time() {
+        let taken = std::cell::Cell::new(0);
+        let note = async |answers: bool| {
+            taken.set(taken.get() + 1);
+            tokio::time::sleep(READ_TIMEOUT).await;
+            answers
+        };
+        let began = Instant::now();
+        let mut tried = TriedStop::until(began + Duration::from_secs(5));
+        tried.note(&1, note(true)).await;
+        tried.note(&1, note(true)).await;
+        assert_eq!(taken.get(), 1, "the same state keeps its note");
+        tried.note(&2, note(false)).await;
+        tried.note(&3, note(true)).await;
+        assert_eq!(taken.get(), 2, "none after one that failed");
+        assert_eq!(began.elapsed(), 2 * READ_TIMEOUT);
+        assert_eq!(
+            tried.deadline.duration_since(Instant::now()),
+            Duration::from_secs(5)
+        );
+    }
+
     /// The same with real processes, which this test starts and ends by the
     /// process IDs it recorded.
-    #[cfg(target_os = "linux")]
     mod real {
         use std::process::{Child, Command, Stdio};
 
@@ -555,8 +617,10 @@ mod tests {
         /// A shell as the provider, with a server and a short command in
         /// sessions of their own and a helper in its own.
         fn provider(folder: &std::path::Path) -> (Child, [u32; 3]) {
-            let script = "setsid sleep 611 & echo $! > server; \
-                setsid sleep 612 & echo $! > command; \
+            // Perl, as macOS has no `setsid` command.
+            let script = "own() { exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \"$@\"; }; \
+                own sleep 611 & echo $! > server; \
+                own sleep 612 & echo $! > command; \
                 sleep 613 & echo $! > helper; : > ready; wait";
             let provider = Command::new("sh")
                 .args(["-c", script])
@@ -583,10 +647,9 @@ mod tests {
             let (mut provider, [server, command, helper]) = provider(folder.path());
             let mut ends = Ends(vec![server, command, helper]);
             let own = |pid| {
-                table_with(pid, FRESH)
-                    .unwrap()
-                    .iter()
-                    .any(|one| one.pid == pid && one.session_id == pid)
+                table_with(pid, FRESH).unwrap().iter().any(|one| {
+                    one.pid == pid && one.session_id == pid && program_of(&one.command) == "sleep"
+                })
             };
             wait_until("both run in sessions of their own", || {
                 own(server) && own(command)

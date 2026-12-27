@@ -137,9 +137,8 @@ pub(super) async fn stop_source(
 
     // The exact inspection has its own query timeout. This budget governs only
     // stop reconciliation after the first authoritative quiescence fence.
-    let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
+    let mut tried = left_work::TriedStop::until(Instant::now() + STOP_RECONCILE_TIMEOUT);
     let mut held_until = None;
-    let mut noted_at = None;
     loop {
         let inspection = match observed {
             SourceObservation::Inspected(inspection) => inspection,
@@ -173,12 +172,10 @@ pub(super) async fn stop_source(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         );
-        // Another try at the same reading keeps the note taken at it.
-        if noted_at.as_ref() != Some(&quiescence) {
-            let provider = inspection.live_provider_process();
-            left_work::note(state, operation_id, provider).await;
-            noted_at = Some(quiescence.clone());
-        }
+        let provider = inspection.live_provider_process();
+        tried
+            .note(&quiescence, left_work::note(state, operation_id, provider))
+            .await;
         match stop_exact(
             state,
             authority,
@@ -190,7 +187,7 @@ pub(super) async fn stop_source(
         .await
         {
             Ok(_) => break,
-            Err(ExactStopFailure::Refused(cause)) if Instant::now() < deadline => {
+            Err(ExactStopFailure::Refused(cause)) if Instant::now() < tried.deadline => {
                 let refreshed = observe_source(state, &transition.intent.source, authority).await?;
                 keep_ended_source(state, transition, authority, &refreshed).await?;
                 let refreshed = match refreshed {

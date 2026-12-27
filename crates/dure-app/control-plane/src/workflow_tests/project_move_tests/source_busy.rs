@@ -2422,7 +2422,6 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
 /// What the old session left running is named without its arguments, which
 /// can hold a secret: the inbox is stored, and so is the terminal's
 /// conversation once it is opened as a Chat (#4681).
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_notice_names_a_left_process_without_its_arguments() {
     let (root, _destination, mut state, _launcher) = setup(vec![LaunchOutcome::Succeed]).await;
@@ -2460,7 +2459,6 @@ async fn a_notice_names_a_left_process_without_its_arguments() {
 }
 
 /// Whether the store under `root` holds `text` anywhere.
-#[cfg(target_os = "linux")]
 fn stored(root: &std::path::Path, text: &str) -> bool {
     let text = text.as_bytes();
     fs::read_dir(root).unwrap().any(|entry| {
@@ -2479,7 +2477,6 @@ fn stored(root: &std::path::Path, text: &str) -> bool {
 /// A real process as an agent's provider, with two commands in process
 /// sessions of their own and a helper in its own. It ends all of them by the
 /// process IDs it recorded, also when a test fails.
-#[cfg(target_os = "linux")]
 struct LeavingProvider {
     provider: std::process::Child,
     survives: i32,
@@ -2487,7 +2484,6 @@ struct LeavingProvider {
     running: Vec<i32>,
 }
 
-#[cfg(target_os = "linux")]
 impl LeavingProvider {
     async fn start(root: &std::path::Path) -> Self {
         let folder = root.join("left-work");
@@ -2495,7 +2491,9 @@ impl LeavingProvider {
         let provider = std::process::Command::new("sh")
             .args([
                 "-c",
-                "setsid sleep 621 & echo $! > survives; setsid sleep 622 & echo $! > second; \
+                // Perl, as macOS has no `setsid` command.
+                "own() { exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \"$@\"; }; \
+                own sleep 621 & echo $! > survives; own sleep 622 & echo $! > second; \
                 sleep 623 & echo $! > helper; : > ready; wait",
             ])
             .current_dir(&folder)
@@ -2518,9 +2516,15 @@ impl LeavingProvider {
             running: vec![survives, second, pid("helper")],
         };
         for own in [survives, second] {
-            // SAFETY: getsid takes no pointers.
-            let own_session = || unsafe { libc::getsid(own) } == own;
-            Self::until("it runs in a session of its own", own_session).await;
+            let runs = || {
+                let shown = std::process::Command::new("ps")
+                    .args(["-o", "command=", "-p", &own.to_string()])
+                    .output()
+                    .unwrap();
+                // SAFETY: getsid takes no pointers.
+                shown.stdout.starts_with(b"sleep") && unsafe { libc::getsid(own) } == own
+            };
+            Self::until("it runs in a session of its own", runs).await;
         }
         started
     }
@@ -2551,7 +2555,6 @@ impl LeavingProvider {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for LeavingProvider {
     fn drop(&mut self) {
         // One that a test ended already refuses this, as it was waited for.
