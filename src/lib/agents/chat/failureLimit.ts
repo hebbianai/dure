@@ -1,4 +1,4 @@
-import type { FailureLimit, TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
+import type { FailureLimit, TurnFailureDetail, TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 
 const LIMIT_WORDS = /^\s*You've hit your (.{1,60}?) limit/;
@@ -9,16 +9,38 @@ const LIMIT_WORDS = /^\s*You've hit your (.{1,60}?) limit/;
  * that message does, where the name is the agent's model or one the account
  * reports a window for. "Extra usage" is no model. */
 export function failureLimitOf({
+	reason,
 	words,
 	model,
+	failedAtMs,
 	observed,
 }: {
+	readonly reason: TurnFailureReason;
 	readonly words: TurnFailureDetail | null | undefined;
 	/** The model the agent runs, none while it isn't known. */
 	readonly model: string | null | undefined;
-	readonly observed: Pick<AccountUsageObservation, "full" | "modelWindows"> | undefined;
+	/** When the turn failed. */
+	readonly failedAtMs?: number;
+	readonly observed: Pick<AccountUsageObservation, "full" | "modelWindows" | "groups"> | undefined;
 }): FailureLimit | undefined {
 	const full = observed?.full;
+	// Such a login has no limit but its groups'. The model's own stopped the
+	// turn, also while the reading is from before it was full. A later reading
+	// that shows only another one full says the model has changed since.
+	if (observed?.groups) {
+		// Too many requests at once isn't a used-up group.
+		if (reason !== "usage_limit") return undefined;
+		const { own, names, withRoom, full: usedUp, readAtMs } = observed.groups;
+		const readSince = failedAtMs !== undefined && readAtMs !== null && readAtMs >= failedAtMs;
+		const stopped =
+			usedUp.find(({ group }) => group === own) ??
+			(readSince && usedUp.length === 1 ? usedUp[0] : undefined);
+		return {
+			model: stopped?.group ?? own,
+			groups: { names, withRoom },
+			...(stopped?.resetsAtMs !== undefined && { resetsAtMs: stopped.resetsAtMs }),
+		};
+	}
 	if (full && full.model === undefined) return full;
 	const named = typeof words === "string" ? LIMIT_WORDS.exec(words)?.[1] : undefined;
 	if (named === undefined) return full;

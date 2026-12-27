@@ -435,7 +435,7 @@ pub use skipped_hooks::{
 mod turn_failure_cause;
 pub use turn_failure_cause::{
     AGENT_MODEL_QUOTA_CAUSE_V1, AGENT_PROVIDER_ERROR_CODE_V1,
-    AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentTurnFailureCauseV1,
+    AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentPassingFaultCauseV1, AgentTurnFailureCauseV1,
 };
 
 mod turn_stop_asked;

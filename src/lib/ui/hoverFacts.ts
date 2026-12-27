@@ -2,6 +2,8 @@
 export interface HoverFact {
 	readonly id: string;
 	readonly label: string;
+	/** The label holds a code, which wraps only between its parts. */
+	readonly code?: boolean;
 	/** Quiet words between the label and the value, such as when a limit
 	 * resets. */
 	readonly detail?: string;
