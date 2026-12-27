@@ -161,9 +161,10 @@ and from backends that predate it. Do not send them again.`,
     {
       about: ["list", "show"],
       text: `CONTINUES and recoveryWaits ([{agentId, attemptId, resumeAtMs}]) say when the
-backend's recovery continues the row's Agents by itself after the usage limit
-that stopped them resets (see dure recovery --help), read from the backend
-that owns the row; plain dure ls asks this machine's backend only when it
+backend's recovery continues the row's Agents by itself: after the usage limit
+that stopped them resets (see dure recovery --help), or soon after a lost
+connection or a provider's fault cut a Claude Code turn off. Read from the
+backend that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
 cannot say. For an agent stopped at a limit that recovery does not continue,

@@ -10,6 +10,8 @@
 // answers a recovery; a change made from here, such as a pin, asks for a
 // read now (`refreshAgentRecovery`) instead of waiting for the backstop.
 import type {
+	RecoveryFault,
+	RecoveryFaultOver,
 	RecoveryHold,
 	RecoveryLimitReached,
 	SignedOutSwitch,
@@ -184,6 +186,8 @@ export function mergeRecoveryWaits(
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, RecoveryLimitReached> = {};
 	const chatLimits: Record<string, number> = {};
+	const faults: Record<string, RecoveryFault> = {};
+	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
 	const restingAfterFailure: Record<string, true> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
@@ -199,12 +203,16 @@ export function mergeRecoveryWaits(
 		if (report.lists.resting?.afterFailure[agentId]) restingAfterFailure[agentId] = true;
 		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const fault = report.lists.faults?.find((entry) => entry.agentId === agentId);
+		if (wait && fault) faults[agentId] = fault;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
 		if (wait && hold) held[agentId] = hold.held;
 		// A backend that predates `kept` keeps only the Agents it pinned.
 		const keeps = report.lists.kept ?? report.lists.pinned;
 		// Nothing to keep an Agent from where recovery never moves it.
 		const agent = state.agents.find(({ id }) => id === agentId);
+		if (agent && report.lists.faultProviders?.includes(agent.provider))
+			faultsOver[agentId] = report.lists.faultsOver?.find((entry) => entry.agentId === agentId) ?? null;
 		if (keeps && agent && recoveryMovesAccounts(agent.provider))
 			kept[agentId] = keeps.includes(agentId);
 		const move = report.lists.signedOutSwitches.find(
@@ -232,6 +240,8 @@ export function mergeRecoveryWaits(
 		...(Object.keys(kept).length ? { kept } : {}),
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 		...(Object.keys(chatLimits).length ? { chatLimits } : {}),
+		...(Object.keys(faults).length ? { faults } : {}),
+		...(Object.keys(faultsOver).length ? { faultsOver } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),
 		...(Object.keys(restingAfterFailure).length ? { restingAfterFailure } : {}),
 	};
@@ -265,7 +275,9 @@ export function installAgentRecoveryWaitRuntime(
 		publish();
 	};
 
-	const read = (profileId: string) => {
+	// `asked`: between two refreshes, so its failure is not one of those in a
+	// row a backend's lists outlive.
+	const read = (profileId: string, asked = false) => {
 		if (inflight.has(profileId)) return;
 		inflight.add(profileId);
 		const covers = new Set(
@@ -284,6 +296,7 @@ export function installAgentRecoveryWaitRuntime(
 				// keeps what it last said for a while, then says nothing.
 				() => {
 					const previous = reported.get(profileId);
+					if (asked && previous) return;
 					const failed = (previous?.failures ?? 0) + 1;
 					const failures = deps.awaited(profileId) ? Math.min(failed, RECOVERY_FAILED_READS_KEPT) : failed;
 					reported.set(
@@ -296,7 +309,7 @@ export function installAgentRecoveryWaitRuntime(
 			)
 			.finally(() => {
 				inflight.delete(profileId);
-				if (again.delete(profileId)) read(profileId);
+				if (again.delete(profileId)) read(profileId, true);
 				readUnknown();
 			});
 	};
@@ -319,7 +332,7 @@ export function installAgentRecoveryWaitRuntime(
 		if (disposed || !recoveryWaitProfiles(deps.readState()).includes(profileId))
 			return;
 		if (inflight.has(profileId)) again.add(profileId);
-		else read(profileId);
+		else read(profileId, true);
 	});
 	const timer = deps.setInterval(refresh, RECOVERY_WAIT_REFRESH_MS);
 	refresh();

@@ -2,6 +2,8 @@ import type { LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
+  RecoveryFault,
+  RecoveryFaultOver,
   RecoveryHold,
   RecoveryLimitReached,
   SignedOutSwitch,
@@ -61,6 +63,11 @@ export interface AgentRecoveryFacts {
   /** agentId → when the usage limit that stopped the Chat Agent's last turn
    *  resets (Unix ms), for the phone's rows alone. */
   readonly chatLimits?: Record<string, number>;
+  /** agentId → the passing fault it waits after (#4529), beside its wait. */
+  readonly faults?: Record<string, RecoveryFault>;
+  /** agentId → the error its backend goes on after no more, null while it
+   *  named none. Only the Agents whose passing faults it repairs. */
+  readonly faultsOver?: Record<string, RecoveryFaultOver | null>;
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
@@ -115,6 +122,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → when the backend continues it on its own after its usage
    *  limit resets (Unix ms), as its backend's recovery last reported. */
   recoveryWaits: AgentRecoveryFacts["waits"];
+  /** agentId → the passing fault that wait follows, when one does. */
+  recoveryFaults: Readonly<Record<string, RecoveryFault>>;
+  recoveryFaultsOver: Readonly<Record<string, RecoveryFaultOver | null>>;
   /** agentId → the terminal in which its backend's recovery moves its
    *  expired sign-in; the state model reads it. */
   signedOutSwitches: AgentRecoveryFacts["signedOutSwitches"];
@@ -175,6 +185,11 @@ function sameRecord<T>(
     keys.length === Object.keys(right).length &&
     keys.every((key) => left[key] === right[key])
   );
+}
+
+/** Each parsed entry as one value to compare: every read parses them anew. */
+function contentKeys(entries: Readonly<Record<string, unknown>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, JSON.stringify(entry)]));
 }
 
 function sameSignedOutSwitches(
@@ -252,6 +267,8 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   switchingAccount: {},
   armedCompletions: {},
   recoveryWaits: {},
+  recoveryFaults: {},
+  recoveryFaultsOver: {},
   signedOutSwitches: {},
   recoveryUnknown: {},
   recoveryHeld: {},
@@ -269,6 +286,8 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     kept = {},
     limitsReached = {},
     chatLimits = {},
+    faults = {},
+    faultsOver = {},
     limitMoves = [],
     restingSince = {},
     restingAfterFailure = {},
@@ -278,6 +297,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (s.limitMoves.length !== limitMoves.length ||
           limitMoves.some((offer, i) => offer !== s.limitMoves[i])) next.limitMoves = limitMoves;
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
+      if (!sameRecord(contentKeys(s.recoveryFaults), contentKeys(faults))) next.recoveryFaults = faults;
+      if (!sameRecord(contentKeys(s.recoveryFaultsOver), contentKeys(faultsOver)))
+        next.recoveryFaultsOver = faultsOver;
       if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
         next.signedOutSwitches = signedOutSwitches;
       }
@@ -431,6 +453,8 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
+        recoveryFaults: filterKeys(s.recoveryFaults, aliveAgentIds),
+        recoveryFaultsOver: filterKeys(s.recoveryFaultsOver, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
