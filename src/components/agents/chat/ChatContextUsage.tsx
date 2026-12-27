@@ -20,11 +20,18 @@ export function ChatContextUsage({
 	selection?: AgentLaunchSelectionPresentationV1;
 }) {
 	const key = contextUsageKey(session);
-	const catalog = useKeptObservation<ContextCatalog>(key, (previous) =>
+	const history = [
+		session.page?.rows,
+		session.page?.finalCursor.sequence,
+		session.continuousFrom,
+	];
+	const catalog = useKeptObservation<ContextCatalog>(key, history, (previous) =>
 		contextCatalog(session, previous),
 	);
-	const usage = useKeptObservation<ContextUsage>(key, (previous) =>
-		contextUsage(session, selection, previous, catalog),
+	const usage = useKeptObservation<ContextUsage>(
+		key,
+		[...history, catalog, selection?.model, selection?.nextTurn?.modelWaiting],
+		(previous) => contextUsage(session, selection, previous, catalog),
 	);
 	if (!usage) return null;
 	const label = t("agents.chat.contextUsed", { percent: usage.percent });
