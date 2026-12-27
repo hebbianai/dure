@@ -255,6 +255,33 @@ echo '{{"type":"turn.completed"}}'
     );
 }
 
+#[tokio::test]
+async fn a_message_that_could_not_be_launched_begins_later() {
+    let (temp, mut provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    provider.cwd = temp.path().join("gone");
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap_err();
+    provider.cwd = temp.path().into();
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "again"), None)
+        .await
+        .unwrap();
+    finished(&provider, &binding).await;
+    let prompts = std::fs::read_to_string(temp.path().join("prompts")).unwrap();
+    assert!(prompts.starts_with("hello first\n\n\nhello again\n"));
+}
+
 /// One message that Codex may have is enough: nothing begins a second thread.
 #[tokio::test]
 async fn a_refused_message_does_not_excuse_one_that_codex_may_have() {

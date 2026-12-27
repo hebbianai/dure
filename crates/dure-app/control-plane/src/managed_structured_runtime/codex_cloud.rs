@@ -300,9 +300,15 @@ impl CodexCloud {
         } else {
             (intent.input.clone(), None)
         };
-        let mut child = command
-            .spawn()
-            .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                if begins {
+                    slot.unsent = Some(inputs);
+                }
+                return Err(protocol_error("Could not launch Codex CLI."));
+            }
+        };
         let mut stdin = child
             .stdin
             .take()
