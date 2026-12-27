@@ -131,8 +131,11 @@ fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
         .and_then(serde_json::Value::as_i64)
         .filter(|ms| (1..=MAX_KNOWN_UNIX_MS).contains(ms));
     let last_seen = object.get("last_seen").and_then(|raw| {
-        raw.as_str()
-            .and_then(|_| serde_json::from_value::<AccountSignedOutObservation>(raw.clone()).ok())
+        if raw.is_string() {
+            serde_json::from_value::<AccountSignedOutObservation>(raw.clone()).ok()
+        } else {
+            None
+        }
     });
     Ok(Some(AccountSignedOut {
         since_ms,

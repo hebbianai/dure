@@ -571,7 +571,7 @@ pub(crate) fn observe(
                     .as_ref()
                     .is_some_and(|check| !codex_login_stored_since(check, &auth))
             });
-            let signed_out_detail = signed_in.and_then(|_| usage.signed_out);
+            let signed_out_detail = signed_in.and(usage.signed_out);
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
             let workspace = tokens.and_then(|tokens| tokens.get("account_id"));
@@ -608,7 +608,7 @@ pub(crate) fn observe(
                         .holds_login(directory)
                         .unwrap_or(false)
                 });
-                let signed_out_detail = signed_in.and_then(|_| reading.usage.signed_out);
+                let signed_out_detail = signed_in.and(reading.usage.signed_out);
                 ProviderLoginObservationV1 {
                     usage: reading.usage,
                     // The check finds the account signed out when it holds no
@@ -674,6 +674,7 @@ pub(crate) fn claude_auth_status_detail(
 }
 
 /// Claude Code's own `auth status --json` answer as a boolean.
+#[cfg(test)]
 pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
     claude_auth_status_detail(output, observed_at_ms).map(ClaudeAuthStatus::is_signed_in)
 }
