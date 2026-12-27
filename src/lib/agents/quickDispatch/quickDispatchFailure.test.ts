@@ -23,11 +23,11 @@ describe("what a person reads about a start that failed", () => {
 			const delayed = failed("agent_run_outcome_unknown", { applyCode: late, statusCode: "backend_request_deadline_exceeded" });
 			expect(quickDispatchFailureMessage(delayed, host)).toBe(t("agents.quickDispatch.startUnconfirmed"));
 			expect(quickDispatchFailureMessage(failed(late), host)).toBe(
-				host ? t("agents.hostBackend.unreachable", { host }) : t("agents.quickDispatch.unreachableHere"),
+				host ? t("agents.hostBackend.unreachable", { host, page: t("settings.nav.servers") }) : t("agents.quickDispatch.unreachableHere"),
 			);
 			const unknown = failed("agent_run_outcome_unknown", { applyCode: late, statusCode: late });
 			expect(quickDispatchFailureMessage(unknown, host)).toBe(
-				host ? t("agents.hostBackend.unreachable", { host }) : t("agents.quickDispatch.unreachableHere"),
+				host ? t("agents.hostBackend.unreachable", { host, page: t("settings.nav.servers") }) : t("agents.quickDispatch.unreachableHere"),
 			);
 		}
 	});
@@ -36,7 +36,7 @@ describe("what a person reads about a start that failed", () => {
 		const timeout = Object.assign(new Error("late"), { code: "backend_transport_timeout" });
 		const wrapped = new HostBackendUnavailableError({ name: "Build" }, "unreachable", timeout);
 		for (const host of [null, "build-box"]) {
-			expect.soft(quickDispatchFailureMessage(wrapped, host)).toBe(t("agents.hostBackend.unreachable", { host: "Build" }));
+			expect.soft(quickDispatchFailureMessage(wrapped, host)).toBe(t("agents.hostBackend.unreachable", { host: "Build", page: t("settings.nav.servers") }));
 		}
 	});
 
@@ -80,7 +80,7 @@ describe("what a person reads about a start that failed", () => {
 			lost("agent_run_outcome_unknown", { applyCode: "backend_transport_eof", statusCode: "backend_transport_unavailable" }),
 		]) {
 			expect(quickDispatchFailureMessage(cause, "build-box")).toBe(
-				t("agents.hostBackend.unreachable", { host: "build-box" }),
+				t("agents.hostBackend.unreachable", { host: "build-box", page: t("settings.nav.servers") }),
 			);
 			expect(quickDispatchFailureMessage(cause, null)).toBe(t("agents.quickDispatch.unreachableHere"));
 		}
@@ -119,7 +119,7 @@ describe("what a person reads about a start that failed", () => {
 	it("keeps what a server's own failure says, with the way out", () => {
 		const gone = new HostBackendUnavailableError({ name: "build-box" }, "gone", { code: "backend_transport_ssh_failed" });
 
-		expect(quickDispatchFailureMessage(gone, "build-box")).toBe(t("agents.hostBackend.gone", { host: "build-box" }));
+		expect(quickDispatchFailureMessage(gone, "build-box")).toBe(t("agents.hostBackend.gone", { host: "build-box", page: t("settings.nav.servers") }));
 	});
 
 	it("is the general sentence where only a code came, and the failure's own message otherwise", () => {

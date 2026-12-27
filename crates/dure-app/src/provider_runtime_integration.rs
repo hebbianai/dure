@@ -127,6 +127,9 @@ impl ProviderRuntimeIntegrationV1 {
 /// The hook runs inside the turn, so a slow Host must not hold the turn up.
 pub const CLAUDE_HOOK_TIMEOUT_SECONDS_V1: u64 = 3;
 
+/// One deadline for the transcript search in the native and Python hooks.
+pub const CLAUDE_PRE_COMPACT_SEARCH_MS_V1: u64 = 300;
+
 /// The same for `SessionStart`. Claude reports its start once, and a resumed
 /// Claude at rest reports nothing after it: without this report the Host
 /// refuses every message to the session (#3458). On a busy machine the report
@@ -147,9 +150,8 @@ pub const CLAUDE_QUESTION_HOOK_TIMEOUT_SECONDS_V1: u64 = 24 * 60 * 60;
 const CLAUDE_QUESTION_MATCHER: &str = "AskUserQuestion";
 const CLAUDE_OTHER_TOOLS_MATCHER: &str = "^(?!AskUserQuestion$)";
 
-/// The managed Claude settings: every hook event runs `hook_command`, which
-/// hands the event to the Host's state-report broker. The app and a backend
-/// without one publish the same settings, each with its own hook.
+/// The app and a standalone backend publish the same Claude settings.
+/// The hook handles PreCompact locally and reports lifecycle events to the Host.
 pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value {
     let hooks_within = |timeout_seconds: u64| {
         serde_json::json!([{
@@ -166,6 +168,7 @@ pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value 
         "hooks": {
             "SessionStart": hook_group_within(CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1),
             "UserPromptSubmit": hook_group(),
+            "PreCompact": hook_group(),
             "PreToolUse": hook_group(),
             // The permission prompt's content: tool, input and offered
             // answers. It only reports an approval, and never answers one;
@@ -350,6 +353,7 @@ mod tests {
             [
                 "Notification",
                 "PermissionRequest",
+                "PreCompact",
                 "PreToolUse",
                 "SessionStart",
                 "Stop",

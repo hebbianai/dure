@@ -90,6 +90,7 @@ mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
+mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
@@ -314,7 +315,7 @@ const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
 pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
-static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());
+use workflow_tests::hmux_query::HMUX_TEST_QUERY_LOCK;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PERSISTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 // Response deadlines bound client waiting. request_execution keeps admitted,
@@ -866,6 +867,8 @@ struct ServiceState {
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
     /// Messages typed into terminals that have no inbox (#1925).
     typed_messages: agent_inbox::TypedMessages,
+    /// The first prompts Hosts hold, and what became of them (#4363).
+    first_prompts: first_prompt::FirstPrompts,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -2539,6 +2542,7 @@ async fn show_agent_spawn(
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
     let include_start = body.include_start;
+    let observe_first_prompt = body.observe_first_prompt;
     if observe_conversation && include_start {
         return Err("agent_spawn_status_request_invalid".into());
     }
@@ -2549,6 +2553,12 @@ async fn show_agent_spawn(
     if observe_conversation && let Some(receipt) = &receipt {
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
+    }
+    if observe_first_prompt
+        && let Some(receipt) = &receipt
+        && let Some(answer) = agent_spawn_apply::first_prompt(state, receipt).await.wire()
+    {
+        shown["firstPrompt"] = answer;
     }
     if include_start && let Some(receipt) = &receipt {
         agent_start::add_status(state, receipt, &mut shown).await?;
@@ -2747,6 +2757,11 @@ async fn apply_agent_spawn_once(
         state.phone_hub.personal_progress.invalidate();
     }
     let applied = applied?;
+    if let Some(session) = agent_spawn_apply::session_holding_prompt(&applied) {
+        state
+            .first_prompts
+            .follow(session, first_prompt::HeldFor::Start);
+    }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // A child started before the update can still have a held note.
@@ -4938,6 +4953,9 @@ fn agent_conversation_api_error(
             _ => error.code().into(),
         },
         details: match error {
+            AgentConversationApiErrorV1::WorkspaceUnavailable => Some(json!({
+                "reasonCode": agent_conversation_recover::WORKSPACE_UNAVAILABLE
+            })),
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
@@ -4962,6 +4980,7 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)

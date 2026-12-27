@@ -1,6 +1,7 @@
 import { useCloudEnvironments } from "./useCloudEnvironments";
 import { resolveQuickDispatchProject } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
+import { supportsAccounts } from "@/lib/agents/providers";
 import {
 	providerAccountMeter,
 	providerAccountWeeklyUse,
@@ -138,7 +139,11 @@ export function useWorkNew(observe = true) {
 	)?.reading?.usage;
 	const usageReport = useAccountUsageReport(
 		choices.provider,
-		state.open && observe && !choices.hostId,
+		// Only for a login another account could be chosen over.
+		supportsAccounts(choices.provider) &&
+			state.open &&
+			observe &&
+			!choices.hostId,
 	);
 	const weeklyPercent = useClockValue((now) => {
 		if (
