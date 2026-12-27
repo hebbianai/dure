@@ -96,11 +96,19 @@ export async function readConversationTail(call, interactionSessionId, limit = 1
  * queued: that is where the input went. */
 const taken = (input) => (input?.kind === "queued" && input.receipt?.state === "dispatched" ? { dispatched: true } : {});
 
+/** An acknowledgement lost after handing over the input can also be
+ * recorded as a failed turn with the provider's unconfirmed code. */
+export function unconfirmedTurn(input) {
+  return input?.kind === "turn" && (input.receipt?.state === "uncertain" ||
+    (input.receipt?.state === "failed" && input.receipt.providerReceipt?.errorCode === "agent_conversation_turn_unconfirmed"));
+}
+
 /** What the backend's receipt for one input says became of it: the
  * provider's reason when it refused the input, and the client message ID
  * the conversation keeps it under when it took it. */
 function delivery(input, ids) {
   const receipt = input?.receipt;
+  if (unconfirmedTurn(input)) return { uncertain: true };
   if (input?.kind === "queued" && receipt?.state === "canceled") return { withdrawn: true };
   const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
   if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };

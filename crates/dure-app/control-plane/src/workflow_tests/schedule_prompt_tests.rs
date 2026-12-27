@@ -190,6 +190,52 @@ async fn a_prompt_withdrawn_from_the_queue_is_not_sent_again() {
     assert!(chat.provider.heard().is_empty());
 }
 
+#[tokio::test]
+async fn withdrawal_delivery_of_a_scheduled_prompt_follows_the_attempt() {
+    use dure_app::AgentTurnEffectStateV1::{Failed, Uncertain};
+    for (attempt, disabled) in [(Failed, false), (Uncertain, false), (Uncertain, true)] {
+        let chat = Chat::idle().await;
+        check_in(&chat).await;
+        retire_runtime(&chat);
+        schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+        let answer =
+            reserve_for_withdrawal(&chat.state, &chat.conversation.binding, attempt == Failed)
+                .await;
+        if disabled {
+            save(&chat, 1, json!({ "enabled": false })).await;
+        } else {
+            chat.state
+                .agent_conversations
+                .cancel_queued(&AgentCancelQueuedTurnV1 {
+                    schema_version: 1,
+                    interaction_session_id: answer.interaction_session_id.clone(),
+                    client_message_id: answer.client_message_id.clone(),
+                    notice_revision: None,
+                })
+                .await
+                .unwrap();
+        }
+        schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+        assert!(chat.queue().await.is_empty());
+        let expected = if attempt == Uncertain {
+            late_answers(&chat.state, answer).await;
+            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        } else {
+            "schedule_prompt_withdrawn"
+        };
+        schedule_runtime::tick(&chat.state, 120_002).await.unwrap();
+        let finished = occurrences(&chat).await;
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].launch_state, ScheduleLaunchStateV1::Failed);
+        assert_eq!(
+            finished[0].error_code.as_deref(),
+            Some(expected),
+            "{attempt:?}, disabled={disabled}"
+        );
+        assert!(chat.provider.heard().is_empty());
+    }
+}
+
 /// A prompt waits only while its schedule asks for it: one whose schedule
 /// was turned off meanwhile is not sent once the agent is at rest, and its
 /// occurrence says so.

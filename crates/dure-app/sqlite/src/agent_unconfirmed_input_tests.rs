@@ -597,6 +597,14 @@ async fn a_waiting_input_can_be_withdrawn_after_its_runtime_was_replaced() {
             .await
             .unwrap();
         assert_eq!(withdrawn.state, AgentQueuedTurnStateV1::Canceled);
+        assert!(matches!(
+            store
+                .inspect_agent_input(&first.interaction_session_id, &first.client_message_id)
+                .await
+                .unwrap(),
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == AgentTurnEffectStateV1::Uncertain
+        ));
     }
     let next = store
         .prepare_queued_agent_turn(&first.interaction_session_id, &runtime(2), 200)

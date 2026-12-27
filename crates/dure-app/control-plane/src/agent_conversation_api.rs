@@ -1060,7 +1060,7 @@ where
     }
 
     /// What the conversation keeps of the input with this ID.
-    async fn kept(
+    pub(crate) async fn kept(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
         client_message_id: &dure_app::AgentClientMessageIdV1,

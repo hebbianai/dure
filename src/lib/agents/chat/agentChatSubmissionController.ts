@@ -527,10 +527,13 @@ export class AgentChatSubmissionController {
 		const notice = this.snapshot.queuedMessages.find(
 			(input) => input.clientMessageId === clientMessageId,
 		)?.notice;
-		const request = {
+		const input = {
 			schemaVersion: 1 as const,
 			interactionSessionId: this.interactionSessionId,
 			clientMessageId,
+		};
+		const request = {
+			...input,
 			// Dure's notice is withdrawn only while it says what the person
 			// saw; one that changed since is read again instead.
 			...(notice ? { noticeRevision: notice.revision } : {}),
@@ -548,7 +551,7 @@ export class AgentChatSubmissionController {
 				throw new Error("agent_chat_queue_edit_backend_changed");
 			if (restore) {
 				const observed = await this.client.inspectInput(
-					request,
+					input,
 					routeAuthority,
 				);
 				if (
@@ -582,6 +585,11 @@ export class AgentChatSubmissionController {
 					this.pendingInputs.delete(agentChatSubmissionKey(edit));
 				}
 			}
+			// Cancellation removes the queue entry even when the provider
+			// may have taken it. Only inspection exposes that attempt.
+			const kept = await this.client.inspectInput(input, routeAuthority).catch(() => null);
+			if (kept?.kind !== "queued")
+				this.update({ actionError: t("ipc.agentConversation.deliveryUnconfirmed") });
 			return receipt.intent.input;
 		} catch (error) {
 			this.update({ actionError: agentChatErrorMessage(error) });

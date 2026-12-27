@@ -677,9 +677,10 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     receipt.intent =
                         crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent)
                             .await?;
-                } else if receipt.state == AgentQueuedTurnStateV1::Dispatched
-                    && let Some(effect) = effect
-                {
+                } else if let Some(effect) = effect {
+                    // Withdrawal stops the queue, but cannot undo a handoff
+                    // the provider may already have accepted. Expose the
+                    // same unanswered attempt as after dispatch.
                     // A prepared queue reservation recovered on reattachment
                     // precedes dispatch. Ordinary steers are prepared after it.
                     if dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
@@ -692,7 +693,9 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                             .map_err(|error| map_sqlx("inspect_agent_input", error))?;
                         return Ok(Some(AgentInputReceiptV1::Turn { receipt: effect }));
                     }
-                    if effect.state == AgentTurnEffectStateV1::Accepted {
+                    if receipt.state == AgentQueuedTurnStateV1::Dispatched
+                        && effect.state == AgentTurnEffectStateV1::Accepted
+                    {
                         // A queued steer joins an existing turn. Only inspection
                         // follows its confirmed turn. Keep the stored admission
                         // intact for retries under the original idempotency key.

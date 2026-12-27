@@ -15,6 +15,7 @@ import type {
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { t } from "@/lib/i18n";
 import { backendWithoutDeliverInput } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
@@ -951,6 +952,34 @@ describe("AgentChatSessionController", () => {
 			controller.stop();
 		}
 		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it("restores withdrawn text and warns when the cloud may already have it", async () => {
+		const fixture = client();
+		const controller = await started(fixture);
+		try {
+			await controller.queueMessage("check the build");
+			const id = controller.getSnapshot().queuedMessages[0].clientMessageId;
+			const inspect = fixture.transport.inspectInput;
+			const read = vi.mocked(inspect).getMockImplementation()!;
+			vi.mocked(inspect).mockImplementation(async (request, route) => {
+				const input = await read(request, route);
+				return input?.state === "canceled"
+					? { kind: "turn", state: "uncertain", intent: { ...input.intent, turnId: "cloud-attempt" } }
+					: input;
+			});
+			const restore = vi.fn(() => true);
+			await controller.dequeueMessage(id, restore);
+			expect(restore).toHaveBeenCalledWith("check the build");
+			expect(controller.getSnapshot()).toMatchObject({
+				actionError: t("ipc.agentConversation.deliveryUnconfirmed"),
+				queuedMessages: [],
+				pendingQueueEdits: [],
+			});
+			expect(fixture.transport.startTurn).not.toHaveBeenCalled();
+		} finally {
+			controller.stop();
+		}
 	});
 
 	it("withdraws Dure's queued notice only as the revision the person saw", async () => {
