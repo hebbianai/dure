@@ -33,8 +33,8 @@ const remember = (limits: Record<string, KnownLimit | undefined>, key: string, v
 
 /** The limit `failure` reached, for every surface that says why the turn
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model.
- * When it resets is the backend's to say, as on the phone, while it lists the
- * agent (#4740); a backend that hasn't leaves it to the usage read here. */
+ * When it resets is the backend's to say, as on the phone, and stays what it
+ * last said (#4740); one that hasn't leaves it to the usage read here. */
 export function useFailureLimit({
 	agentId,
 	provider,
