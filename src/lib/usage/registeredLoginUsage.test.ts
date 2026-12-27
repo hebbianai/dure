@@ -44,7 +44,7 @@ describe("registeredLoginReadings", () => {
 			usage: {
 				capturedAtMs: inHours(-1),
 				source: "statusLine",
-				fiveHour: { usedPercent: 40, resetsAtMs: inHours(2) },
+				fiveHour: { usedPercent: 40, resetsAtMs: inHours(2), capturedAtMs: 1 },
 				weekly: null,
 				modelWeekly: [{ model: "Opus", usedPercent: 70, resetsAtMs: null }],
 				otherWindows: [{ usedPercent: 5, resetsAtMs: null }],

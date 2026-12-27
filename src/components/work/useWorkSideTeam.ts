@@ -19,6 +19,7 @@ import {
 	workClaimUnsupported,
 	type WorkClaimRecordV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
@@ -114,8 +115,12 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	const [claimsByProfile, setClaimsByProfile] = useState<
 		Readonly<Record<string, readonly WorkClaimRecordV1[]>>
 	>({});
+	const [localClaimsFailed, setLocalClaimsFailed] = useState(false);
+	const [reads, setReads] = useState(0);
+	useReadAtBackendStart(LOCAL_BACKEND_PROFILE, localClaimsFailed, () => setReads((read) => read + 1));
 
 	useEffect(() => {
+		setLocalClaimsFailed(false);
 		if (!profileKey) {
 			setClaimsByProfile({});
 			return;
@@ -128,7 +133,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 					const result = await readWorkClaims(profile);
 					return [profile, result.claims] as const;
 				} catch (error) {
-					if (workClaimUnsupported(error)) return [profile, []] as const;
+					if (!cancelled && profile === LOCAL_BACKEND_PROFILE && !workClaimUnsupported(error)) setLocalClaimsFailed(true);
 					return [profile, []] as const;
 				}
 			}),
@@ -141,7 +146,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return () => {
 			cancelled = true;
 		};
-	}, [profileKey, managedIds.length]);
+	}, [profileKey, managedIds.length, reads]);
 
 	const allClaims = useMemo(
 		() => Object.values(claimsByProfile).flat(),

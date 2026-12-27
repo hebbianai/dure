@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
-  INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput, unconfirmedTurn,
+  READ, READ_CAPABILITY, conversationRequest, inspectChatInput, providerFailure, sendChatInput, unconfirmedTurn,
 } from "./chat-input.mjs";
-import { queuedForTurn, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
+import { inputWaitWords, queuedForTurn, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -74,12 +74,10 @@ export async function sendTrackedChatInput({
 /** The input the tracking file names, as inspect_input answers it: queued
  * under the IDs of its own when its provider would not take it then, else
  * under the first ones. */
-async function trackedInput(call, tracking) {
+async function trackedInput(call, backend, tracking) {
   for (const inputId of [tracking.messageIds.queued, tracking.messageIds.direct]) {
-    const found = (await call(INSPECT_INPUT, {
-      schemaVersion: 1, interactionSessionId: tracking.interactionSessionId, clientMessageId: inputId,
-    }))?.input;
-    if (found) return { inputId, found };
+    const tracked = await inspectChatInput(call, backend, tracking.interactionSessionId, inputId);
+    if (tracked) return tracked;
   }
   return null;
 }
@@ -114,12 +112,12 @@ export function chatInputObserver(tracking, {
   return async ({ backend, deadlineMs, signal }) => {
     if (backend.profile.id !== tracking.backendId) throw new Error("Message receipt belongs to a different backend.");
     const call = conversationRequest({ backend, requestBackend, deadlineMs, signal });
-    const tracked = await trackedInput(call, tracking);
+    const tracked = await trackedInput(call, backend, tracking);
     if (!tracked) {
       throw Object.assign(new Error("The conversation has no input for this receipt: it was not stored and will not be delivered."),
         { code: MESSAGE_NOT_STORED });
     }
-    const { inputId, found } = tracked;
+    const { inputId, found, wait } = tracked;
     const { receipt } = found;
     // A refusal can queue a fallback while reading the previous ID. Its
     // prompt and end may already be behind the cursor when we switch.
@@ -135,7 +133,8 @@ export function chatInputObserver(tracking, {
       interactionSessionId: tracking.interactionSessionId, inputId, turnId: turn.turnId ?? null, state,
       ...details } });
     if (found.kind === "queued" && receipt?.state === "queued") {
-      return report("queued", await queueWait({ backend, deadlineMs, signal }));
+      const attention = await queueWait({ backend, deadlineMs, signal });
+      return report("queued", attention.login || attention.reason || !wait ? attention : { wait });
     }
     if (found.kind === "queued" && receipt?.state === "canceled") return report("dropped", { reason: "queue_canceled" });
     if (unconfirmedTurn(found)) return report("uncertain");
@@ -145,6 +144,11 @@ export function chatInputObserver(tracking, {
     if (found.kind === "turn" && receipt?.state === "prepared") return report("reaching");
     const reached = found.kind === "queued" ? receipt?.state === "dispatched" : receipt?.state === "accepted";
     if (!reached) return report("uncertain");
+    if (wait?.kind === "not_taken_up") {
+      // A queued steer can join a different turn without changing input ID.
+      turn = turnFor(inputId, receipt.intent.turnId);
+      return report("held", { wait });
+    }
     // What the timeline says of the prompt and its turn since the tracked
     // cursor. A provider names the end of a turn by the turn's own prompt:
     // the input itself, unless it was steered into the turn running then.
@@ -184,7 +188,7 @@ export function chatInputObserver(tracking, {
     // inspection confirms the target turn, silence cannot prove acceptance.
     // A refusal may have queued its fallback since the first lookup.
     if (found.kind === "queued" && turn.turnId !== receipt.intent.turnId && promptState !== "waiting") {
-      const latest = await trackedInput(call, tracking);
+      const latest = await trackedInput(call, backend, tracking);
       if (latest?.inputId !== inputId) return report("reaching");
       if (latest.found.receipt?.intent?.turnId !== turn.turnId) {
         return report(turnEnd || activeTurn?.turnId !== turn.turnId ? "uncertain" : "reaching");
@@ -236,7 +240,7 @@ export function chatInputOutcome(observation, { agentId, backendId }) {
       return { unknown: ["wait_message_uncertain", "The backend has not confirmed that the agent's provider has it. " +
         `Read the conversation with dure transcript ${agentId}; do not resend.`] };
     default:
-      return { diagnostic: { reason: `chat_input_${observation.state}`, message: {
+      return { diagnostic: { reason: `chat_input_${observation.state}`, message: inputWaitWords(observation.wait) ?? {
         queued: queuedForTurn(agentId),
         reaching: `Being handed to ${agentId}'s provider.`,
         held: `${agentId}'s provider has it and holds it behind other work, such as a long tool call.`,

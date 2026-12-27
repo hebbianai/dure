@@ -18,6 +18,9 @@ export const PROVIDERS = {
     label: "Claude Code",
     // Claude Code 2.1.332 reports `app=claude-code` in OSC 7501.
     programStatusApp: "claude-code",
+    // Measured with Claude Code 2.1.358 in a terminal of 12 or more rows. One
+    // of 11 rows takes 2 lines, a shorter one 1.
+    terminalCommand: { maxCharacters: 800, maxLines: 3, tabCharacters: 4 },
     cmd: "claude",
     resumeCmd: "claude --continue",
     resumeId: (id) => `claude --resume ${id}`,
@@ -46,6 +49,9 @@ export const PROVIDERS = {
   },
   codex: {
     label: "Codex",
+    // Measured with Codex 0.180.0. It has other commands that may take no
+    // text; these are the ones it was seen reading as a message.
+    terminalCommand: { maxCharacters: 1000, countsCodePoints: true, withoutText: ["compact", "diff", "init", "status"] },
     cmd: "codex",
     resumeCmd: "codex resume --last",
     resumeId: (id) => `codex resume ${id}`,

@@ -1,0 +1,440 @@
+//! What Windows alone answers: access lists, owners, junctions, streams and
+//! drives without access lists. The rules both kinds of system share are
+//! tested beside their code.
+
+use std::fs;
+use std::io::{self, Read as _};
+use std::os::windows::fs::symlink_file;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use super::*;
+
+/// SIDs, since the names differ by the language of Windows.
+const EVERYONE: &str = "*S-1-1-0";
+const ADMINISTRATORS: &str = "*S-1-5-32-544";
+
+fn run(program: &str, arguments: &[&str]) -> String {
+    let output = Command::new(program).args(arguments).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{program} {arguments:?}: {text}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    text
+}
+
+fn icacls(path: &Path, arguments: &[&str]) {
+    let mut all = vec![path.to_str().unwrap()];
+    all.extend(arguments);
+    run("icacls", &all);
+}
+
+fn junction(at: &Path, to: &Path) {
+    run(
+        "cmd",
+        &[
+            "/C",
+            "mklink",
+            "/J",
+            at.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
+}
+
+/// A private folder in a temporary one.
+fn private_folder(base: &Path) -> PathBuf {
+    let folder = base.join("private");
+    create_private_directory(&folder).unwrap();
+    folder
+}
+
+fn kind<T>(result: io::Result<T>) -> io::ErrorKind {
+    match result {
+        Ok(_) => panic!("not refused"),
+        Err(error) => error.kind(),
+    }
+}
+
+fn refusal(result: Result<(), NotOwnerOnly>) -> &'static str {
+    match result {
+        Err(NotOwnerOnly::Refused(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn what_is_made_is_this_accounts_alone_from_the_start() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    assert_owner_directory(&folder).unwrap();
+    let path = folder.join("sign-in.json");
+    let file = create_private_file(&path).unwrap();
+    assert!(Entry::of(&file).unwrap().owner_only());
+    drop(file);
+    assert_owner_regular_file(&path).unwrap();
+    // It does not lean on the folder: the same in one others may open.
+    let open = base.path().join("open");
+    fs::create_dir(&open).unwrap();
+    icacls(&open, &["/grant", &format!("{EVERYONE}:(OI)(CI)F")]);
+    let path = open.join("sign-in.json");
+    drop(create_private_file(&path).unwrap());
+    assert_owner_regular_file(&path).unwrap();
+    assert_eq!(
+        kind(create_private_file(&path)),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        kind(create_private_directory(&folder)),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        kind(Entry::at(&base.path().join("missing"))),
+        io::ErrorKind::NotFound
+    );
+}
+
+/// A provider writes its own file into the folder Dure made for it, with no
+/// list of its own.
+#[test]
+fn a_file_another_program_writes_in_a_private_folder_is_kept_too() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let path = folder.join("auth.json");
+    fs::write(&path, "{}").unwrap();
+    icacls(&path, &["/setowner", &whoami()]);
+    assert_owner_regular_file(&path).unwrap();
+    assert_eq!(read_owned_file(&path, 16).unwrap(), b"{}");
+}
+
+fn whoami() -> String {
+    run("whoami", &[]).trim().to_string()
+}
+
+#[test]
+fn a_file_others_may_open_is_refused() {
+    let base = tempfile::tempdir().unwrap();
+    let path = private_folder(base.path()).join("sign-in.json");
+    drop(create_private_file(&path).unwrap());
+    icacls(&path, &["/grant", &format!("{EVERYONE}:R")]);
+    let entry = Entry::at(&path).unwrap();
+    assert!(entry.is_this_accounts() && !entry.owner_only());
+    assert_eq!(entry.way_out(), None);
+    refusal(assert_owner_regular_file(&path));
+    assert_eq!(
+        kind(read_owned_file(&path, 16)),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+/// A moved file keeps its old list, so the check has to come after the move.
+#[test]
+fn a_file_moved_in_shows_the_list_it_came_with() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let outside = base.path().join("open.json");
+    drop(create_private_file(&outside).unwrap());
+    icacls(&outside, &["/grant", &format!("{EVERYONE}:R")]);
+    let moved = folder.join("sign-in.json");
+    fs::rename(&outside, &moved).unwrap();
+    refusal(assert_owner_regular_file(&moved));
+}
+
+#[test]
+fn a_file_of_the_administrators_group_is_refused_with_the_way_out() {
+    let base = tempfile::tempdir().unwrap();
+    let path = private_folder(base.path()).join("sign-in.json");
+    drop(create_private_file(&path).unwrap());
+    icacls(&path, &["/setowner", ADMINISTRATORS]);
+    assert!(!Entry::at(&path).unwrap().owner_only());
+    let why = refusal(assert_owner_regular_file(&path));
+    assert!(why.contains("make your account its owner"), "{why}");
+}
+
+#[test]
+fn two_names_of_one_file_are_the_same_file() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let (one, two, other) = (folder.join("one"), folder.join("two"), folder.join("other"));
+    drop(create_private_file(&one).unwrap());
+    fs::hard_link(&one, &two).unwrap();
+    drop(create_private_file(&other).unwrap());
+    let id = |path: &Path| Entry::at(path).unwrap().id();
+    assert_eq!(id(&one), id(&two));
+    assert_ne!(id(&one), id(&other));
+    let renamed = folder.join("renamed");
+    let before = id(&one);
+    fs::rename(&one, &renamed).unwrap();
+    assert_eq!(id(&renamed), before);
+    assert_eq!(Entry::at(&two).unwrap().links(), 2);
+}
+
+#[test]
+fn links_and_junctions_are_refused_everywhere() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let inner = folder.join("inner");
+    create_private_directory(&inner).unwrap();
+    let path = inner.join("picture.png");
+    fs::write(&path, "picture").unwrap();
+    let joined = folder.join("joined");
+    junction(&joined, &inner);
+    let linked = inner.join("linked.png");
+    symlink_file(&path, &linked).unwrap();
+
+    assert!(Entry::at(&joined).unwrap().is_link());
+    assert!(Entry::at(&linked).unwrap().is_link());
+    refusal(assert_owner_directory(&joined));
+    refusal(assert_owner_regular_file(&linked));
+    assert_eq!(
+        kind(read_owned_file(&linked, 16)),
+        io::ErrorKind::PermissionDenied
+    );
+    let mut text = String::new();
+    open_owned_file_under(&folder, Path::new("inner/picture.png"))
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "picture");
+    for relative in ["joined/picture.png", "inner/linked.png", "inner"] {
+        assert_eq!(
+            kind(open_owned_file_under(&folder, Path::new(relative))),
+            io::ErrorKind::PermissionDenied,
+            "{relative}"
+        );
+    }
+    assert_eq!(
+        kind(open_owned_file_under(&joined, Path::new("picture.png"))),
+        io::ErrorKind::PermissionDenied
+    );
+    // This account's own link to its own folder is a folder of its own.
+    assert!(is_this_accounts_folder(&joined).unwrap());
+    assert!(!is_this_accounts_folder(&path).unwrap());
+    assert!(!is_this_accounts_folder(&folder.join("missing")).unwrap());
+    assert!(PrivateFiles::in_folder(&joined).is_err());
+}
+
+#[test]
+fn a_stream_of_a_file_is_refused() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let path = folder.join("sign-in.json");
+    drop(create_private_file(&path).unwrap());
+    let stream = folder.join("sign-in.json:hidden");
+    fs::write(&stream, "hidden").unwrap();
+    assert_eq!(kind(Entry::at(&stream)), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        kind(read_owned_file(&stream, 16)),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        kind(create_private_file(&folder.join("new.json:hidden"))),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(!folder.join("new.json").exists());
+    assert_eq!(
+        kind(open_owned_file_under(
+            &folder,
+            Path::new("sign-in.json:hidden")
+        )),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+/// The part that decides, without the looks on the way: a file reached through
+/// a link has another path than the one asked for.
+#[test]
+fn a_file_reached_through_a_link_gives_itself_away() {
+    use hmux_local_platform::private_storage::{final_path, open_entry};
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let elsewhere = base.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("picture.png"), "theirs").unwrap();
+    junction(&folder.join("joined"), &elsewhere);
+    let real = |path: &Path| final_path(path, &open_entry(path).unwrap()).unwrap();
+    let asked = real(&folder).join("joined").join("picture.png");
+    let opened = real(&folder.join("joined").join("picture.png"));
+    assert!(!open_under::same_path(&opened, &asked), "{opened:?}");
+    let plain = real(&elsewhere).join("PICTURE.png");
+    assert!(open_under::same_path(&opened, &plain), "{opened:?}");
+}
+
+#[test]
+fn a_long_path_is_taken_too() {
+    let base = tempfile::tempdir().unwrap();
+    let mut folder = private_folder(base.path());
+    while folder.as_os_str().len() < 400 {
+        folder.push("a-folder-with-a-rather-long-name");
+        create_private_directory(&folder).unwrap();
+    }
+    let path = folder.join("sign-in.json");
+    drop(create_private_file(&path).unwrap());
+    assert_owner_regular_file(&path).unwrap();
+    assert_eq!(read_owned_file(&path, 16).unwrap(), b"");
+}
+
+/// A file prepared for a shared folder is for its people, as one written there
+/// is.
+#[test]
+fn a_staging_folder_has_the_access_list_of_its_place() {
+    let base = tempfile::tempdir().unwrap();
+    icacls(base.path(), &["/grant", &format!("{EVERYONE}:(OI)(CI)R")]);
+    let staging = create_unique_staging_directory(base.path(), "staging-").unwrap();
+    let staged = staging.join("0");
+    fs::write(&staged, "shared").unwrap();
+    let placed = base.path().join("shared.txt");
+    fs::hard_link(&staged, &placed).unwrap();
+    assert!(
+        run("icacls", &[placed.to_str().unwrap(), "/findsid", EVERYONE]).contains("shared.txt")
+    );
+}
+
+#[test]
+fn a_writers_own_left_folder_goes_and_others_stay() {
+    let base = tempfile::tempdir().unwrap();
+    let left = |name: &str, file: &str| {
+        let folder = base.path().join(name);
+        create_private_directory(&folder).unwrap();
+        drop(create_private_file(&folder.join(file)).unwrap());
+        folder
+    };
+    let gone = left("left-Ab3dE6", "one");
+    let kept = [left("left-Extra1", "three"), left("other-Ab3dE6", "one")];
+    let opened = left("left-OpenTo", "one");
+    icacls(&opened, &["/grant", &format!("{EVERYONE}:R")]);
+    let folders = LeftFolders {
+        prefix: "left-",
+        files: &["one", "two"],
+        unchanged_for: Duration::from_secs(60 * 60),
+    };
+    assert_eq!(folders.remove_from(base.path()), 0, "made just now");
+    std::thread::sleep(Duration::from_millis(50));
+    let any_age = LeftFolders {
+        unchanged_for: Duration::ZERO,
+        ..folders
+    };
+    assert_eq!(any_age.remove_from(base.path()), 1);
+    assert!(!gone.exists() && opened.exists());
+    assert!(kept.iter().all(|folder| folder.exists()));
+}
+
+/// Run on a hosted machine only: it makes a local account and removes it.
+#[test]
+#[ignore = "makes a local account, so it needs an administrator on a machine of its own"]
+fn another_account_cannot_read_a_private_file() {
+    // Where the other account may go, unlike this one's own folders.
+    let base = tempfile::Builder::new()
+        .tempdir_in(std::env::var_os("PUBLIC").unwrap())
+        .unwrap();
+    icacls(base.path(), &["/grant", &format!("{EVERYONE}:(OI)(CI)RX")]);
+    let folder = private_folder(base.path());
+    for (path, private) in [
+        (base.path().join("open.json"), false),
+        (base.path().join("private.json"), true),
+        (folder.join("inherited.json"), false),
+    ] {
+        if private {
+            drop(create_private_file(&path).unwrap());
+        }
+        fs::write(&path, "content").unwrap();
+    }
+    let script = base.path().join("read.ps1");
+    fs::write(&script, OTHER_ACCOUNT_READS).unwrap();
+    let said = run(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script.to_str().unwrap(),
+            base.path().to_str().unwrap(),
+        ],
+    );
+    // What the other account could read shows up here too: one file's content.
+    assert_eq!(said.matches("content").count(), 1, "{said}");
+    assert!(said.contains("open.json read"), "{said}");
+    assert!(said.contains("private.json refused"), "{said}");
+    assert!(said.contains("private\\inherited.json refused"), "{said}");
+}
+
+/// Starts one process per file as a new account, which can't write where this
+/// one reads, so its exit code tells: 0 when it read the file.
+const OTHER_ACCOUNT_READS: &str = r#"
+param([string]$Base)
+$ErrorActionPreference = "Stop"
+$name = "dure-other-" + (Get-Random -Maximum 99999)
+$password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
+New-LocalUser -Name $name -Password $password | Out-Null
+try {
+  $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+  foreach ($file in "open.json", "private.json", "private\inherited.json") {
+    $path = Join-Path $Base $file
+    $reader = Start-Process cmd.exe -ArgumentList "/D /C type `"$path`"" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
+    $null = $reader.Handle
+    $reader.WaitForExit()
+    if ($reader.ExitCode -eq 0) { "$file read" } else { "$file refused" }
+  }
+} finally {
+  Remove-LocalUser -Name $name
+}
+"#;
+
+/// Run on a hosted machine only: it makes a small exFAT drive in a file.
+#[test]
+#[ignore = "attaches a drive, so it needs an administrator on a machine of its own"]
+fn a_drive_without_access_lists_is_refused_with_the_way_out() {
+    let base = tempfile::tempdir().unwrap();
+    let image = base.path().join("exfat.vhd");
+    let mount = base.path().join("drive");
+    fs::create_dir(&mount).unwrap();
+    let script = base.path().join("attach.txt");
+    fs::write(
+        &script,
+        format!(
+            "create vdisk file=\"{0}\" maximum=64 type=fixed\r\nselect vdisk file=\"{0}\"\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=exfat quick\r\nassign mount=\"{1}\"\r\n",
+            image.display(),
+            mount.display()
+        ),
+    )
+    .unwrap();
+    let attached = run("diskpart", &["/s", script.to_str().unwrap()]);
+
+    let made = create_private_file(&mount.join("sign-in.json"));
+    let folder = create_private_directory(&mount.join("account"));
+    fs::write(mount.join("copied.json"), "{}").unwrap();
+    let copied = assert_owner_regular_file(&mount.join("copied.json"));
+    let read = read_owned_file(&mount.join("copied.json"), 16);
+    let left: Vec<_> = fs::read_dir(&mount)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "System Volume Information")
+        .collect();
+
+    fs::write(
+        &script,
+        format!(
+            "select vdisk file=\"{}\"\r\ndetach vdisk\r\n",
+            image.display()
+        ),
+    )
+    .unwrap();
+    // The machine is thrown away, so nothing rests on this.
+    let _ = Command::new("diskpart")
+        .args(["/s", script.to_str().unwrap()])
+        .output();
+
+    for made in [made.map(drop), folder] {
+        let error = made.expect_err(&attached);
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("NTFS"), "{error}");
+    }
+    assert!(refusal(copied).contains("NTFS"));
+    let read = read.unwrap_err().to_string();
+    assert!(read.contains("NTFS"), "{read}");
+    assert_eq!(left, ["copied.json"]);
+}
