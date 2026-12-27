@@ -355,7 +355,6 @@ export async function collectRunAccountSwitch({
     tell(error);
   };
   let stillRuns = false; // Asked for a session read as ended, the backend found it at work.
-  const late = () => now() - startedAt >= whenIdle.timeoutMs;
   const ask = async () => {
     const asked = await send();
     // Another request replaced the change meanwhile: the next look says how.
@@ -413,7 +412,8 @@ export async function collectRunAccountSwitch({
   // and goes on with it until it runs out, saying so once (#2881). What can't
   // clear by itself, such as a CLI older than that backend, ends the wait.
   const look = async () => {
-    if (tries === triedBefore) return startedOver?.mine && late() ? undefined : ask();
+    // Reads before a second ask may have used up the time: then it is not sent.
+    if (tries === triedBefore) return startedOver?.mine && now() - startedAt >= whenIdle.timeoutMs ? undefined : ask();
     const current = await read();
     if (!current.ok && whenIdle.resolveBackend && backend.profile.transport?.kind === "local" &&
         takingOver(current.error)) {
@@ -455,7 +455,7 @@ export async function collectRunAccountSwitch({
       // A backend starts no Agent for a change that waits: nobody may be there
       // (#3902). Here its person is, so the command starts over and asks (#2961).
       const ended = await terminalSessionEnded({ observation: seen, backend, requestBackend, signal });
-      if (ended && !stillRuns && !late()) return { startOver: seen };
+      if (ended && !stillRuns) return { startOver: seen };
       stillRuns &&= ended;
       const hold = await readHold(backend);
       if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
