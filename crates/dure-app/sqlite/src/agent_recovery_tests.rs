@@ -2615,6 +2615,7 @@ mod native {
         let candidate = |unfinished_attempt| {
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt,
                 recovers: true,
                 reads_quota_groups: false,
@@ -3075,6 +3076,7 @@ mod native {
         let store = antigravity_store(&root.path().join("agy-listed.sqlite"), None).await;
         let listed = vec![crate::NativeRecoveryCandidateV1 {
             agent_id: agent(),
+            provider_id: dure_app::ProviderIdV1::new("antigravity").unwrap(),
             unfinished_attempt: false,
             recovers: false,
             reads_quota_groups: true,
@@ -3491,6 +3493,7 @@ mod native {
             candidates,
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt: true,
                 recovers: true,
                 reads_quota_groups: false,

@@ -265,6 +265,12 @@ pub(crate) fn shown_limit_scope(name: String) -> Option<String> {
 }
 
 impl LaunchLimit {
+    /// The model or group of models it is for, by a name a client can show.
+    /// `None` for a limit of every model.
+    pub(crate) fn models(self) -> Option<String> {
+        self.identity.and_then(|(_, name)| shown_limit_scope(name))
+    }
+
     fn new(window: &'static str, scope: Option<(&'static str, String)>, resets_at_ms: i64) -> Self {
         let identity = scope.clone();
         let scope =

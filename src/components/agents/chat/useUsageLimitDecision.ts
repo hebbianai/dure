@@ -121,6 +121,19 @@ export function useUsageLimitDecision({
 		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
 	const episode = useUsageLimitEpisode(agentId, credentialFailure?.createdAtMs);
 	const handled = episode !== undefined && episode.result.kind !== "failed";
+	// A move that ended in an error and got there after all, by itself or by
+	// the person's hand, answers its failure then (#2662). Any surface of the
+	// agent that sees it there says so, its pane or its card in Work (#4493),
+	// whichever pressed it, and also when the agent got there before the
+	// error came back.
+	const endedInError = episode?.result.kind === "failed";
+	useEffect(() => {
+		if (!endedInError || currentCredentialId === undefined) return;
+		usageLimitHandoffState.arrived(agentId, {
+			provider,
+			credentialId: currentCredentialId,
+		});
+	}, [agentId, provider, currentCredentialId, endedInError]);
 	const failureItemId = handled ? undefined : credentialFailure?.itemId;
 	const failureReason = credentialFailure?.reason;
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;

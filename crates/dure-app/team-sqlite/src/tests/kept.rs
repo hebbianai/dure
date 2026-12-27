@@ -49,6 +49,7 @@ fn post(conversation: &ResourceId, body: &str) -> Command {
         client_id: ClientId::new(format!("c-{body}")).expect("a client id"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

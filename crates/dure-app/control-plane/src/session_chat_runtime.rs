@@ -21,7 +21,6 @@ use tokio::time::Instant;
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_reading;
-use crate::provider_login_observation::shown_limit_scope;
 use crate::runtime_login_failures::wire_reason_code;
 use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
@@ -176,9 +175,7 @@ async fn chat_runtime(
         queued_inputs,
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms: limit.as_ref().and_then(|limit| limit.stop.resets_at_ms),
-        limit_models: limit
-            .and_then(|limit| limit.window?.identity)
-            .and_then(|(_, name)| shown_limit_scope(name)),
+        limit_models: limit.and_then(|limit| limit.window?.models()),
         reason_code,
         reason_check,
     })

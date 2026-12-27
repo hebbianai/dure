@@ -383,8 +383,8 @@ over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
-weekly and per-model limits as `rate_limit`). For a chat agent, or an
-Antigravity terminal, that recovery does not continue, `CONTINUES` also says when
+weekly and per-model limits as `rate_limit`). For a chat agent, or a
+Claude or Antigravity terminal, that recovery does not continue, `CONTINUES` also says when
 that limit resets (`no, limit resets in 2d 3h`, `limitStop.resetsAtMs`), when its
 provider or this machine's usage readings say. Do not send it work before the
 limit resets, unless it moved to another account or model since: that message

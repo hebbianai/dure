@@ -169,8 +169,7 @@ models names the model or group of models whose limit it is, such as Gemini Mode
 and is null when it isn't known to be one's. The login's other models still run:
 dure runtime switch AGENT_ID chat|terminal --model MODEL goes on with one of them.
 limitStop is null for an agent recovery continues, and where the reset isn't known:
-always for a Claude or Codex terminal, whose ACTIVITY alone says error:rate_limit
-or error:usage_limit.`,
+always for a Codex terminal, whose ACTIVITY alone says error:usage_limit.`,
     },
     {
       about: ["list", "show"],
