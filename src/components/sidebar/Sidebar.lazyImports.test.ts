@@ -17,7 +17,6 @@ describe("frontend lazy import boundaries", () => {
 			'import { SpacesPane } from "@/components/spaces/SpacesPane"',
 		);
 		for (const optional of [
-			"sidebar/DurePluginsPane",
 			"plugins/PluginSidebarContent",
 			"scm/SourceControlPane",
 			"settings/SettingsDialog",

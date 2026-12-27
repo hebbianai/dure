@@ -57,6 +57,8 @@ verification inputs. Design decisions and measurement receipts belong in Issues.
 | Ink on blocked | `--status-blocked-foreground` | `oklch(0.205 0 0)` | `#0a0a0a` |
 | Ink on blocked utility | `--color-status-blocked-foreground` | `var(--status-blocked-foreground)` | same alias |
 | Error | `--status-error` | `#b91c1c` | `#ef4444` |
+| Error on the tooltip's inverse surface | `--status-error-inverse` | `#ef4444` | `#b91c1c` |
+| Error on inverse utility | `--color-status-error-inverse` | `var(--status-error-inverse)` | same alias |
 | Done | `--status-done` | `#2563eb` | `#3b82f6` |
 | Working breath peak | `--agent-status-breath` | `0.22` | `0.28` |
 | Working breath size | `--agent-status-breath-scale` | `2.3` | `2.3` |

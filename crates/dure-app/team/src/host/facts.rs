@@ -175,6 +175,29 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// When the next question that waits after `after_ms` has its time.
     fn next_due(&self, after_ms: i64) -> Option<i64>;
 
+    /// The newest message that is still there of those that replace the one
+    /// numbered `first`, or one another ([`Replaces::first`]).
+    ///
+    /// [`Replaces::first`]: crate::conversation::Replaces::first
+    fn newest_version(&self, conversation: &ResourceId, first: u64) -> Option<u64>;
+
+    /// How many messages of `conversation` after `seq` have a newer version.
+    fn replaced_after(&self, conversation: &ResourceId, seq: u64) -> u64;
+
+    /// The newest message `author` wrote in `conversation`, also one that was
+    /// deleted since.
+    fn last_by(&self, conversation: &ResourceId, author: &PrincipalId) -> Option<u64>;
+
+    /// The newest message of `conversation` before `seq` that carries a file
+    /// called `name` which `uploader` sent.
+    fn file_sent_before(
+        &self,
+        conversation: &ResourceId,
+        uploader: &PrincipalId,
+        name: &str,
+        seq: u64,
+    ) -> Option<u64>;
+
     /// The message its author sent under `client_id`, if it arrived before.
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message>;
 

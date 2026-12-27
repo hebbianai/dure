@@ -26,11 +26,12 @@ import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/li
  * Each resolves to the backend's answer and rejects with its error when the
  * backend was not reached or would not take the request. */
 export interface PersonalCalls {
-	query(query: unknown): Promise<unknown>;
+	/** `reads`: the message features asked for (`messageFeatures`). */
+	query(query: unknown, reads?: readonly string[]): Promise<unknown>;
 	command(command: unknown): Promise<unknown>;
 	/** What was logged after `cursor`, or from now on without one: the
 	 * backend waits a few seconds for something before it answers. */
-	watch(cursor: string | undefined, limit: number): Promise<unknown>;
+	watch(cursor: string | undefined, limit: number, reads?: readonly string[]): Promise<unknown>;
 	/** Which of these agents are in, by their ids on the backend. Absent
 	 * where that is not asked: only those known by their principal are in. */
 	agents?(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
@@ -40,6 +41,8 @@ export interface PersonalCalls {
 export interface PersonalWorkspaceFacts {
 	organization: OrganizationId;
 	person: PrincipalId;
+	/** The message features its backend and this app both know. */
+	reads?: readonly string[];
 }
 
 /** An agent this app knows the backend runs: its id there, its name, and
@@ -172,11 +175,12 @@ export function createPersonalTeamClient(
 	options: PersonalClientOptions,
 ): TeamClient {
 	const { organization, person } = workspace;
+	const asking = workspace.reads ? ([workspace.reads] as const) : [];
 	const mark: TeamMark = (message) => (message.author === person ? "local" : "agent");
 	const here = (asked: OrganizationId) => asked === organization;
 	const query = async (asked: TeamQuery) => {
 		const answer = await reached(
-			() => calls.query(asked),
+			() => calls.query(asked, ...asking),
 			(doc) => readHostAnswer(doc.answer, mark),
 		);
 		if ("answer" in answer && answer.answer === "messages") posts?.read(answer);
@@ -298,7 +302,7 @@ export function createPersonalTeamClient(
 			const from = performance.now();
 			let answered: unknown;
 			try {
-				answered = await calls.watch(cursor, WATCH_LIMIT);
+				answered = await calls.watch(cursor, WATCH_LIMIT, ...asking);
 			} catch (error) {
 				if (stopped) return;
 				answering = false;

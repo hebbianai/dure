@@ -319,6 +319,12 @@ describe("applyWatched", () => {
 		expect(followUps(applyWatched(asked, watched([], true)), [ghost]).people).toBe(true);
 	});
 
+	it("asks for the list again once a newer version came, as the one before counts as unread no more", () => {
+		const newer = message(3, { replaces: { first: 2 } });
+		expect(followUps(workspace(), [{ event: "posted", message: newer }]).conversations).toBe(true);
+		expect(followUps(workspace(), [{ event: "posted", message: message(3) }]).conversations).toBe(false);
+	});
+
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {
 		const leaving = { event: "left", conversation: "c", principal: "mina" } as const;
 		const left = applyWatched(workspace(), watched([leaving]));

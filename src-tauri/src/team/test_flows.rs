@@ -275,6 +275,7 @@ pub(super) fn reply(
         client_id: fresh_client_id().unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let root = thread.map(|root| Target {

@@ -16,8 +16,12 @@ fn refusal(at: i64) -> Refusal {
         stage: Stage::Plan,
         reason: "agent_spawn_project_not_found".into(),
         asked_by: AskedBy::Unknown,
-        link: link("key"),
+        link: Some(link("key")),
     }
+}
+
+fn write(root: &Path, at: i64) -> Result<(), ControlPlaneError> {
+    append(root, at, &refusal(at))
 }
 
 /// A backend's folder, and its file of refusals.
@@ -43,7 +47,7 @@ fn times(path: &Path) -> Vec<i64> {
 #[test]
 fn a_line_holds_codes_and_a_link_in_the_owners_own_file() {
     let (root, path) = backend();
-    append(root.path(), &refusal(NOW)).unwrap();
+    write(root.path(), NOW).unwrap();
     let line: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         line,
@@ -61,11 +65,11 @@ fn a_line_holds_codes_and_a_link_in_the_owners_own_file() {
 #[test]
 fn a_line_goes_after_thirty_days_and_a_broken_one_at_once() {
     let (root, path) = backend();
-    append(root.path(), &refusal(NOW - KEPT_MS - 1)).unwrap();
-    append(root.path(), &refusal(NOW - KEPT_MS)).unwrap();
+    write(root.path(), NOW - KEPT_MS - 1).unwrap();
+    write(root.path(), NOW - KEPT_MS).unwrap();
     let mut file = owner_append_file(&path).unwrap();
     file.write_all(b"{\"at\":17").unwrap();
-    append(root.path(), &refusal(NOW)).unwrap();
+    write(root.path(), NOW).unwrap();
     assert_eq!(times(&path), [NOW - KEPT_MS, NOW]);
     make_room(&path, NOW + KEPT_MS + 1, 0).unwrap();
     assert!(!path.exists());
@@ -74,11 +78,11 @@ fn a_line_goes_after_thirty_days_and_a_broken_one_at_once() {
 #[test]
 fn a_full_file_lets_its_older_half_go() {
     let (root, path) = backend();
-    append(root.path(), &refusal(NOW)).unwrap();
+    write(root.path(), NOW).unwrap();
     let line = fs::read(&path).unwrap();
     let full = MAX_BYTES / line.len();
     fs::write(&path, line.repeat(full)).unwrap();
-    append(root.path(), &refusal(NOW + 1)).unwrap();
+    write(root.path(), NOW + 1).unwrap();
     let kept = times(&path);
     assert!(kept.len() > full / 3 && kept.len() <= full / 2 + 1);
     assert_eq!(kept.last(), Some(&(NOW + 1)));

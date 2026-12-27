@@ -207,6 +207,7 @@ pub(crate) fn conversation(row: &Row<'_>) -> Result<Conversation, StoreError> {
 
 pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
     let thread_root: Option<i64> = row.get("thread_root")?;
+    let replaced_by: Option<i64> = row.get("replaced_by")?;
     Ok(Message {
         id: token(row, "id")?,
         conversation: token(row, "conversation")?,
@@ -228,6 +229,8 @@ pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
         attachments: Vec::new(),
         ask: maybe_decoded(row, "ask")?,
         answers: maybe_decoded(row, "answers")?,
+        replaces: maybe_decoded(row, "replaces")?,
+        replaced_by: replaced_by.map(counted).transpose()?,
         device: maybe_token(row, "device")?,
         sent_at_ms: maybe_decoded(row, "sent_at_ms")?,
         signed: maybe_decoded(row, "signed")?,

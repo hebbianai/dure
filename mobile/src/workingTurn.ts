@@ -17,6 +17,16 @@ export function workingTurn({ workingSinceMs, compactingSinceMs, progressUnconfi
 		: { workingSinceMs, compactingSinceMs, progressUnconfirmed, programReport, turnClock };
 }
 
+export function isCompacting(turn: boolean | LiveTurn | undefined): boolean {
+	return typeof turn === "object" && turn.compactingSinceMs !== undefined;
+}
+
+/** Whether both say the same, apart from the clock their time is counted by. */
+export function sameTurn(a: LiveTurn, b: LiveTurn): boolean {
+	return a.compactingSinceMs === b.compactingSinceMs && a.workingSinceMs === b.workingSinceMs &&
+		a.progressUnconfirmed === b.progressUnconfirmed && a.programReport === b.programReport;
+}
+
 export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
 	if ((state === "working" || state === "waiting") && turn.compactingSinceMs !== undefined) return t("common.compacting");
 	return t(state === "working" && turn.progressUnconfirmed

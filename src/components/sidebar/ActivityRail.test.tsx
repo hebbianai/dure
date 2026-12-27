@@ -469,31 +469,23 @@ describe("ActivityRail", () => {
 	});
 
 	it.each(["disabled", "unconfigured", "no_workspace"])(
-		"keeps GitHub visible and selectable when %s while Beads remains hidden",
+		"gates all plugin views by workspace enablement when %s without special-casing GitHub",
 		(state) => {
 			setPermission(false);
 			if (state === "unconfigured") permissionMocks.permission = null;
 			if (state === "no_workspace") useStore.setState({ focusCtx: null });
-			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
 			render(
 				<ActivityRail
 					onOpenSettings={vi.fn()}
 					pluginContainers={[githubContainer, beadsContainer]}
 				/>,
 			);
-			const button = screen.getByRole("button", { name: "GitHub" });
-			expect(button.innerHTML).toContain("M9 18c-4.51 2-5-2-7-2");
+			expect(screen.queryByRole("button", { name: "GitHub" })).toBeNull();
 			expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
-			act(() => button.click());
-			expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
-				pluginSidebarContainerKey(githubContainer),
-			);
-			expect(useWindowSidebarStore.getState().tab).toBe("plugin");
-			expect(useWindowSidebarStore.getState().open).toBe(true);
 		},
 	);
 
-	it("shows contributed plugin views separately from plugin management", () => {
+	it("shows enabled contributed plugin views on the rail without a standalone Plugins catalog tab", () => {
 		render(
 			<ActivityRail
 				onOpenSettings={vi.fn()}
@@ -501,13 +493,13 @@ describe("ActivityRail", () => {
 			/>,
 		);
 
-		expect(screen.getAllByRole("button", { name: "플러그인" })).toHaveLength(1);
+		expect(screen.queryByRole("button", { name: t("common.plugin") })).toBeNull();
 		expect(screen.getByRole("button", { name: "Beads" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "에이전트 계정" })).toBeNull();
 	});
 
 	it.each(["unconfigured", "disabled", "review_changed"])(
-		"hides a %s plugin while keeping plugin management available",
+		"hides a %s plugin view without exposing a standalone Plugins catalog tab",
 		(state) => {
 			setPermission(false);
 			if (state === "unconfigured") permissionMocks.permission = null;
@@ -519,7 +511,7 @@ describe("ActivityRail", () => {
 			}
 			render(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[beadsContainer]} />);
 			expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
-			expect(screen.getByRole("button", { name: t("common.plugin") })).toBeTruthy();
+			expect(screen.queryByRole("button", { name: t("common.plugin") })).toBeNull();
 		},
 	);
 
@@ -636,8 +628,8 @@ describe("ActivityRail", () => {
 			screen.getByRole("button", { name: t("common.file") }),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("button", { name: t("common.plugin") }),
-		).toBeTruthy();
+			screen.queryByRole("button", { name: t("common.plugin") }),
+		).toBeNull();
 		// The persisted Automations selection reads as spaces: the chip moves
 		// with the panel instead of leaving no tab selected.
 		expect(
@@ -742,7 +734,6 @@ describe("ActivityRail", () => {
 				t("common.sourceControl"),
 				t("automations.title"),
 				"GitHub",
-				t("common.plugin"),
 			]);
 			fireEvent.click(screen.getByRole("menuitem", { name: t("common.file") }));
 			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "files", open: true });

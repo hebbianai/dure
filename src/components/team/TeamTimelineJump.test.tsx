@@ -361,4 +361,37 @@ describe("scrolling up to the first message held", () => {
 			"message 32",
 		]);
 	});
+
+	/** The row of message `seq`, with the versions `from` to `to` folded under it. */
+	const folding = (seq: number, from: number, to: number) =>
+		held(seq, seq).map((row): TimelineRow => ({
+			...(row as Extract<TimelineRow, { kind: "message" }>),
+			versions: {
+				messages: held(from, to).flatMap((each) => (each.kind === "message" ? [each.message] : [])),
+				partial: false,
+			},
+		}));
+
+	it("reads earlier messages while most of those held are folded, as nobody can scroll up to them", async () => {
+		const { rerender } = render(timeline(folding(80, 40, 79), { earlier: true }));
+		expect(showEarlier).toHaveBeenCalledTimes(1);
+		rerender(timeline(folding(80, 1, 79), { earlier: true }));
+		await answer(CAME);
+		expect(showEarlier).toHaveBeenCalledTimes(2);
+		// Enough rows to scroll: the person does it.
+		rerender(timeline([...held(1, 20), ...folding(80, 21, 79)], { earlier: true }));
+		await answer(CAME);
+		expect(showEarlier).toHaveBeenCalledTimes(2);
+	});
+
+	it("stands a row before a folded message above the newer version it is under", () => {
+		const extra = { key: "steps", beforeSeq: 2, content: <p>steps</p> };
+		const source = { snapshot: { messages: new Map() }, actions: ACTIONS } as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+		render(
+			<TeamChannelsProvider source={source}>
+				<TeamTimeline conversation={C} rows={[...held(1, 1), ...folding(3, 2, 2)]} granted={[]} inThread={false} onOpenThread={() => {}} extra={extra} />
+			</TeamChannelsProvider>,
+		);
+		expect([...screen.getByRole("list").children].map((row) => row.textContent)).toEqual(["message 1", "steps", "message 3"]);
+	});
 });
