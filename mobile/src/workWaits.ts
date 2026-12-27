@@ -16,13 +16,12 @@ import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
-import { requestFiles } from "./agentChatFiles";
+import { openedDiffs } from "./agentChatFiles";
 import {
-	canAllowPermission,
+	addPermissionAnswers,
 	canRetry,
 	type ChatRequestAnswer,
 	hasOptionDescriptions,
-	permissionAnswer,
 	permissionTitle,
 	questionOptionButton,
 	singleChoiceAnswer,
@@ -88,6 +87,7 @@ export interface ComputerAsks {
 /** The presses on the list's answers. The list is drawn anew with the rest of
  * home, so they outlive its elements. */
 const presses = createRequestPresses();
+const diffs = openedDiffs();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
@@ -143,12 +143,20 @@ export function waitsInline(card: NeedsYouCard): boolean {
 }
 
 /** Tells the presses which answers stand this draw, the computers' asks first, so a new
- * answer under the finger holds still a moment (`requestPress.ts`). */
-export function placeWaits(cards: readonly NeedsYouCard[], { keys, folders }: ComputerAsks): void {
+ * answer under the finger holds still a moment (`requestPress.ts`). What waits on a
+ * lead has its card in Talk alone: its opened changes stay, but it is new on
+ * this list once it waits on the person. */
+export function placeWaits(
+	cards: readonly NeedsYouCard[],
+	{ keys, folders }: ComputerAsks,
+	leadsCards: readonly NeedsYouCard[] = [],
+): void {
+	const requests = cards.map(needsYouKey);
+	diffs.keep([...requests, ...leadsCards.map(needsYouKey)]);
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
-		...cards.map(needsYouKey),
+		...requests,
 	]);
 }
 
@@ -376,7 +384,6 @@ function renderChatPermissionRow(
 					terminalEpoch: row.source.session.terminal_epoch,
 				}).of(pending.request_id)
 			: undefined;
-	const allowOffered = canAllowPermission(rules, refusal !== undefined);
 	const item = element("li", "needs-you__card work-approval");
 	item.dataset.needsYou = row.sessionId;
 	item.dataset.request = key;
@@ -384,8 +391,10 @@ function renderChatPermissionRow(
 	wireCardOpen(item, openCard);
 	item.append(head);
 
-	const files = requestFiles(pending);
-	item.append(element("p", "needs-you__ask", permissionTitle(rules, files.length > 0)), ...files);
+	const { groups, changes, revision } = diffs.forRequest(key, pending);
+	// Talk keeps identical markup. Even a change below the fold needs fresh handlers.
+	if (groups.length) item.dataset.diffRevision = String(revision);
+	item.append(element("p", "needs-you__ask", permissionTitle(rules, groups.length > 0)), ...groups);
 	if (rules.summary) {
 		item.append(withMessageLang(element("pre", "needs-you__summary", rules.summary), rules.summary));
 	}
@@ -411,21 +420,11 @@ function renderChatPermissionRow(
 	open.addEventListener("click", openCard);
 	buttons.append(open);
 	if (answerChat) {
-		const choose = (allow: boolean, className: string, label: string) => {
-			const button = element("button", className, label);
-			button.type = "button";
-			presses.wire(
-				button,
-				key,
-				() => answer?.state === "sending",
-				() => answerChat(card, pending.request_id, permissionAnswer(rules, allow)),
-			);
-			buttons.append(button);
-		};
-		choose(false, "needs-you__action", t("agentChat.permission.deny"));
-		if (allowOffered && rules.allowLabel) {
-			choose(true, "needs-you__action needs-you__action--primary", t(rules.allowLabel));
-		}
+		addPermissionAnswers(buttons, {
+			card: item, key, rules, changes, refused: refusal !== undefined, presses, surface: "list",
+			sending: () => answer?.state === "sending",
+			answer: (value) => answerChat(card, pending.request_id, value),
+		});
 	}
 	item.append(buttons);
 	return item;

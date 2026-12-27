@@ -1566,6 +1566,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1677,6 +1678,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1810,6 +1812,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         }),
     );
     write_viewport(&mut host, 2);
@@ -1914,6 +1917,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -3387,6 +3391,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         turn_failure: None,
                         startup_gate: None,
                         input_reason: None,
+                        fresh_prompt: None,
                     }),
                 })
                 .unwrap(),
@@ -5191,6 +5196,11 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
         ],
     );
     assert!(surface.supports_draft_guarded_keys(&keys()));
+    // Older Hosts accept messages and general guarded keys, but scanning
+    // the queue key there would create a draft. No extra write precedes
+    // the ordinary guarded requests below (record IDs 1 and 2).
+    #[cfg(feature = "local-runtime")]
+    assert!(!surface.supports_queued_message_key(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
     else {
@@ -6463,6 +6473,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         })
     };
     let mut reducer = TerminalStreamReducer::new(fence(), 2, None, Some(3), None, None);
@@ -6580,6 +6591,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         })
     };
     let identity = |conversation_id: &str, revision: u64, output_seq: u64| {

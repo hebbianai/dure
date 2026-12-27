@@ -138,13 +138,19 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("unread.sqlite")).await;
     let message = start_turn();
+    let agent = tail(&store).await.binding.agent_id;
+    let taken = async |of: &str| store.agent_input_taken(&agent, &id(of)).await.unwrap();
+    assert_eq!(taken("client-message-1").await, None);
     store
         .record_agent_turn_intent(&message, None)
         .await
         .unwrap();
+    assert_eq!(taken("client-message-1").await, Some(false));
     acknowledge(&store, 1, "client-message-1").await;
+    assert_eq!(taken("client-message-1").await, Some(true));
     host_records(&store, 1, 1, exited(KILLED)).await;
     store.enqueue_agent_turn(&later(), None).await.unwrap();
+    assert_eq!(taken("client-message-later").await, Some(false));
 
     store
         .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
@@ -155,6 +161,8 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
         waiting(&store).await,
         ["client-message-1-queued", "client-message-later"]
     );
+    // Its provider took it once, but it waits again.
+    assert_eq!(taken("client-message-1").await, Some(false));
     let replaced = tail(&store).await;
     assert!(replaced.active_turn.is_none());
     let newest: Vec<_> = replaced.rows.iter().rev().take(2).collect();
@@ -217,6 +225,7 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
 
     // That provider is killed on the message too.
     acknowledge(&store, 3, "client-message-1-queued").await;
+    assert_eq!(taken("client-message-1").await, Some(true));
     host_records(&store, 3, 2, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(3, 4, 3, 180))
@@ -376,6 +385,60 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
             );
         }
     }
+}
+
+/// A follow-up that had waited in the queue joined the turn, and its steer
+/// got no answer: the conversation says under it that its delivery could not
+/// be confirmed (#4301). Then the provider was killed with the turn's first
+/// message unread. That line is none of the turn's work, so the replacement
+/// queues the first message again. The follow-up is not given again: its
+/// provider never acknowledged it.
+#[tokio::test]
+async fn a_cut_turn_with_an_unconfirmed_drain_gives_only_its_accepted_message_again() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread-unconfirmed-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    let follow_up = later();
+    store
+        .enqueue_agent_turn(&follow_up, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_steer(&session(), &runtime(1), 130)
+        .await
+        .unwrap()
+        .expect("the follow-up joins the running turn");
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session(),
+            runtime: runtime(1),
+            client_message_id: follow_up.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 131,
+        })
+        .await
+        .unwrap();
+    let said = tail(&store).await.rows.into_iter().filter(|row| {
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    });
+    assert_eq!(said.count(), 1);
+    assert!(waiting(&store).await.is_empty());
+    host_records(&store, 1, 1, exited(KILLED)).await;
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
 }
 
 /// A message that had waited in the queue takes the place it had there, ahead

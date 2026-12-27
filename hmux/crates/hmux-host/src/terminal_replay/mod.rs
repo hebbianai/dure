@@ -691,6 +691,9 @@ pub struct TerminalReplay {
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<held_brief::HeldBrief>,
+    /// What became of the last brief left with the Host in this epoch; see
+    /// `held_brief`.
+    left_brief: Option<held_brief::LeftBrief>,
     /// Writes of a fresh brief that wait for the agent's start or are being
     /// written; see `held_brief`.
     awaited_fresh_prompts: usize,
@@ -1065,6 +1068,7 @@ impl TerminalReplay {
             past_start_question: false,
             input_before_provider_start: false,
             held_fresh_prompt: None,
+            left_brief: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
             keys_since_raised: KeysSinceRaised::default(),
@@ -1386,6 +1390,12 @@ impl TerminalReplay {
         self.program_status.direct_launch();
     }
 
+    /// The managed terminal starts this provider through a shell. Its first
+    /// program status can precede the first sighting of that provider.
+    pub(crate) fn observe_managed_shell_launch(&mut self, provider: AgentProvider) {
+        self.program_status.managed_shell(provider);
+    }
+
     #[must_use]
     pub fn current_agent_provider(&self) -> Option<AgentProvider> {
         self.agent_identity
@@ -1532,6 +1542,15 @@ impl TerminalReplay {
         self.agent_prompt_admission_at(target, Instant::now())
     }
 
+    fn working_prompt(&self) -> bool {
+        self.program_state() == Some(ProgramStatusState::Working)
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Working
+                    && runtime.attention == AgentRuntimeAttention::None
+                    && !runtime.background_work
+            })
+    }
+
     fn agent_prompt_admission_at(
         &self,
         target: &AgentPromptTarget,
@@ -1540,7 +1559,17 @@ impl TerminalReplay {
         if self.fresh_prompt_spent(target) {
             return AgentPromptAdmission::Refused;
         }
-        if self.person_input_holds_prompt() {
+        // Only another targeted prompt may join an admitted queue. An
+        // ordinary Enter, a draft (even after a queued prompt), or a
+        // program no longer working retains the ordinary hold. The exact
+        // provider, conversation and dialog checks below always apply.
+        let joins_queue = target.accepts_input_while_working()
+            && self.pending_controller_input
+                == PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
+            && !self.person_enter_holds_keys()
+            && !self.message_left_on_line()
+            && self.working_prompt();
+        if self.person_input_holds_prompt() && !joins_queue {
             // While the program reports a dialog, the person's keys answer it,
             // and its rest settles a bare Enter that did; keys at a startup
             // gate answer the gate, keys at a first-run question answer it,
@@ -2540,7 +2569,15 @@ impl TerminalReplay {
             self.sent_message = None;
             self.forget_queued_prompts();
         } else if agent_started {
-            self.program_status.agent_started(now);
+            if self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
+            {
+                self.forget_exited_agents_brief();
+            }
+            self.program_status
+                .agent_started(now, self.current_agent_provider());
             self.forget_queued_prompts();
             self.start_hold_agent_started(now);
         }
@@ -2566,6 +2603,7 @@ impl TerminalReplay {
             startup_gate,
             // Providers never give one; see `terminal_dialog`.
             input_reason: None,
+            fresh_prompt: self.fresh_prompt_projection(observation.lifecycle),
         };
         self.follow_provider_attention(&projection, now);
         self.agent_runtime_state = Some(projection);

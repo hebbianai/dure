@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod push_request;
 pub(crate) mod repository;
 use dure_app::{
     AgentCloudResultV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
@@ -129,6 +130,9 @@ pub(crate) fn without_push_request(input: &str) -> String {
         .find_map(|request| input.split_once(request))
         .expect("the first message says what to publish");
     let (_, later) = rest.split_once("at `COMMIT`").expect("its last line");
+    let later = later
+        .split_once("Changes not pushed.")
+        .map_or(later, |(_, later)| later);
     assert!(!later.contains("at `COMMIT`"), "said twice");
     format!("{message}{later}")
 }
@@ -283,6 +287,8 @@ pub(crate) async fn resume(
             &turn,
             input,
             "Dure stopped while the turn was running.",
+            // Somebody stopped that turn: nobody waits for its answer.
+            false,
         )
         .await
         .map_err(|_| unavailable())?;
@@ -359,6 +365,10 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         .await
         .map_err(|_| unavailable())?;
         let started = journal.sequence().await != 0;
+        let place = match provider.kind {
+            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await),
+            _ => None,
+        };
         if started && provider.kind == ManagedProviderKind::Codex {
             // The slot and registry check above exclude a live client here.
             // A replacement backend cannot inherit the old exec process. Say
@@ -376,15 +386,14 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                     &turn,
                     input,
                     "Dure restarted while the turn was running.",
+                    // Without a client that can run nobody can ask.
+                    executable(provider).is_ok() && place.as_ref().is_some_and(Result::is_ok),
                 )
                 .await
                 .map_err(|_| unavailable())?;
             }
         }
-        let codex_cwd = match provider.kind {
-            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await?.1),
-            _ => None,
-        };
+        let codex_cwd = place.transpose()?.map(|place| place.1);
         let (_, first_message) =
             structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
         if !started {

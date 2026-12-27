@@ -156,7 +156,7 @@ export type DureRequestFailureV1 =
 
 /** An error is stored, logged and sent in a crash report, so one whose route
  * stopped on the way names no jump host, neither in `message` nor in `details`:
- * `failedJumpHostOf` does, for Settings → Backends (#2458). */
+ * `failedJumpHostOf` does, for Settings → Servers (#2458). */
 export class DureBackendRequestError extends Error {
 	readonly details?: Record<string, unknown>;
 
@@ -168,7 +168,7 @@ export class DureBackendRequestError extends Error {
 	) {
 		super(
 			failedJumpHostIn(details)
-				? t("ipc.dureBackend.stoppedOnTheWay")
+				? t("ipc.dureBackend.stoppedOnTheWay", { page: t("settings.nav.servers") })
 				: message,
 		);
 		this.name = "DureBackendRequestError";

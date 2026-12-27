@@ -360,6 +360,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
@@ -923,6 +924,7 @@ async fn prepare_control_plane(
             agent_providers,
         )),
         typed_messages: crate::agent_inbox::TypedMessages::default(),
+        first_prompts: crate::first_prompt::FirstPrompts::default(),
         workflow_prompt_activity_observer: Arc::new(
             workflow_launch::HmuxWorkflowPromptActivityObserver::new(
                 hmux_identity.discovery_root.clone(),
@@ -956,6 +958,7 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        schedule_review: Default::default(),
         agent_directory_root: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)

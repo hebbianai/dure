@@ -28,7 +28,11 @@ import {
 	type AgentChatRuntimeInvalidationListener,
 	AgentChatRuntimeInvalidationRelay,
 } from "@/lib/agents/chat/agentChatRuntimeInvalidationRelay";
-import { resendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import { answerCloudQuestion } from "@/lib/agents/chat/cloudQuestion";
+import {
+	resendFailedTurn,
+	sendUnconfirmedAgain,
+} from "@/lib/agents/chat/failedTurnResend";
 import {
 	type AgentChatSessionSnapshot,
 	type RestoreRetainedInput,
@@ -355,6 +359,14 @@ export class AgentChatSessionController {
 
 	resendFailedTurn(): Promise<void> {
 		return resendFailedTurn(this.port);
+	}
+
+	sendUnconfirmedAgain(clientMessageId: string): Promise<void> {
+		return sendUnconfirmedAgain(this.port, clientMessageId);
+	}
+
+	answerCloudQuestion(itemId: string, message?: string): Promise<void> {
+		return answerCloudQuestion(this.port, itemId, message);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {

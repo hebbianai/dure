@@ -1007,6 +1007,7 @@ version = "0.1.0"
 dependencies = [
  "agent-orchestration",
  "dure-app",
+ "dure-provider-hooks",
  "log",
  "serde",
  "serde_json",
@@ -1277,8 +1278,10 @@ name = "dure-provider-profile"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dunce",
  "dure-app",
  "dure-git-checkout",
+ "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-transcript",
  "fs2",

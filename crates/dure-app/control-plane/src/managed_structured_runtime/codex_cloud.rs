@@ -120,6 +120,9 @@ struct Clients {
     running: Option<Running>,
     probe: Option<Running>,
     checked: Option<(std::time::SystemTime, u64)>,
+    /// Every message so far, while Codex surely has none of them: the next one
+    /// may begin the thread. Not known after a restart.
+    unsent: Option<Vec<String>>,
 }
 
 impl Clients {
@@ -174,7 +177,7 @@ impl CodexCloud {
     async fn command(
         &self,
         binding: &AgentInteractionBindingV1,
-        intent: &AgentStartTurnIntentV1,
+        begins: bool,
         clients: &mut Clients,
     ) -> Result<Command, CommandError> {
         // Recheck the exact generation at every exec, without running local
@@ -203,7 +206,7 @@ impl CodexCloud {
             Some(id) if dure_provider_adapter::exact_uuid_identity(id) => {
                 command.args(["resume", id]);
             }
-            None if self.first_message == intent.client_message_id => {
+            None if begins => {
                 if let Some(id) = &self.environment_id {
                     command.args(["--env", id]);
                 }
@@ -256,7 +259,17 @@ impl CodexCloud {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let mut command = match self.command(binding, intent, &mut slot).await {
+        let begins = binding.provider_conversation_ref.is_none()
+            && (slot.unsent.is_some() || self.first_message == intent.client_message_id);
+        // The task is in what Codex never got, not always in what follows it.
+        let mut inputs = slot.unsent.take().unwrap_or_default();
+        inputs.retain(|input| *input != intent.input);
+        inputs.push(intent.input.clone());
+        let command = self.command(binding, begins, &mut slot).await;
+        if begins && command.is_err() {
+            slot.unsent = Some(inputs.clone());
+        }
+        let mut command = match command {
             Err(error) if committed.is_none() && error.code.starts_with("cloud_") => {
                 // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
@@ -273,18 +286,29 @@ impl CodexCloud {
         // The thread remembers what its first message says for every later one.
         let (input, added) = if binding.provider_conversation_ref.is_none() {
             let repository = cloud::repository::read(&self.cwd, &self.forge).await;
-            let request = result::request(&branch, &repository);
-            let added = AgentCloudPushRequestV1 {
-                branch: branch.clone(),
-                repository: repository.seen_by,
-            };
-            (format!("{}\n\n{request}", intent.input), Some(added))
+            let home = self.profiles.dure_home();
+            let allowed = repository.name.as_ref().is_some_and(|name| {
+                repository.seen_by != AgentCloudRepositoryV1::Private
+                    && dure_provider_profile::cloud_push_allowed(home, name, repository.seen_by)
+            });
+            let asked = cloud::push_request::push_request(&branch, &repository, allowed);
+            let request = result::request(&branch, &asked);
+            (
+                format!("{}\n\n{request}", inputs.join("\n\n")),
+                Some(asked.added),
+            )
         } else {
             (intent.input.clone(), None)
         };
-        let mut child = command
-            .spawn()
-            .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                if begins {
+                    slot.unsent = Some(inputs);
+                }
+                return Err(protocol_error("Could not launch Codex CLI."));
+            }
+        };
         let mut stdin = child
             .stdin
             .take()
@@ -328,6 +352,8 @@ impl CodexCloud {
             branch,
             added,
             pushed: None,
+            unpushed: false,
+            forge: self.forge.clone(),
         };
         tokio::spawn(async move {
             let _finished = finished;
@@ -356,7 +382,16 @@ impl CodexCloud {
             if matches!(&result, Err(e) if e.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE) {
                 let _ = running.child.start_kill();
             }
+            // Codex says the thread before it submits the message. A client that
+            // ended by itself without a word of one never submitted it.
+            let silent = matches!(result, Ok(End::Disconnected(None)))
+                && stream.thread.is_none()
+                && !running.interrupted;
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
+                Ok(Ok(status)) if silent && status.code().is_some_and(|code| code != 0) => {
+                    clients.unsent = Some(inputs);
+                    format!("Codex CLI ended with {status}.")
+                }
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
                 Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
                 Err(_) => {
@@ -388,9 +423,7 @@ impl CodexCloud {
                     error,
                 })),
             };
-            let _ = stream
-                .finish(end, running.interrupted, &errors, &status)
-                .await;
+            let _ = stream.finish(end, &running, &errors, &status).await;
         });
         receipt.await.map_err(|_| unconfirmed())?
     }
@@ -467,6 +500,9 @@ struct Turn {
     added: Option<AgentCloudPushRequestV1>,
     /// The commit its answer says that it pushed there.
     pushed: Option<String>,
+    /// Whether its last answer says that it left changes in the cloud.
+    unpushed: bool,
+    forge: Forge,
 }
 
 async fn append(
@@ -500,6 +536,7 @@ pub(super) async fn close_interrupted(
     turn: &AgentTimelineActiveTurnV1,
     input: Option<AgentTimelineItemBodyV1>,
     cause: &str,
+    follow: bool,
 ) -> Result<(), CommandError> {
     let branch = cloud::result_branch(binding);
     let snapshot = journal.existing_rows().await?;
@@ -520,7 +557,7 @@ pub(super) async fn close_interrupted(
         .max_by_key(|(sequence, _)| *sequence);
     let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
-        return lost_client(journal, turn, input, cause, resumable).await;
+        return lost_client(journal, turn, input, cause, resumable, follow).await;
     };
     let told = snapshot.rows.iter().any(|row| {
         row.item.turn_id.as_ref() == Some(&turn.turn_id)
@@ -538,6 +575,12 @@ pub(super) async fn close_interrupted(
     append(journal, turn, input.into_iter().chain(end)).await
 }
 
+/// Whether `turn` is Dure's own question for the answer of a turn it lost.
+fn asks_for_lost_answer(turn: &AgentTimelineActiveTurnV1) -> bool {
+    let id = turn.client_message_id.as_str();
+    id.starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX)
+}
+
 /// Only this turn's exec session ended. Release the local turn and keep the
 /// binding ready for an explicit resume in the same commit.
 pub(super) async fn lost_client(
@@ -546,8 +589,15 @@ pub(super) async fn lost_client(
     input: Option<AgentTimelineItemBodyV1>,
     cause: &str,
     resumable: bool,
+    follow: bool,
 ) -> Result<(), CommandError> {
-    let lost = CodexCloudContactLostV1::new(cause, resumable);
+    // Without an answer to its input nobody knows whether the cloud took it.
+    let follow = follow && resumable && input.is_none() && !asks_for_lost_answer(turn);
+    let lost = if follow {
+        CodexCloudContactLostV1::followed(cause)
+    } else {
+        CodexCloudContactLostV1::new(cause, resumable)
+    };
     let detail = serde_json::to_string(&lost)
         .map_err(|_| protocol_error("Could not record the lost cloud client."))?;
     append(
@@ -611,13 +661,31 @@ impl Turn {
         }
     }
 
-    async fn lost_client(&self, reason: &str) -> Result<(), CommandError> {
+    /// Dure's question for a lost answer, refused before it began, waits for
+    /// the network and for a rate limit as it does for a busy thread. A
+    /// failure without a reason of its own is here one to connect: any other
+    /// may follow the submission, and is unconfirmed.
+    fn or_wait(&self, failure: Failure) -> Failure {
+        let waits = matches!(
+            failure.error.code.as_str(),
+            "cloud_turn_failed" | "rate_limit"
+        );
+        if waits && self.ack.is_some() && asks_for_lost_answer(&self.turn) {
+            Failure::busy()
+        } else {
+            failure
+        }
+    }
+
+    async fn lost_client(&self, client: &Running, reason: &str) -> Result<(), CommandError> {
         lost_client(
             &self.journal,
             &self.turn,
             None,
             reason,
             self.thread.is_some(),
+            // Dure hurried it for the next message, which starts now.
+            !client.hurried,
         )
         .await
     }
@@ -625,10 +693,11 @@ impl Turn {
     async fn finish(
         &mut self,
         end: End,
-        interrupted: bool,
+        client: &Running,
         stderr: &events::Diagnostics,
         status: &str,
     ) -> Result<(), CommandError> {
+        let interrupted = client.interrupted;
         let before_start = self.committed.is_some() && self.thread.is_some();
         let diagnostic = || stderr.failure(before_start);
         // A dropped stream, a Stop, or malformed output cannot prove
@@ -652,15 +721,17 @@ impl Turn {
             End::Failed(failure) => failure,
             End::Unrecorded => {
                 let reason = "Dure could not record the output of Codex CLI.";
-                return self.lost_client(reason).await;
+                return self.lost_client(client, reason).await;
             }
-            End::Disconnected(error) if self.ack.is_some() => error.unwrap_or_else(diagnostic),
+            End::Disconnected(error) if self.ack.is_some() => {
+                self.or_wait(error.unwrap_or_else(diagnostic))
+            }
             End::Disconnected(error) => {
                 let reason = error.or_else(|| diagnostic().classified()).map_or_else(
                     || status.to_owned(),
                     |f| format!("Codex CLI reported {}: {}", f.error.code, f.error.detail),
                 );
-                return self.lost_client(&reason).await;
+                return self.lost_client(client, &reason).await;
             }
         };
         let result = if self.committed.is_some() {
@@ -682,9 +753,9 @@ impl Turn {
         .await
     }
 
-    /// Whoever hears that the turn ended finds its branch in the project. A
-    /// Stop, or a next message that waited long enough, ends the fetch.
-    async fn bring_result(&self, commit: String) -> Result<(), CommandError> {
+    /// What `work` finds after the turn's last answer. A Stop, or a next
+    /// message that waited long enough, ends it with nothing.
+    async fn unless_hurried<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         if let Some(client) = self.active.lock().await.client(&self.turn) {
             client.bringing = true;
         }
@@ -700,15 +771,38 @@ impl Turn {
                 }
             }
         };
-        let result = tokio::select! {
-            result = cloud::bring_result(&self.cwd, &self.branch, &commit) => result,
-            () = hurried => AgentCloudResultV1 {
-                branch: self.branch.clone(),
-                commit: commit.clone(),
-                state: AgentCloudResultStateV1::NotFetched,
-            },
-        };
+        tokio::select! {
+            found = work => Some(found),
+            () = hurried => None,
+        }
+    }
+
+    /// Whoever hears that the turn ended finds its branch in the project.
+    async fn bring_result(&self, commit: String) -> Result<(), CommandError> {
+        let brought = cloud::bring_result(&self.cwd, &self.branch, &commit);
+        let result = self.unless_hurried(brought).await;
+        let result = result.unwrap_or_else(|| AgentCloudResultV1 {
+            branch: self.branch.clone(),
+            commit: commit.clone(),
+            state: AgentCloudResultStateV1::NotFetched,
+        });
         self.append([result.into_body()]).await
+    }
+
+    /// Who sees the repository is read again: it may have changed since the
+    /// first message.
+    async fn say_waiting(&self) -> Result<(), CommandError> {
+        let read = cloud::repository::read(&self.cwd, &self.forge);
+        let (repository, name) = match self.unless_hurried(read).await {
+            Some(found) => (found.seen_by, found.name),
+            None => (AgentCloudRepositoryV1::Unknown, None),
+        };
+        let waiting = AgentCloudChangesWaitingV1 {
+            branch: self.branch.clone(),
+            repository,
+            name,
+        };
+        self.append([waiting.into_body()]).await
     }
 
     /// A successful probe proves the cloud is free. Give the previous
@@ -847,11 +941,14 @@ impl Turn {
                     if let Some(commit) = result::named_commit(text, &self.branch) {
                         self.pushed = Some(commit.to_owned());
                     }
+                    self.unpushed = result::says_unpushed(text);
                     self.message(text.into()).await?
                 }
                 Some(Event::Completed) if self.ack.is_none() => {
                     if let Some(commit) = self.pushed.take() {
                         self.bring_result(commit).await?;
+                    } else if self.unpushed {
+                        self.say_waiting().await?;
                     }
                     return Ok(End::Completed);
                 }
@@ -871,7 +968,7 @@ impl Turn {
                         // for a start, even across reconnects.
                         reconnecting = true;
                     } else {
-                        return Ok(End::Failed(failure));
+                        return Ok(End::Failed(self.or_wait(failure)));
                     }
                 }
                 Some(Event::Failed(failure)) => {
@@ -881,7 +978,7 @@ impl Turn {
                     return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
                         reported.unwrap_or(failure)
                     } else {
-                        failure
+                        self.or_wait(failure)
                     }));
                 }
                 _ => {}

@@ -2,7 +2,8 @@ import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { launchAccountNote } from "@/lib/work/launchAccountNotice";
+import { UncutText } from "./UncutText";
+import { launchAccountNote, launchAccountReset } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -309,7 +310,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									name={name}
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
-									sideOpen={Boolean(side?.open)} workShown={workShown}
+									sideOpen={Boolean(side?.open)}
 									onOpenTerminal={terminalShown ? null : answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
@@ -739,7 +740,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
-	sideOpen, workShown,
+	sideOpen,
 	onOpenTerminal,
 	reviewAction,
 	fileContext,
@@ -750,7 +751,6 @@ function DirectTimeline({
 	name: string;
 	asking?: Agent;
 	sideOpen: boolean;
-	workShown: boolean;
 	onOpenTerminal?: (() => void) | null;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
@@ -783,7 +783,7 @@ function DirectTimeline({
 			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
 		);
 	const account = startedHere ? started.accountNotice : undefined;
-	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const reset = account && launchAccountReset(account);
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
 	const notice = startedHere && account && launchAccountNote(
 		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
@@ -828,13 +828,15 @@ function DirectTimeline({
 					onOpenThread={noThread}
 					onLatestShown={setLatest}
 					rowsAtEnd
+					messageLineHeight={Math.max(lineHeight, 1.65)}
+					// Adjacent rows already contribute 2px each to the 12px gap.
+					groupedMessagePadding={8}
 					extra={steps}
 				/>
 			)}
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks
 				agent={asking}
-				workBeside={workShown}
 				title={name}
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
@@ -845,7 +847,7 @@ function DirectTimeline({
 					{notice && (
 						<div className="mt-1">
 							<span role="status">
-								{notice.text}
+								<UncutText text={notice.text} whole={notice.whole} />
 								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
 							</span>{" "}
 							{notice.suggestion && row.agent?.app && (

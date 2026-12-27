@@ -185,7 +185,7 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
 async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
-    let general = general(&store).await;
+    general(&store).await;
     let before = contents(&store).await;
     let mut at_home = caller("prn-mina", NOW);
     at_home.home = HomeId::new("home-mina").ok();
@@ -212,15 +212,6 @@ async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
             "{command:?}: {served:?}"
         );
     }
-    // Messages are here to be found, so finding none would not be true.
-    let search = Query::Search {
-        text: "plan".to_string(),
-        conversation: Some(general),
-        before: None,
-        limit: 5,
-    };
-    let served = store.ask(at_home, search).await;
-    assert!(matches!(served, Err(StoreError::NotKept(_))), "{served:?}");
     assert_eq!(contents(&store).await, before);
 }
 

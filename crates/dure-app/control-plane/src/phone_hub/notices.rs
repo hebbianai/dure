@@ -1684,7 +1684,7 @@ pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) ->
 /// question's answer holds for ([`project_folder`]).
 ///
 /// [`project_folder`]: crate::project_catalog::project_folder
-async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
+pub(super) async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
     let workspace = state
         .store
         .workspace(sender.workspace_id.as_ref()?)

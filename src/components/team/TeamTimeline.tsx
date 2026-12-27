@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -9,12 +9,13 @@ import { teamPictures } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
 import { askedMessagePlace } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationKey } from "@/lib/team/teamModel";
-import { noticeKey } from "@/lib/team/teamNotices";
+import type { ConversationKey, TeamNotice } from "@/lib/team/teamModel";
+import { noticeText } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 import { showToast } from "@/lib/toast";
@@ -70,6 +71,8 @@ export function TeamTimeline({
 	onOpenThread,
 	onLatestShown,
 	rowsAtEnd = false,
+	messageLineHeight,
+	groupedMessagePadding,
 	extra,
 }: {
 	conversation: ConversationKey;
@@ -81,12 +84,17 @@ export function TeamTimeline({
 	onLatestShown?: (shown: boolean) => void;
 	/** A few messages sit above the box they are answered in. */
 	rowsAtEnd?: boolean;
+	messageLineHeight?: number;
+	/** Extra space above a continuation, measured as part of the virtual row. */
+	groupedMessagePadding?: number;
 	/** Shown only while its message is among the rows, when it names one. */
 	extra?: TimelineExtraRow;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
 	const { snapshot, actions } = useTeamChannels();
+	const { personalPage } = useWorkspaceSettings();
+	const failureText = useEffectEvent((notice: TeamNotice) => noticeText(notice, personalPage));
 	// The message the person asked to see (`goToMessage`). The timeline that
 	// can bring it takes the request and sees it through: a thread once the
 	// message is among its rows, a conversation once it holds messages. A
@@ -140,7 +148,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			if (!current) return;
 			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
-			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason, outcome.notice.profile)));
+			else end(outcome.taken ? t("team.message.notHere") : failureText(outcome.notice));
 		});
 		return () => {
 			current = false;
@@ -161,7 +169,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			clearTimeout(slow);
 			setReadingEarlier(false);
-			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason, outcome.notice.profile)));
+			if (!outcome.taken) showToast(failureText(outcome.notice));
 		});
 		// Away from the start before then: nothing is said of it.
 		return () => clearTimeout(slow);
@@ -234,6 +242,7 @@ export function TeamTimeline({
 						ref={highlighted && marked.focus ? focusMarked : undefined}
 						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
+						style={{ lineHeight: messageLineHeight, paddingTop: row.grouped ? groupedMessagePadding : undefined }}
 						className={
 							highlighted
 								? "rounded-md bg-glass-tint-selected/70 outline-none transition-colors"
@@ -253,7 +262,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked, messageLineHeight, groupedMessagePadding]);
 	// The lines before the first message stand above the list, not in it.
 	// The list keeps the row at its top where it is when rows come before
 	// it, and a day's line stays first when earlier messages of that day

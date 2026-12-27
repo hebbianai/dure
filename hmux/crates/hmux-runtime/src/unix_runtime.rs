@@ -347,6 +347,8 @@ fn advertised_base_capabilities() -> Vec<String> {
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string());
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
+    capabilities
+        .push(hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY.to_string());
     capabilities.push(
         hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY.to_string(),
     );
@@ -2575,6 +2577,11 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
         session_host.observe_direct_agent_launch(&fence)?;
+    } else if packet.session_class == SessionClass::Managed
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, &provider_identity_program)
+    {
+        session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,
@@ -6612,6 +6619,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
 
@@ -6667,6 +6675,7 @@ mod tests {
                 turn_failure: None,
                 startup_gate: None,
                 input_reason: None,
+                fresh_prompt: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 hmux_host::local_protocol::ProviderConversationIdentityProjection {

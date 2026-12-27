@@ -41,6 +41,12 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
+Its `refusals` section counts the starts, account moves and restarts that a check
+stopped on this computer in the last 30 days, by first reason, and whether the
+next try got through. It reads the local backend's records without starting the
+backend, sends nothing and never changes the exit status. `coverage: partial`
+means that some refusals leave no record yet; `not_recorded` names them.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect
@@ -262,6 +268,14 @@ Pause a schedule in place with `dure schedule set ID --disabled --expected-revis
 and resume it with `--enabled`. The same command can change `--cron`, `--timezone`,
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
+
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
 
 A scheduled run whose provider doesn't trust its folder waits for the person's
 answer in Dure while the app is open on the backend's computer. `dure schedule

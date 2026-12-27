@@ -194,6 +194,41 @@ impl Opened {
         .await
     }
 
+    /// Clears the stored attempt of `delivery`, once its route has settled
+    /// it. Whether nothing of it is left to clear.
+    pub(crate) async fn typing_arrived(&self, delivery: DeliveryId) -> Result<bool, PersonalError> {
+        let kept = self.store.serve_home(move |host, _, _| {
+            let found = host.facts.delivery(&delivery);
+            let settled = found
+                .as_ref()
+                .is_none_or(|delivery| delivery.state == DeliveryState::Taken);
+            let message = found
+                .as_ref()
+                .filter(|_| settled)
+                .and_then(|found| {
+                    let message = host.facts.message(&found.conversation, found.seq)?;
+                    unconfirmed(&message.not_delivered, found).then_some((found, message))
+                })
+                .map(|(found, mut message)| {
+                    message.not_delivered.retain(|notice| {
+                        notice.agent != found.principal || notice.limit.as_str() != UNCONFIRMED
+                    });
+                    HomeChange::DeliveryNotices {
+                        starting: false,
+                        message: message.id,
+                        notices: message.not_delivered,
+                    }
+                });
+            let done = Served {
+                answer: Ok(settled),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            };
+            (done, message.into_iter().collect())
+        });
+        refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
+    }
+
     /// The deliveries that wait to go to `home`'s agents, oldest first,
     /// made after `after` when it names one, at most `limit`, each with its
     /// agent. Those for the agents in `passed` are passed over: what waits

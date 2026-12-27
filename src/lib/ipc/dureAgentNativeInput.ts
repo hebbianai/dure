@@ -194,6 +194,33 @@ export async function answerNativeAgentQuestion(
 	);
 }
 
+/** The person's answer to one question of an ask. */
+export interface NativeAgentQuestionAnswer {
+	readonly question: string;
+	readonly labels: readonly string[];
+	readonly ownWords?: string;
+}
+
+/** Answers all questions the native agent asks at once through
+ * `agent_runtime.native.answer_questions`, one entry per question: the Host
+ * hands them to the agent as they are, and types nothing. It takes one set
+ * per question, and only while it says that it takes them. A backend that
+ * predates it refuses before anything is sent. */
+export async function answerNativeAgentQuestions(
+	target: NativeAgentPromptTargetV1,
+	attentionId: string,
+	answers: readonly NativeAgentQuestionAnswer[],
+	options?: { invokeCommand?: DureBackendInvoke },
+): Promise<NativeAgentAnswerReceiptV1> {
+	return sendNativeAgentAnswer(
+		target,
+		attentionId,
+		"agent_runtime.native.answer_questions",
+		answers.length > 0 ? { answers } : undefined,
+		options?.invokeCommand,
+	);
+}
+
 /** Sends one answer to the attention `attentionId` names through
  * `operation`, with `answer`, the fields that say what it picks (none when
  * the caller found them malformed). The exact selection revision is read
@@ -204,8 +231,9 @@ async function sendNativeAgentAnswer(
 	attentionId: string,
 	operation:
 		| "agent_runtime.native.answer"
-		| "agent_runtime.native.answer_question",
-	answer: Record<string, string> | undefined,
+		| "agent_runtime.native.answer_question"
+		| "agent_runtime.native.answer_questions",
+	answer: Record<string, unknown> | undefined,
 	invokeCommand: DureBackendInvoke | undefined,
 ): Promise<NativeAgentAnswerReceiptV1> {
 	if (
@@ -262,7 +290,10 @@ async function sendNativeAgentAnswer(
 		result?.schemaVersion !== 1 ||
 		receipt?.terminalEpoch !== target.expectedTerminalEpoch ||
 		receipt.attentionId !== attentionId ||
-		receipt.state !== "written_to_pty"
+		receipt.state !==
+			(operation === "agent_runtime.native.answer_questions"
+				? "handed_over"
+				: "written_to_pty")
 	) {
 		throw refused(
 			"agent_runtime_native_answer_unconfirmed",

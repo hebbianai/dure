@@ -18,12 +18,12 @@ use super::{
     read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use dure_private_files::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The most copies kept of one settings file; the oldest go first.
@@ -428,12 +428,9 @@ impl<'a> SettingsKeeper<'a> {
     /// again goes. Where another session has saved since, the copy stays.
     pub(super) fn undo(self) {
         for (path, kept) in &self.kept {
-            let identity = |path: &Path| {
-                std::fs::symlink_metadata(path)
-                    .map(|metadata| (metadata.dev(), metadata.ino()))
-                    .ok()
-            };
-            if identity(path) == identity(kept) {
+            if let (Ok(current), Ok(copy)) = (Entry::at(path), Entry::at(kept))
+                && current.id() == copy.id()
+            {
                 let _ = std::fs::remove_file(kept);
             }
         }

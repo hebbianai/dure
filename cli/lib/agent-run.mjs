@@ -254,6 +254,11 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   if (reason === "planned") {
     return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
   }
+  if (reason === "first") {
+    const left = `${accountNotice.leftPercent}% left`;
+    const why = accountNotice.resetsAtMs === undefined ? left : `${left}, its week ends ${limitResetTime(accountNotice.resetsAtMs)}`;
+    return { code: "account_used_first", cause, message: `Using ${chosen} for this Run: ${why}.` };
+  }
   const window = limit.window === "5h" ? "5-hour" : limit.window;
   const scope = limit.scope ? ` for ${limit.scope}` : "";
   const reset = limitResetTime(limit.resetsAtMs);

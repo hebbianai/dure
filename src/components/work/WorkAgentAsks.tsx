@@ -21,7 +21,9 @@ import {
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { FailedTurnBar } from "@/components/team/TeamAgentNow";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
+import { useWorkFailedTurnSwitch } from "@/components/work/useWorkFailedTurnSwitch";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { useGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
@@ -31,7 +33,8 @@ import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { limitedToModel, presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -40,7 +43,6 @@ export function WorkAgentAsks({
 	agent,
 	title,
 	line,
-	workBeside = false,
 	onOpenTerminal,
 }: {
 	/** The app's agent the conversation is with, while the card is the
@@ -51,9 +53,6 @@ export function WorkAgentAsks({
 	title?: string;
 	/** The line of what the agent does now. */
 	line: ReactNode;
-	/** Its work shows beside, with the ways on after a failed turn: this
-	 * keeps the reason alone. */
-	workBeside?: boolean;
 	/** Opens this agent's terminal view in place when a request can only be
 	 * answered in the terminal; falls back to the agent's large window. Null
 	 * while that terminal shows already: the card offers no way there. */
@@ -62,7 +61,7 @@ export function WorkAgentAsks({
 	const target = agent && agentSessionWindowTarget(agent);
 	if (!agent || !target) return line;
 	return target.kind === "chat" ? (
-		<ChatAgentAsks agent={agent} profile={target.profile} line={line} workBeside={workBeside} />
+		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
 	) : (
 		<TerminalAgentAsks
 			agent={agent}
@@ -85,7 +84,7 @@ function TerminalAgentAsks({
 	line: ReactNode;
 	onOpenTerminal?: (() => void) | null;
 }) {
-	const { runtime } = useNativeAgentResponseState(agent);
+	const { runtime, state } = useNativeAgentResponseState(agent);
 	// This conversation's one answer, kept for the agent's terminal
 	// generation as its Chat keeps its own.
 	const [requestAnswer, setRequestAnswer] =
@@ -111,6 +110,7 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
+	if (state === "error") return <WorkStoppedAgent agent={agent}>{line}</WorkStoppedAgent>;
 	// Answered from here: the line would still name the wait until the agent
 	// takes the answer up.
 	const answered =
@@ -130,15 +130,13 @@ function ChatAgentAsks({
 	agent,
 	profile,
 	line,
-	workBeside,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
-	workBeside: boolean;
 }) {
 	const { state } = useAgentDisplayState(agent);
-	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} workBeside={workBeside} />;
+	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (
@@ -147,26 +145,30 @@ function ChatAgentAsks({
 }
 
 /** Why a Chat Agent's last turn failed and what helps, as its pane says it
- * (#4284); the line where its session holds no reason. */
+ * (#4284), also while the work beside says it too (#4493): the person reads
+ * this conversation. The line where its session holds no reason. */
 function ChatAgentFailedTurn({
 	agent,
 	profile,
 	line,
-	workBeside,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
-	workBeside: boolean;
 }) {
 	const session = useAgentChatSession(agent.id, profile);
-	const recovery = useWorkTurnRecovery(agent);
+	const failure = session.activeTurn
+		? undefined
+		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
+	const model = presentedModel(launchSelection?.presentation);
+	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
+	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
+	const goOn = useGoOn(agent, failure?.itemId);
 	// No turn failed: the agent's runtime ended, or a message waits for it.
-	// The composer beside has that notice already.
 	const exit = currentProviderExit(session);
 	if (exit)
-		return workBeside ? null : (
+		return (
 			<AsksPlace>
 				<ChatProviderExitNotice
 					exit={exit}
@@ -176,14 +178,22 @@ function ChatAgentFailedTurn({
 				/>
 			</AsksPlace>
 		);
-	const failure = session.activeTurn
-		? undefined
-		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	if (!failure) return line;
-	const presentation = presentTurnFailure(failure.reason, failure.cause);
-	if (workBeside) return <FailedTurnBar failure={{ ...presentation, recoveries: [] }} />;
+	const reason = presentTurnFailure(failure.reason, failure.cause);
 	const closed = disabled || launchSelection?.presentation.switching === true;
 	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
+	// Nothing else to press: the pane knows no way on, or the message can't be
+	// sent again, as when the answer broke off midway.
+	const stuck =
+		(reason.recoveries.length === 0 || (!resends && reason.recoveries.every((way) => way === "retry"))) &&
+		failure.itemId !== session.resentFailureItemId &&
+		session.queuedMessages.length === 0;
+	// A conversation too long for its model would stop at once again.
+	const said =
+		stuck && failure.reason !== "context_window_exceeded"
+			? { ...reason, recoveries: [...reason.recoveries, "go_on" as const] }
+			: reason;
+	const presentation = recovery.limitedModel ? limitedToModel(said, recovery.limitedModel) : said;
 	return (
 		<ChatTurnFailureSurfaceProvider
 			recovery={recovery}
@@ -191,11 +201,16 @@ function ChatAgentFailedTurn({
 			openModelPicker={launchSelection && recovery.chooseAccount}
 			// Why a send did not go is said under the failure.
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+			goOn={closed ? undefined : goOn}
 		>
-			<FailedTurnBar failure={presentation}>
+			<FailedTurnBar failure={presentation} stop={{ sinceMs: failure.createdAtMs }}>
 				{recovery.answered && (
 					<span className="mt-0.5 basis-full text-muted-foreground">{t("agents.row.switchingAccount")}</span>
 				)}
+				{move.note && (
+					<span className="mt-0.5 basis-full text-muted-foreground">{move.note}</span>
+				)}
+				{move.confirmation && <div className="mt-1 basis-full">{move.confirmation}</div>}
 				{session.actionError && (
 					<ActionErrorText
 						className="mt-0.5 basis-full"
@@ -203,6 +218,7 @@ function ChatAgentFailedTurn({
 					/>
 				)}
 			</FailedTurnBar>
+			{move.dialog}
 		</ChatTurnFailureSurfaceProvider>
 	);
 }

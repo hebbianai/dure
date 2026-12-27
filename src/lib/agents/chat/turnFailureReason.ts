@@ -64,12 +64,16 @@ export type TurnFailureRecovery =
 	| "choose_model"
 	| "check_updates"
 	/** Send the failed turn's message again: the cause may pass by itself. */
-	| "retry";
+	| "retry"
+	/** Tell the agent to go on from where it stopped (#4550). */
+	| "go_on";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
  * provider's own words beneath it, and the recoveries it justifies. */
 export interface TurnFailurePresentation {
 	readonly copy: string;
+	/** What the sentence names. */
+	readonly vars?: Record<string, string>;
 	readonly detail: TurnFailureDetail | null;
 	readonly recoveries: readonly TurnFailureRecovery[];
 }
@@ -201,6 +205,20 @@ export function presentTurnFailure(
 			: undefined;
 	const { copy, recoveries } = refined ?? REASON_COPY[reason];
 	return { copy, detail: causeDetail(cause, reason, copy), recoveries };
+}
+
+/** A limit of one model, as its sentence and ways on: another model goes on
+ * with the same account (#4493). */
+export function limitedToModel(
+	failure: TurnFailurePresentation,
+	model: string,
+): TurnFailurePresentation {
+	return {
+		...failure,
+		copy: "agents.chat.turnFailure.modelLimit",
+		vars: { model },
+		recoveries: [...failure.recoveries, "choose_model"],
+	};
 }
 
 /** Store-derived current failure, independent of the displayed row window. */
