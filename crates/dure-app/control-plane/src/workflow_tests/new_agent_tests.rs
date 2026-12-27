@@ -134,7 +134,10 @@ fn child_note(key: &str, root: &TempDir) -> Value {
     request
 }
 
-pub(super) async fn start(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
+pub(super) async fn start(
+    state: &ServiceState,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
