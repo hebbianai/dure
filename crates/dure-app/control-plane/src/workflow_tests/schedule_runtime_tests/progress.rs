@@ -343,13 +343,13 @@ async fn a_turn_at_nine_minutes_breaks_the_streak_even_if_the_provider_asks_late
 }
 
 #[tokio::test]
-async fn a_gate_at_ten_minutes_takes_precedence_and_keeps_its_original_reason() {
+async fn only_sign_in_and_usage_limits_override_a_turn_at_ten_minutes() {
     for (attention, gate, failure, expected) in [
-        ("input_required", Some("login"), None, "sign_in"),
-        ("approval_required", None, None, "question"),
-        ("input_required", None, None, "question"),
-        ("error", None, Some("usage_limit"), "usage_limit"),
-        ("error", None, Some("rate_limit"), "usage_limit"),
+        ("input_required", Some("login"), None, json!("sign_in")),
+        ("approval_required", None, None, Value::Null),
+        ("input_required", None, None, Value::Null),
+        ("error", None, Some("usage_limit"), json!("usage_limit")),
+        ("error", None, Some("rate_limit"), json!("usage_limit")),
     ] {
         let (_root, state, start, path, mut host) = started().await;
         let runtime = &mut host["agentRuntimeState"];
@@ -372,6 +372,23 @@ async fn a_gate_at_ten_minutes_takes_precedence_and_keeps_its_original_reason() 
         host["agentRuntimeState"]["turn_completed_count"] = json!("2");
         fs::write(&path, host.to_string()).unwrap();
         tick(&state, start + 12 * MINUTE).await.unwrap();
+        assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_question_blocks_only_until_a_turn_starts() {
+    for attention in ["input_required", "approval_required"] {
+        let (_root, state, start, path, mut host) = started().await;
+        host["providerConversationIdentity"] = Value::Null;
+        host["agentRuntimeState"]["attention"] = json!(attention);
+        host["agentRuntimeState"]["attention_id"] = json!("open");
+        fs::write(&path, host.to_string()).unwrap();
+        tick(&state, start + 10 * MINUTE).await.unwrap();
+        assert_eq!(reason(&state, "run-daily-2").await, "question");
+        host["agentRuntimeState"]["turn_completed_count"] = json!("1");
+        fs::write(&path, host.to_string()).unwrap();
+        tick(&state, start + 11 * MINUTE).await.unwrap();
         assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
     }
 }
@@ -441,7 +458,7 @@ async fn a_terminal_without_hooks_is_undecided() {
     assert!(schedule_runtime::observation::terminal_turn(&observed).is_some());
 }
 
-async fn chat_ended(end: dure_app::AgentTimelineLifecycleStateV1) {
+async fn chat_turn(end: Option<dure_app::AgentTimelineLifecycleStateV1>) {
     use child_result_delivery_tests::{ChatConversation, move_child_to_chat};
     let (_root, state, start, _, _) = started().await;
     let agent = state
@@ -461,7 +478,10 @@ async fn chat_ended(end: dure_app::AgentTimelineLifecycleStateV1) {
             "start",
             dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
         ),
-        chat.lifecycle("end", end),
+        match end {
+            Some(end) => chat.lifecycle("end", end),
+            None => chat.ask("question", dure_app::AgentPendingRequestKindV1::Question),
+        },
     ];
     chat.commit(&state, events).await;
     tick(&state, start + 10 * MINUTE).await.unwrap();
@@ -480,13 +500,18 @@ async fn chat_ended(end: dure_app::AgentTimelineLifecycleStateV1) {
 }
 
 #[tokio::test]
+async fn a_chat_question_comes_from_a_turn() {
+    chat_turn(None).await;
+}
+
+#[tokio::test]
 async fn a_failed_chat_turn_was_started() {
-    chat_ended(dure_app::AgentTimelineLifecycleStateV1::TurnFailed).await;
+    chat_turn(Some(dure_app::AgentTimelineLifecycleStateV1::TurnFailed)).await;
 }
 
 #[tokio::test]
 async fn a_canceled_chat_turn_was_started() {
-    chat_ended(dure_app::AgentTimelineLifecycleStateV1::TurnCanceled).await;
+    chat_turn(Some(dure_app::AgentTimelineLifecycleStateV1::TurnCanceled)).await;
 }
 
 async fn recovery_before_ten_minutes(evidence: &str) {
@@ -551,6 +576,155 @@ async fn a_newer_running_turn_prevents_a_pause() {
 #[tokio::test]
 async fn a_newer_finished_turn_prevents_a_pause() {
     recovery_before_ten_minutes("finished").await;
+}
+
+async fn spaced_failures(expression: &str, interval: i64) {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    let mut request = schedule("spaced");
+    request.expression = expression.into();
+    state.store.put_schedule(&request, 0).await.unwrap();
+    for n in 1..=3 {
+        let at = n * interval;
+        failed(&state, "spaced", at, "refused").await;
+        tick(&state, (at + 10) * MINUTE).await.unwrap();
+        assert_eq!(shown(&state, "spaced").await["enabled"], n < 3);
+    }
+}
+
+#[tokio::test]
+async fn daily_runs_count_past_the_probe_window() {
+    spaced_failures("0 0 * * *", 1440).await;
+}
+
+#[tokio::test]
+async fn weekly_runs_count_past_the_probe_window() {
+    spaced_failures("0 0 * * 4", 7 * 1440).await;
+}
+
+#[tokio::test]
+async fn an_hourly_run_at_its_limit_still_counts_after_the_host_exits() {
+    let (_root, state, start, path, mut host) = started().await;
+    host["agentRuntimeState"]["attention"] = json!("error");
+    host["agentRuntimeState"]["attention_id"] = json!("limit");
+    host["agentRuntimeState"]["turn_failure"] = json!("usage_limit");
+    fs::write(&path, host.to_string()).unwrap();
+    tick(&state, start + 10 * MINUTE).await.unwrap();
+    assert_eq!(reason(&state, "run-daily-2").await, "usage_limit");
+    fs::remove_file(path).unwrap();
+    failed(&state, "daily", 62, "refused").await;
+    tick(&state, 72 * MINUTE).await.unwrap();
+    assert_eq!(
+        shown(&state, "daily").await["autoPause"]["reason"],
+        "start_failed"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_start_after_folder_trust_does_not_replace_the_decision() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    state
+        .store
+        .put_schedule(&schedule("daily"), 0)
+        .await
+        .unwrap();
+    let key = claim(&state, "daily", 1).await;
+    let (run, _) = state
+        .store
+        .schedule_occurrence(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .record_schedule_progress(
+            &run,
+            dure_app::ScheduleProgressV1::Blocked {
+                reason: dure_app::ScheduleBlockReasonV1::FolderTrust,
+                turn: 0,
+            },
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .finish_schedule_launch(
+            &key,
+            None,
+            Some("codex_app_server_credential_unavailable"),
+            12 * MINUTE,
+        )
+        .await
+        .unwrap();
+    failed(&state, "daily", 13, "refused").await;
+    failed(&state, "daily", 14, "refused").await;
+    tick(&state, 24 * MINUTE).await.unwrap();
+    assert_eq!(reason(&state, &key).await, "folder_trust");
+    assert_eq!(
+        shown(&state, "daily").await["autoPause"]["reason"],
+        "start_failed"
+    );
+}
+
+#[tokio::test]
+async fn a_provider_without_hooks_never_starts_a_background_hmux_query() {
+    let (root, mut state, start, _, _) = started().await;
+    // The runtime selection, which can change after launch, names the provider.
+    sqlx::query("UPDATE agent_runtime_selections SET provider_id = 'kimi', selection_json = json_set(selection_json, '$.providerId', 'kimi')")
+        .execute(&database(&state).await).await.unwrap();
+    let probe = root.path().join("probe");
+    let hmux = root.path().join("log-query");
+    write_fixture_executable(&hmux, format!("#!/bin/sh\ntouch '{}'\n", probe.display()));
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        &hmux,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+    tick(&state, start + 10 * MINUTE).await.unwrap();
+    assert!(!probe.exists());
+    assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
+    assert!(
+        probe.exists(),
+        "an explicit inspection still reads the terminal"
+    );
+}
+
+#[tokio::test]
+async fn a_review_resumes_after_the_last_slow_schedule() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 8]).await;
+    prepare_project(&root, &state).await;
+    for index in 0..8 {
+        let id = format!("slow-{index}");
+        state.store.put_schedule(&schedule(&id), 0).await.unwrap();
+        claim(&state, &id, 1).await;
+    }
+    // Include the tail in the setup pass so the next review starts at slow-0.
+    three_failures(&state, "tail").await;
+    tick(&state, 3 * MINUTE).await.unwrap();
+    let agents = state.store.scheduled_agents().await.unwrap();
+    assert_eq!(agents.len(), 8);
+    sqlx::query("UPDATE schedule_occurrences SET updated_at_ms = 180000 WHERE state = 'started'")
+        .execute(&database(&state).await)
+        .await
+        .unwrap();
+    let _guard = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    for minute in [13, 14] {
+        let work = tick(&state, minute * MINUTE);
+        tokio::pin!(work);
+        tokio::select! {
+            _ = &mut work => panic!("the Hosts were never inspected"),
+            _ = async {
+                while !agents.iter().all(|agent| state.agent_operations.in_use(agent)) {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::time::resume();
+        work.await.unwrap();
+        assert_eq!(shown(&state, "tail").await["enabled"], minute == 13);
+    }
 }
 
 async fn three_failures(state: &ServiceState, id: &str) {

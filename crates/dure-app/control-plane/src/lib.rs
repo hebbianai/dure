@@ -877,7 +877,7 @@ struct ServiceState {
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
     /// Progress probes run at most once a minute, independently of admissions.
-    next_schedule_review_ms: std::sync::atomic::AtomicI64,
+    schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,

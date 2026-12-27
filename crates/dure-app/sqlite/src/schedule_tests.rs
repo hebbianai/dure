@@ -59,7 +59,7 @@ async fn schedule_progress_only_reviews_the_last_three_mature_runs_and_every_new
             .unwrap();
     }
     let window = store
-        .schedule_progress_window(&schedule.schedule_id, 240_000, 0)
+        .schedule_progress_window(&schedule.schedule_id, 240_000)
         .await
         .unwrap();
     let keys: std::collections::BTreeSet<_> = window
@@ -106,7 +106,7 @@ async fn schedule_progress_checks_new_launches_without_starving_older_blocked_ru
         }
     }
     let due = store
-        .schedule_progress_window(&schedule.schedule_id, 180_000, 0)
+        .schedule_progress_window(&schedule.schedule_id, 180_000)
         .await
         .unwrap();
     let keys: Vec<_> = due

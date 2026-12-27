@@ -195,14 +195,13 @@ impl SqliteDomainStore {
         &self,
         id: &ScheduleIdV1,
         cutoff: i64,
-        since: i64,
     ) -> Result<Vec<(ScheduleOccurrenceRecordV2, bool)>, DomainStoreErrorV1> {
         let rows = sqlx::query(
             r#"SELECT o.*, d.state IS 'completed' AS reported
             FROM schedule_occurrences o JOIN schedules s USING (schedule_id)
             LEFT JOIN workflow_dispatches d ON d.dispatch_id = o.dispatch_id
             WHERE o.schedule_id = ?1 AND s.enabled AND s.deleted_at_ms IS NULL
-              AND o.progress_json IS NOT NULL AND o.created_at_ms >= ?3
+              AND o.progress_json IS NOT NULL
               AND o.schedule_revision >= COALESCE(s.progress_since_revision, 1)
               AND o.scheduled_for_ms >= COALESCE((
                 SELECT scheduled_for_ms FROM schedule_occurrences
@@ -213,7 +212,6 @@ impl SqliteDomainStore {
         )
         .bind(id.as_str())
         .bind(cutoff)
-        .bind(since)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| map_sqlx("schedule_progress_window", e))?;

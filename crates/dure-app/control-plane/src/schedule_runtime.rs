@@ -29,6 +29,7 @@ pub(crate) mod observation;
 mod progress;
 mod target;
 pub(crate) use expression::{expression_is_due, validate_expression};
+pub(crate) use progress::Review;
 pub(crate) use target::ScheduleForm;
 use target::readable;
 

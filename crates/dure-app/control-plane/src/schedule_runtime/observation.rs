@@ -136,15 +136,20 @@ pub(crate) struct Turn {
 
 impl Turn {
     pub(super) fn decision(&self, previous: Option<Progress>) -> Progress {
-        if let Some(blocked @ Progress::Blocked { turn, .. }) = previous {
-            return if self.gate.is_none() && (self.working || self.sequence > turn) {
-                Progress::Progressed
-            } else {
-                blocked
-            };
-        }
-        if self.gate.is_none() && (self.working || self.sequence > 0) {
+        let baseline = match previous {
+            Some(Progress::Blocked {
+                turn,
+                reason: Reason::SignIn | Reason::UsageLimit,
+            }) => turn,
+            _ => 0,
+        };
+        if !matches!(self.gate, Some(Reason::SignIn | Reason::UsageLimit))
+            && (self.working || self.sequence > baseline)
+        {
             return Progress::Progressed;
+        }
+        if let Some(blocked @ Progress::Blocked { .. }) = previous {
+            return blocked;
         }
         Progress::Blocked {
             reason: self.gate.unwrap_or(Reason::NoTurn),
@@ -160,6 +165,18 @@ pub(super) async fn turn(
     let agent = spawned_agent(state, occurrence).await.ok()?;
     let _guard = state.agent_operations.try_acquire(&agent)?;
     let observed = read(state, &agent).await.ok()?;
+    if let AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = &observed
+        && matches!(
+            **authority,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
+        && !has_turn_hooks(selection.provider_id.as_str())
+    {
+        return None;
+    }
     stands(state, observed).await.ok()?.1
 }
 
@@ -293,9 +310,6 @@ async fn stands(
                 "conversation": conversation.schedule_observation(),
             });
             let gate = match conversation.attention {
-                ConversationAttention::InputRequired | ConversationAttention::ApprovalRequired => {
-                    Some(Reason::Question)
-                }
                 ConversationAttention::Error
                     if display["conversation"]["reasonCode"].is_string() =>
                 {
@@ -305,7 +319,7 @@ async fn stands(
                     .latest_failure
                     .as_ref()
                     .and_then(|failure| account_gate(failure.reason)),
-                ConversationAttention::None => None,
+                _ => None,
             };
             let turn = state
                 .store
@@ -314,7 +328,8 @@ async fn stands(
                 .ok()
                 .map(|sequence| Turn {
                     sequence: sequence.unwrap_or_default() as u64,
-                    working: page.active_turn.is_some(),
+                    // A Chat question or approval comes from a turn.
+                    working: page.active_turn.is_some() || !page.pending_requests.is_empty(),
                     gate,
                 });
             return Ok((display, turn));
@@ -358,16 +373,21 @@ async fn stands(
     Ok((value, terminal_turn(&observed)))
 }
 
+fn has_turn_hooks(provider: &str) -> bool {
+    matches!(provider, "codex" | "claude")
+        || dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider)
+}
+
 pub(crate) fn terminal_turn(observed: &crate::HmuxSessionInspection) -> Option<Turn> {
     // The bundled providers always launch with their integration, even
     // before someone reviews Codex's hooks. An optional reporter may be
     // absent, so wait for the provider's own event in that case.
     let provider = observed.provider_id.as_str();
-    let reports = matches!(provider, "codex" | "claude")
+    if !has_turn_hooks(provider)
         || (dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider)
-            && (dure_app::managed_hook_integration_required_v1(provider)
-                || observed.provider_reported()));
-    if !reports {
+            && !dure_app::managed_hook_integration_required_v1(provider)
+            && !observed.provider_reported())
+    {
         return None;
     }
     let runtime = observed.agent_runtime_state.as_ref()?;

@@ -403,7 +403,7 @@ async fn schedule_progress_migration_preserves_v103_launch_states_and_starts_und
     let id = dure_app::ScheduleIdV1::new("schedules.schedule_id").unwrap();
     assert!(
         store
-            .schedule_progress_window(&id, 1700001000000, 0)
+            .schedule_progress_window(&id, 1700001000000)
             .await
             .unwrap()
             .is_empty()

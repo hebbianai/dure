@@ -638,9 +638,15 @@ export function occurrenceStatus(occurrence) {
   if (occurrence.blockedReason) {
     const detail = occurrence.launchState === "failed" || occurrence.run?.blockedBy ||
       ["signedOut", "folderWaits", "inputRequired", "approvalRequired"].includes(status);
-    return `Blocked: ${detail ? runStatus(occurrence, status) : BLOCK_REASONS[occurrence.blockedReason]}`;
+    if (detail) return `Blocked: ${runStatus(occurrence, status)}`;
+    const inspect = isScheduleChatRuntime(occurrence.runtime) ? inspectRun(occurrence) : "";
+    return `Blocked: ${BLOCK_REASONS[occurrence.blockedReason]}${inspect}`;
   }
   return runStatus(occurrence, status);
+}
+
+function inspectRun({ operationId }) {
+  return operationId ? `; inspect with dure runs show ${operationId}` : "";
 }
 
 function runStatus(occurrence, runtimeStatus) {
@@ -650,10 +656,11 @@ function runStatus(occurrence, runtimeStatus) {
     if (occurrence.errorCode === "agent_spawn_folder_not_trusted") return "Not started: the person didn't trust its folder in Dure";
     if (occurrence.errorCode === "schedule_skipped_folder_question") return "Skipped: an earlier run was waiting for the person's answer about its folder";
     if (PROVIDER_LOGIN_UNAVAILABLE.has(occurrence.errorCode)) {
-      return "Start blocked: the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again";
+      const prefix = occurrence.blockedReason ? "" : "Start blocked: ";
+      return `${prefix}the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again`;
     }
     // A launch that got past preview has a Run record naming the failed stage.
-    return `Start failed: ${occurrence.errorCode}${occurrence.operationId ? `; inspect with dure runs show ${occurrence.operationId}` : ""}`;
+    return `Start failed: ${occurrence.errorCode}${inspectRun(occurrence)}`;
   }
   if (occurrence.launchState === "pending") {
     if (runtimeStatus !== "folderWaits") return "Queued";
@@ -661,9 +668,9 @@ function runStatus(occurrence, runtimeStatus) {
     return `Waiting for the person to answer in Dure whether to trust ${folder === undefined ? "its folder" : JSON.stringify(folder)}`;
   }
   if (isScheduleChatRuntime(occurrence.runtime)) {
-    const inspect = `inspect with dure runs show ${occurrence.operationId}`;
+    const inspect = inspectRun(occurrence);
     // A backend that predates chat status names only the runtime.
-    if (!occurrence.runtime.conversation) return `Started on the chat runtime; ${inspect}; awaiting report`;
+    if (!occurrence.runtime.conversation) return `Started on the chat runtime${inspect}; awaiting report`;
     return `${{
       providerWorking: "Working",
       chatIdle: "Idle",
@@ -671,7 +678,7 @@ function runStatus(occurrence, runtimeStatus) {
       approvalRequired: "Waiting for approval",
       signedOut: "Signed out",
       turnFailed: "Turn failed",
-    }[runtimeStatus]} on the chat runtime; ${inspect}; awaiting report`;
+    }[runtimeStatus]} on the chat runtime${inspect}; awaiting report`;
   }
   if (runtimeStatus) return {
     runtimeUnavailable: "Runtime status unavailable; awaiting report",

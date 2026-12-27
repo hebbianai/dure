@@ -197,12 +197,22 @@ describe("dure schedule", () => {
 
   it.each([
     ["start_failed", "hmux_managed_runtime_failed", "Start failed: hmux_managed_runtime_failed; inspect with dure runs show spawn-1"],
-    ["sign_in", "codex_app_server_credential_unavailable", "Start blocked: the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again"],
+    ["sign_in", "codex_app_server_credential_unavailable", "the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again"],
     ["folder_trust", "agent_spawn_folder_not_trusted", "Not started: the person didn't trust its folder in Dure"],
     ["folder_trust", "schedule_skipped_folder_question", "Skipped: an earlier run was waiting for the person's answer about its folder"],
   ])("keeps the recovery advice for %s (%s)", (blockedReason, errorCode, words) => {
     const occurrence = { idempotencyKey: "run", launchState: "failed", operationId: "spawn-1", blockedReason, errorCode };
     expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it.each([
+    ["no_turn", "none", "no turn started within 10 minutes"],
+    ["usage_limit", "error", "provider usage limit reached"],
+  ])("keeps the Chat inspection command for %s", (blockedReason, attention, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", operationId: "spawn-1", blockedReason,
+      runtime: { state: "unavailable", errorCode: "schedule_runtime_not_native", conversation: { activity: "waiting", attention } } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe(`run — Blocked: ${words}; inspect with dure runs show spawn-1`);
   });
 
   it("keeps the question on a blocked run", () => {
@@ -218,6 +228,8 @@ describe("dure schedule", () => {
       : readFileSync(new URL(`../cli/${source}`, import.meta.url), "utf8")).replace(/\s+/gu, " ");
     expect(text).toContain("three timed runs in a row");
     expect(text).toContain("10 minutes");
+    expect(text).toContain("before its first turn");
+    expect(text).toContain("even after a turn");
     expect(text).toContain("the waiting run starts");
     expect(text).toContain("the schedule stays off");
     expect(text).toContain("dure schedule set ID --enabled --expected-revision N");
