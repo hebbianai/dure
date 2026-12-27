@@ -1,0 +1,225 @@
+use super::*;
+use std::net::TcpListener;
+use std::sync::{Arc, MutexGuard};
+
+const TRIPLE: &str = "x86_64-unknown-linux-musl";
+const PROGRAMS: [(&str, &[u8]); 3] = [
+    ("dure-git-checkout-helper", b"helper"),
+    ("hmux", b"the hmux program"),
+    ("hmux-runtime", b"the runtime"),
+];
+
+/// The download's turn is the process's, so these tests take one each.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn archive(programs: &[(&str, &[u8])]) -> Vec<u8> {
+    let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gzip);
+    for (name, bytes) in programs {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, format!("host-tools/{name}"), *bytes)
+            .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+/// A release that answers each request with the next of `answers`, then stops,
+/// and the paths it was asked for.
+fn release(answers: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let paths = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for (status, body) in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            let path = request.split(' ').nth(1).unwrap().to_string();
+            paths.lock().unwrap().push(path);
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    (base, asked)
+}
+
+struct App {
+    _root: tempfile::TempDir,
+    tools: HostTools,
+    said: Arc<Mutex<Vec<Download>>>,
+}
+
+fn options() -> crate::ssh::SshOptions {
+    serde_json::from_value(serde_json::json!({"host": "box", "user": "dev"})).unwrap()
+}
+
+fn app(releases: String) -> App {
+    let root = tempfile::tempdir().unwrap();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&said);
+    let mut tools = HostTools::new(
+        root.path(),
+        root.path().join("cache/host-tools"),
+        &options(),
+        move |download| heard.lock().unwrap().push(download),
+    );
+    tools.releases = releases;
+    let list = root.path().join("resources/hmux-remote").join(TRIPLE);
+    std::fs::create_dir_all(&list).unwrap();
+    let files: serde_json::Map<_, _> = PROGRAMS
+        .iter()
+        .map(|(name, bytes)| {
+            let listed = serde_json::json!({"size": bytes.len(), "sha256": sha256_hex(bytes)});
+            (name.to_string(), listed)
+        })
+        .collect();
+    std::fs::write(
+        list.join("download.json"),
+        serde_json::json!({"schemaVersion": 1, "files": files}).to_string(),
+    )
+    .unwrap();
+    App {
+        _root: root,
+        tools,
+        said,
+    }
+}
+
+#[test]
+fn a_listed_program_comes_from_this_versions_release_once() {
+    let _alone = alone();
+    let (base, asked) = release(vec![("200 OK", archive(&PROGRAMS))]);
+    let app = app(base);
+    // The digest needs no download.
+    let digest = app.tools.digest(TRIPLE, HostTool::Hmux).unwrap();
+    assert_eq!(digest, sha256_hex(b"the hmux program"));
+    assert!(asked.lock().unwrap().is_empty());
+
+    assert_eq!(
+        app.tools.read(TRIPLE, HostTool::Hmux).unwrap(),
+        b"the hmux program"
+    );
+    assert_eq!(
+        app.tools.read(TRIPLE, HostTool::HmuxRuntime).unwrap(),
+        b"the runtime"
+    );
+    assert_eq!(
+        app.tools.read(TRIPLE, HostTool::CheckoutHelper).unwrap(),
+        b"helper"
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [format!(
+            "/v{VERSION}/Dure_host-tools_{VERSION}_{TRIPLE}.tar.gz"
+        )]
+    );
+    let said = app.said.lock().unwrap();
+    assert_eq!(
+        (said[0].host.as_str(), said[0].port, said[0].user.as_str()),
+        ("box", 22, "dev")
+    );
+    assert!(!said[0].done);
+    assert!(said.last().unwrap().done);
+}
+
+#[test]
+fn a_kept_program_with_other_bytes_is_downloaded_again() {
+    let _alone = alone();
+    let (base, asked) = release(vec![
+        ("200 OK", archive(&PROGRAMS)),
+        ("200 OK", archive(&PROGRAMS)),
+    ]);
+    let app = app(base);
+    app.tools.read(TRIPLE, HostTool::Hmux).unwrap();
+    std::fs::write(app.tools.folder(TRIPLE).join("hmux"), b"THE HMUX PROGRAM").unwrap();
+    assert_eq!(
+        app.tools.read(TRIPLE, HostTool::Hmux).unwrap(),
+        b"the hmux program"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn an_archive_with_anything_else_is_refused_and_not_kept() {
+    let _alone = alone();
+    let mut changed = PROGRAMS;
+    changed[1].1 = b"THE HMUX PROGRAM";
+    let mut longer = PROGRAMS;
+    longer[1].1 = b"the hmux program and more";
+    let more = [&PROGRAMS[..], &[("other", b"x")]].concat();
+    for programs in [&changed[..], &longer[..], &PROGRAMS[..2], &more[..]] {
+        let (base, _) = release(vec![("200 OK", archive(programs))]);
+        let app = app(base);
+        let error = app.tools.read(TRIPLE, HostTool::HmuxRuntime).unwrap_err();
+        assert!(error.starts_with("host_tools_wrong: "), "{error}");
+        assert!(!app.tools.folder(TRIPLE).exists());
+        assert_eq!(
+            app.said.lock().unwrap().last().unwrap().error.as_ref(),
+            Some(&error)
+        );
+    }
+}
+
+#[test]
+fn an_unreachable_release_says_so_and_the_next_try_downloads() {
+    let _alone = alone();
+    let (base, _) = release(vec![
+        ("503 Service Unavailable", Vec::new()),
+        ("200 OK", archive(&PROGRAMS)),
+    ]);
+    let app = app(base);
+    let error = app.tools.read(TRIPLE, HostTool::Hmux).unwrap_err();
+    assert!(error.starts_with("host_tools_unreachable: "), "{error}");
+    assert!(!error.contains("http://"), "{error}");
+    assert!(app.tools.read(TRIPLE, HostTool::Hmux).is_ok());
+}
+
+#[test]
+fn a_build_from_source_uses_the_programs_it_staged() {
+    let _alone = alone();
+    let app = app("http://127.0.0.1:9".into());
+    let staged = HostTool::Hmux.staged(app.tools.resources.as_path(), TRIPLE);
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, b"staged").unwrap();
+    assert_eq!(app.tools.read(TRIPLE, HostTool::Hmux).unwrap(), b"staged");
+    assert_eq!(
+        app.tools.digest(TRIPLE, HostTool::Hmux).unwrap(),
+        sha256_hex(b"staged")
+    );
+    assert!(app.said.lock().unwrap().is_empty());
+    let error = app
+        .tools
+        .read("aarch64-apple-darwin", HostTool::Hmux)
+        .unwrap_err();
+    assert!(
+        error.contains("does not carry the tools for aarch64-apple-darwin"),
+        "{error}"
+    );
+}
+
+#[test]
+fn only_this_versions_tools_stay_on_disk() {
+    let _alone = alone();
+    let app = app("http://127.0.0.1:9".into());
+    for version in ["0.0.1", VERSION] {
+        std::fs::create_dir_all(app.tools.kept.join(version)).unwrap();
+    }
+    app.tools.forget_other_versions();
+    assert!(!app.tools.kept.join("0.0.1").exists());
+    assert!(app.tools.kept.join(VERSION).exists());
+}

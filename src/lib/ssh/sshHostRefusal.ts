@@ -6,6 +6,7 @@ import {
 	sshHostRefusal,
 } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
+import { hostToolsFailure } from "@/lib/ssh/hostTools";
 
 /** One thing to do about a refused Host, with the command that does it. */
 interface SshRefusalStep {
@@ -31,10 +32,11 @@ export interface SshRefusalView {
 const REFUSED =
 	/remote_hmux_host_untrusted: |offered an SSH host key that is not trusted for it/;
 
-/** Whether `error` reports a refused host key, for a screen to wait for the
- *  refusal instead of showing the backend's text first. */
+/** Whether `error` reports a refused host key, or tools for the Host that
+ *  could not be downloaded, for a screen to wait for the refusal instead of
+ *  showing the backend's text first. */
 export const isSshRefusal = (error: unknown) =>
-	REFUSED.test(errorMessage(error));
+	REFUSED.test(errorMessage(error)) || hostToolsFailure(error) !== undefined;
 
 const shownKey = (text: string) => /\((SHA256:[^)]+)\)/.exec(text)?.[1];
 
@@ -54,6 +56,8 @@ export function noteSshRetry(error: unknown): void {
 export async function sshRefusalOf(
 	error: unknown,
 ): Promise<SshRefusalView | null> {
+	const tools = hostToolsFailure(error);
+	if (tools) return { message: tools.message, steps: [{ text: tools.step }] };
 	if (!isSshRefusal(error)) return null;
 	const text = errorMessage(error);
 	try {

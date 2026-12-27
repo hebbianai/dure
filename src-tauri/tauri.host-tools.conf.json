@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/hmux-remote/": null,
+      "resources/remote-git-checkout-helper/": null,
+      "resources/host-tools/": "resources/hmux-remote/"
+    }
+  }
+}

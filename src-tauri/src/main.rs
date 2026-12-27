@@ -53,6 +53,8 @@ mod hmux_exact_termination;
 #[cfg(windows)]
 mod hmux_input_contract;
 #[cfg(windows)]
+mod host_tools;
+#[cfg(windows)]
 mod launch_environment;
 #[cfg(windows)]
 mod login_shell;

@@ -367,6 +367,16 @@ On macOS the package takes `tauri.macos-package.conf.json` too: `hmux` and
 `hmux-runtime` in `Contents/MacOS` are links to the one copy in the CLI
 payload, not a second copy.
 
+A release takes `tauri.host-tools.conf.json` as well: the app and the Linux
+packages carry no programs for SSH Hosts, only the size and SHA-256 of each
+(`download.json`). The macOS build publishes the programs, after it signed its
+own, as `Dure_host-tools_X.Y.Z_<platform>.tar.gz`, one for each of three
+platforms, and the app downloads the one of its own version when a Host first
+needs it. The build, the draft, `verify` and `publish` each stop when an archive
+is missing or holds other programs than the app lists. Never remove these files
+from a published release: apps of that version still ask for them. A build
+without the release workflow carries the programs it staged.
+
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
 DMG itself with `bundle-release-dmg.mjs` from that unchanged app, because the
@@ -649,7 +659,7 @@ from the new supply.
 `verify`, `publish`, `metadata-only` and `recover-draft` detect Linux from the
 run itself: when `linux-sign` succeeded they also download
 `release-linux-assets-vX.Y.Z`, rebuild the same `latest.json` from both
-artifacts and require all twelve files; otherwise they require exactly the four
+artifacts and require every file of both; otherwise they require exactly the
 macOS files. A `publish` that reuses a verify receipt downloads neither
 artifact and uses the detection only to require the receipt's file names.
 Publication writes the beta feed from the `latest.json` it downloads

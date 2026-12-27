@@ -66,6 +66,7 @@ mod hardware_profile;
 mod hmux;
 mod hmux_exact_termination;
 mod hmux_input_contract;
+mod host_tools;
 mod hub;
 mod hmux_diagnostics;
 mod pane_recovery_diagnostics;

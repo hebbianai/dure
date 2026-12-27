@@ -235,7 +235,7 @@
     "hmux:remote:stage:dev": "sh scripts/stage-hmux-remote-resources.sh debug",
     "git-checkout:remote:stage": "sh scripts/stage-remote-git-checkout-helper.sh",
     "remote-tools:stage:dev": "pnpm hmux:remote:stage:dev && pnpm git-checkout:remote:stage && node scripts/stage-macos-remote-tools.mjs debug",
-    "remote-tools:stage:release": "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs",
+    "remote-tools:stage:release": "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs && node scripts/host-tools.mjs pack-for-release",
     "hmux:install": "sh scripts/install-hmux.sh",
     "dure:install": "node scripts/install-dure-cli.mjs",
     "hebbian-ade:install": "pnpm dure:install",

@@ -110,7 +110,9 @@ fn provisions_a_mac_and_keeps_a_managed_session_across_ssh_connections() {
     );
     assert_ne!(lines.next(), Some("0"), "the SSH user must not be root");
 
-    let installed = ensure_from_resources(resources, &options).expect("install over SSH");
+    let kept = tempfile::tempdir().unwrap();
+    let tools = HostTools::new(resources, kept.path().into(), &options, |_| {});
+    let installed = ensure_with(&tools, &options).expect("install over SSH");
     assert_eq!(installed.target_triple, "aarch64-apple-darwin");
     assert_eq!(installed.outcome, ProvisionOutcome::Installed);
     assert!(installed
@@ -118,12 +120,12 @@ fn provisions_a_mac_and_keeps_a_managed_session_across_ssh_connections() {
         .executable()
         .as_str()
         .starts_with(&fixture.home));
-    let repeated = ensure_from_resources(resources, &options).expect("repeat over SSH");
+    let repeated = ensure_with(&tools, &options).expect("repeat over SSH");
     assert_eq!(repeated.outcome, ProvisionOutcome::AlreadyCurrent);
     assert_eq!(repeated.build_id, installed.build_id);
     println!("Provisioned {} over SSH", installed.build_id);
 
-    let helper = crate::remote_git_checkout_helper::ensure_from_resources(resources, &options)
+    let helper = crate::remote_git_checkout_helper::ensure_with(&tools, &options)
         .expect("checkout helper over SSH");
     assert!(helper.starts_with(&fixture.home));
     let host = RemoteCheckoutHost::with_helper(

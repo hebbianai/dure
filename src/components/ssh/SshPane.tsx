@@ -38,6 +38,7 @@ import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
 import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
 import { SshHostUnreachedDialog } from "@/components/ssh/SshHostUnreachedDialog";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
+import { SshHostToolsNote } from "@/components/ssh/SshHostToolsNote";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import {
   hostKeyMarkState,
@@ -596,6 +597,7 @@ export function SshPane() {
                   </ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
+              <SshHostToolsNote host={h} hosts={sshHosts} />
               {expandable &&
                 isOpen &&
                 hostProjects.map((p) => (

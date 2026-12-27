@@ -1,10 +1,7 @@
+use crate::host_tools::{HostTool, HostTools};
 use dure_session_runtime::host_command::{HELPER_NAME, HELPER_OPERATIONS, HELPER_PROTOCOL};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::path::Path;
-use tauri::Manager;
 
-const MAX_HELPER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CAPABILITIES_BYTES: usize = 4 * 1024;
 
 #[derive(Deserialize)]
@@ -23,33 +20,6 @@ struct HelperCapabilities {
 
 fn unavailable(detail: impl std::fmt::Display) -> String {
     format!("remote_git_checkout_capability_unavailable: {detail}")
-}
-
-fn read_bundled_helper(path: &Path) -> Result<Vec<u8>, String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(unavailable)?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() == 0
-        || metadata.len() > MAX_HELPER_BYTES
-    {
-        return Err(unavailable("bundled helper is not a bounded regular file"));
-    }
-    std::fs::read(path).map_err(unavailable)
-}
-
-fn bundled_helper(resource_dir: &Path, triple: &str) -> Result<(Vec<u8>, String), String> {
-    let helper = resource_dir
-        .join("resources/remote-git-checkout-helper")
-        .join(triple)
-        .join(HELPER_NAME);
-    if !helper.exists() {
-        return Err(unavailable(format!(
-            "this Dure build does not carry a checkout helper for {triple}"
-        )));
-    }
-    let bytes = read_bundled_helper(&helper)?;
-    let digest = format!("{:x}", Sha256::digest(&bytes));
-    Ok((bytes, digest))
 }
 
 fn validate_capabilities(result: &crate::ssh::ExecResult) -> Result<(), String> {
@@ -117,6 +87,35 @@ fn cleanup(opts: &crate::ssh::SshOptions, staging: &str) {
     );
 }
 
+/// The exact helper build where an earlier call left it, checked by its digest
+/// and by running it. Anything else there is left to the upload.
+fn installed(opts: &crate::ssh::SshOptions, digest: &str) -> Option<String> {
+    let result = crate::ssh::exec_once(opts, &installed_script(digest)).ok()?;
+    let (path, capabilities) = result.stdout.split_once('\n')?;
+    if !path.starts_with('/') || !path.ends_with(&format!("/{digest}")) {
+        return None;
+    }
+    validate_capabilities(&crate::ssh::ExecResult {
+        code: result.code,
+        stdout: capabilities.to_string(),
+        stderr: result.stderr,
+    })
+    .ok()?;
+    Some(path.to_string())
+}
+
+fn installed_script(digest: &str) -> String {
+    let script = format!(
+        r#"exact="$HOME/.local/share/dure/remote-tools/dure-git-checkout-helper/{digest}"
+[ ! -L "$exact" ] && [ -f "$exact" ] && [ -x "$exact" ] || exit 3
+sum=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi < "$exact")
+[ "${{sum%% *}}" = {digest} ] || exit 3
+printf '%s\n' "$exact"
+"$exact" capabilities-v1"#
+    );
+    format!("sh -c {}", crate::shell_words::quote(&script))
+}
+
 fn ensure_inner(
     opts: &crate::ssh::SshOptions,
     bytes: &[u8],
@@ -169,12 +168,11 @@ pub(crate) fn ensure<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     opts: &crate::ssh::SshOptions,
 ) -> Result<String, String> {
-    let resource_dir = app.path().resource_dir().map_err(unavailable)?;
-    ensure_from_resources(&resource_dir, opts)
+    ensure_with(&HostTools::of(app, opts).map_err(unavailable)?, opts)
 }
 
-pub(crate) fn ensure_from_resources(
-    resource_dir: &Path,
+pub(crate) fn ensure_with(
+    tools: &HostTools,
     opts: &crate::ssh::SshOptions,
 ) -> Result<String, String> {
     let triple =
@@ -184,7 +182,15 @@ pub(crate) fn ensure_from_resources(
                 unavailable(format!("unsupported remote platform {system} {machine}"))
             }
         })?;
-    let (bytes, digest) = bundled_helper(resource_dir, triple)?;
+    let digest = tools
+        .digest(triple, HostTool::CheckoutHelper)
+        .map_err(unavailable)?;
+    if let Some(path) = installed(opts, &digest) {
+        return Ok(path);
+    }
+    let bytes = tools
+        .read(triple, HostTool::CheckoutHelper)
+        .map_err(unavailable)?;
     ensure_inner(opts, &bytes, &digest)
 }
 
@@ -210,38 +216,51 @@ mod tests {
             stdout: serde_json::json!({
                 "schemaVersion": 1,
                 "value": {"protocol": HELPER_PROTOCOL, "operations": HELPER_OPERATIONS}
-            }).to_string(),
+            })
+            .to_string(),
         };
         assert!(validate_capabilities(&exact).is_ok());
         assert!(validate_capabilities(&crate::ssh::ExecResult {
             // The pre-reconciliation helper advertised every operation but could not
             // decode ReconcileManagedClose. It must fail admission before use.
-            stdout: exact.stdout.replace(HELPER_PROTOCOL, "dure-git-checkout-helper-v1"),
+            stdout: exact
+                .stdout
+                .replace(HELPER_PROTOCOL, "dure-git-checkout-helper-v1"),
             ..exact
         })
         .is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_build_without_the_target_says_so_instead_of_a_file_error() {
-        let resources = tempfile::tempdir().unwrap();
-        let error = bundled_helper(resources.path(), "aarch64-apple-darwin").unwrap_err();
-        assert!(error.starts_with("remote_git_checkout_capability_unavailable: "));
-        assert!(error.contains("does not carry a checkout helper for aarch64-apple-darwin"));
-    }
-
-    #[test]
-    fn reads_the_helper_for_exactly_the_selected_target() {
-        let resources = tempfile::tempdir().unwrap();
-        let target = resources
+    fn only_the_exact_helper_already_there_needs_no_upload() {
+        use sha2::{Digest, Sha256};
+        let home = tempfile::tempdir().unwrap();
+        let root = home
             .path()
-            .join("resources/remote-git-checkout-helper/aarch64-apple-darwin");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join(HELPER_NAME), b"mach-o").unwrap();
-        let (bytes, digest) = bundled_helper(resources.path(), "aarch64-apple-darwin").unwrap();
-        assert_eq!(bytes, b"mach-o");
-        assert_eq!(digest, format!("{:x}", Sha256::digest(b"mach-o")));
-        assert!(bundled_helper(resources.path(), "x86_64-unknown-linux-musl").is_err());
+            .join(".local/share/dure/remote-tools/dure-git-checkout-helper");
+        std::fs::create_dir_all(&root).unwrap();
+        let helper = "#!/bin/sh\nprintf 'answered %s\\n' \"$1\"\n";
+        let digest = format!("{:x}", Sha256::digest(helper));
+        let probe = || {
+            std::process::Command::new("sh")
+                .args(["-c", &installed_script(&digest)])
+                .env("HOME", home.path())
+                .output()
+                .unwrap()
+        };
+        assert_eq!(probe().status.code(), Some(3));
+        let exact = root.join(&digest);
+        crate::fixture_executable::write_fixture_executable(&exact, helper);
+        let found = probe();
+        assert!(found.status.success());
+        assert_eq!(
+            String::from_utf8(found.stdout).unwrap(),
+            format!("{}\nanswered capabilities-v1\n", exact.display())
+        );
+        std::fs::remove_file(&exact).unwrap();
+        crate::fixture_executable::write_fixture_executable(&exact, "#!/bin/sh\nexit 0\n");
+        assert_eq!(probe().status.code(), Some(3));
     }
 
     #[test]

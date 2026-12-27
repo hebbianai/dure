@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -185,7 +186,7 @@ test("reconstructs only the five manifest fields and existing local lock version
   ).toThrow();
 });
 
-function signedFiles() {
+function signedFiles(archive = Buffer.from("test archive, not a native bundle")) {
   const root = fs.mkdtempSync(
     path.join(os.tmpdir(), "dure-release-signature-"),
   );
@@ -198,7 +199,6 @@ function signedFiles() {
   const key = Buffer.from(
     `untrusted comment: test key\n${Buffer.concat([Buffer.from("Ed"), keyId, rawKey]).toString("base64")}\n`,
   ).toString("base64");
-  const archive = Buffer.from("test archive, not a native bundle");
   const signature = sign(
     null,
     createHash("blake2b512").update(archive).digest(),
@@ -532,6 +532,49 @@ test("assembles every signed Linux package and backend payload and one determini
     .toEqual(fs.readFileSync(path.join(first, "latest.json")));
   // The macOS-only set is still accepted and reports no Linux packages.
   expect(inspectReleaseFiles(fixture.root, "v0.2.29", fixture.key).linux).toBe(false);
+});
+
+/** A signed release whose app lists its SSH Host programs, with their archives (#4117). */
+function signedFilesWithHostTools() {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-host-tools-"));
+  roots.push(work);
+  const lists = path.join(work, "Dure.app/Contents/Resources/resources/hmux-remote");
+  const names = releaseAssetNames("v0.2.29", { hostTools: true }).filter((name) => name.includes("host-tools"));
+  fs.mkdirSync(path.join(work, "host-tools"));
+  for (const name of names) {
+    const triple = /_0\.2\.29_(.+)\.tar\.gz$/.exec(name)[1];
+    const files = {};
+    for (const program of ["hmux", "hmux-runtime", "dure-git-checkout-helper"]) {
+      const bytes = `${triple} ${program}`;
+      fs.writeFileSync(path.join(work, "host-tools", program), bytes);
+      files[program] = { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    }
+    execFileSync("tar", ["-czf", path.join(work, name), "-C", work, "host-tools"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    fs.mkdirSync(path.join(lists, triple), { recursive: true });
+    fs.writeFileSync(path.join(lists, triple, "download.json"), JSON.stringify({ schemaVersion: 1, files }));
+  }
+  execFileSync("tar", ["-czf", path.join(work, "app.tar.gz"), "-C", work, "Dure.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const fixture = signedFiles(fs.readFileSync(path.join(work, "app.tar.gz")));
+  for (const name of names) fs.copyFileSync(path.join(work, name), path.join(fixture.root, name));
+  return { ...fixture, names };
+}
+
+test("a release holds the SSH Host programs its app lists, and stops without them", () => {
+  const fixture = signedFilesWithHostTools();
+  expect(fixture.names).toHaveLength(3);
+  const inspect = (directory) => inspectReleaseFiles(directory, "v0.2.29", fixture.key);
+  expect(inspect(fixture.root).linux).toBe(false);
+  const complete = assembled(fixture);
+  expect(inspect(complete).assets.map((asset) => asset.name)).toEqual(releaseAssetNames("v0.2.29", { linux: true, hostTools: true }));
+
+  const [first, second] = fixture.names.map((name) => path.join(complete, name));
+  fs.copyFileSync(second, first);
+  expect(() => inspect(complete)).toThrow("host_tools_digest_mismatch");
+  fs.rmSync(first);
+  expect(() => inspect(complete)).toThrow("release_asset_set_required");
+  // All of them gone: the set is one an earlier release had, the app is not.
+  for (const name of fixture.names) fs.rmSync(path.join(complete, name), { force: true });
+  expect(() => inspect(complete)).toThrow("host_tools_archives_mismatch");
 });
 
 test("still verifies a release from before the backend payloads, and refuses half of them", () => {

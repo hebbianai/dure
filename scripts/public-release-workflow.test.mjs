@@ -683,6 +683,7 @@ test("Linux packages stay off until the repository variable switches them on", (
     "tauri-config": "src-tauri/tauri.beta.conf.json",
     "artifact-prefix": "linux-packages-${{ needs.version.outputs.tag }}",
     telemetry: true,
+    "published-host-tools": true,
     "release-dependencies": "${{ needs.source.outputs.release_of_main == 'true' }}",
   });
   expect(packages.permissions).toEqual({ contents: "read", actions: "read" });
@@ -717,7 +718,7 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
   });
   expect(build.permissions).toEqual({ contents: "read", actions: "read" });
   expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toBe(
-    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs",
+    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs && node scripts/host-tools.mjs pack-for-release",
   );
   // Each app proves it holds the receipt's bytes after it is built and
   // before anything ships it.

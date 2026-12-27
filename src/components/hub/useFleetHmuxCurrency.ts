@@ -35,10 +35,8 @@ import {
 	FLEET_SWEEP_START_DELAY_MS,
 	sweepFleet,
 } from "@/lib/hub/fleetHmuxCurrencySweep";
-import {
-	prepareTrustedSshTarget,
-	remoteHmuxProvision,
-} from "@/lib/ipc/sessions";
+import { disposableListener } from "@/lib/platform/disposableListener";
+import { followHostTools, updateHostTools } from "@/lib/ssh/hostTools";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
@@ -57,6 +55,9 @@ export function useFleetHmuxCurrency(): void {
 		.sort()
 		.join(",");
 
+	// Every window can show a Host's row, whichever one asked for the tools.
+	useEffect(() => disposableListener(followHostTools()), []);
+
 	useEffect(() => {
 		if (!isMainWindow()) return;
 		if (fingerprint === "") return;
@@ -66,10 +67,7 @@ export function useFleetHmuxCurrency(): void {
 			if (!isCurrent()) return;
 			void sweepFleet(
 				hosts.current,
-				async (host) => {
-					const target = await prepareTrustedSshTarget(hosts.current, host.id);
-					await remoteHmuxProvision(target);
-				},
+				(host) => updateHostTools(hosts.current, host),
 				{ concurrency: FLEET_SWEEP_CONCURRENCY, isCurrent },
 			);
 		}, FLEET_SWEEP_START_DELAY_MS);

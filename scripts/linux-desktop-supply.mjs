@@ -24,6 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildsGhosttyProof, notBuiltHere } from "./ensure-ghostty-vt-proof.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { appHostTools, HOST_TOOLS } from "./lib/host-tools.mjs";
 import {
   stageCheckoutHelperArtifact,
   supplyCheckoutHelperArtifact,
@@ -283,10 +284,27 @@ export function stageLinuxSshPrograms({ root = repositoryRoot, supply, stageHelp
 
 /**
  * Each SSH host program tree below an app's `resources` directory holds exactly
- * the files the supply's receipt lists for it, with the same digests.
+ * the files the supply's receipt lists for it, with the same digests. An app
+ * that downloads the programs (#4117) lists those digests itself.
  */
 export function checkLinuxSshPrograms(supply, resources) {
   const { files } = JSON.parse(fs.readFileSync(path.join(supply, RECEIPT), "utf8"));
+  const lists = appHostTools(path.join(resources, "hmux-remote"));
+  if (Object.keys(lists).length > 0) {
+    for (const target of LINUX_ARCHITECTURES.map(muslTarget)) {
+      const manifest = `hmux-remote/${target}/install.json`;
+      if (!files[manifest] || digest(path.join(resources, manifest)) !== files[manifest]) {
+        throw new Error(`${manifest} differs from the Linux supply's receipt`);
+      }
+      for (const [name, staged] of Object.entries(HOST_TOOLS)) {
+        const file = staged(target);
+        if (!files[file] || lists[target]?.[name]?.sha256 !== files[file]) {
+          throw new Error(`the app lists another ${file} than the Linux supply's receipt`);
+        }
+      }
+    }
+    return SSH_PROGRAM_TREES;
+  }
   for (const tree of SSH_PROGRAM_TREES) {
     const listed = Object.keys(files).filter((file) => file.startsWith(`${tree}/`));
     if (listed.length === 0) throw new Error(`the Linux supply's receipt lists nothing in ${tree}`);
