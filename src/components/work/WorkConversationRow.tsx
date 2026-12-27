@@ -4,7 +4,7 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
-import { stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { rowStopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -103,7 +103,7 @@ function useAgentWords(
 	);
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
-	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
+	if (now.kind === "stopped") return { words: rowStopWords(now), stopped: true };
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
 		// Only a row that stays although its agent is done is known as stopped.
@@ -114,7 +114,7 @@ function useAgentWords(
 			...(now.kind === "unreached" ? {} : { ended: true as const }),
 		};
 		const said = now.restsAfterFailure
-			? stopWords({}).text
+			? rowStopWords({})
 			: !resting
 				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
 				: now.messageWaits
@@ -339,7 +339,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
 											// Why it stopped or didn't start is read whole, though nothing waits.
-											said.stopped ? "line-clamp-3" : waits || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
+											waits || said.stopped || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
 										)}
 									>
 										{words}

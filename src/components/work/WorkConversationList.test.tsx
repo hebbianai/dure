@@ -457,19 +457,41 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("failed")).toBe("failed says");
 	});
 
-	it("gives the reason its agent stopped for, read whole (#4550)", () => {
-		runsHere(["refused", "limit"], 3 * MINUTE);
-		const why = { refused: "provider_error", limit: "usage_limit" } as const;
+	it("gives the reason its agent stopped for in a few words, where that says more than that it failed (#4550)", () => {
+		runsHere(["unknown", "limit", "chat"], 3 * MINUTE);
+		const why = { unknown: "provider_error", limit: "usage_limit" } as const;
 		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
 			sessionAgentRuntimeState: Object.fromEntries(
 				Object.entries(why).map(([key, turnFailure]) => [`session-${key}`, { ...sessions[`session-${key}`], attention: "error", turnFailure }]),
 			) as typeof sessions,
+			agents: useStore.getState().agents.map((agent) =>
+				agent.id === "chat"
+					? { ...agent, interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "here", interactionSessionId: "i" } }
+					: agent,
+			),
+			structuredAgentRuntimeTiers: {
+				here: {
+					chat: {
+						agentId: "chat",
+						interactionSessionId: "i",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "error",
+						timelineEpoch: "t",
+						turnCompletedSequence: "1",
+						turnFailure: {
+							reason: "provider_error",
+							cause: { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null },
+						},
+					},
+				},
+			},
 		}));
-		listed.rows = [agentRow("refused", 0, "error"), agentRow("limit", 0, "error")];
+		listed.rows = [agentRow("unknown", 0, "error"), agentRow("limit", 0, "error"), agentRow("chat", 0, "error")];
 		render(<WorkConversationList />);
-		expect(words("refused")).toBe(t("agents.chat.turnFailure.providerError"));
-		expect(words("limit")).toBe(t("agents.chat.turnFailure.usageLimit"));
-		expect(screen.getByText("limit").closest("button")?.querySelector(".text-meta.flex-1")?.className).not.toContain("truncate");
+		expect(words("unknown")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limit")).toBe(t("work.conversations.failed.usageLimit"));
+		expect(words("chat")).toBe(t("work.conversations.failed.unavailable"));
 	});
 
 	it("keeps them for an agent this app doesn't run", () => {

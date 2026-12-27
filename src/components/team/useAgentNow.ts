@@ -149,6 +149,30 @@ export function stopWords(
 	};
 }
 
+/** The same reasons in a row's few words, by their sentence. A reason that
+ * says no more than that the turn failed has none. */
+const ROW_STOP_WORDS: Readonly<Record<string, string>> = {
+	"agents.chat.turnFailure.authenticationFailed": "work.conversations.failed.signIn",
+	"agents.chat.turnFailure.contextWindowExceeded": "work.conversations.failed.tooLong",
+	"agents.chat.turnFailure.modelUnavailable": "work.conversations.failed.noModel",
+	"agents.chat.turnFailure.requestRejected": "work.conversations.failed.refused",
+	"agents.chat.turnFailure.providerUnavailable": "work.conversations.failed.unavailable",
+	"agents.chat.turnFailure.connectionLost": "work.conversations.failed.connection",
+	"agents.chat.turnFailure.runtimeOutdated": "work.conversations.failed.update",
+	"agents.chat.turnFailure.runtimeReplaced": "work.conversations.failed.replaced",
+	"agents.chat.turnFailure.usageLimit": "work.conversations.failed.usageLimit",
+	"agents.chat.turnFailure.rateLimit": "work.conversations.failed.rateLimit",
+	"agents.chat.turnFailure.thisModelLimit": "work.conversations.failed.modelLimit",
+};
+
+/** Why an agent stopped, as its row says it. */
+export function rowStopWords(stop: AgentStop): string {
+	const { text, recoveries } = stopWords(stop);
+	// Only a failed turn can be gone on from; the other words are short already.
+	if (!stop.reason || recoveries.length === 0) return text;
+	return t(ROW_STOP_WORDS[presentTurnFailure(stop.reason, stop.cause).copy] ?? "agents.chat.lifecycle.turn_failed");
+}
+
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it
  * doesn't, as its workspace says. A person has no line. */
 export function useAgentNow(
