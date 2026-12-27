@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { failureLimitOf } from "@/lib/agents/chat/failureLimit";
 import { type FailureLimit, stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { usageRecent } from "@/lib/ipc";
+import { useClockValue } from "@/components/spaces/useNowTick";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
 
@@ -75,5 +76,9 @@ export function useFailureLimit({
 			shown = false;
 		};
 	}, [itemId, words, provider, currentCredentialId, model, reading]);
-	return known && known.itemId === itemId ? known.limit : undefined;
+	const limit = known && known.itemId === itemId ? known.limit : undefined;
+	const resetsAtMs = limit?.resetsAtMs;
+	// A reset that has passed no longer says when the agent can go on.
+	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
+	return useMemo(() => (limit && passed ? { ...limit, resetsAtMs: undefined } : limit), [limit, passed]);
 }

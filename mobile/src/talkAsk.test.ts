@@ -3,11 +3,10 @@ import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
-import { currentLanguage, t } from "./i18n";
+import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
@@ -386,11 +385,6 @@ describe("a failed turn in the conversation (#4290)", () => {
 		buttons[0]?.click();
 		expect(run).toHaveBeenCalledOnce();
 		expect(open).not.toHaveBeenCalled();
-		// Its computer knows when the limit resets; the provider's words are its chat's.
-		const resetsAtMs = Date.now() + 60_000;
-		const known = draw(chatAgent({ limitResetsAtMs: resetsAtMs }), { ...limit, detail: "You've hit your weekly limit" });
-		const time = dayAndClockIn(currentLanguage(), resetsAtMs, Date.now());
-		expect(known.says).toBe(t(limit.copy) + t("agents.chat.turnFailure.resets", { time }));
 		// An older computer, or one that is away, offers no switch.
 		expect(labels(() => undefined).map((each) => each.textContent)).toEqual([t("talk.openChat")]);
 	});

@@ -1028,7 +1028,6 @@ export const en: Record<string, string> = {
   "work.cloud.update": "Update {provider} CLI to {version} or later to run on {name}.",
   "work.cloud.notResumable": "This agent cannot resume without its cloud thread ID. Check the thread in {provider}.",
   "agents.chat.turnFailure.usageLimit": "This account has reached its usage limit.",
-  "agents.chat.turnFailure.resets": "Resets {time}",
   "agents.chat.turnFailure.rateLimit": "The provider is rate limiting this account.",
   "agents.chat.turnFailure.authenticationFailed": "Turn failed: this account's sign-in is no longer valid.",
   "agents.chat.turnFailure.contextWindowExceeded": "Turn failed: the conversation exceeds the model's context window.",

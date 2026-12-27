@@ -419,10 +419,11 @@ function TimelineRow({
 				body.state === "turn_failed"
 					? parseTurnFailureReason(body.detail)
 					: undefined;
+			const failure = reason && presentTurnFailure(reason);
 			return (
 				<CenteredNotice>
-					<span className={lifecycle.failed ? "text-destructive" : undefined}>
-						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
+					<span className={failure?.atLimit ? "text-status-warn" : lifecycle.failed ? "text-destructive" : undefined}>
+						{failure ? t(failure.copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
 						<span

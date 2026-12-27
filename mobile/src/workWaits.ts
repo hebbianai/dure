@@ -13,7 +13,7 @@
  */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
-import { presentTurnFailure, stoppedByLimit } from "@/lib/agents/chat/turnFailureReason";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { openedDiffs } from "./agentChatFiles";
@@ -37,7 +37,7 @@ import type { HomeAskAnswers } from "./homeAsk";
 import { type FolderCard, folderCardKey, renderFolderCard } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskKey, renderKeyAskCard } from "./homeKeyAsk";
 import type { NeedsYouCard } from "./homeProjection";
-import { currentLanguage, t } from "./i18n";
+import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
 import type { TextPart } from "./textParts";
 import "./agentChatView.css";
@@ -207,16 +207,11 @@ export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 }
 
 /** What stopped an agent in error, in its own chat's sentences: Dure's own
- * second sentence too, such as a cloud's or when a limit resets as its
- * computer knows it, and never a provider's raw words, which that chat shows.
- * A terminal agent's computer sends no reason. */
+ * second sentence too, such as a cloud's, and never a provider's raw words,
+ * which that chat shows. A terminal agent's computer sends no reason. */
 function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 	if (failure) {
-		const resetsAtMs = failure.atLimit ? view.limitResetsAtMs : undefined;
-		const { copy, detail } =
-			resetsAtMs !== undefined && resetsAtMs > Date.now()
-				? stoppedByLimit({ ...failure, recoveries: [] }, { resetsAtMs }, currentLanguage())
-				: failure;
+		const { copy, detail } = failure;
 		return [t(copy), ...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : [])];
 	}
 	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;

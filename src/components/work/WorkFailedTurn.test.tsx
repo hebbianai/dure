@@ -567,6 +567,24 @@ it("says when the full account resets", async () => {
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
 });
 
+it("drops the reset once it has passed", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		const resetsAtMs = Date.now() + 60_000;
+		anotherAccount();
+		const full = read("acc-team", 100);
+		usage = [{ ...full, usage: { ...full.usage, weekly: { usedPercent: 100, resetsAtMs, capturedAtMs: Date.now() } } }, read("acc-spare", 20)];
+		failedInTerminal("rate_limit", true, 13_006);
+		const line = t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) });
+		expect(await screen.findByText(line)).toBeTruthy();
+		await act(async () => void (await vi.advanceTimersByTimeAsync(120_000)));
+		expect(screen.queryByText(line)).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("takes the colour of what waits for the person at a limit, and red for a real failure", () => {
 	const tone = () => document.querySelector("[data-tone]")?.getAttribute("data-tone");
 	failed("usage_limit");
