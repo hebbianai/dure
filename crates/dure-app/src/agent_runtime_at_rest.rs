@@ -53,7 +53,10 @@ pub struct AgentRuntimeAtRestChoiceV1 {
 
 impl AgentRuntimeAtRestChoiceV1 {
     /// What a request for `target` as `interaction_profile`, launched with
-    /// `launch`, changes of what `source` runs on.
+    /// `launch`, changes of what `source` runs on. A login whose generation
+    /// nobody claimed yet is named again by every request for its Agent, to
+    /// claim it. That is no choice of its person: the account stays the one
+    /// it is, and the request that applies the change claims it then.
     #[must_use]
     pub fn between(
         source: &AgentRuntimeSelectionV1,
@@ -64,7 +67,12 @@ impl AgentRuntimeAtRestChoiceV1 {
         Self {
             interaction_profile: (source.interaction_profile != interaction_profile)
                 .then_some(interaction_profile),
-            account: (source.execution_profile != *target).then(|| AgentRuntimeAtRestPickV1 {
+            account: (source.execution_profile != *target
+                && source
+                    .execution_profile
+                    .unclaimed_reference_id()
+                    .is_none_or(|own| target.reference_id() != Some(own)))
+            .then(|| AgentRuntimeAtRestPickV1 {
                 id: target.reference_id().map(str::to_owned),
             }),
             model: (source.model != launch.model).then(|| AgentRuntimeAtRestPickV1 {
@@ -553,6 +561,62 @@ mod tests {
         // A row keeps no way back.
         change.choice.interaction_profile = Some(NativeCli);
         assert!(change.validate().is_err());
+    }
+
+    /// After a resume a runtime's login is known by its account alone, and
+    /// every request for its Agent names that account again, to claim the
+    /// login. That is not a choice of its person.
+    #[test]
+    fn naming_the_login_an_agent_runs_on_chooses_no_account() {
+        use AgentInteractionProfileV1::NativeCli;
+        let login = |account: &str, generation: Option<&str>| {
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: account.into(),
+                credential_generation: generation.map(str::to_owned),
+            }
+        };
+        let source = |execution_profile| AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            provider_id: crate::ProviderIdV1::new("codex").unwrap(),
+            interaction_profile: NativeCli,
+            execution_profile,
+            permission_mode: crate::ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        };
+        let launch = AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: None,
+            permission_mode: None,
+        };
+        let account = |source: &AgentRuntimeSelectionV1, target| {
+            AgentRuntimeAtRestChoiceV1::between(source, NativeCli, &target, &launch).account
+        };
+        let unclaimed = source(login("work", None));
+        assert_eq!(account(&unclaimed, login("work", Some("first"))), None);
+        assert_eq!(
+            account(&unclaimed, login("home", Some("first"))),
+            Some(AgentRuntimeAtRestPickV1 {
+                id: Some("home".into())
+            })
+        );
+        assert_eq!(
+            account(&unclaimed, AgentExecutionProfileV1::ProviderDefault),
+            Some(AgentRuntimeAtRestPickV1 { id: None })
+        );
+        // A login signed in again since the Agent took it is a change.
+        let claimed = source(login("work", Some("first")));
+        assert_eq!(account(&claimed, login("work", Some("first"))), None);
+        assert_eq!(
+            account(&claimed, login("work", Some("second"))),
+            Some(AgentRuntimeAtRestPickV1 {
+                id: Some("work".into())
+            })
+        );
     }
 
     #[test]
