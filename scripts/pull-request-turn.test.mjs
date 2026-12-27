@@ -2,15 +2,14 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { RECHECK_MS } from "./hosted-macos-turn.mjs";
 import {
   API_RESERVE,
   decideGiveWay,
-  gaveUp,
   GIVE_WAY_LIMIT_MS,
   giveWay,
   giveWaySummary,
-  readPriorityWait,
+  LOOK_AGAIN_MS,
+  readLongWait,
   WAITED_ENOUGH_MS,
   waitingJob,
 } from "./pull-request-turn.mjs";
@@ -20,7 +19,6 @@ const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-21T05:25:00Z");
 const at = (minutes) => new Date(NOW + minutes * MINUTE).toISOString();
 const PUBLIC = ".github/workflows/public-repository.yml";
-const RELEASE = ".github/workflows/release.yml";
 
 const run = (id, overrides = {}) => ({
   id,
@@ -40,18 +38,15 @@ const job = (name, overrides = {}) => ({
   ...overrides,
 });
 
-function fakeGitHub({ remaining = 4000, groups = [], pushes = [], dispatches = [], jobs = {}, started = at(-2) } = {}) {
-  const state = { remaining, groups, pushes, dispatches, jobs, started, fail: null };
+// `queued` is newest first, as GitHub lists it.
+function fakeGitHub({ remaining = 4000, queued = [], jobs = {} } = {}) {
+  const state = { remaining, queued, jobs, fail: null };
   const requested = [];
-  const listing = (query) => `repos/${repository}/actions/runs?${query}&exclude_pull_requests=true`;
   const api = (route) => {
     requested.push(route.replace(`repos/${repository}/`, ""));
     if (state.fail) throw state.fail;
     if (route === "rate_limit") return { resources: { core: { remaining: state.remaining } } };
-    if (route === `repos/${repository}/actions/runs/700`) return { id: 700, run_started_at: state.started };
-    if (route === listing("event=merge_group&per_page=50")) return { workflow_runs: state.groups };
-    if (route === listing("event=push&per_page=50")) return { workflow_runs: state.pushes };
-    if (route === listing("event=workflow_dispatch&per_page=50")) return { workflow_runs: state.dispatches };
+    if (route === `repos/${repository}/actions/runs?status=queued&per_page=100&exclude_pull_requests=true`) return { workflow_runs: state.queued };
     const id = route.match(/^repos\/hebbianai\/dure\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100&page=1$/)?.[1];
     if (id && state.jobs[id]) return { total_count: state.jobs[id].length, jobs: state.jobs[id] };
     throw new Error(`unexpected route ${route}`);
@@ -59,7 +54,7 @@ function fakeGitHub({ remaining = 4000, groups = [], pushes = [], dispatches = [
   return { api, state, requested };
 }
 
-describe("which job a pull request run gives way to", () => {
+describe("which waiting job shows that the machines are full", () => {
   it("counts a queued job on a shared hosted machine that has waited a minute or more", () => {
     expect(waitingJob([job("App core checks (tests)")], NOW)?.job.name).toBe("App core checks (tests)");
     expect(waitingJob([job("Windows compile check", { labels: ["windows-2025"] })], NOW)).not.toBeNull();
@@ -86,43 +81,41 @@ describe("which job a pull request run gives way to", () => {
   });
 });
 
-describe("reading main and release work", () => {
-  it("reads queued runs first and stops at the first job it finds", () => {
+describe("reading whether the machines are full", () => {
+  it("reads the oldest queued runs first and stops at the first job that has waited long", () => {
     const github = fakeGitHub({
-      groups: [run(1), run(2, { status: "queued" })],
-      jobs: { 1: [job("plan", { status: "completed" })], 2: [job("Select public checks")] },
+      queued: [run(3), run(2), run(1)],
+      jobs: { 1: [job("Desktop checks", { labels: ["macos-15"] })], 2: [job("Select public checks")] },
     });
-    const { waiting } = readPriorityWait({ api: github.api, repository, now: NOW });
+    const { waiting } = readLongWait({ api: github.api, repository, now: NOW });
     expect(waiting).toMatchObject({ run: { id: 2 }, job: { name: "Select public checks" } });
     expect(github.requested).toEqual([
       "rate_limit",
-      "actions/runs?event=workflow_dispatch&per_page=50&exclude_pull_requests=true",
-      "actions/runs?event=push&per_page=50&exclude_pull_requests=true",
-      "actions/runs?event=merge_group&per_page=50&exclude_pull_requests=true",
+      "actions/runs?status=queued&per_page=100&exclude_pull_requests=true",
+      "actions/runs/1/jobs?filter=latest&per_page=100&page=1",
       "actions/runs/2/jobs?filter=latest&per_page=100&page=1",
     ]);
   });
 
-  it("counts the release and main's pushes, but not finished runs or work outside main and releases", () => {
-    const release = run(3, { name: "Release", path: RELEASE, event: "workflow_dispatch", head_branch: "main" });
-    const github = fakeGitHub({
-      groups: [run(4, { status: "completed" })],
-      pushes: [run(5, { event: "push", head_branch: "agent/branch" })],
-      dispatches: [run(6, { event: "workflow_dispatch", head_branch: "agent/branch" }), release],
-      jobs: { 3: [job("version")] },
-    });
-    expect(readPriorityWait({ api: github.api, repository, now: NOW }).waiting).toMatchObject({ run: { id: 3 } });
-    expect(github.requested.filter((route) => route.includes("/jobs"))).toEqual(["actions/runs/3/jobs?filter=latest&per_page=100&page=1"]);
+  it("counts every run's jobs: other pull requests' and dispatches' stand in front of main's too (#4544)", () => {
+    for (const other of [
+      run(4, { event: "push", head_branch: "main" }),
+      run(4, { event: "pull_request", head_branch: "agent/branch" }),
+      run(4, { event: "workflow_dispatch", head_branch: "agent/branch" }),
+    ]) {
+      const github = fakeGitHub({ queued: [other], jobs: { 4: [job("Script checks")] } });
+      expect(readLongWait({ api: github.api, repository, now: NOW }).waiting, other.event).toMatchObject({ run: { id: 4 } });
+    }
   });
 
-  it("finds nothing when no such job waits", () => {
-    const github = fakeGitHub({ groups: [run(1)], jobs: { 1: [job("tests", { status: "in_progress" })] } });
-    expect(readPriorityWait({ api: github.api, repository, now: NOW })).toEqual({ waiting: null });
+  it("finds nothing when no job has waited long", () => {
+    const github = fakeGitHub({ queued: [run(1)], jobs: { 1: [job("tests", { status: "in_progress" }), job("new", { created_at: at(0) })] } });
+    expect(readLongWait({ api: github.api, repository, now: NOW })).toEqual({ waiting: null });
   });
 
   it("reads nothing more once fewer than its reserve of API requests remain", () => {
-    const github = fakeGitHub({ remaining: API_RESERVE - 1, groups: [run(1)] });
-    expect(() => readPriorityWait({ api: github.api, repository, now: NOW })).toThrow(/remain this hour/);
+    const github = fakeGitHub({ remaining: API_RESERVE - 1, queued: [run(1)] });
+    expect(() => readLongWait({ api: github.api, repository, now: NOW })).toThrow(/remain this hour/);
     expect(github.requested).toEqual(["rate_limit"]);
   });
 });
@@ -130,8 +123,8 @@ describe("reading main and release work", () => {
 describe("deciding", () => {
   const waiting = { run: run(2), job: job("Select public checks"), since: NOW - 4 * MINUTE };
 
-  it("gives way while main or release work waits, within the limit", () => {
-    expect(decideGiveWay({ now: NOW, askedAt: NOW - 2 * MINUTE, waiting })).toEqual({
+  it("gives way while a job waits long, within the limit", () => {
+    expect(decideGiveWay({ now: NOW, frontSince: NOW - 2 * MINUTE, waiting })).toEqual({
       start: false,
       run: waiting.run,
       reason: 'has the job "Select public checks" waiting 4m 00s for a hosted machine',
@@ -139,9 +132,9 @@ describe("deciding", () => {
   });
 
   it("goes on when nothing waits, at the limit and when GitHub can't be read", () => {
-    expect(decideGiveWay({ now: NOW, askedAt: NOW, waiting: null }).because).toBe("room");
-    expect(decideGiveWay({ now: NOW, askedAt: NOW - GIVE_WAY_LIMIT_MS, waiting }).because).toBe("limit");
-    expect(decideGiveWay({ now: NOW, askedAt: NOW, problem: "HTTP 502", waiting }).because).toBe("unread");
+    expect(decideGiveWay({ now: NOW, frontSince: NOW, waiting: null }).because).toBe("room");
+    expect(decideGiveWay({ now: NOW, frontSince: NOW - GIVE_WAY_LIMIT_MS, waiting }).because).toBe("limit");
+    expect(decideGiveWay({ now: NOW, frontSince: NOW, problem: "HTTP 502", waiting }).because).toBe("unread");
   });
 });
 
@@ -151,8 +144,8 @@ describe("giving way", () => {
     return { now: () => time, sleep: async (ms) => void (time += ms) };
   };
 
-  it("looks again every two minutes while the queue waits, and goes on once it no longer does", async () => {
-    const github = fakeGitHub({ groups: [run(2, { status: "queued" })], jobs: { 2: [job("Select public checks")] } });
+  it("looks again every minute while the machines are full, and goes on once they no longer are", async () => {
+    const github = fakeGitHub({ queued: [run(2)], jobs: { 2: [job("Select public checks")] } });
     const { now, sleep } = clock(NOW);
     const logged = [];
     let looks = 0;
@@ -162,93 +155,89 @@ describe("giving way", () => {
         return github.api(route);
       },
       repository,
-      runId: "700",
       now,
       sleep,
       log: (line) => logged.push(line),
     });
-    expect(RECHECK_MS).toBe(2 * MINUTE);
-    expect(result).toMatchObject({ because: "room", waitedMs: 2 * MINUTE + 2 * RECHECK_MS });
+    expect(LOOK_AGAIN_MS).toBe(MINUTE);
+    expect(result).toMatchObject({ because: "room", waitedMs: 2 * LOOK_AGAIN_MS });
     expect(result.heldBy).toEqual([expect.objectContaining({ run: expect.objectContaining({ id: 2 }) })]);
     expect(logged).toHaveLength(2);
-    expect(gaveUp(result)).toBe(false);
     const summary = giveWaySummary(result);
     expect(summary).toContain("This run gave way to:");
-    expect(summary).toContain("That is 6m 00s after the run started.");
+    expect(summary).toContain("That is 2m 00s after its turn came to look.");
   });
 
-  it("stops giving way 15 minutes after the run started, and warns only then", async () => {
-    const github = fakeGitHub({ started: at(-12), groups: [run(2)], jobs: { 2: [job("tests")] } });
+  it("stops giving way 15 minutes after it came to the front, however long it stood in line", async () => {
+    const github = fakeGitHub({ queued: [run(2)], jobs: { 2: [job("tests")] } });
     const { now, sleep } = clock(NOW);
-    const result = await giveWay({ api: github.api, repository, runId: "700", now, sleep, log: () => {} });
-    expect(result).toMatchObject({ because: "limit", waitedMs: 16 * MINUTE });
-    expect(gaveUp(result)).toBe(true);
-  });
-
-  it("reads nothing more when the run waited out the limit in its lane", async () => {
-    const github = fakeGitHub({ started: at(-16), groups: [run(2)], jobs: { 2: [job("tests")] } });
-    const { now, sleep } = clock(NOW);
-    const result = await giveWay({ api: github.api, repository, runId: "700", now, sleep, log: () => {} });
-    expect(result).toMatchObject({ because: "limit", heldBy: [] });
-    expect(gaveUp(result)).toBe(false);
-    expect(github.requested).toEqual(["actions/runs/700"]);
-    expect(giveWaySummary(result)).toContain("15 minutes have passed since the run started");
+    const result = await giveWay({ api: github.api, repository, now, sleep, log: () => {} });
+    expect(result).toMatchObject({ because: "limit", waitedMs: 15 * MINUTE });
+    expect(giveWaySummary(result)).toContain("gave way for 15 minutes");
   });
 
   it("goes on at once when GitHub can't be read", async () => {
     const broken = fakeGitHub();
     broken.state.fail = new Error("HTTP 502");
     const { now, sleep } = clock(NOW);
-    expect((await giveWay({ api: broken.api, repository, runId: "700", now, sleep, log: () => {} })).because).toBe("unread");
+    expect((await giveWay({ api: broken.api, repository, now, sleep, log: () => {} })).because).toBe("unread");
   });
 });
 
 describe("the plan job of the public checks", () => {
   const workflow = parse(readFileSync(new URL("../.github/workflows/public-repository.yml", import.meta.url), "utf8"));
   const plan = workflow.jobs.plan;
-  const evaluate = (source, { event_name, run_id = "5", number = 2866, vars = {} }) =>
+  const evaluate = (source, { event_name, run_id = "5", ref_type = "branch", ref_name = "agent/branch", vars = {} }) =>
     runInNewContext(String(source).trim().replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-      github: { event_name, run_id, event: event_name === "pull_request" ? { number } : {} },
+      github: { event_name, run_id, ref_type, ref_name },
       vars,
       format: (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => String(values[index])),
-      endsWith: (text, suffix) => String(text ?? "").toLowerCase().endsWith(String(suffix).toLowerCase()),
     });
   const group = (event_name, options = {}) => evaluate(plan.concurrency.group, { event_name, ...options });
+  const step = plan.steps.find((candidate) => candidate.name === "Give way to merges and releases");
+  const LINE = "hosted-linux-line";
+  // What stands in line, and what goes first.
+  const WAITS = [["pull_request", { ref_name: "4544/merge" }], ["workflow_dispatch"]];
+  const FIRST = [
+    ["merge_group", { ref_name: "gh-readonly-queue/main/pr-1-abc" }],
+    ["push", { ref_name: "main" }],
+    ["workflow_dispatch", { ref_name: "main" }],
+    ["workflow_dispatch", { ref_type: "tag", ref_name: "v0.3.84" }],
+  ];
 
-  it("lets pull request runs plan one at a time in three lanes, and every other run at once", () => {
-    const lanes = Array.from({ length: 10 }, (_, digit) => group("pull_request", { number: 2860 + digit }));
-    expect(new Set(lanes)).toEqual(new Set(["pull-request-turn-a", "pull-request-turn-b", "pull-request-turn-c"]));
-    expect(lanes.filter((lane) => lane === "pull-request-turn-c")).toHaveLength(3);
-    // A pull request keeps its lane, whatever its run.
-    expect(group("pull_request", { number: 2941, run_id: "5" })).toBe(group("pull_request", { number: 2941, run_id: "6" }));
-    for (const event of ["merge_group", "push", "workflow_dispatch"]) {
-      expect(group(event, { run_id: "5" }), event).not.toBe(group(event, { run_id: "6" }));
-      expect(group(event), event).not.toMatch(/^pull-request-turn/);
+  it("lets pull request runs and dispatches on a branch plan one at a time, and main, its queue and a release at once", () => {
+    for (const [event, options] of WAITS) {
+      expect(group(event, options), event).toBe(LINE);
+      expect(evaluate(step.if, { event_name: event, ...options }), event).toBe(true);
+    }
+    for (const [event, options] of FIRST) {
+      expect(group(event, { ...options, run_id: "5" }), event).not.toBe(group(event, { ...options, run_id: "6" }));
+      expect(group(event, options), event).not.toBe(LINE);
+      expect(evaluate(step.if, { event_name: event, ...options }), event).toBe(false);
     }
     // The others wait without a machine instead of replacing each other.
     expect(plan.concurrency.queue).toBe("max");
     expect(plan.concurrency["cancel-in-progress"]).toBeUndefined();
   });
 
-  it("lets a repository variable switch off the lanes and the giving way, without a merge", () => {
+  it("lets a repository variable switch off the line and the giving way, without a merge", () => {
     const vars = { PULL_REQUESTS_GIVE_WAY: "off" };
-    expect(group("pull_request", { run_id: "5", vars })).not.toBe(group("pull_request", { run_id: "6", vars }));
-    expect(group("pull_request", { vars })).not.toMatch(/^pull-request-turn/);
-    const step = plan.steps.find((candidate) => candidate.name === "Give way to merges and releases");
-    expect(evaluate(step.if, { event_name: "pull_request", vars })).toBe(false);
-    expect(evaluate(step.if, { event_name: "pull_request" })).toBe(true);
-    expect(evaluate(step.if, { event_name: "merge_group" })).toBe(false);
+    for (const [event, options] of WAITS) {
+      expect(group(event, { ...options, vars, run_id: "5" })).not.toBe(group(event, { ...options, vars, run_id: "6" }));
+      expect(evaluate(step.if, { event_name: event, ...options, vars })).toBe(false);
+    }
   });
 
-  it("gives way on pull requests only, never fails the plan, and has time to plan after it", () => {
-    const step = plan.steps.find((candidate) => candidate.name === "Give way to merges and releases");
+  it("never fails the plan, and has time to plan after it", () => {
     expect(step["continue-on-error"]).toBe(true);
     expect(step.run).toBe("node scripts/pull-request-turn.mjs");
     // Its last look can come a recheck after the limit, and a look takes a few reads.
-    expect(step["timeout-minutes"] * MINUTE).toBeGreaterThanOrEqual(GIVE_WAY_LIMIT_MS + RECHECK_MS + 2 * MINUTE);
-    expect(evaluate(plan["timeout-minutes"], { event_name: "pull_request" })).toBeGreaterThanOrEqual(step["timeout-minutes"] + 5);
-    // Every other run keeps the plan's own five minutes.
-    for (const event of ["merge_group", "push", "workflow_dispatch"]) {
+    expect(step["timeout-minutes"] * MINUTE).toBeGreaterThanOrEqual(GIVE_WAY_LIMIT_MS + LOOK_AGAIN_MS + 2 * MINUTE);
+    for (const [event] of WAITS) {
+      expect(evaluate(plan["timeout-minutes"], { event_name: event }), event).toBeGreaterThanOrEqual(step["timeout-minutes"] + 5);
+    }
+    // Pushes and queue entries keep the plan's own five minutes.
+    for (const event of ["merge_group", "push"]) {
       expect(evaluate(plan["timeout-minutes"], { event_name: event }), event).toBe(5);
     }
     // It needs the repository's scripts and Node, which the steps before it set up.

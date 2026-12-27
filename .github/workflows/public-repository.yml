@@ -54,25 +54,20 @@ jobs:
     # A closed pull request's run checks nothing: every job below needs this one.
     if: ${{ github.event.action != 'closed' }}
     runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
-    # Up to 15 minutes of giving way on a pull request, then the plan.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
-    # Pull request runs plan in three lanes, by the last digit of their number,
-    # one at a time in each and in the order they came: up to 100 per lane wait
-    # for their turn here without a machine. The one at the front of a lane gives
-    # way while main or release work waits for a hosted machine (the step below),
-    # so the runs behind it put nothing in front of that work in GitHub's line
-    # (#2866). Every other run plans in a group of its own, at once, and so does
-    # every run while the repository variable PULL_REQUESTS_GIVE_WAY is "off"
-    # (docs/maintainers/ci-switches.md).
+    # Up to 15 minutes of giving way, then the plan.
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 25 || 5 }}
+    # Pull request runs and dispatches on a branch plan one at a time, in the
+    # order they came: up to 100 wait for their turn here without a machine. The
+    # one at the front gives way while the hosted machines are full (the step
+    # below), so only the jobs of the last run or two stand in GitHub's line in
+    # front of main, its merge queue and a release (#2866, #4544). Those plan in a group of
+    # their own, at once, and so does every run while the repository variable
+    # PULL_REQUESTS_GIVE_WAY is "off" (docs/maintainers/ci-switches.md).
     concurrency:
       group: >-
-        ${{ github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off' &&
-        format('pull-request-turn-{0}',
-        (endsWith(github.event.number, '0') || endsWith(github.event.number, '3') ||
-        endsWith(github.event.number, '6') || endsWith(github.event.number, '9')) && 'a' ||
-        (endsWith(github.event.number, '1') || endsWith(github.event.number, '4') ||
-        endsWith(github.event.number, '7')) && 'b' || 'c') ||
-        format('public-plan-{0}', github.run_id) }}
+        ${{ vars.PULL_REQUESTS_GIVE_WAY != 'off' && (github.event_name == 'pull_request' ||
+        github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'main') &&
+        'hosted-linux-line' || format('public-plan-{0}', github.run_id) }}
       queue: max
     permissions:
       contents: read
@@ -110,12 +105,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # Waits while a job of main's merge queue, main or a release has waited a
-      # minute or more for a hosted Linux or Windows machine, until 15 minutes
-      # after the run started. It never fails the run, and goes on at once when
-      # GitHub can't be read (scripts/pull-request-turn.mjs).
+      # Waits while any job has waited a minute or more for a hosted Linux or
+      # Windows machine, for at most 15 minutes. It never fails the run, and goes
+      # on at once when GitHub can't be read (scripts/pull-request-turn.mjs).
       - name: Give way to merges and releases
-        if: github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'
+        if: >-
+          vars.PULL_REQUESTS_GIVE_WAY != 'off' && (github.event_name == 'pull_request' ||
+          github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'main')
         continue-on-error: true
         timeout-minutes: 19
         env:
