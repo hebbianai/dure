@@ -63,7 +63,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.collector.installFailed": "Collector install failed",
 	"usage.collector.installedNotice": "Collector installed — % is captured from the next Claude response",
 	"usage.collector.missingPct": "Limit % isn't in local logs. Install the collector to show the measured %.",
-	"usage.limit.fullUntil": "Full until {time}",
+	"usage.limit.fullUntil": "full until {time}",
 	"usage.limit.fiveHour": "5-hour limit",
 	"usage.limit.another": "Another limit",
 	"usage.limit.tipModelFiveHourPct": "{model} 5h — {pct}% of limit",

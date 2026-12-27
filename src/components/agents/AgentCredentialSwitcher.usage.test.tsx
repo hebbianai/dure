@@ -114,9 +114,13 @@ describe("pane account usage", () => {
 			const row = await screen.findByRole("menuitem", { name: /personal/ });
 			await within(row).findByText(`${weekly}%`);
 			if (label) {
-				expect(row.textContent).toContain(`${label} · Full until ${momentLabel(resetsAt * 1000, Date.now())}`);
+				const warning = `full until ${momentLabel(resetsAt * 1000, Date.now())}`;
+				expect(row.textContent).toContain(`${label} · ${warning}`);
+				expect(row.querySelector(".text-status-warn")?.textContent).toBe(warning);
+				expect(row.textContent?.startsWith(`personal${label} · ${warning}`)).toBe(true);
 			} else {
-				expect(row.textContent).not.toContain("Full until");
+				expect(row.textContent).not.toMatch(/full until/i);
+				expect(row.querySelector(".text-status-warn")).toBeNull();
 				expect(within(row).getByText(`${used}%`)).toBeTruthy();
 			}
 			fireEvent.click(row);
@@ -135,9 +139,9 @@ describe("pane account usage", () => {
 			render(<AgentCredentialSwitcher {...props} provider="claude" model="opus" />);
 			openMenu();
 			const row = await screen.findByRole("menuitem", { name: /personal/ });
-			await within(row).findByText(/Full until/);
-			expect(row.textContent).toContain(`Weekly · Full until ${momentLabel(resetsAt * 1000, Date.now())}`);
-			expect(row.textContent).not.toContain("Opus · Full until");
+			await within(row).findByText(/full until/);
+			expect(row.textContent).toContain(`Weekly · full until ${momentLabel(resetsAt * 1000, Date.now())}`);
+			expect(row.textContent).not.toMatch(/Opus · full until/i);
 		});
 
 		it("wraps the remote model's reset time in a narrow menu", async () => {
@@ -151,8 +155,10 @@ describe("pane account usage", () => {
 			render(<AgentCredentialSwitcher {...props} provider="claude" model="opus" hostName="build-box"
 				currentAccount={undefined} accounts={[{ id: "work", name: "work", reading: { signedIn: true, usage } }]} />);
 			openMenu();
-			const line = await screen.findByText(/Opus 4.1 · Full until/);
-			expect(line.textContent).toContain(momentLabel(resetsAt * 1000, Date.now()));
+			const line = await screen.findByText(/Opus 4.1 ·/);
+			const time = momentLabel(resetsAt * 1000, Date.now());
+			expect(line.textContent).toContain(`Opus 4.1 · full until ${time}`);
+			expect(line.querySelector(".whitespace-nowrap")?.textContent).toBe(time);
 			expect(line.classList.contains("whitespace-normal")).toBe(true);
 			expect(line.closest(".truncate")).toBeNull();
 			expect(usageRecentMock).not.toHaveBeenCalled();

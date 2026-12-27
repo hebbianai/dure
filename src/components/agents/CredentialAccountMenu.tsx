@@ -13,17 +13,17 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
-import {
-	AccountMenuLabel,
-	type AccountMenuLimit,
-	accountMenuLimit,
-	accountMenuLimitDescription,
-} from "@/components/usage/AccountMenuLabel";
+import { AccountMenuLabel } from "@/components/usage/AccountMenuLabel";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import {
+	type AccountMenuLimit,
+	accountMenuLimit,
+	accountMenuLimitDescription,
+} from "@/lib/usage/accountMenuLimit";
 import {
 	providerAccountMeter,
 	registeredLoginMeter,

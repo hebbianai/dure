@@ -2,8 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkAccount } from "@/components/work/WorkAccount";
-import { t } from "@/lib/i18n";
-import { momentLabel } from "@/lib/ui/moment";
+import { currentLang, ensureLangLoaded, setLang } from "@/lib/i18n";
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { servedLogin } from "@/test/loginUsageFixture";
@@ -11,9 +10,18 @@ import { servedLogin } from "@/test/loginUsageFixture";
 const { switcher, launch } = vi.hoisted(() => ({ switcher: vi.fn(), launch: vi.fn() }));
 vi.mock("@/components/agents/useAgentAccountSwitch", () => ({ useAgentAccountSwitch: switcher }));
 vi.mock("@/components/work/useWorkLaunchSelection", () => ({ useWorkLaunchSelection: launch }));
-afterEach(cleanup);
+const original = currentLang();
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	setLang(original);
+});
 
 it("marks the agent's model in the start notice menu after a failed switch", async () => {
+	await ensureLangLoaded("ko");
+	setLang("ko");
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(2026, 4, 6, 15));
 	const agent = managedAgentFixture({ provider: "claude" });
 	const now = Math.floor(Date.now() / 1000);
 	const resetsAt = now + 86_400;
@@ -33,5 +41,6 @@ it("marks the agent's model in the start notice menu after a failed switch", asy
 	render(<WorkAccount agent={agent} suggestion={suggestion} />);
 	const row = await screen.findByRole("menuitem", { name: /Work/ });
 	expect(within(row).getByText("100%")).toBeTruthy();
-	expect(row.textContent).toContain(t("usage.limit.fullUntil", { time: momentLabel(resetsAt * 1000, Date.now()) }));
+	expect(row.textContent).toContain("주간 · Opus · 한도 소진, 목 오후 3:00까지");
+	expect(row.querySelector(".text-status-warn")?.textContent).toBe("한도 소진, 목 오후 3:00까지");
 });
