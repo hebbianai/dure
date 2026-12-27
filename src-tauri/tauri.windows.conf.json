@@ -25,7 +25,7 @@
       },
       "nsis": {
         "installMode": "currentUser",
-        "installerHooks": "windows-installer-hooks.nsh"
+        "installerHooks": "windows/installer-hooks.nsh"
       }
     }
   }

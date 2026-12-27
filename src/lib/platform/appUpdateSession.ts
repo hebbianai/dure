@@ -74,6 +74,7 @@ export class AppUpdateSession {
 			sourceRef: this.sourceRef,
 			revision: this.revision,
 			importance: "application",
+			appRelease: { version: this.update.version, installed: this.stage === "installed" },
 			title: {
 				key: ready
 					? "platform.updater.readyToRestart"

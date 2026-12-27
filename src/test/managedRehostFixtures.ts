@@ -1,3 +1,6 @@
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import type { Agent } from "@/types";
 import type { ManagedAgentRehostSyncPayload } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
 	managedAgentFixture,
@@ -43,5 +46,17 @@ export function managedRehostNotificationFixture(
 		cwd: "/repo/.worktrees/agent-1",
 		desktopId: "desk-1",
 		panelId: "agent:agent-1",
+	};
+}
+
+export function applyingRestartFixture(agent: Agent, startedAtMs = Date.now()) {
+	return {
+		[agent.id]: {
+			ownerKey: agentRuntimePresentationOwnerKey(agent),
+			routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+			selectionRevision: 1,
+			launchSelection: { model: null, effort: null, permissionMode: "default" as const },
+			pendingNativeRehost: { state: "applying" as const, operationId: "held-1", startedAtMs },
+		},
 	};
 }

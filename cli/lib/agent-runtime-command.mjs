@@ -1,8 +1,9 @@
+import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
-import { scheduledUntold } from "./background-work-summary.mjs";
+import { normalizeBackgroundWork, scheduledUntold } from "./background-work-summary.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentExecutionProfile,
@@ -11,6 +12,7 @@ import {
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
   AGENT_RUNTIME_AT_REST_CAPABILITY,
+  agentRuntimeTerminalSession,
   agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
@@ -347,7 +349,10 @@ export async function collectAgentRuntimeCommand({
       { ...backend.transportOptions, deadlineMs },
     );
     const waits = atRest ? parseAgentRuntimeWaitingEnvelope(response.result) : undefined;
-    if (waits) return { ...base, ok: true, backend: response.backend, waits };
+    if (waits) {
+      const backgroundWork = normalizeBackgroundWork(response.result.backgroundWork);
+      return { ...base, ok: true, backend: response.backend, waits: { ...waits, ...(backgroundWork ? { backgroundWork } : {}) } };
+    }
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
@@ -375,6 +380,16 @@ export async function collectAgentRuntimeCommand({
         error: { code: "agent_runtime_target_exited",
           message: "The switch was saved, but the provider exited as it started, so nothing is running. " +
             `Restart its conversation with: dure runs resume ${agentId} --confirm-restart${backendOption}` } };
+    }
+    const pending = result.pendingNativeRehost;
+    if (action === "get" && pending?.state === "applying") {
+      const source = agentRuntimeTerminalSession(result);
+      const local = backend.profile.transport?.kind === "local";
+      const finish = managedRehostFinishCommand({ agentId, operationId: pending.operationId,
+        sourceSessionId: source.sessionId, sourceWorkspaceId: source.workspaceId,
+        backendId: local ? backend.profile.id : undefined });
+      return { ...base, ok: true, backend: response.backend, result,
+        continuation: { finish, ...(!local && { onExecutionHost: true }) } };
     }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
@@ -534,6 +549,16 @@ function formatLastWeek(week) {
     ? [`Last 7 days: ${counts[0]} rested · ${counts[1]} woken · ${counts[2]} failed to wake`] : [];
 }
 
+export function nativeRehostLines(restart, continuation) {
+  if (!restart) return [];
+  if (restart.state !== "applying") {
+    return ["Restart status unavailable. Dure could not read the Hmux journal."];
+  }
+  if (!continuation?.finish) return [];
+  const label = continuation.onExecutionHost ? "Finish on the execution host" : "Finish";
+  return [`${label}: ${dureCommandLine(continuation.finish)}`];
+}
+
 export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   const labelFor = (agentId, explicitName) =>
@@ -570,8 +595,12 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
+  const restart = report.action === "get" ? report.result.pendingNativeRehost : undefined;
+  const state = restart?.state === "applying" ? "applying" :
+    restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable";
   const lines = [
-    `${label}: ${restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${state}${profile ? ` (${profile})` : ""}`,
+    ...nativeRehostLines(restart, report.continuation),
     ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),

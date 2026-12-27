@@ -860,7 +860,9 @@ describe("Finished on the phone", () => {
 			key: `alpha\n${id}`,
 			agent: {
 				id, profile: "alpha", session: "live", managed: !!lead, lead, leads: !lead,
-				needsPerson: !!test.needsPerson, pinned: test.pinned, activityAt: test.maintenance ? now : atMs,
+				needsPerson: !!test.needsPerson, pinned: test.pinned,
+				activityAt: test.maintenance ? now : test.active !== undefined ? now - test.active * MINUTE : test.noMessage ? undefined : atMs,
+				...(test.rested !== undefined && { restingSince: now - test.rested * MINUTE }),
 			},
 			waits: false,
 			startWaits: test.startWaits,
@@ -909,13 +911,28 @@ describe("Finished on the phone", () => {
 		expect(workItems(project([session], [...read.items]))[0].atMs).toBe(time);
 	});
 
-	it("requires a message and an exact time even when both dates are old", () => {
+	it("folds an agent without a conversation by the rest and activity it lists, as the desktop", () => {
+		const rested = (restingSinceMs: number, settled: number | undefined, minutes: number) => finished(project([
+			agent("lead", "exited", { minutes, patch: {
+				lifecycle: "exited", ready: false, presentation: { settledAtMs: settled, restingSinceMs },
+			} }),
+		], []));
+		const two = now - 2880 * MINUTE;
+		expect(rested(two, two, 0)).toEqual(["Agent lead"]);
+		expect(rested(now, two, 2880)).toEqual(["Agent lead"]);
+		expect(rested(two, undefined, 2880)).toEqual([]);
+		expect(rested(now - 120 * MINUTE, now - 120 * MINUTE, 0)).toEqual([]);
+		// The computer means another moment: a message this phone hasn't read.
+		expect(rested(two, two - 1, 0)).toEqual([]);
+	});
+
+	it("requires the exact time of the message, or of the last activity without one, even when both dates are old", () => {
 		for (const value of [undefined, settledAtMs - 1, settledAtMs + 1, settledAtMs - MINUTE, 0, NaN]) {
 			const session = agent("lead", "waiting", { patch: { presentation: { settledAtMs: value } } });
 			expect(finished(project([session], [old]))).toEqual([]);
 		}
 		expect(finished(project([agent("lead", "waiting", {
-			minutes: 1440, patch: { presentation: { settledAtMs } },
+			minutes: 1441, patch: { presentation: { settledAtMs } },
 		})], []))).toEqual([]);
 	});
 
