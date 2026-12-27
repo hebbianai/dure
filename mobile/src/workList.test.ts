@@ -1034,7 +1034,7 @@ describe("Finished on the phone", () => {
 		const gone = { ready: false, lifecycle: "exited" };
 		const removed = (id: string, options?: TalkOptions) => {
 			const row = talk(id, 5, "Done", options);
-			return { ...row, with: row.with.map((party) => ({ ...party, here: false, provider: "codex" })) };
+			return { ...row, with: row.with.map((party) => ({ ...party, here: false, provider: "codex" as const })) };
 		};
 		const list = project(
 			[
