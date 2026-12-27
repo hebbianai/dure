@@ -351,7 +351,7 @@ export const settingsEnglishTranslations = {
 	"settings.trustedFolders.failed": "Dure couldn't take it back. {error}",
 	"settings.trustedFolders.unread": "Couldn't read the folders you trusted on {server}.",
 	"settings.cloudPush.title": "Bring changes back from Codex Cloud through a GitHub branch",
-	"settings.cloudPush.desc": "Others can see these repositories. Dure asks new Codex agents in the cloud to push their changes to a branch of their own there without asking you each time.",
+	"settings.cloudPush.desc": "Others can see these repositories. Dure asks new Codex agents in the cloud to push their changes to a branch of their own there without asking you each time. Agents already told to push keep pushing until you tell them to stop.",
 	"settings.cloudPush.on": "Allowed {date}",
 	"settings.cloudPush.failed": "Dure couldn't change this. {error}",
 	"settings.terminal.section.agentResponses": "Agent responses",

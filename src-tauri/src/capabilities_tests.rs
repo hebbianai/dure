@@ -239,7 +239,7 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
     let question = json!({ "folder": "/nowhere", "provider": "none", "account": null });
     let grant = json!({ "folder": "/nowhere", "provider": "none", "account": null, "answeredOn": "window", "atMs": 1 });
     let calls = [
-        ("cloud_push_allow", json!({ "repository": "none" }), "that is no GitHub repository"),
+        ("cloud_push_allow", json!({ "repository": "none", "seenBy": "public" }), "that is no GitHub repository"),
         ("cloud_push_take_back", json!({ "repository": "none" }), "that is no GitHub repository"),
         ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),

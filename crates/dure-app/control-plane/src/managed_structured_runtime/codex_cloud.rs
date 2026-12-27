@@ -276,7 +276,7 @@ impl CodexCloud {
             let home = self.profiles.dure_home();
             let allowed = repository.name.as_ref().is_some_and(|name| {
                 repository.seen_by != AgentCloudRepositoryV1::Private
-                    && dure_provider_profile::cloud_push_allowed(home, name)
+                    && dure_provider_profile::cloud_push_allowed(home, name, repository.seen_by)
             });
             let request = result::request(&branch, &repository, allowed);
             let added = AgentCloudPushRequestV1 {
@@ -693,9 +693,9 @@ impl Turn {
         .await
     }
 
-    /// Whoever hears that the turn ended finds its branch in the project. A
-    /// Stop, or a next message that waited long enough, ends the fetch.
-    async fn bring_result(&self, commit: String) -> Result<(), CommandError> {
+    /// What `work` finds after the turn's last answer. A Stop, or a next
+    /// message that waited long enough, ends it with nothing.
+    async fn unless_hurried<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         if let Some(client) = self.active.lock().await.client(&self.turn) {
             client.bringing = true;
         }
@@ -711,15 +711,38 @@ impl Turn {
                 }
             }
         };
-        let result = tokio::select! {
-            result = cloud::bring_result(&self.cwd, &self.branch, &commit) => result,
-            () = hurried => AgentCloudResultV1 {
-                branch: self.branch.clone(),
-                commit: commit.clone(),
-                state: AgentCloudResultStateV1::NotFetched,
-            },
-        };
+        tokio::select! {
+            found = work => Some(found),
+            () = hurried => None,
+        }
+    }
+
+    /// Whoever hears that the turn ended finds its branch in the project.
+    async fn bring_result(&self, commit: String) -> Result<(), CommandError> {
+        let brought = cloud::bring_result(&self.cwd, &self.branch, &commit);
+        let result = self.unless_hurried(brought).await;
+        let result = result.unwrap_or_else(|| AgentCloudResultV1 {
+            branch: self.branch.clone(),
+            commit: commit.clone(),
+            state: AgentCloudResultStateV1::NotFetched,
+        });
         self.append([result.into_body()]).await
+    }
+
+    /// Who sees the repository is read again: it may have changed since the
+    /// first message.
+    async fn say_waiting(&self) -> Result<(), CommandError> {
+        let read = cloud::repository::read(&self.cwd, &self.forge);
+        let (repository, name) = match self.unless_hurried(read).await {
+            Some(found) => (found.seen_by, found.name),
+            None => (AgentCloudRepositoryV1::Unknown, None),
+        };
+        let waiting = AgentCloudChangesWaitingV1 {
+            branch: self.branch.clone(),
+            repository,
+            name,
+        };
+        self.append([waiting.into_body()]).await
     }
 
     /// A successful probe proves the cloud is free. Give the previous
@@ -865,14 +888,7 @@ impl Turn {
                     if let Some(commit) = self.pushed.take() {
                         self.bring_result(commit).await?;
                     } else if self.unpushed {
-                        // Read again: it may have changed since the first message.
-                        let repository = cloud::repository::read(&self.cwd, &self.forge).await;
-                        let waiting = AgentCloudChangesWaitingV1 {
-                            branch: self.branch.clone(),
-                            repository: repository.seen_by,
-                            name: repository.name,
-                        };
-                        self.append([waiting.into_body()]).await?;
+                        self.say_waiting().await?;
                     }
                     return Ok(End::Completed);
                 }

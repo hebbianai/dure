@@ -55,10 +55,12 @@ describe("readCloudChangesWaiting", () => {
 		expect(read({ branch, repository: "public", name: "sample/repo" })).toEqual({
 			branch,
 			repository: "sample/repo",
+			seenBy: "public",
 			copy: "agents.chat.cloudQuestion.public",
 		});
 		expect(read({ branch, repository: "newer" })).toEqual({
 			branch,
+			seenBy: "unknown",
 			copy: "agents.chat.cloudQuestion.unknown",
 		});
 		expect(read({ repository: "public" })).toBeUndefined();

@@ -1,12 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChatSessionPort } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineItemBodyV1 } from "@/lib/agents/chat/agentConversationTypes";
-import {
-	answerCloudQuestion,
-	canAnswerCloudQuestion,
-	openCloudQuestion,
-} from "@/lib/agents/chat/cloudQuestion";
+import { answerCloudQuestion, openCloudQuestion } from "@/lib/agents/chat/cloudQuestion";
+import { canSendNow } from "@/lib/agents/chat/failedTurnResend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 const WAITING: AgentTimelineItemBodyV1 = {
@@ -56,6 +54,8 @@ function port(session: AgentChatSessionView, send = vi.fn(async () => {})) {
 	return { state, send, value };
 }
 
+beforeEach(() => localStorage.clear());
+
 describe("the question about changes left in the cloud", () => {
 	it("stands on the newest turn alone, while nothing else runs or waits", () => {
 		expect(openCloudQuestion(left())).toEqual({
@@ -63,6 +63,7 @@ describe("the question about changes left in the cloud", () => {
 			waiting: {
 				branch: "codex/dure-1",
 				repository: "sample/repo",
+				seenBy: "public",
 				copy: "agents.chat.cloudQuestion.public",
 			},
 		});
@@ -82,25 +83,32 @@ describe("the question about changes left in the cloud", () => {
 	});
 
 	it("takes a yes only while a message could be sent", () => {
-		expect(canAnswerCloudQuestion(left())).toBe(true);
-		expect(canAnswerCloudQuestion(left(), true)).toBe(false);
+		expect(canSendNow(left(), false)).toBe(true);
+		expect(canSendNow(left(), true)).toBe(false);
 		for (const closed of [{ sending: true }, { reconnecting: true }, { retryTurnAvailable: true }])
-			expect(canAnswerCloudQuestion(left(closed))).toBe(false);
+			expect(canSendNow(left(closed), false)).toBe(false);
 	});
 
-	it("sends a yes once, and nothing for Not now", async () => {
+	it("sends a yes once, and to its own question alone", async () => {
 		const yes = port(left());
 		await Promise.all([
-			answerCloudQuestion(yes.value, "Push your changes."),
-			answerCloudQuestion(yes.value, "Push your changes."),
+			answerCloudQuestion(yes.value, "item-1", "Push your changes."),
+			answerCloudQuestion(yes.value, "item-1", "Push your changes."),
 		]);
 		expect(yes.send).toHaveBeenCalledOnce();
 		expect(yes.send).toHaveBeenCalledWith("Push your changes.", expect.any(Function));
 
+		const other = port(left());
+		await answerCloudQuestion(other.value, "item-0", "Push your changes.");
+		expect(other.send).not.toHaveBeenCalled();
+	});
+
+	it("remembers Not now for a conversation that is opened again", async () => {
 		const notNow = port(left({ sending: true }));
-		await answerCloudQuestion(notNow.value);
+		await answerCloudQuestion(notNow.value, "item-1");
 		expect(notNow.send).not.toHaveBeenCalled();
 		expect(openCloudQuestion(notNow.state)).toBeUndefined();
+		expect(openCloudQuestion(left())).toBeUndefined();
 	});
 
 	it("asks again, with the reason, when the yes was not sent", async () => {
@@ -108,7 +116,7 @@ describe("the question about changes left in the cloud", () => {
 			restore(input, new Error("Refused")),
 		);
 		const failed = port(left(), send as never);
-		await answerCloudQuestion(failed.value, "Push your changes.");
+		await answerCloudQuestion(failed.value, "item-1", "Push your changes.");
 		expect(openCloudQuestion(failed.state)?.itemId).toBe("item-1");
 		expect(failed.state.actionError).toBe("Refused");
 	});

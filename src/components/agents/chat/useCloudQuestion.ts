@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatCloudQuestion } from "@/components/agents/chat/ChatCloudBranch";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import { canAnswerCloudQuestion, openCloudQuestion } from "@/lib/agents/chat/cloudQuestion";
+import { openCloudQuestion } from "@/lib/agents/chat/cloudQuestion";
+import { canSendNow } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
 import { allowCloudPush } from "@/lib/ipc/dureCloudPush";
@@ -19,10 +20,11 @@ export function useCloudQuestion(
 	const open = openCloudQuestion(session);
 	const itemId = open?.itemId;
 	const branch = open?.waiting.branch;
-	const repository = open?.waiting.repository;
+	const seenBy = open?.waiting.seenBy;
 	// The yes is kept on this computer, where only the main window writes it.
 	const here = session.draftIdentity.backendProfileId === "local" && isMainWindow();
-	const lasting = here ? repository : undefined;
+	// A private repository needs none.
+	const lasting = here && seenBy !== "private" ? open?.waiting.repository : undefined;
 	const [keeps, setKeeps] = useState(false);
 	useEffect(() => {
 		if (!lasting) return;
@@ -38,33 +40,40 @@ export function useCloudQuestion(
 	const [saving, setSaving] = useState(false);
 	const answerRef = useRef(session.answerCloudQuestion);
 	answerRef.current = session.answerCloudQuestion;
-	const disabled = saving || !canAnswerCloudQuestion(session, closed);
+	const disabled = saving || !canSendNow(session, closed);
 	return useMemo(() => {
-		if (itemId === undefined || branch === undefined) return null;
+		if (itemId === undefined || branch === undefined || seenBy === undefined) return null;
 		// The session says why a send did not go, above the composer.
-		const answer = (message?: string) => void answerRef.current(message).catch(() => {});
+		const answer = (message?: string, send = answerRef.current) =>
+			void send(itemId, message).catch(() => {});
 		return {
 			itemId,
 			disabled,
+			saving,
 			bring: () => answer(t("agents.chat.cloudQuestion.message", { branch })),
 			always:
 				keeps && lasting
-					? async () => {
-							setSaving(true);
-							try {
-								await allowCloudPush(lasting);
-							} catch (error) {
-								showErrorToast(
-									t("agents.chat.cloudQuestion.failed", { error: errorMessage(error) }),
-								);
-								return;
-							} finally {
-								setSaving(false);
-							}
-							answer(t("agents.chat.cloudQuestion.messageAlways", { branch }));
+					? {
+							repository: lasting,
+							run: async () => {
+								// This conversation's, whatever is shown once it is saved.
+								const send = answerRef.current;
+								setSaving(true);
+								try {
+									await allowCloudPush(lasting, seenBy);
+								} catch (error) {
+									showErrorToast(
+										t("agents.chat.cloudQuestion.failed", { error: errorMessage(error) }),
+									);
+									return;
+								} finally {
+									setSaving(false);
+								}
+								answer(t("agents.chat.cloudQuestion.messageAlways", { branch }), send);
+							},
 						}
 					: undefined,
 			notNow: () => answer(),
 		};
-	}, [itemId, branch, disabled, keeps, lasting]);
+	}, [itemId, branch, seenBy, disabled, saving, keeps, lasting]);
 }

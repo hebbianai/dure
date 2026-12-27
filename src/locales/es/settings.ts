@@ -345,7 +345,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.failed": "Dure no pudo retirarla. {error}",
 	"settings.trustedFolders.unread": "No se pudieron leer las carpetas en las que confiaste en {server}.",
 	"settings.cloudPush.title": "Traer los cambios de Codex Cloud mediante una rama de GitHub",
-	"settings.cloudPush.desc": "Otras personas pueden ver estos repositorios. Dure pide a los nuevos agentes de Codex en la nube que suban sus cambios a una rama propia sin preguntarte cada vez.",
+	"settings.cloudPush.desc": "Otras personas pueden ver estos repositorios. Dure pide a los nuevos agentes de Codex en la nube que suban sus cambios a una rama propia sin preguntarte cada vez. Los agentes a los que ya se les pidió seguirán subiendo cambios hasta que les digas que paren.",
 	"settings.cloudPush.on": "Permitido el {date}",
 	"settings.cloudPush.failed": "Dure no pudo cambiarlo. {error}",
 	"settings.terminal.section.agentResponses": "Respuestas del agente",

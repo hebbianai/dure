@@ -1,6 +1,7 @@
 import { GitBranch } from "lucide-react";
 import { createContext, Fragment, useContext } from "react";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
+import { FilePath } from "@/components/common/FilePath";
 import { Button } from "@/components/ui/button";
 import type {
 	CloudChangesWaiting,
@@ -68,14 +69,29 @@ export function ChatCloudPushRequest({ request }: { request: CloudPushRequest })
 export interface ChatCloudQuestion {
 	/** The row it stands on. */
 	readonly itemId: string;
+	/** No message can be sent now. */
 	readonly disabled: boolean;
+	/** Always is being kept: every answer waits. */
+	readonly saving: boolean;
 	readonly bring: () => void;
-	/** Also from now on; none where the yes can't be kept. */
-	readonly always?: () => void;
+	/** Also from now on, for one repository; none where the yes can't be kept. */
+	readonly always?: { readonly repository: string; readonly run: () => void };
 	readonly notNow: () => void;
 }
 
 export const ChatCloudQuestionContext = createContext<ChatCloudQuestion | null>(null);
+
+/** Names the repository that the lasting yes is for, whole after its "/". */
+function AlwaysFor({ repository }: { repository: string }) {
+	const [before, after] = tAround("agents.chat.cloudQuestion.always", "repository");
+	return (
+		<span>
+			{before}
+			<FilePath path={repository} className="font-sans text-[1em] text-inherit" />
+			{after}
+		</span>
+	);
+}
 
 /** The changes that a turn left in the cloud: the question whether to bring
  *  them here while it is open, and just where they are after. */
@@ -92,7 +108,7 @@ export function ChatCloudChanges({
 	const question = open?.itemId === itemId ? open : null;
 	const answers = question && [
 		{ copy: "agents.chat.cloudQuestion.bring", run: question.bring, sends: true } as const,
-		{ copy: "agents.chat.cloudQuestion.always", run: question.always, sends: true } as const,
+		{ copy: "agents.chat.cloudQuestion.always", run: question.always?.run, sends: true } as const,
 		{ copy: "agents.chat.cloudQuestion.notNow", run: question.notNow, sends: false } as const,
 	];
 	return (
@@ -116,10 +132,14 @@ export function ChatCloudChanges({
 											variant="outline"
 											wrap
 											className={CHAT_QUIET_ACTION}
-											disabled={sends && question.disabled}
+											disabled={question.saving || (sends && question.disabled)}
 											onClick={run}
 										>
-											{t(copy)}
+											{copy === "agents.chat.cloudQuestion.always" && question.always ? (
+												<AlwaysFor repository={question.always.repository} />
+											) : (
+												t(copy)
+											)}
 										</Button>
 									),
 							)}

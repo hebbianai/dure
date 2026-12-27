@@ -1,9 +1,10 @@
 //! The repositories whose cloud agents the person lets push without being
 //! asked each time (#4429). Only the app's main window writes one here; the
-//! backend reads them, so no agent can answer for the person.
+//! backend only reads them, and no command of the CLI gives one.
 
 use std::path::{Path, PathBuf};
 
+use dure_app::AgentCloudRepositoryV1;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,6 +19,8 @@ const REPOSITORIES: &str = "repositories";
 pub struct CloudPushGrant {
     /// `owner/name`.
     pub repository: String,
+    /// Who could see it, as the person was told.
+    pub seen_by: AgentCloudRepositoryV1,
     pub at_ms: u64,
 }
 
@@ -67,14 +70,22 @@ pub fn cloud_push_grants(dure_home: &Path) -> Result<Vec<CloudPushGrant>, String
     parse(&serde_json::from_slice(&source).map_err(|error| error.to_string())?)
 }
 
-/// Whether the person said yes for `repository`. What can't be read is no yes.
+/// Whether the person said yes for `repository`, which `seen_by` can see now. A
+/// yes for a company's own says nothing once others may see it. What can't be
+/// read is no yes.
 #[must_use]
-pub fn cloud_push_allowed(dure_home: &Path, repository: &str) -> bool {
+pub fn cloud_push_allowed(
+    dure_home: &Path,
+    repository: &str,
+    seen_by: AgentCloudRepositoryV1,
+) -> bool {
+    use AgentCloudRepositoryV1::Internal;
     cloud_push_grants(dure_home).is_ok_and(|grants| {
         // GitHub's names don't tell upper from lower case.
-        grants
-            .iter()
-            .any(|grant| grant.repository.eq_ignore_ascii_case(repository))
+        grants.iter().any(|grant| {
+            grant.repository.eq_ignore_ascii_case(repository)
+                && (grant.seen_by != Internal || seen_by == Internal)
+        })
     })
 }
 
@@ -119,6 +130,8 @@ fn change(path: &Path, change: impl FnOnce(&mut Vec<CloudPushGrant>)) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use AgentCloudRepositoryV1::{Internal, Public, Unknown};
+
     use super::*;
 
     #[test]
@@ -128,8 +141,10 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         let grant = |repository: &str, at_ms| CloudPushGrant {
             repository: repository.into(),
+            seen_by: Public,
             at_ms,
         };
+        let cloud_push_allowed = |home: &Path, name: &str| cloud_push_allowed(home, name, Public);
         assert!(!cloud_push_allowed(&home, "sample/repo"));
         take_back_cloud_push(&home, "sample/repo").unwrap();
         allow_cloud_push(&home, grant("sample/repo", 1)).unwrap();
@@ -161,5 +176,31 @@ mod tests {
         assert!(!cloud_push_allowed(&home, "sample/other"));
         assert!(allow_cloud_push(&home, grant("sample/repo", 5)).is_err());
         assert_eq!(std::fs::read(path(&home)).unwrap(), b"{");
+    }
+
+    #[test]
+    fn a_yes_for_a_companys_repository_ends_when_others_may_see_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap().join(".dure");
+        std::fs::create_dir(&home).unwrap();
+        for (given, now, allowed) in [
+            (Internal, Internal, true),
+            (Internal, Public, false),
+            (Internal, Unknown, false),
+            (Public, Internal, true),
+            (Unknown, Public, true),
+        ] {
+            let grant = CloudPushGrant {
+                repository: "sample/repo".into(),
+                seen_by: given,
+                at_ms: 1,
+            };
+            allow_cloud_push(&home, grant).unwrap();
+            assert_eq!(
+                cloud_push_allowed(&home, "sample/repo", now),
+                allowed,
+                "{given:?} {now:?}"
+            );
+        }
     }
 }

@@ -191,9 +191,10 @@ interface AgentChatSessionActions {
 	/** Sends the latest failed turn's own message again, at most once for
 	 * that failure (`canResendFailedTurn`). */
 	resendFailedTurn(): Promise<void>;
-	/** Answers whether to bring the newest turn's changes from the cloud:
-	 * `message` asks the agent for them, none is Not now. */
-	answerCloudQuestion(message?: string): Promise<void>;
+	/** Answers whether to bring a turn's changes from the cloud, while
+	 * `itemId`'s is the open question: `message` asks the agent for them,
+	 * none is Not now. */
+	answerCloudQuestion(itemId: string, message?: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

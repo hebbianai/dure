@@ -14,7 +14,7 @@ export function codexCloudSession(place, page) {
       typeof value.repository !== "string") return;
   const { branch, repository } = value;
   return { provider: "codex", pushRequest: { branch, repository, message: value.allowed === true
-    ? `Dure asked it to push its changes to ${branch}, as you chose for this project.`
+    ? `Dure asked it to push its changes to ${branch}, as you chose for this repository.`
     : repository === "private"
     ? `Dure asked it to push its changes to ${branch}, unless the task says not to publish them.`
     : `${REASONS[repository] ?? REASONS.unknown} to push to ${branch} only if the task asks for it.` } };

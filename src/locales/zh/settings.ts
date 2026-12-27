@@ -345,7 +345,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.failed": "Dure 无法撤回。{error}",
 	"settings.trustedFolders.unread": "无法读取你在 {server} 上信任的文件夹。",
 	"settings.cloudPush.title": "通过 GitHub 分支带回 Codex Cloud 中的更改",
-	"settings.cloudPush.desc": "其他人可以看到这些仓库。Dure 会要求云端的新 Codex 智能体将更改推送到各自的分支，不再每次询问你。",
+	"settings.cloudPush.desc": "其他人可以看到这些仓库。Dure 会要求云端的新 Codex 智能体将更改推送到各自的分支，不再每次询问你。关闭后，已收到推送要求的智能体会继续推送，直到你让它们停止。",
 	"settings.cloudPush.on": "于 {date} 允许",
 	"settings.cloudPush.failed": "Dure 无法更改此项。{error}",
 	"settings.terminal.section.agentResponses": "智能体回复",

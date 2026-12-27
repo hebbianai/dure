@@ -947,6 +947,22 @@ echo '{{"type":"turn.failed","error":{{"message":"No capacity"}}}}'
     );
 }
 
+fn in_public_repository(temp: &TempDir, provider: &mut CodexCloud) {
+    for arguments in [
+        &["init", "-q", "."][..],
+        &["remote", "add", "origin", "git@github.com:sample/repo.git"],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(temp.path())
+            .args(arguments)
+            .status();
+        assert!(status.unwrap().success());
+    }
+    let program = temp.path().join("gh");
+    write_fixture_executable(&program, "#!/bin/sh\necho public\n");
+    provider.forge = Forge::at(program);
+}
+
 /// Changes that a turn left in the cloud are the person's to bring here; a
 /// turn that pushed, or changed nothing, has nothing to ask about (#4429).
 #[tokio::test]
@@ -964,19 +980,7 @@ echo '{{"type":"turn.completed"}}'
 "#
         ))
         .await;
-        for arguments in [
-            &["init", "-q", "."][..],
-            &["remote", "add", "origin", "git@github.com:sample/repo.git"],
-        ] {
-            let status = std::process::Command::new("git")
-                .current_dir(temp.path())
-                .args(arguments)
-                .status();
-            assert!(status.unwrap().success());
-        }
-        let program = temp.path().join("gh");
-        write_fixture_executable(&program, "#!/bin/sh\necho public\n");
-        provider.forge = Forge::at(program);
+        in_public_repository(&temp, &mut provider);
         let first = intent(&binding, "first");
         provider
             .service
@@ -1003,7 +1007,14 @@ echo '{{"type":"turn.completed"}}'
 /// that repository alone, and the chat says that they chose it (#4429).
 #[tokio::test]
 async fn a_repository_the_person_allowed_is_asked_for_a_push() {
-    for (yes, allowed) in [("Sample/Repo", true), ("sample/other", false)] {
+    use AgentCloudRepositoryV1::{Internal, Public};
+
+    // The repository is public now: a yes for a company's own asks again.
+    for (yes, told, allowed) in [
+        ("Sample/Repo", Public, true),
+        ("sample/repo", Internal, false),
+        ("sample/other", Public, false),
+    ] {
         let (temp, mut provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -1012,23 +1023,12 @@ echo '{{"type":"turn.completed"}}'
 "#
         ))
         .await;
-        for arguments in [
-            &["init", "-q", "."][..],
-            &["remote", "add", "origin", "git@github.com:sample/repo.git"],
-        ] {
-            let status = std::process::Command::new("git")
-                .current_dir(temp.path())
-                .args(arguments)
-                .status();
-            assert!(status.unwrap().success());
-        }
-        let program = temp.path().join("gh");
-        write_fixture_executable(&program, "#!/bin/sh\necho public\n");
-        provider.forge = Forge::at(program);
+        in_public_repository(&temp, &mut provider);
         dure_provider_profile::allow_cloud_push(
             provider.profiles.dure_home(),
             dure_provider_profile::CloudPushGrant {
                 repository: yes.into(),
+                seen_by: told,
                 at_ms: 1,
             },
         )

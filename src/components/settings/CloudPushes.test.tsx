@@ -5,7 +5,7 @@ import { CloudPushes } from "@/components/settings/CloudPushes";
 
 const ipc = vi.hoisted(() => ({
 	grants: vi.fn(async (): Promise<unknown[]> => []),
-	allow: vi.fn(async (_repository: string) => {}),
+	allow: vi.fn(async (_repository: string, _seenBy: string) => {}),
 	takeBack: vi.fn(async (_repository: string) => {}),
 	toast: vi.fn(),
 }));
@@ -39,8 +39,8 @@ it("shows nothing where the person allowed none", async () => {
 
 it("turns one repository off and on again, and stays as it was when that fails", async () => {
 	ipc.grants.mockResolvedValueOnce([
-		{ repository: "sample/repo", atMs: 1_790_000_000_000 },
-		{ repository: "sample/other", atMs: 1_790_000_000_000 },
+		{ repository: "sample/repo", seenBy: "internal", atMs: 1_790_000_000_000 },
+		{ repository: "sample/other", seenBy: "public", atMs: 1_790_000_000_000 },
 	]);
 	render(<CloudPushes />);
 	const toggle = await screen.findByRole("switch", { name: /sample\/repo/ });
@@ -54,6 +54,6 @@ it("turns one repository off and on again, and stays as it was when that fails",
 	expect(ipc.takeBack).toHaveBeenLastCalledWith("sample/repo");
 	expect(toggle.getAttribute("aria-checked")).toBe("false");
 	await press();
-	expect(ipc.allow).toHaveBeenCalledWith("sample/repo");
+	expect(ipc.allow).toHaveBeenCalledWith("sample/repo", "internal");
 	expect(toggle.getAttribute("aria-checked")).toBe("true");
 });

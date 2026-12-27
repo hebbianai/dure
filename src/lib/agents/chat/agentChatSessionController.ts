@@ -358,8 +358,8 @@ export class AgentChatSessionController {
 		return resendFailedTurn(this.port);
 	}
 
-	answerCloudQuestion(message?: string): Promise<void> {
-		return answerCloudQuestion(this.port, message);
+	answerCloudQuestion(itemId: string, message?: string): Promise<void> {
+		return answerCloudQuestion(this.port, itemId, message);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {

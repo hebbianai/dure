@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { FilePath } from "@/components/common/FilePath";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
@@ -42,13 +43,13 @@ export function CloudPushes() {
 }
 
 /** One turned off stays while Settings shows it, to be turned on again. */
-function CloudPush({ grant: { repository, atMs } }: { grant: CloudPushGrant }) {
+function CloudPush({ grant: { repository, seenBy, atMs } }: { grant: CloudPushGrant }) {
 	const [allowedAtMs, setAllowedAtMs] = useState<number | null>(atMs);
 	const [busy, setBusy] = useState(false);
 	const change = async (next: boolean) => {
 		setBusy(true);
 		try {
-			await (next ? allowCloudPush : takeBackCloudPush)(repository);
+			await (next ? allowCloudPush(repository, seenBy) : takeBackCloudPush(repository));
 			setAllowedAtMs(next ? Date.now() : null);
 		} catch (error) {
 			showErrorToast(t("settings.cloudPush.failed", { error: errorMessage(error) }));
@@ -62,7 +63,11 @@ function CloudPush({ grant: { repository, atMs } }: { grant: CloudPushGrant }) {
 			date: formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, allowedAtMs),
 		});
 	return (
-		<SettingRow title={repository} desc={allowed || undefined}>
+		<SettingRow
+			title={repository}
+			shownTitle={<FilePath path={repository} className="font-sans text-sm" />}
+			desc={allowed || undefined}
+		>
 			<Switch
 				checked={allowedAtMs !== null}
 				disabled={busy || !isMainWindow()}

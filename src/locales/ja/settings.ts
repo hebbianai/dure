@@ -345,7 +345,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.failed": "取り消せませんでした。{error}",
 	"settings.trustedFolders.unread": "{server} で信頼したフォルダーを読み取れませんでした。",
 	"settings.cloudPush.title": "Codex Cloud の変更を GitHub ブランチで取り込む",
-	"settings.cloudPush.desc": "ほかの人も見られるリポジトリです。Dure は毎回確認せずに、クラウドの新しい Codex エージェントに変更を専用のブランチへプッシュするよう依頼します。",
+	"settings.cloudPush.desc": "ほかの人も見られるリポジトリです。Dure は毎回確認せずに、クラウドの新しい Codex エージェントに変更を専用のブランチへプッシュするよう依頼します。オフにしても、すでに依頼を受けたエージェントは、やめるよう伝えるまでプッシュを続けます。",
 	"settings.cloudPush.on": "{date} に許可",
 	"settings.cloudPush.failed": "変更できませんでした。{error}",
 	"settings.terminal.section.agentResponses": "エージェントの応答",

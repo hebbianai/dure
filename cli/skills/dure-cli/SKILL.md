@@ -104,7 +104,7 @@ under its lead. Pass `--space` to open one. Closing a pane never stops its agent
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
 When the project's GitHub repository is private, or the person chose Always for this
-project in the app, Dure asks Codex to push its changes
+repository in the app, Dure asks Codex to push its changes
 to a branch that Dure names, `codex/dure-…`, unless the task says not to publish.
 Otherwise, also when Dure can't tell, it asks Codex to push only if the task asks for it.
 `--push` adds a request to push to the task, `--no-push` one not to publish; both work
