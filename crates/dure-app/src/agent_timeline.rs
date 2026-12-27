@@ -415,8 +415,9 @@ pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, with
 
 mod cloud_result;
 pub use cloud_result::{
-    AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1, AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1,
-    AgentCloudPushRequestV1, AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
+    AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1,
+    AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, AgentCloudChangesWaitingV1, AgentCloudPushRequestV1,
+    AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
 };
 
 mod conversation_summary;
@@ -1517,6 +1518,13 @@ pub struct AgentTurnEffectReceiptV1 {
 /// A provider may have taken the input before its acknowledgement was lost.
 /// This receipt never authorizes an automatic retry, regardless of provider.
 pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_unconfirmed";
+
+/// What a conversation says under a message whose delivery could not be
+/// confirmed and whose sender no longer waits for the answer (#4301): the
+/// sentence the desktop's composer has for the same state, in English. A
+/// client that knows the code says it in its own language.
+pub const AGENT_INPUT_UNCONFIRMED_WORDS: &str =
+    "Message delivery could not be confirmed. Check the conversation before sending again.";
 
 pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
     provider_receipt.is_some_and(|receipt| {

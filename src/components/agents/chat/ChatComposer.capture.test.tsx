@@ -111,6 +111,7 @@ function session(): AgentChatSessionView {
 		loadMoreQueued: vi.fn(async () => {}),
 		dequeueMessage: vi.fn(),
 		resendFailedTurn: vi.fn(async () => {}),
+		answerCloudQuestion: vi.fn(async () => {}),
 		retryTurn: vi.fn(async () => {}),
 		editRetryableTurn: vi.fn(),
 		answerPending: vi.fn(async () => {}),

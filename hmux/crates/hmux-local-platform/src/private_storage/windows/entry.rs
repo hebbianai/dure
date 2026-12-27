@@ -20,10 +20,10 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    READ_CONTROL, VOLUME_NAME_NT, WRITE_OWNER,
+    BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, FileIdInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
@@ -49,10 +49,16 @@ pub struct EntryFacts {
     /// Its volume and its number there: the same for two names of one file.
     pub volume: u64,
     pub file: u128,
+    /// The 64-bit number that older programs know it by. NTFS has the same in
+    /// `file`, and other drives may give one number to two files.
+    pub index: u64,
     /// How many names it has.
     pub links: u32,
     pub owner: PathOwner,
     pub access: EntryAccess,
+    /// When anything about it last changed, its name or its access list too, in
+    /// steps of 100 nanoseconds from the year 1601 on.
+    pub changed: i64,
 }
 
 /// Opens the entry at `path`, a file, a folder or a link itself, only to read
@@ -160,6 +166,7 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
     Ok(EntryFacts {
         volume,
         file: number,
+        index: super::file_index(&information),
         links: information.nNumberOfLinks,
         owner: owner_of(path, security.owner)?,
         access: if !access_lists {
@@ -169,7 +176,25 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
         } else {
             EntryAccess::Others
         },
+        changed: changed(path, handle)?,
     })
+}
+
+fn changed(path: &Path, handle: *mut c_void) -> Result<i64, StorageError> {
+    let mut times = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is live and `times` is writable for the size given.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&raw mut times).cast::<c_void>(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(last_error("read when an entry changed", path));
+    }
+    Ok(times.ChangeTime)
 }
 
 fn last_error(operation: &'static str, path: &Path) -> StorageError {

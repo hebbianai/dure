@@ -98,15 +98,28 @@ describe("who can trust a folder", () => {
 			"src/lib/agents/folderQuestions.ts",
 		]);
 		expect(naming("src", /<FolderQuestionCorner\b/u)).toEqual(["src/components/Toaster.tsx"]);
+		// Or by adding a folder on a server, never by what registers one for an agent.
+		expect(naming("src", /\btrustServerProjects\b/u)).toEqual([
+			"src/lib/ipc/dureFolderQuestions.ts",
+			"src/lib/spaces/projectAdd.ts",
+		]);
+		expect(naming("src", /\baddServerProject\b/u)).toEqual([
+			"src/components/ssh/SshHostDialogs.tsx",
+			"src/components/ssh/useSshHostDialogsState.ts",
+			"src/lib/spaces/projectsStoreSlice.ts",
+		]);
+		expect(naming("src", /"server_projects_trust"/u)).toEqual([
+			"src/lib/ipc/dureFolderQuestions.ts",
+		]);
 		expect(naming("src", /"(?:server_)?folder_trust_give"/u)).toEqual([
 			"src/lib/ipc/dureFolderQuestions.ts",
 		]);
 	});
 
 	it("is no CLI command, and an operation of a backend only with the app's signature", () => {
-		expect(naming("cli", /folder_trust[_.](?:give|take_back)|grant_folder_trust/u)).toEqual([]);
+		expect(naming("cli", /folder_trust[_.](?:give|take_back)|projects_trust|grant_(?:folder|project)_trust/u)).toEqual([]);
 		expect(
-			naming("crates/dure-app/control-plane/src", /grant_folder_trust|take_back_folder_trust/u),
+			naming("crates/dure-app/control-plane/src", /grant_(?:folder|project)_trust|take_back_folder_trust/u),
 		).toEqual(["crates/dure-app/control-plane/src/signed_folder_trust.rs"]);
 	});
 });

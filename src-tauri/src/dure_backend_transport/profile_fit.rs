@@ -175,6 +175,19 @@ mod tests {
         );
     }
 
+    /// It still takes the key that answers one question (#2359).
+    #[test]
+    fn a_backend_from_before_whole_answers_lacks_only_them() {
+        let older: Vec<String> = this_release()
+            .into_iter()
+            .filter(|capability| capability != "agent_runtime.native.answer_questions.v1")
+            .collect();
+        assert_eq!(
+            profile_fit(&expected(older, (1, 0), (1, 0))).missing_capabilities,
+            vec!["agent_runtime.native.answer_questions.v1"]
+        );
+    }
+
     #[test]
     fn a_backend_whose_protocol_range_leaves_out_the_apps_does_not_fit() {
         for (minimum, maximum, supported) in [

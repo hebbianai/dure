@@ -20,9 +20,9 @@ use crate::file::Upload;
 use crate::host::{
     Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded,
     FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
-    LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, announce,
-    decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps, opened,
-    serve_command, serve_held_command, serve_join, serve_query, swept,
+    LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, Sought,
+    announce, decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps,
+    opened, serve_command, serve_held_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -1270,15 +1270,14 @@ impl HostFacts for MemoryHost {
         before: Option<&SearchCursor>,
         limit: usize,
     ) -> Vec<Message> {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let sought = Sought::new(text);
         let mut found: Vec<&Message> = self
             .messages
             .values()
             .filter(|message| {
-                let body = message.body.to_lowercase();
                 conversations.contains(&message.conversation)
                     && message.deleted_at_ms.is_none()
-                    && words.iter().all(|word| body.contains(word))
+                    && sought.is_in(&message.body)
                     && before.is_none_or(|before| &SearchCursor::of(message) < before)
             })
             .collect();
