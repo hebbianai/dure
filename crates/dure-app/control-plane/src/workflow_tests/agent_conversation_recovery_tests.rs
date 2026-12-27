@@ -265,6 +265,23 @@ async fn exact_codex_recovery_rotates_one_dead_runtime_generation() {
     );
 }
 
+#[tokio::test]
+async fn a_chat_projection_needs_no_native_restart_journal() {
+    let (_root, state, binding, _) =
+        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+    std::fs::write(
+        state.hmux_identity.discovery_root.join(".recovery"),
+        "broken",
+    )
+    .unwrap();
+    let mut inspect = recovery_request(&state, &binding);
+    inspect.operation = "agent_runtime.projection.inspect".into();
+    inspect.body = json!({ "schemaVersion": 1, "agentId": binding.agent_id });
+    let observed = dispatch(&state, &inspect).await.unwrap();
+    assert_eq!(observed["state"], "stable");
+    assert!(observed.get("pendingNativeRehost").is_none());
+}
+
 /// `dure runs resume` sends the binding the runtime projection reported as
 /// recover's exact fence, and requires the capability saying that recover
 /// relaunches a provider that ended.
@@ -2414,6 +2431,47 @@ async fn a_stop_asked_of_a_provider_that_has_none_keeps_nothing_from_its_turn() 
     assert!(stop.is_err(), "the provider has no Stop");
     assert_eq!(sent, "steered");
     assert_eq!(steered, ["do the docs instead"]);
+}
+
+/// A client reads whether the running turn can be stopped from the provider's
+/// own answer, beside the page: only a provider without a Stop is told of
+/// (#4082).
+#[tokio::test]
+async fn a_read_says_when_the_provider_has_no_stop() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    provider_takes_a_message(&state, &binding, true).await;
+    let read = async || {
+        crate::child_result_notices::serve(
+            &state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &json!({
+                "schemaVersion": 1,
+                "interactionSessionId": binding.interaction_session_id,
+                "direction": "tail",
+                "cursor": null,
+                "limit": 1,
+            }),
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        )
+        .await
+        .expect("a read is the conversation's to answer")
+        .expect("reads")
+    };
+
+    let with_a_stop = read().await;
+    runtime.commands.cannot_stop.store(true, Ordering::SeqCst);
+    let without = read().await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert_eq!(with_a_stop.get("stops"), None);
+    assert_eq!(without["stops"], json!(false));
+    assert_eq!(
+        without["read"]["page"]["activeTurn"]["turnId"],
+        "turn-taken"
+    );
 }
 
 /// A Resume whose launch fails has replaced the runtime all the same, and

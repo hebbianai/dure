@@ -610,6 +610,56 @@ describe("showBackendNotice", () => {
 		}
 	});
 
+	it("keeps switched-off command messages on the desktop and hands on another server's", async () => {
+		const feed = dependencies("build box");
+		await showBackendNotice(SERVER, notice(null), feed);
+		useStore.getState().setNotifyPrefs({ commandMessagesOff: [SERVER] });
+		await showBackendNotice(SERVER, { ...notice(null), id: "n.8" }, feed);
+		expect(feed.notify).toHaveBeenLastCalledWith(null, "message", "Tests pass", {
+			eventId: "notify:n.8", server: "build box",
+		});
+		const other = dependencies("GPU");
+		await showBackendNotice("gpu", notice(null), other);
+		expect(other.relay).toHaveBeenCalledTimes(1);
+		expect(feed.relay.mock.calls.map(([sent]) => sent.notice)).toEqual(["n.7"]);
+	});
+
+	it("checks command messages again before a retry", async () => {
+		const feed = dependencies("build box");
+		feed.relay.mockResolvedValueOnce(20_000);
+		feed.wait.mockImplementation(async () => {
+			useStore.getState().setNotifyPrefs({ commandMessagesOff: [SERVER] });
+		});
+		await showBackendNotice(SERVER, notice(null), feed);
+		expect(feed.wait).toHaveBeenCalledOnce();
+		expect(feed.relay).toHaveBeenCalledOnce();
+	});
+
+	it("also holds command messages from a second Host added to the same backend", async () => {
+		useStore.getState().setNotifyPrefs({ commandMessagesOff: [SERVER] });
+		const feed = dependencies("alias");
+		feed.profiles.mockResolvedValue(new Set([SERVER, "alias"]));
+		await showBackendNotice("alias", notice(null), feed);
+		expect(feed.relay).not.toHaveBeenCalled();
+	});
+
+	it("holds only command messages, never an agent's message, question or limit", async () => {
+		withAgents([{ id: "agent-there", sessionId: "session-there", server: SERVER }]);
+		useStore.getState().setNotifyPrefs({ commandMessagesOff: [SERVER] });
+		const feed = dependencies("build box");
+		const agent = notice({ agentId: "agent-there", key: "claimed-key", name: "Builder" });
+		await showBackendNotice(SERVER, notice(null), feed);
+		await showBackendNotice(SERVER, { ...agent, id: "n.8" }, feed);
+		await showBackendNotice(SERVER, {
+			...agent, id: "n.9", text: "Which build?",
+			kept: { organization: "org-1", conversation: `cnv-${"a".repeat(32)}` },
+		}, feed);
+		await showBackendNotice(SERVER, {
+			...agent, id: "n.10", limit: { count: 2, window: "usage", account: "Studio" },
+		}, feed);
+		expect(feed.relay.mock.calls.map(([sent]) => sent.notice)).toEqual(["n.8", "n.9", "n.10"]);
+	});
+
 	it("hands on a command's notice under its server alone, and only while messages are on", async () => {
 		// Nobody sent it: it names no agent, and goes with the server's Host,
 		// whose own phone hub may have told a phone already.

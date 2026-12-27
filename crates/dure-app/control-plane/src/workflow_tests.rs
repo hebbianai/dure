@@ -98,6 +98,7 @@ mod managed_rehost_sweep_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
+mod native_limit_dialog_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
 mod orchestration_completion_tests;
@@ -1784,6 +1785,7 @@ async fn fixture_with_source_launch_authority(
         turn_models: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
+        rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: Default::default(),
@@ -2088,6 +2090,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         turn_models: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
+        rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: Default::default(),

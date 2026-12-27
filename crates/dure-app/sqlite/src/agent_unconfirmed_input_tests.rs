@@ -467,3 +467,219 @@ async fn the_unconfirmed_fallback_filter_uses_existing_queue_and_effect_indexes(
         );
     }
 }
+
+async fn reserve_head(store: &SqliteDomainStore, first: &AgentStartTurnIntentV1) {
+    store
+        .enqueue_agent_turn(first, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    store
+        .enqueue_agent_turn(&queued_input(2), None)
+        .await
+        .unwrap();
+    let attempt = store
+        .prepare_queued_agent_turn_with_admission(
+            &first.interaction_session_id,
+            &first.runtime,
+            180,
+            true,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.intent.client_message_id, first.client_message_id);
+    assert!(attempt.newly_prepared);
+}
+
+#[tokio::test]
+async fn a_replaced_runtime_settles_an_unanswered_queue_head_once_and_sends_the_next() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("replaced.sqlite");
+    let store = provision(&path).await;
+    let first = queued_input(1);
+    let session = &first.interaction_session_id;
+    reserve_head(&store, &first).await;
+    // Resume on a backend that did not call interrupted_turn before replacement.
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 190))
+        .await
+        .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let next = store
+        .prepare_queued_agent_turn_with_admission(session, &runtime(2), 200, true, None)
+        .await
+        .unwrap()
+        .expect("the second input must be able to start");
+    assert_eq!(
+        next.intent.client_message_id,
+        queued_input(2).client_message_id
+    );
+    assert!(next.newly_prepared);
+    store
+        .complete_agent_turn_effect_with_admission(
+            &AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: runtime(2),
+                client_message_id: next.intent.client_message_id.clone(),
+                state: AgentTurnEffectStateV1::Accepted,
+                provider_receipt: Some(json!({"started":true})),
+                updated_at_ms: 201,
+            },
+            Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    assert_eq!(
+        page.active_turn.unwrap().client_message_id,
+        next.intent.client_message_id
+    );
+    let inputs: Vec<_> = page
+        .rows
+        .iter()
+        .filter(|r| r.item.body.is_turn_input())
+        .map(|r| r.item.client_message_id.as_ref().unwrap())
+        .collect();
+    assert_eq!(
+        inputs,
+        [&first.client_message_id, &next.intent.client_message_id]
+    );
+    store
+        .replace_agent_interaction_runtime(&replacement(2, 3, 2, 210))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &runtime(3), 220)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        matches!(store.inspect_agent_input(session, &first.client_message_id).await.unwrap(),
+        Some(dure_app::AgentInputReceiptV1::Turn { receipt }) if receipt.state == AgentTurnEffectStateV1::Uncertain)
+    );
+    let after = tail(&store).await;
+    assert_eq!(
+        after
+            .rows
+            .iter()
+            .filter(
+                |r| r.item.client_message_id.as_ref() == Some(&first.client_message_id)
+                    && matches!(&r.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            )
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_input_can_be_withdrawn_after_its_runtime_was_replaced() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("withdraw.sqlite")).await;
+    let first = queued_input(1);
+    reserve_head(&store, &first).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 190))
+        .await
+        .unwrap();
+    for at in [191, 192] {
+        let withdrawn = store
+            .cancel_queued_agent_turn(&cancel(&first), at)
+            .await
+            .unwrap();
+        assert_eq!(withdrawn.state, AgentQueuedTurnStateV1::Canceled);
+        assert!(matches!(
+            store
+                .inspect_agent_input(&first.interaction_session_id, &first.client_message_id)
+                .await
+                .unwrap(),
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == AgentTurnEffectStateV1::Uncertain
+        ));
+    }
+    let next = store
+        .prepare_queued_agent_turn(&first.interaction_session_id, &runtime(2), 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        next.intent.client_message_id,
+        queued_input(2).client_message_id
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_queue_head_is_settled_even_if_nothing_follows_it() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("last.sqlite")).await;
+    let first = queued_input(1);
+    reserve_head(&store, &first).await;
+    store
+        .cancel_queued_agent_turn(&cancel(&queued_input(2)), 185)
+        .await
+        .unwrap();
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 190))
+        .await
+        .unwrap();
+    for at in [200, 201] {
+        assert!(
+            store
+                .prepare_queued_agent_turn(&first.interaction_session_id, &runtime(2), at)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
+    }
+    let page = tail(&store).await;
+    assert_eq!(
+        page.rows
+            .iter()
+            .filter(|r| r.item.body.is_turn_input())
+            .count(),
+        1
+    );
+    assert!(page.active_turn.is_none());
+}
+
+#[tokio::test]
+async fn a_cloud_refusal_page_uses_the_timeline_range_and_effect_primary_keys() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("refusals.sqlite")).await;
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::remote_message_notices::CLOUD_REFUSALS
+    )))
+    .bind(interaction_binding().interaction_session_id.as_str())
+    .bind(interaction_binding().timeline_epoch.as_str())
+    .bind(10_i64)
+    .bind(20_i64)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    println!("{details:?}");
+    assert_eq!(details.len(), 2, "{details:?}");
+    assert!(
+        details[0].contains("SEARCH r USING")
+            && details[0].contains(
+                "interaction_session_id=? AND timeline_epoch=? AND sequence>? AND sequence<?"
+            ),
+        "{details:?}"
+    );
+    assert!(
+        details[1].contains("SEARCH e USING")
+            && details[1].contains("interaction_session_id=? AND client_message_id=?"),
+        "{details:?}"
+    );
+}

@@ -1698,9 +1698,27 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
-    /// The person's message that opened the turn; none when Dure's own notice
-    /// did, such as a move's, which nobody sends again.
+    /// The message the turn answered: the one the failure's row names, or
+    /// the newest given to its turn since where that row names the turn. A
+    /// message its provider refused was never taken by the turn, and is not
+    /// it. None when Dure's own notice opened the turn, such as a move's,
+    /// which nobody sends again.
     pub user_input: Option<String>,
+}
+
+impl AgentTimelineFailureV1 {
+    /// Whether this failure, read now, is the one a recovery holds as
+    /// `held`: the same row. Its message is not compared, because it can be
+    /// another by now. A follow-up still on its way to the provider when the
+    /// turn failed reads as the turn's message until that provider refuses
+    /// it, so a recovery reads the message again when it prepares its turn
+    /// (#4399).
+    #[must_use]
+    pub fn is_still(&self, held: &Self) -> bool {
+        self.item_id == held.item_id
+            && self.created_at_ms == held.created_at_ms
+            && self.reason == held.reason
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1753,6 +1771,13 @@ impl AgentTimelineReadV1 {
             reset => reset,
         }
     }
+}
+
+/// Local instructions for the existing effect-completion transaction.
+/// A retry has no turn boundary. Diagnostics may still explain the wait.
+pub struct AgentTurnAdmission {
+    pub retry: bool,
+    pub rows: Vec<AgentTimelineItemBodyV1>,
 }
 
 pub trait AgentTimelineStore: Send + Sync {
@@ -1891,7 +1916,18 @@ pub trait AgentTimelineStore: Send + Sync {
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.complete_agent_turn_effect_with_admission(completion, None)
+    }
+
+    fn complete_agent_turn_effect_with_admission<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+        deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Whether the agent's conversation runs in its provider's cloud.
+    fn agent_runs_in_cloud<'a>(&'a self, agent_id: &'a AgentIdV1) -> DomainStoreFuture<'a, bool>;
 
     /// Keeps the person's Stop of the turn `request` names, while that turn
     /// runs on the request's runtime

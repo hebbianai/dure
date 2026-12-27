@@ -1,7 +1,7 @@
 [
   "common.backend.updatingData",
-  "team.notDelivered.agentApproval",
-  "team.notDelivered.agentQuestion",
-  "team.notDelivered.agentStep",
+  "settings.backends.commandMessages.direct.one",
+  "settings.backends.commandMessages.direct.other",
+  "settings.backends.commandMessages.onTogether",
   "workspace.rehost.accountRemoved"
 ]

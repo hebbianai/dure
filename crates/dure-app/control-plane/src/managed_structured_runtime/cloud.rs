@@ -14,6 +14,14 @@ pub(crate) async fn environments(
     }
 }
 
+/// Whether `provider` can stop a turn it runs in the cloud.
+pub(crate) fn stops(provider: &ProviderIdV1) -> bool {
+    match provider.as_str() {
+        "claude" => crate::claude_structured_runtime::cloud::STOPS,
+        _ => true,
+    }
+}
+
 pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {
         "cloud_runtime_unsupported" => Some("Update Dure to run agents in the cloud."),
@@ -221,10 +229,11 @@ pub(crate) async fn resume(
     // The provider may still be working. Close the disconnected local
     // turn before replacement, so Chat never retries it as unread input.
     if binding.provider_id.as_str() == "codex"
-        && let Some(page) = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
+        && let Some((turn, input)) = state
+            .store
+            .interrupted_turn(binding)
             .await
             .map_err(|_| unavailable())?
-        && let Some(turn) = page.active_turn
     {
         let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
             service.clone(),
@@ -235,6 +244,7 @@ pub(crate) async fn resume(
         codex_cloud::lost_client(
             &journal,
             &turn,
+            input,
             "Dure stopped while the turn was running.",
             true,
         )
@@ -318,16 +328,18 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
             // A replacement backend cannot inherit the old exec process. Say
             // so before a missing folder can refuse the launch below, or the
             // turn would read as working until someone resumes the agent.
-            let page = crate::agent_conversation_outcome::read_tail(&self.store, &binding, 1)
+            if let Some((turn, input)) = self
+                .store
+                .interrupted_turn(&binding)
                 .await
                 .map_err(|_| unavailable())?
-                .ok_or_else(conflict)?;
-            if let Some(turn) = page.active_turn {
+            {
                 codex_cloud::lost_client(
                     &journal,
                     &turn,
+                    input,
                     "Dure restarted while the turn was running.",
-                    page.binding.provider_conversation_ref.is_some(),
+                    binding.provider_conversation_ref.is_some(),
                 )
                 .await
                 .map_err(|_| unavailable())?;

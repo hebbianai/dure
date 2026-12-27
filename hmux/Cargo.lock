@@ -1101,6 +1101,7 @@ dependencies = [
  "fs2",
  "hebbian-agent-provider",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1141,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-cli"
-version = "0.3.77"
+version = "0.3.81"
 dependencies = [
  "argon2",
  "base64",
@@ -1234,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.3.77"
+version = "0.3.81"
 dependencies = [
  "dure-provider-hooks",
  "fs2",

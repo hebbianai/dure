@@ -21,7 +21,7 @@ interface WriterRetirementOptions {
  * its tail, receipts and interactions settle and no refused input still has to
  * be shown. They can still be open when the Space hides, for example while a
  * quick switch leaves an attach unfinished, so the caller runs the returned
- * check again after each delivery. */
+ * check again after each delivery. `onScreen` says whether the pane shows. */
 export function useStructuredTerminalWriterRetirement({
 	workspaceActive,
 	hasRetainedInteraction,
@@ -30,9 +30,13 @@ export function useStructuredTerminalWriterRetirement({
 	upstreamSequenceRef,
 	attachedObserverRef,
 	setAccess,
-}: WriterRetirementOptions): () => void {
+}: WriterRetirementOptions): {
+	readonly retireSettledWriter: () => void;
+	readonly onScreen: () => boolean;
+} {
 	const workspaceActiveRef = useRef(workspaceActive);
 	workspaceActiveRef.current = workspaceActive;
+	const onScreen = useCallback(() => workspaceActiveRef.current, []);
 	const retireSettledWriter = useCallback(() => {
 		if (workspaceActiveRef.current) return;
 		const current = replicaRef.current;
@@ -67,5 +71,5 @@ export function useStructuredTerminalWriterRetirement({
 		if (workspaceActive) setAccess("writer");
 		else retireSettledWriter();
 	}, [workspaceActive, retireSettledWriter, setAccess]);
-	return retireSettledWriter;
+	return { retireSettledWriter, onScreen };
 }

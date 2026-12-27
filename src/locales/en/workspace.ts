@@ -143,7 +143,6 @@ export const workspaceEnglishTranslations = {
 	"workspace.statusCard.enlargeForConversation": "Make this pane larger to see its conversation",
 	"workspace.desktopClose.terminatesSessions": "Terminates {n} plain terminal/SSH sessions. Registered agent sessions are kept.",
 	"workspace.desktopClose.terminateFailed": "Could not terminate some sessions, so the desktop was kept.\n{error}",
-	"workspace.rehost.failed": "Rehost failed: {error}",
 	"workspace.health.staleTransport": "Stale transport",
 	"workspace.health.healthy": "Healthy",
 	"workspace.paneInfo.field.title": "Title",

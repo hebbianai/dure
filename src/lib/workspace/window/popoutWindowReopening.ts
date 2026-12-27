@@ -4,7 +4,12 @@ import {
 	isLayoutWithoutPanes,
 	panelsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
-import { MAIN_WINDOW_LABEL } from "@/lib/workspace/window/windowLabel";
+import { browserLocalStorage } from "@/lib/persistence/windowPresentationStorage";
+import {
+	MAIN_WINDOW_LABEL,
+	popoutWindowSpaceId,
+} from "@/lib/workspace/window/windowLabel";
+import { forgetWindowFrames } from "@/lib/workspace/window/windowSavedFrame";
 import { openPopoutWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
@@ -32,8 +37,19 @@ export function startPopoutWindowReopening(): () => void {
  *  removes each popout Space whose saved layout holds no pane. With another
  *  such window open nothing changes: it may show one of these Spaces, or be
  *  moving panes into one. A window that comes back takes no keyboard: the
- *  person did not ask for it just now. */
+ *  person did not ask for it just now. The size and place saved for the
+ *  window of a popout Space that is no longer there are dropped as well. */
 export async function reopenPopoutWindows(): Promise<void> {
+	// The Spaces are read when the turn comes: one may be made meanwhile.
+	void forgetWindowFrames(browserLocalStorage(), (label) => {
+		const spaceId = popoutWindowSpaceId(label);
+		return (
+			spaceId !== undefined &&
+			!useStore.getState().spaces.some(({ id }) => id === spaceId)
+		);
+	}).catch((error) =>
+		console.error("[popout windows] saved places not tidied", error),
+	);
 	if (!useStore.getState().spaces.some(({ kind }) => kind === "popout")) return;
 	let labels: string[];
 	try {

@@ -166,9 +166,8 @@ carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
 SSH). Only the person answers it, in the agent's pane in the app: never press a
 key there for them, also when asked to. Once the folder is trusted Dure types
-the held brief, so never send it again. A Host that
-cannot hold the brief (a Windows Host, or a remote Host older than the hold)
-writes nothing instead: the receipt ends `retry_required` with the same error,
+the held brief, so never send it again. A Host
+older than the hold writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a
 dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
@@ -531,6 +530,12 @@ written, without the header, and refuses `--from`. One that would not run is
 refused with nothing sent (`dure_send_target_unavailable`): to a durable inbox
 (`--track`, `--to-client`, or `--backend` to a terminal agent), to a Chat of a provider other than Claude Code, or to such a
 provider's terminal during a turn; then `dure wait` for the turn and send it again.
+A terminal takes a long command for pasted text, so one over 800 characters (a tab
+counts as 4) or 3 lines to Claude Code, or over 1,000 characters to Codex, is refused
+too (`dure_send_command_too_long`), also with `--no-enter`, and so is text after a
+Codex command that takes none, such as `/compact`. Claude Code takes fewer lines in a
+terminal of under 12 rows, which is not checked. Shorten it, or send the details first
+as a message and then a short command.
 Terminal and chat input stay within 64 KiB including the
 header.
 

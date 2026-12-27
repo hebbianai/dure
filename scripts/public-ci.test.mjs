@@ -70,6 +70,7 @@ const codeResults = {
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   HMUX_LINUX_RESULT: "RUN_HMUX_CHECKS",
   APP_LINTS_RESULT: "RUN_APP_CHECKS",
+  APP_BUILD_RESULT: "RUN_APP_TESTS",
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
@@ -1156,14 +1157,15 @@ describe("public CI workflow wiring", () => {
     expect(plan.env.CI_PASSED_IN_PULL_REQUEST).toBe("${{ steps.passed.outputs.jobs }}");
     // Each long job's names match its jobs in the workflow, and no other job.
     expect(Object.keys(LONG_JOB_NAMES)).toEqual(Object.keys(LONG_JOBS));
-    const names = Object.values(workflow.jobs).flatMap((job) =>
-      job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name ?? ""],
-    );
-    const owners = { runAppTests: "app", runDesktopChecks: "desktop", runHmuxChecks: "hmux" };
+    const namesOf = ({ name = "", strategy: { matrix: { include = [], ...axes } = {} } = {} }) => {
+      const lists = Object.entries(axes).filter(([key]) => name.includes(`\${{ matrix.${key} }}`));
+      const variants = lists.length > 0 ? lists.flatMap(([key, values]) => values.map((value) => ({ [key]: value }))) : include.length > 0 ? include : [{}];
+      return variants.map((variant) => name.replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, key) => variant[key]));
+    };
+    const names = Object.values(workflow.jobs).flatMap(namesOf);
+    const owners = { runAppTests: ["app-build", "app"], runDesktopChecks: ["desktop"], runHmuxChecks: ["hmux"] };
     for (const [key, pattern] of Object.entries(LONG_JOB_NAMES)) {
-      const job = workflow.jobs[owners[key]];
-      const own = job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name];
-      expect(names.filter((name) => pattern.test(name)), key).toEqual(own);
+      expect(names.filter((name) => pattern.test(name)), key).toEqual(owners[key].flatMap((owner) => namesOf(workflow.jobs[owner])));
     }
   });
 
@@ -1236,26 +1238,43 @@ describe("public CI workflow wiring", () => {
     for (const path of elsewhere) expect(onSensitiveGround(path), path).toBe(false);
   });
 
-  it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
-    const job = workflow.jobs.app;
-    expect([job.needs].flat()).toEqual(["plan"]);
-    expect(job.if).toBe("${{ needs.plan.outputs.run_app_tests == 'true' }}");
-    const { part: parts } = job.strategy.matrix;
-    // A failure in one part must not hide what the others find.
-    expect(job.strategy["fail-fast"]).toBe(false);
-    expect(job.steps.at(-1)).toEqual({
+  it("builds the app core's tests once and runs their slices side by side, which together are the whole gate", () => {
+    const { "app-build": build, app: run, "app-lints": lints } = workflow.jobs;
+    expect([build.needs].flat()).toEqual(["plan"]);
+    expect([run.needs].flat()).toEqual(["plan", "app-build"]);
+    // A failure in one part must not hide what the others find, nor a set that does not build.
+    expect(build.if).toBe("${{ needs.plan.outputs.run_app_tests == 'true' }}");
+    expect(run.if).toBe("${{ !cancelled() && needs.plan.outputs.run_app_tests == 'true' }}");
+    for (const job of [build, run]) {
+      expect(job.strategy["fail-fast"]).toBe(false);
+      // The checkout's path is compiled into the programs, and only hosted machines share it.
+      expect(job["runs-on"]).toBe("ubuntu-24.04");
+    }
+    const { set: sets } = build.strategy.matrix;
+    expect(sets).toEqual(["workspace", "library", "programs"]);
+    const slices = Object.groupBy(run.strategy.matrix.include, ({ set }) => set);
+    expect(Object.keys(slices)).toEqual(sets);
+    // The slices of a set are 1/N to N/N, so that no test is left out.
+    for (const [set, entries] of Object.entries(slices)) {
+      expect(entries.map(({ slice }) => slice), set).toEqual(entries.map((_, index) => `${index + 1}/${entries.length}`));
+    }
+    const archive = "app-core-tests.tar.zst";
+    const artifact = "app-core-tests-${{ matrix.set }}";
+    const named = (job, action) => job.steps.find((step) => step.uses?.startsWith(`actions/${action}@`));
+    expect(build.steps.at(-2).run).toBe(`node scripts/app-core-tests.mjs build \${{ matrix.set }} --archive ${archive}`);
+    expect(build.steps.at(-1)).toBe(named(build, "upload-artifact"));
+    expect(build.steps.at(-1).with).toMatchObject({ name: artifact, path: archive, "if-no-files-found": "error", overwrite: true });
+    expect(named(run, "download-artifact").with).toEqual({ name: artifact });
+    expect(run.steps.at(-1)).toEqual({
       name: "Test app core",
-      env: { CARGO_INCREMENTAL: "0" },
-      run: "pnpm app:verify:${{ matrix.part }}",
+      run: `node scripts/app-core-tests.mjs run \${{ matrix.set }} \${{ matrix.slice }} --archive ${archive}`,
     });
-    expect(parts).toEqual(["tests", "control-plane", "control-plane-programs", "backends", "backend-replacement", "backend-links"]);
-    const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
     // A change waits for the lints wherever it touches the app core.
     expect(lints.if).toBe("${{ needs.plan.outputs.run_app_checks == 'true' }}");
     expect(lints.steps.at(-1)).toEqual({ name: "Lint app core", run: "pnpm app:verify:lints" });
-    // The whole gate is the lints and every test. Every test, a new one included, runs
-    // in one part: the first has every package but the control plane.
+    // The whole gate is the lints and every test. Every test, a new one included, is in
+    // one set: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
     const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
     // A program that starts or measures a real backend builds it optimized, as
@@ -1272,45 +1291,31 @@ describe("public CI workflow wiring", () => {
     // It links no control plane, whose size limit is what the members are optimized for,
     // and unoptimized they compile in a third of the time.
     const unoptimized = "--config profile.dev.opt-level=0";
-    expect(packageScripts["app:verify:tests"]).toBe(
+    expect(packageScripts["app:verify:workspace"]).toBe(
       `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
     );
-    // The second has the control plane's library tests, and the third each of its programs
-    // but the one whose name starts with a d.
+    // The second has the control plane's library tests, and the third its programs and doc tests.
     const plane = `${cargoTest} -p dure-control-plane`;
-    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib`);
-    expect(packageScripts["app:verify:control-plane-programs"]).toBe(
-      `${plane} --profile dev --bins --test '[!d]*' && ${plane} --profile dev --doc`,
-    );
-    // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
-    const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
-    const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
-      .filter((entry) => (entry.isDirectory() ? existsSync(join(controlPlane, "tests", entry.name, "main.rs")) : entry.name.endsWith(".rs")))
-      .map((entry) => entry.name);
-    expect(programs.filter((name) => name.startsWith("d"))).toEqual(["default_checkpoint.rs"]);
-    expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
-    // Of that one, a part skips exactly the names that the other two select.
-    const backends = `${plane} --profile dev --test default_checkpoint --`;
-    const selected = ["backend-replacement", "backend-links"].flatMap((part) => {
-      const command = packageScripts[`app:verify:${part}`];
-      expect(command.startsWith(`${backends} `), part).toBe(true);
-      return command.slice(`${backends} `.length).split(" ");
-    });
-    expect(packageScripts["app:verify:backends"]).toBe(`${backends} ${selected.map((name) => `--skip ${name}`).join(" ")}`);
-    const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
-    for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
-    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // Hosted parts share the control plane's copy. Persistent runners keep
-    // their local caches without the action's destructive cargo/bin cleanup.
-    expect(cache.if).toBe("runner.environment == 'github-hosted'");
+    expect(packageScripts["app:verify:library"]).toBe(`${plane} --lib`);
+    expect(packageScripts["app:verify:programs"]).toBe(`${plane} --profile dev --bins --test '*' && ${plane} --profile dev --doc`);
+    // A program without Cargo's test harness lists no test, so no slice would run it,
+    // and Cargo builds no new file of a package that names its tests itself.
+    const manifests = execFileSync("git", ["-C", repositoryRoot, "ls-files", "crates/dure-app/Cargo.toml", "crates/dure-app/**/Cargo.toml"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+    }).trim().split("\n");
+    expect(manifests.length).toBeGreaterThan(10);
+    for (const path of manifests) expect(readFileSync(resolve(repositoryRoot, path), "utf8"), path).not.toMatch(/^\s*(?:harness|autotests)\s*=\s*false/m);
+    const cache = build.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    // The sets share the control plane's copy.
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
-      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.set == 'library' }}",
     });
-    const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
+    const toolchain = build.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
-    expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
+    expect(toolchain).toBeLessThan(build.steps.indexOf(cache));
   });
 
   const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
@@ -1450,12 +1455,12 @@ describe("public CI workflow wiring", () => {
     }
   });
 
-  it("checks the process sampler on Linux with its gate's commands, and tests it on macOS in the desktop checks", () => {
+  it("checks the process sampler on Linux and Windows with its gate's commands, and tests it on macOS in the desktop checks", () => {
     const job = workflow.jobs.sampler;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
-    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
-    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
+    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04", "windows-2025"]);
+    for (const os of job.strategy.matrix.os) expect(hostedRunner(job, os)).toBe(os);
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
       "bash scripts/fetch-pinned-node.sh",
@@ -2094,6 +2099,7 @@ describe("public CI required result", () => {
         "HMUX_RESULT",
         "HMUX_LINUX_RESULT",
         "APP_LINTS_RESULT",
+        "APP_BUILD_RESULT",
         "APP_RESULT",
         "DESKTOP_RESULT",
         "RELAY_RESULT",
@@ -2918,6 +2924,8 @@ describe("Rust job inputs", () => {
       if (!packageScripts[name] || seen.has(name)) return [];
       return commandsOf(packageScripts[name], seen.add(name));
     }),
+    // It builds what this package script tests.
+    ...[...command.matchAll(/\bapp-core-tests\.mjs build (\w+)/g)].flatMap(([, set]) => commandsOf(packageScripts[`app:verify:${set}`], seen)),
   ];
   const CARGO_BUILD = /\bcargo (?:\+\S+ )?(?:build|check|clippy|run|test)\b/;
   const cargoBuilds = (commands) =>
@@ -2925,11 +2933,12 @@ describe("Rust job inputs", () => {
   // Each Rust job's plan key, the cargo commands its steps and their package
   // scripts spell out, and the manifests those name, not what a script file they
   // start builds.
-  // A step that names the matrix part runs once for each.
+  // A step that names the matrix part or set runs once for each.
   const runsOf = (job) =>
-    job.steps.flatMap(({ run = "" }) =>
-      run.includes("${{ matrix.part }}") ? job.strategy.matrix.part.map((part) => run.replaceAll("${{ matrix.part }}", part)) : [run],
-    );
+    job.steps.flatMap(({ run = "" }) => {
+      const [name, key] = /\$\{\{ matrix\.(part|set) \}\}/.exec(run) ?? [];
+      return name ? job.strategy.matrix[key].map((value) => run.replaceAll(name, value)) : [run];
+    });
   const rustJobs = Object.keys(RUST_JOB_SCOPES).map((key) => {
     const output = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     const [name, job] = Object.entries(workflow.jobs).find(([, { if: condition }]) =>

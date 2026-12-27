@@ -19,6 +19,7 @@ import {
 } from "@/lib/ipc/dureBackendRoute";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import type { SshHostConfig } from "@/types";
 
 /** A backend profile as a picker names it. */
@@ -170,6 +171,25 @@ export type ProfileHostEvidence = Pick<
 	DureBackendProfileSummary,
 	"id" | "target" | "hostLinkUnread"
 >;
+
+/** Group by the address the profile dials, even if its Host was edited. */
+export function backendProfileIds(
+	profileId: string,
+	profiles: readonly ProfileHostEvidence[],
+): ReadonlySet<string> {
+	const own = profiles.find(({ id }) => id === profileId)?.target;
+	return new Set([
+		profileId,
+		...profiles
+			.filter(
+				({ target }) =>
+					own?.source === "ssh" &&
+					target.source === "ssh" &&
+					sameSshAddress(own.remote, target.remote),
+			)
+			.map(({ id }) => id),
+	]);
+}
 
 /** The registered SSH Host `profile` was pinned for, as the CLI recorded it;
  * undefined for one it recorded none for. */

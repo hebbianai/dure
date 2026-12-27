@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use tokio::sync::Barrier;
 
 use super::SqliteDomainStore;
+use super::agent_spawn_tests::data_version;
 use super::schema::{
     CREATE_METADATA, CREATE_PLUGIN_NATIVE_TARGET_BINDINGS, V1_SCHEMA_STATEMENTS,
     V2_SCHEMA_STATEMENTS, V3_SCHEMA_STATEMENTS, V4_SCHEMA_STATEMENTS, V5_SCHEMA_STATEMENTS,
@@ -636,6 +637,65 @@ async fn fresh_store_round_trips_records_and_events_transactionally() {
             .unwrap(),
         Some(review_target)
     );
+}
+
+/// Receipts that already say what their events do are not written again when a
+/// backend starts (#4418). Any others are put right.
+#[tokio::test]
+async fn a_rebuild_writes_operation_receipts_only_when_they_differ() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let running = started("event-1", "operation-1", "request-1");
+    let ended = started("event-2", "operation-2", "request-2");
+    store.append_operation_event(&running).await.unwrap();
+    store.append_operation_event(&ended).await.unwrap();
+    store
+        .append_operation_event(&event(
+            "event-3",
+            "operation-2",
+            2,
+            OperationEventBodyV1::Succeeded { result_code: None },
+        ))
+        .await
+        .unwrap();
+    let running = store
+        .operation_receipt(&running.operation_id)
+        .await
+        .unwrap();
+    let ended = store.operation_receipt(&ended.operation_id).await.unwrap();
+
+    let mut watcher = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    let before = data_version(&mut watcher).await;
+    assert_eq!(store.rebuild_operation_receipts().await.unwrap(), 2);
+    assert_eq!(data_version(&mut watcher).await, before);
+    store.close().await;
+
+    for damage in [
+        "DELETE FROM operation_receipts WHERE operation_id = 'operation-1'",
+        "UPDATE operation_receipts SET current_stage = 'stale'",
+        "UPDATE operation_receipts SET terminal_code = x'00' WHERE operation_id = 'operation-2'",
+        "INSERT INTO operation_receipts VALUES \
+             ('operation-3', 'request-3', 'kind', 'running', 1, NULL, NULL, 1, 1)",
+    ] {
+        sqlx::query(damage).execute(&mut watcher).await.unwrap();
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        for (operation, expected) in [
+            ("operation-1", &running),
+            ("operation-2", &ended),
+            ("operation-3", &None),
+        ] {
+            let id = OperationIdV1::new(operation).unwrap();
+            assert_eq!(
+                &reopened.operation_receipt(&id).await.unwrap(),
+                expected,
+                "{operation} after {damage}"
+            );
+        }
+        reopened.close().await;
+    }
 }
 
 #[tokio::test]

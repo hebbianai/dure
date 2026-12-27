@@ -96,6 +96,7 @@ pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 mod workflow;
@@ -108,7 +109,7 @@ pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::RestingTurn;
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
-pub use agent_spawn::{AgentSpawnListing, RunParentage};
+pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_agents::sole_lead;
 pub use session_checkout::SessionCheckoutAdmission;
@@ -159,7 +160,17 @@ impl SqliteDomainStore {
     /// are enabled, so a database requiring a newer host fails closed before
     /// any domain schema or record is changed.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, DomainStoreErrorV1> {
-        let (pool, path, schema_info) = schema::open_database(path.as_ref()).await?;
+        Self::open_boxed(path.as_ref().to_owned()).await
+    }
+
+    /// Boxed, so that this crate compiles the schema and its migrations once: a
+    /// program that awaits an `async fn` compiles its body again.
+    fn open_boxed(path: PathBuf) -> DomainStoreFuture<'static, Self> {
+        Box::pin(Self::open_at(path))
+    }
+
+    async fn open_at(path: PathBuf) -> Result<Self, DomainStoreErrorV1> {
+        let (pool, path, schema_info) = schema::open_database(&path).await?;
         let store = Self {
             pool,
             path,
@@ -857,11 +868,21 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn complete_agent_turn_effect<'a>(
+    fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
+        deferred: Option<dure_app::AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
-        Box::pin(agent_timeline::complete_turn_effect(&self.pool, completion))
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, deferred,
+        ))
+    }
+
+    fn agent_runs_in_cloud<'a>(
+        &'a self,
+        agent_id: &'a dure_app::AgentIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(SqliteDomainStore::agent_runs_in_cloud(self, agent_id))
     }
 
     fn record_agent_turn_stop_asked<'a>(

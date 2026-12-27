@@ -1,18 +1,17 @@
 import { ArrowUp } from "lucide-react";
-import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
+import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
 import { useDictation } from "@/components/agents/chat/useDictation";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
 import { useShownToPerson } from "@/components/workspace/PaneShownContext";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 import { withDictation } from "@/lib/dictation/dictationText";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
-import { claimComposerPlace } from "@/lib/ui/composerClearance";
 import { composingKey } from "@/lib/ui/imeComposition";
 import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -33,14 +32,9 @@ type ChatComposerInputProps = Omit<
 };
 
 /** What no notice of the app covers while its Space is on screen: the
- * composer, and the bars with controls that sit right above it. A Space
- * behind another keeps its size, but nobody sees it. */
+ * composer, and the bars with controls that sit right above it. */
 export function KeptClear({ className, children }: { className?: string; children: ReactNode }) {
-	const onScreen = useWorkspaceRuntimeActive();
-	const ref = useCallback(
-		(element: HTMLElement | null) => (element && onScreen ? claimComposerPlace(element) : undefined),
-		[onScreen],
-	);
+	const ref = useComposerPlace();
 	return (
 		<div ref={ref} className={className}>
 			{children}

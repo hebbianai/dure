@@ -11,8 +11,7 @@ fn replacement_timing(
     let state = tempfile::tempdir().unwrap().keep();
     let discovery = state.join("discovery");
     let cwd = state.canonicalize().unwrap();
-    let hold = state.join("hold-open");
-    fs::write(&hold, b"1").unwrap();
+    let programs = HeldPrograms::new(&state);
     let request = ManagedCreateRequest::new(
         "timed-replacement",
         "timed-source",
@@ -79,7 +78,7 @@ fn replacement_timing(
         read_json_frame(broker.stdout.as_mut().unwrap()).unwrap();
     let status = broker.wait().unwrap();
     // Release the disposable providers before checking diagnostic expectations.
-    fs::remove_file(&hold).unwrap();
+    programs.let_go();
     let ManagedCreateAdvanceBrokerResponse::Advanced(target) = response else {
         panic!("diagnostics changed replacement outcome: {response:?}");
     };

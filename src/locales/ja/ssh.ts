@@ -144,7 +144,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmWithKey": "'{name}' を削除し、キーの信頼もやめますか？",
 	"ssh.removeHost.failedTitle": "SSH ホストの削除に失敗しました",
 	"ssh.removeHost.keepsRemoteData": "リモートフォルダとワークツリーは削除されません。",
-	"ssh.removeHost.keepsBackend": "バックエンドはそこで動き続けます。",
+	"ssh.removeHost.keepsBackend": "バックエンドはそこで動き続け、そこで行ったログインも残ります。",
 	"ssh.removeHost.messagesStop": "そこのエージェントから手元のエージェントへのメッセージは止まります。",
 	"ssh.removeHost.messagesStopAlso": "そこのエージェントから手元のエージェントへのメッセージは止まり、{hosts} でも止まります。",
 	"ssh.removeHost.profileLeft": "ホストは削除しましたが、このコンピューターにそのバックエンドプロファイルが残っています（{error}）。dure profiles remove で削除してください。",

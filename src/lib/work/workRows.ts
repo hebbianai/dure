@@ -34,6 +34,7 @@ export function readWorkConversationList(
 	directs: readonly DirectConversation[] = directConversations().getState().rows,
 ): WorkConversationList<ListAgent & { app: Agent }, DirectConversation> {
 	const state = useStore.getState();
+	const failed = useFailedStarts.getState();
 	return workConversationList(
 		workListAgents(
 			state.agents,
@@ -42,10 +43,12 @@ export function readWorkConversationList(
 			listedDisplayStates(useAgentAttention.getState()),
 			agentsActivityAt(state.agents, state.sessionActivity),
 			state.pinnedPanes,
+			useAgentAttention.getState().restingSince,
 		),
 		directs,
 		startedRowKey(useWorkNewStore.getState()),
-		waitingStarts(useFailedStarts.getState(), directs, state.agents),
+		waitingStarts(failed, directs, state.agents),
+		failed.starts,
 	);
 }
 

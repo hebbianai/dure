@@ -56,6 +56,12 @@ describe("the sentence of a failed step", () => {
 		}
 	});
 
+	it("words a worktree failure when the phone receives no branch name", () => {
+		const words = (errorCode: string) => startStepSentence(step({ stage: "worktree", branch: null, errorCode }), "Mac");
+		expect(words("workspace_git_timeout")).toBe(t("agents.startFailure.gitTimeout"));
+		expect(words("workspace_branch_already_checked_out")).toBe(t("agents.startFailure.worktree"));
+	});
+
 	it("doesn't speak of a worktree where the start makes none", () => {
 		expect(
 			startStepSentence(step({ stage: "worktree", errorCode: "workspace_project_root_invalid" }), null),

@@ -137,6 +137,9 @@ fn hold(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentNativeTurnFailureV1 {
     pub terminal_epoch: String,
+    /// The Host's attention the failure stood in. For Claude's limit dialog
+    /// it stays the dialog's after the dialog was closed, though the Host
+    /// then shows none.
     pub attention_id: String,
     pub reason: AgentTurnFailureReasonV1,
     pub observed_at_ms: i64,
@@ -645,8 +648,11 @@ pub trait AgentRecoveryStore: Send + Sync {
         attempt_id: &'a str,
     ) -> DomainStoreFuture<'a, bool>;
 
-    /// Atomically retains the exact continuation and admits its existing
-    /// turn effect. Replays never receive a fresh execution claim. A wait for
+    /// Atomically retains the continuation and admits its turn effect. What
+    /// it gives the agent is read then, as the preparation read it: the
+    /// failure can name another message by now
+    /// (`AgentTimelineFailureV1::is_still`). Replays never receive a fresh
+    /// execution claim. A wait for
     /// a reset also outlives what `agent_recovery_wait_unwritten` names: the
     /// caller has checked that the conversation scheduled those turns.
     fn prepare_agent_recovery_turn<'a>(

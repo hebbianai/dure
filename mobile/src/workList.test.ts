@@ -144,6 +144,57 @@ const grouped = (list: WorkList) =>
 /** The rows under the groups' headings, in the list's order. */
 const inGroups = (list: WorkList) => list.groups.flatMap((group) => group.items);
 
+describe("failed starts in Work", () => {
+	const failedStart = { startFailedAtMs: now - 1440 * MINUTE, stage: "runtime_launch" as const };
+	const laptop = hub("a", "Alpha Mac", []);
+	const direct = talk("a", 1440, "First note", { mine: true });
+	const source = said("a", "Alpha Mac", [{ ...direct, failedStart,
+		with: [{ ...direct.with[0], name: "Notes", provider: "codex", project: "Atlas" }] }]);
+	it("keeps New's failed start once above Finished for as long as its direct conversation is listed", () => {
+		const list = listOf(model([laptop], [source]));
+		expect(names(list.top)).toEqual(["Notes"]);
+		expect(list.waiting).toBe(1);
+		expect(list.groups).toEqual([]);
+		expect(workItems(list)).toHaveLength(1);
+		expect(workItemOpens(list.top[0])).toBeUndefined();
+		expect(names(searchWork(list, { query: "atlas" }))).toEqual(["Notes"]);
+		expect(list.top[0].failedStart?.computer).toBe("Alpha Mac");
+	});
+	it("lists a declined start without counting it, until it is hidden", () => {
+		const declined = said("a", "Alpha Mac", [{ ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" } }]);
+		const context = model([laptop], [declined]);
+		const list = listOf(context);
+		expect(list.waiting).toBe(0);
+		expect(list.top).toEqual([]);
+		const hidden = workItems(list)[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		const after = listOf({ ...context, choices: { ...noChoices, hidden: hidden! } });
+		expect(after.waiting).toBe(0);
+		expect(workItems(after)).toEqual([]);
+	});
+	it("can hide a declined start whose first message was never confirmed", () => {
+		const row = { ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" as const } };
+		const declined = said("a", "Alpha Mac", [row]);
+		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined.id, row.conversation)]) };
+		const hidden = workItems(listOf(context))[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		expect(workItems(listOf({ ...context, choices: { ...noChoices, hidden: hidden! } }))).toEqual([]);
+	});
+	it("ignores a catalog of unrelated failed starts without a direct conversation", () => {
+		const old = { ...laptop, agentSpawn: { version: 1 as const, capabilities: [], failed_starts:
+			["dure-run", "child", "schedule"].map((agentId) => ({ agentId, name: agentId, ...failedStart })) } };
+		expect(workItems(listOf(model([old])))).toEqual([]);
+	});
+	it("lets a real session win and forgets the failure on the next good answer", () => {
+		const running = { ...laptop, sessions: [agent("a", "working")] };
+		const resumed = { ...laptop, sessions: [agent("a", "error", { patch: { presentation: { restingSinceMs: now } } })] };
+		expect(names(workItems(listOf(model([running], [source]))))).toEqual(["Agent a"]);
+		expect(workItems(listOf(model([resumed], [source])))[0].view?.restingSinceMs).toBe(now);
+		expect(names(workItems(listOf(model([laptop], [source]))))).toEqual(["Notes"]);
+		expect(workItems(listOf(model([laptop])))).toEqual([]);
+	});
+});
+
 describe("the Work list's order", () => {
 	it("keeps both pins at a tied position and all unranked pins in their prior order", () => {
 		const list = listOf(model([hub("alpha", "Alpha Mac", [
@@ -809,7 +860,9 @@ describe("Finished on the phone", () => {
 			key: `alpha\n${id}`,
 			agent: {
 				id, profile: "alpha", session: "live", managed: !!lead, lead, leads: !lead,
-				needsPerson: !!test.needsPerson, pinned: test.pinned, activityAt: test.maintenance ? now : atMs,
+				needsPerson: !!test.needsPerson, pinned: test.pinned,
+				activityAt: test.maintenance ? now : test.active !== undefined ? now - test.active * MINUTE : test.noMessage ? undefined : atMs,
+				...(test.rested !== undefined && { restingSince: now - test.rested * MINUTE }),
 			},
 			waits: false,
 			startWaits: test.startWaits,
@@ -858,13 +911,28 @@ describe("Finished on the phone", () => {
 		expect(workItems(project([session], [...read.items]))[0].atMs).toBe(time);
 	});
 
-	it("requires a message and an exact time even when both dates are old", () => {
+	it("folds an agent without a conversation by the rest and activity it lists, as the desktop", () => {
+		const rested = (restingSinceMs: number, settled: number | undefined, minutes: number) => finished(project([
+			agent("lead", "exited", { minutes, patch: {
+				lifecycle: "exited", ready: false, presentation: { settledAtMs: settled, restingSinceMs },
+			} }),
+		], []));
+		const two = now - 2880 * MINUTE;
+		expect(rested(two, two, 0)).toEqual(["Agent lead"]);
+		expect(rested(now, two, 2880)).toEqual(["Agent lead"]);
+		expect(rested(two, undefined, 2880)).toEqual([]);
+		expect(rested(now - 120 * MINUTE, now - 120 * MINUTE, 0)).toEqual([]);
+		// The computer means another moment: a message this phone hasn't read.
+		expect(rested(two, two - 1, 0)).toEqual([]);
+	});
+
+	it("requires the exact time of the message, or of the last activity without one, even when both dates are old", () => {
 		for (const value of [undefined, settledAtMs - 1, settledAtMs + 1, settledAtMs - MINUTE, 0, NaN]) {
 			const session = agent("lead", "waiting", { patch: { presentation: { settledAtMs: value } } });
 			expect(finished(project([session], [old]))).toEqual([]);
 		}
 		expect(finished(project([agent("lead", "waiting", {
-			minutes: 1440, patch: { presentation: { settledAtMs } },
+			minutes: 1441, patch: { presentation: { settledAtMs } },
 		})], []))).toEqual([]);
 	});
 

@@ -15,7 +15,11 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 30".into()],
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "stty -echo; sleep 120".into(),
+                ],
                 24,
                 80,
             )
@@ -26,8 +30,12 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
             .unwrap(),
         )
         .unwrap();
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let report_waiting = || AgentStateReport {
         approval_request: None,
         question_request: None,
@@ -243,7 +251,11 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 30".into()],
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "stty -echo; sleep 120".into(),
+                ],
                 24,
                 80,
             )
@@ -258,7 +270,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
     // One turn, in the order its hook reports it.
     let mut report = |activity, background_work, scheduled_only| {
         sequence += 1;
-        let outcome = ManagedAgentStateReporter::new(runtime, &cwd)
+        let outcome = ManagedAgentStateReporter::new(runtime, &cwd, ReportWait::Patient)
             .with_discovery_root(&discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(session, workspace).unwrap(),

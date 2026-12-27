@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      published-host-tools:
+        description: List the SSH host programs, which the app then downloads from its release, instead of carrying them; only a release does
+        required: false
+        default: false
+        type: boolean
       release-dependencies:
         description: Start from the compiled dependencies the last release of main kept, and keep this build's; only a release of main does
         required: false
@@ -112,9 +117,21 @@ jobs:
       - name: Build the Linux supply
         env:
           DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
+          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
         run: |
           node scripts/linux-desktop-supply.mjs supply "$RUNNER_TEMP/linux-supply"
           tar -C "$RUNNER_TEMP/linux-supply" -czf "$RUNNER_TEMP/linux-supply.tar.gz" .
+      - name: Upload a terminal core library with other bytes
+        # Its build sometimes gives other bytes than the pins (#1598). The proof
+        # script keeps those here, also when its second build has the pinned ones.
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostty-vt-odd-linux-supply-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghostty-vt-odd
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ARTIFACT_PREFIX }}-supply
@@ -227,6 +244,7 @@ jobs:
           DURE_TELEMETRY_KEY: ${{ inputs.telemetry && vars.DURE_TELEMETRY_KEY || '' }}
           TAURI_CONFIG_FILE: ${{ inputs.tauri-config }}
           REQUIRE_TELEMETRY: ${{ inputs.telemetry && 'true' || 'false' }}
+          PUBLISHED_HOST_TOOLS: ${{ inputs.published-host-tools && 'true' || 'false' }}
         run: |
           if [ "$REQUIRE_TELEMETRY" = true ] && [ -z "$DURE_TELEMETRY_KEY" ]; then
             echo 'DURE_TELEMETRY_KEY is required for an official build'
@@ -235,6 +253,12 @@ jobs:
           [ -n "$DURE_TELEMETRY_KEY" ] || unset DURE_TELEMETRY_KEY
           set -- --bundles appimage,deb
           if [ -n "$TAURI_CONFIG_FILE" ]; then set -- --config "$TAURI_CONFIG_FILE" "$@"; fi
+          # The macOS build publishes the programs' archives (#4117). An earlier
+          # source carries the programs itself.
+          if [ "$PUBLISHED_HOST_TOOLS" = true ] && [ -f src-tauri/tauri.host-tools.conf.json ]; then
+            node scripts/host-tools.mjs pack
+            set -- --config src-tauri/tauri.host-tools.conf.json "$@"
+          fi
           corepack pnpm tauri build "$@"
       # linuxdeploy rewrites every ELF file in the AppDir, which breaks the
       # static Hmux executables; put their exact bytes back. Add the Dure CLI

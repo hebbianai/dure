@@ -310,6 +310,119 @@ async fn create_v11_fixture(path: &Path) {
 }
 
 #[tokio::test]
+async fn recent_agent_start_reads_only_the_conversations_agent_by_index() {
+    use sqlx::Row;
+    let dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
+    let mut conversations = Vec::new();
+    for n in 0..50 {
+        let key = format!("recent-{n}");
+        let plan = spawn_plan(&key, &key, false);
+        for next in &launched_events(&plan)[..4] {
+            store.append_agent_spawn_event(next).await.unwrap();
+        }
+        let failed = AgentSpawnJournalEventBodyV1::StageFailed {
+            stage: AgentSpawnStageV1::RuntimeLaunch,
+            attempt: 1,
+            error_code: "launch_failed".into(),
+            error_detail: Some("private /path/to/command".into()),
+            may_have_written: None,
+        };
+        store
+            .append_agent_spawn_event(&event(&plan, 5, failed))
+            .await
+            .unwrap();
+        conversations.push(plan.agent_id);
+    }
+    for next in successful_events(&spawn_plan("other", "other", false)) {
+        store.append_agent_spawn_event(&next).await.unwrap();
+    }
+    sqlx::query("WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 4949)
+        INSERT INTO agent_spawn_receipts(operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+        SELECT 'other-' || n,'other-' || n,plan_token,state,last_sequence,
+          json_set(receipt_json,'$.plan.agentId','agent-other-' || n),created_at_ms,updated_at_ms
+        FROM numbers JOIN agent_spawn_receipts ON operation_id='other'").execute(&store.pool).await.unwrap();
+    sqlx::query("INSERT INTO agent_spawn_events(event_id,operation_id,sequence,plan_token,idempotency_key,agent_id,body_json,recorded_at_ms)
+        SELECT r.operation_id,r.operation_id,1,r.plan_token,r.idempotency_key,r.planned_agent_id,e.body_json,e.recorded_at_ms
+        FROM agent_spawn_receipts r JOIN agent_spawn_events e ON e.operation_id='other' AND e.sequence=1
+        WHERE r.operation_id LIKE 'other-%'").execute(&store.pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_spawn_receipts")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap(),
+        5000
+    );
+    for analyzed in [false, true] {
+        if analyzed {
+            sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+        }
+        let explain = format!(
+            "EXPLAIN QUERY PLAN {}",
+            crate::agent_spawn::RECENT_AGENT_START
+        );
+        let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(explain))
+            .bind(conversations[0].as_str())
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("detail"))
+            .collect();
+        assert!(
+            plan.iter().any(|step| step.contains("(agent_id=?)")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.contains("(operation_id=?)")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.starts_with("SCAN e ") || step.starts_with("SCAN r ")),
+            "{plan:?}"
+        );
+        let mut timings = Vec::new();
+        for _ in 0..21 {
+            let begin = std::time::Instant::now();
+            for agent in &conversations {
+                let start = store.recent_agent_start(agent).await.unwrap().unwrap();
+                assert_eq!(start.code.as_deref(), Some("launch_failed"));
+                assert_eq!(start.updated_at_ms, 105);
+                assert!(!start.launched);
+            }
+            timings.push(begin.elapsed());
+        }
+        timings.sort();
+        println!(
+            "5000 runs, 50 failed, 50 conversation lookups, analyzed {analyzed}, median {:?}, p95 {:?}, plan {plan:?}",
+            timings[10], timings[19]
+        );
+    }
+}
+
+#[tokio::test]
+async fn recent_agent_start_never_substitutes_a_recovery_code_for_a_missing_terminal_code() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
+    let plan = spawn_plan("ended", "ended", false);
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE agent_spawn_receipts SET state = 'failed',
+         receipt_json = json_set(receipt_json, '$.state', 'failed',
+             '$.recovery.error_code', 'agent_spawn_folder_not_trusted')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(store.recent_agent_start(&plan.agent_id).await.is_err());
+}
+
+#[tokio::test]
 async fn current_run_children_omits_old_failures_but_keeps_unanswered_folders() {
     let dir = TempDir::new().unwrap();
     let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
@@ -431,6 +544,24 @@ async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
     for next in &launched_events(&unlaunched)[..4] {
         store.append_agent_spawn_event(next).await.unwrap();
     }
+    let slow = store
+        .recent_agent_start(&unlaunched.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(slow.state, AgentSpawnJournalStateV1::InspectBeforeRetry);
+    assert!(!slow.launched);
+    for id in &linked {
+        let run = store.agent_spawn_receipt(id).await.unwrap().unwrap();
+        assert!(
+            store
+                .recent_agent_start(&run.plan.agent_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .launched
+        );
+    }
     let failure = AgentSpawnJournalEventBodyV1::StageFailed {
         stage: AgentSpawnStageV1::RuntimeLaunch,
         attempt: 1,
@@ -442,6 +573,14 @@ async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
         .append_agent_spawn_event(&event(&unlaunched, 5, failure))
         .await
         .unwrap();
+    let start = store
+        .recent_agent_start(&unlaunched.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(start.state, AgentSpawnJournalStateV1::RetryRequired);
+    assert_eq!(start.stage, Some(AgentSpawnStageV1::RuntimeLaunch));
+    assert!(!start.launched);
     assert_eq!(
         store
             .parent_linked_agent_spawn_operations(None, 16)
@@ -721,6 +860,101 @@ async fn deleted_projection_rebuilds_deterministically_from_the_event_authority(
             .unwrap(),
         Some(expected)
     );
+}
+
+/// A backend's start folds every agent start again before it answers. Receipts
+/// that already say the same are not written again (#4418).
+#[tokio::test]
+async fn a_rebuild_with_current_receipts_writes_nothing() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    for number in 1..=3 {
+        let plan = spawn_plan(
+            &format!("spawn-{number}"),
+            &format!("spawn-request-{number}"),
+            false,
+        );
+        for event in launched_events(&plan) {
+            store.append_agent_spawn_event(&event).await.unwrap();
+        }
+    }
+    let mut watcher = sqlx::SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    let before = data_version(&mut watcher).await;
+    assert_eq!(store.rebuild_agent_spawn_receipts().await.unwrap(), 3);
+    assert_eq!(data_version(&mut watcher).await, before);
+}
+
+/// Changes when another connection commits a change to the store.
+pub(crate) async fn data_version(connection: &mut sqlx::SqliteConnection) -> i64 {
+    sqlx::query_scalar("PRAGMA data_version")
+        .fetch_one(connection)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reopening_a_store_repairs_receipts_that_differ_from_their_events() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    for number in 1..=2 {
+        let plan = spawn_plan(
+            &format!("spawn-{number}"),
+            &format!("spawn-request-{number}"),
+            false,
+        );
+        store
+            .append_agent_spawn_event(&planned(&plan))
+            .await
+            .unwrap();
+    }
+    let expected = stored_receipts(&store).await;
+    store.close().await;
+
+    for damage in [
+        "DELETE FROM agent_spawn_receipts WHERE operation_id = 'spawn-1'",
+        "UPDATE agent_spawn_receipts SET plan_token = 'stale' WHERE operation_id = 'spawn-2'",
+        "UPDATE agent_spawn_receipts SET receipt_json = receipt_json || ' '",
+        "UPDATE agent_spawn_receipts SET receipt_json = x'00' WHERE operation_id = 'spawn-1'",
+        "UPDATE agent_spawn_receipts SET updated_at_ms = updated_at_ms + 1",
+        // Both keys change places, so no single row can be put right alone.
+        "UPDATE agent_spawn_receipts SET idempotency_key = 'moving-' || operation_id; \
+         UPDATE agent_spawn_receipts SET idempotency_key = 'spawn-request-' || \
+             CASE operation_id WHEN 'spawn-1' THEN '2' ELSE '1' END",
+        "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, \
+             last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+         SELECT 'spawn-3', 'spawn-request-3', plan_token, state, last_sequence, receipt_json, \
+             created_at_ms, updated_at_ms FROM agent_spawn_receipts LIMIT 1",
+    ] {
+        let mut connection = sqlx::SqliteConnection::connect_with(&writable_connect_options(&path))
+            .await
+            .unwrap();
+        sqlx::raw_sql(damage)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(stored_receipts(&reopened).await, expected, "{damage}");
+        reopened.close().await;
+    }
+}
+
+async fn stored_receipts(
+    store: &SqliteDomainStore,
+) -> Vec<(String, String, String, String, i64, String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, \
+             created_at_ms, updated_at_ms \
+         FROM agent_spawn_receipts ORDER BY operation_id",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

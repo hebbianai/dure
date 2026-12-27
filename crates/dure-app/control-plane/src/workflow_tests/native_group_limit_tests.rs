@@ -230,7 +230,7 @@ impl Agy {
 }
 
 /// What the store holds for each of the Agent's attempts, as written.
-async fn stored_records(state: &ServiceState) -> Vec<Value> {
+pub(super) async fn stored_records(state: &ServiceState) -> Vec<Value> {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
@@ -251,7 +251,10 @@ async fn stored_records(state: &ServiceState) -> Vec<Value> {
 
 /// Runs `body` while another connection holds the store's write lock, so
 /// any write `body` starts waits and fails instead of passing unseen.
-async fn without_writes<T>(state: &ServiceState, body: impl std::future::Future<Output = T>) -> T {
+pub(super) async fn without_writes<T>(
+    state: &ServiceState,
+    body: impl std::future::Future<Output = T>,
+) -> T {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
@@ -280,7 +283,7 @@ fn now_and_an_hour() -> (i64, i64) {
     (now_s, now_s + 60 * 60)
 }
 
-const NOBODY: [&str; 0] = [];
+pub(super) const NOBODY: [&str; 0] = [];
 
 #[tokio::test]
 async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
@@ -617,4 +620,161 @@ async fn a_groups_passed_reset_continues_the_same_conversation_once() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
+    use super::managed_rehost_sweep_tests::{reserve, start};
+    use crate::managed_rehost_recovery::{
+        CompletedRehosts, PendingRehostResumer, ResumeFailure, sweep,
+    };
+    struct Refused;
+    impl PendingRehostResumer for Refused {
+        fn resume(
+            &self,
+            _: &hmux_client::recovery_journal::PendingManagedRehostOperation,
+        ) -> Result<(), ResumeFailure> {
+            Err(ResumeFailure {
+                code: "hmux_managed_rehost_unavailable".into(),
+                message: "source gone".into(),
+            })
+        }
+    }
+
+    enum Outcome {
+        Expired,
+        Finished,
+        ReadableAgain,
+        LostSweep,
+    }
+    for outcome in [
+        Outcome::Expired,
+        Outcome::Finished,
+        Outcome::ReadableAgain,
+        Outcome::LostSweep,
+    ] {
+        let mut agy = agy("gemini-4-neon").await;
+        let (now, reset) = now_and_an_hour();
+        agy.read_usage(now - 60, &[("Gemini Models", "weekly", 100.0, Some(reset))]);
+        agy.recover(true, true).await;
+        agy.show(error_without_a_reason("attention-3"));
+        let state = agy.state();
+        let root = &state.hmux_identity.discovery_root;
+        let source = ("g-session", "g-workspace");
+        let mut damaged = None;
+        let finish = match outcome {
+            Outcome::Expired => {
+                drop(reserve(root, source));
+                None
+            }
+            Outcome::Finished | Outcome::LostSweep => Some(start(root, source, "g-replacement")),
+            Outcome::ReadableAgain => {
+                // A different source has one corrupt journal record.
+                drop(reserve(root, ("other-session", "other-workspace")));
+                let record = fs::read_dir(root.join(".recovery"))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+                    .unwrap();
+                damaged = Some((record.clone(), fs::read(&record).unwrap()));
+                fs::write(record, "broken").unwrap();
+                None
+            }
+        };
+        let mut sent = BTreeSet::new();
+        assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        if let Some((path, bytes)) = damaged {
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            fs::write(path, bytes).unwrap();
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            continue;
+        }
+        assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+        assert!(agy.attempts().await.is_empty());
+        assert_eq!(agy.scan(&mut sent).await, NOBODY);
+
+        if matches!(outcome, Outcome::LostSweep) {
+            // No sweep has answered since the failure. A Host pass wakes
+            // only this wait, and the owner checks the journal again.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            assert_eq!(agy.scan(&mut sent).await, ["g"]);
+            assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+            assert!(agy.attempts().await.is_empty());
+            assert_eq!(agy.scan(&mut sent).await, NOBODY);
+            let done = finish.unwrap()();
+            drop(reserve(root, ("other-session", "other-workspace")));
+            let other = fs::read_dir(root.join(".recovery"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path != &done
+                        && path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("operation_")
+                        && path.extension().is_some_and(|ext| ext == "json")
+                })
+                .unwrap();
+            fs::write(other, "broken").unwrap();
+            // A damaged B must not park A even before the next failed scan returns.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            assert_eq!(agy.scan(&mut sent).await, ["g"]);
+            for _ in 0..2 {
+                assert!(
+                    sweep(
+                        root.clone(),
+                        Arc::new(Refused),
+                        state.store.as_ref(),
+                        state,
+                        &mut CompletedRehosts::default(),
+                        Duration::ZERO
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            continue;
+        }
+        if let Some(finish) = finish {
+            finish();
+        }
+        let report = sweep(
+            root.clone(),
+            Arc::new(Refused),
+            state.store.as_ref(),
+            state,
+            &mut CompletedRehosts::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        if matches!(outcome, Outcome::Expired) {
+            assert_eq!(report.expired, 1);
+        }
+        // The failure is unchanged. No new turn or manual request wakes it.
+        assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        assert!(matches!(
+            agy.advance().await,
+            Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+        ));
+        assert_eq!(agy.attempts().await.len(), 1);
+    }
 }

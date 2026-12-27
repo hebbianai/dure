@@ -170,24 +170,22 @@ pub(crate) fn session_starts(page: &AgentTimelinePageV1) -> usize {
         .count()
 }
 
-/// Leaves a turn Chat sent running, then replaces the conversation's runtime
-/// with `generation`, as `dure runs resume` does after a session ended inside
-/// a turn: the store closes that turn as `runtime_replaced`. Returns the
-/// replacement's binding, which the relaunched provider attaches with.
-pub(crate) async fn replace_runtime_during_a_turn(
+/// Leaves a turn Chat sent running: `{name}-lost-turn`, of the message
+/// `{name}-lost-message`.
+pub(crate) async fn leave_a_turn_running(
     service: &ConversationService,
     binding: &AgentInteractionBindingV1,
-    generation: &str,
-) -> AgentInteractionBindingV1 {
+    name: &str,
+) {
     let cursor = service
         .provider_cursor(&binding.interaction_session_id, &binding.runtime)
         .await
         .unwrap();
     let row = |key: &str, body| AgentTimelineItemDraftV1 {
-        item_id: AgentTimelineItemIdV1::new(format!("{generation}-lost-{key}")).unwrap(),
-        turn_id: Some(AgentTurnIdV1::new(format!("{generation}-lost-turn")).unwrap()),
+        item_id: AgentTimelineItemIdV1::new(format!("{name}-lost-{key}")).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new(format!("{name}-lost-turn")).unwrap()),
         client_message_id: Some(
-            AgentClientMessageIdV1::new(format!("{generation}-lost-message")).unwrap(),
+            AgentClientMessageIdV1::new(format!("{name}-lost-message")).unwrap(),
         ),
         provider_message_id: None,
         body,
@@ -201,7 +199,7 @@ pub(crate) async fn replace_runtime_during_a_turn(
                 runtime: binding.runtime.clone(),
                 sequence: cursor.committed_through_sequence + 1,
             },
-            source_fingerprint: format!("{generation}-lost-turn"),
+            source_fingerprint: format!("{name}-lost-turn"),
             mutations: vec![
                 AgentTimelineMutationV1::Append {
                     item: row(
@@ -226,6 +224,18 @@ pub(crate) async fn replace_runtime_during_a_turn(
         })
         .await
         .unwrap();
+}
+
+/// Leaves a turn Chat sent running, then replaces the conversation's runtime
+/// with `generation`, as `dure runs resume` does after a session ended inside
+/// a turn: the store closes that turn as `runtime_replaced`. Returns the
+/// replacement's binding, which the relaunched provider attaches with.
+pub(crate) async fn replace_runtime_during_a_turn(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    generation: &str,
+) -> AgentInteractionBindingV1 {
+    leave_a_turn_running(service, binding, generation).await;
     service
         .replace_runtime(&AgentRuntimeReplacementV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,

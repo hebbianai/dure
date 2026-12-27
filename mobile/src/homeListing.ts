@@ -6,6 +6,7 @@
  */
 
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
+import type { WorkListChoices } from "@/lib/work/workSections";
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
@@ -22,7 +23,7 @@ import { type LastConversation, sameConversation } from "./lastConversation";
 import type { NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
-import { unconfirmedTalks } from "./personalKept";
+import { keepWorkChoices, keptWorkChoices, unconfirmedTalks } from "./personalKept";
 import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -160,6 +161,7 @@ export function createHomeListing(
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
+			choices: keptWorkChoices(localStorage),
 			notSent: unconfirmedTalks(localStorage),
 			said,
 			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
@@ -205,6 +207,13 @@ export function createHomeListing(
 	};
 	return {
 		current,
+		hideRemoved(mark: WorkListChoices["hidden"]) {
+			const choices = keptWorkChoices(localStorage);
+			const hidden = { ...choices.hidden };
+			// A later decline for the same agent belongs at the newest end of the bound.
+			for (const key of Object.keys(mark)) delete hidden[key];
+			keepWorkChoices(localStorage, { ...choices, hidden: { ...hidden, ...mark } });
+		},
 		talk,
 		openWith,
 		/** A newly started conversation leads Work for as long as `leadingTalk`
@@ -268,6 +277,7 @@ export function createHomeListing(
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,
+		readTalks: inbox.read,
 		dispose: () => {
 			stopMinutes?.();
 			ends?.dispose();

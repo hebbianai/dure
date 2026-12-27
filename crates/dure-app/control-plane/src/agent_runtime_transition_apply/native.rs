@@ -284,17 +284,53 @@ pub(super) async fn limit_read_goes_over(
     if *policy != dure_app::AgentRuntimeSourceStopPolicyV1::Preserve || !starts_now {
         return None;
     }
-    let now = clock_at_least(0).ok()?;
-    let reading = state
+    login_reading_keeps_waiting(state, source, conversation)
+        .await
+        .then_some(dure_app::AgentTurnFailureReasonV1::UsageLimit)
+}
+
+/// Whether the source login's reading now says a window that keeps the
+/// conversation's model waiting is used up ([`reading_keeps_waiting`]): the
+/// check that admits a switch from a source that has not settled, which
+/// recovery asks too before it starts one there.
+pub(crate) async fn login_reading_keeps_waiting(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> bool {
+    let Ok(now) = clock_at_least(0) else {
+        return false;
+    };
+    let Some(reading) = state
         .credential_profiles
         .observe_profile_login(&source.provider_id, &source.execution_profile, now)
-        .await?;
+        .await
+    else {
+        return false;
+    };
+    reading_keeps_waiting(state, &reading, source, conversation, now).await
+}
+
+/// Whether `reading` of the source's login says a window that keeps the
+/// model the conversation runs waiting is used up at `now`: the one over
+/// every model, or the model's own (`session_settings::running_model`).
+/// Recovery asks it too, so it moves an agent only where its switch goes.
+pub(crate) async fn reading_keeps_waiting(
+    state: &ServiceState,
+    reading: &crate::provider_login_observation::ProviderLoginObservationV1,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+    now: i64,
+) -> bool {
     // Only a window that is not over every model needs the model's records.
-    if reading.launch_limit(None, now).is_none() {
-        let model = super::session_settings::running_model(state, source, conversation).await?;
-        reading.launch_limit(Some(&model), now)?;
+    if reading.launch_limit(None, now).is_some() {
+        return true;
     }
-    Some(dure_app::AgentTurnFailureReasonV1::UsageLimit)
+    let Some(model) = super::session_settings::running_model(state, source, conversation).await
+    else {
+        return false;
+    };
+    reading.launch_limit(Some(&model), now).is_some()
 }
 
 /// Whether the stop of a change that continues a turn its admission let go

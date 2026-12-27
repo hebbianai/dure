@@ -34,8 +34,8 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
 | Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
-| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
-| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
+| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | CI |
+| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | CI |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
@@ -345,7 +345,7 @@ client. Shared runtime and protocol changes can affect several platforms.
 | Platform | Development entrypoints | Current verification and distribution |
 | --- | --- | --- |
 | macOS, Apple Silicon | `pnpm app:dev`, `pnpm build:app` | Anonymous source app build and isolated background native smoke verified. Official desktop download available. |
-| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, cold-launches the app, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
+| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, opens a terminal in the app, uninstalls it, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
 | Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
 | iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and the link of its library for iOS run in CI; device builds, signing and distribution require their own verification. |
 | Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for Android run in CI; emulator/device builds and distribution require their own verification. |
@@ -551,7 +551,7 @@ prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
 creates the NSIS installer; it does not install it. The
 [Windows desktop workflow](.github/workflows/windows-desktop.yml) prepares the
-reviewed native inputs, builds the installer, verifies an installed cold launch,
+reviewed native inputs, builds the installer, installs, uses and uninstalls it,
 uploads the x64 installer as a workflow artifact, and runs the app's own Rust
 tests and lint. The unsigned installer
 uses the configured WebView2 download bootstrapper and is not an official
@@ -587,8 +587,8 @@ Hmux links the Ghostty VT core from a proof, which
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
 target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
 and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
-same bytes; the proof script pins those bytes, so either host refuses a proof
-with others. That is enough to test Hmux and to build the Linux desktop supply.
+same bytes; the proof script pins those bytes, so either host builds a proof
+with others once more and refuses it if it differs again. That is enough to test Hmux and to build the Linux desktop supply.
 The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
 executable:
 
@@ -1031,8 +1031,10 @@ the code that differs on macOS, the test guardian's fault matrix and the lints;
 app for macOS too, and `hmux-client` as the phone builds it for iOS
 (`pnpm hmux:mobile`). `app:verify`
 checks the generated extension contracts and formats, lints and tests the
-`crates/dure-app` workspace and its provider driver; CI runs the lints and the
-tests, in six parts, side by side. A test that starts a real backend, or measures
+`crates/dure-app` workspace and its provider driver; CI runs the lints
+and the tests side by side: it builds three sets of tests once
+(`pnpm app:verify:workspace`, `app:verify:library` and `app:verify:programs`) and runs
+them in [slices](docs/maintainers/ci.md#app-core-tests). A test that starts a real backend, or measures
 its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
 does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the

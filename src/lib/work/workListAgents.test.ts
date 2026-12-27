@@ -56,6 +56,7 @@ const agentsOf = (agents: readonly Agent[], edges: readonly Edge[], pins: Record
 		{},
 		undefined,
 		pins,
+		{},
 	);
 
 /** The list as the app makes it: its agents, the conversations, then the

@@ -272,6 +272,48 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
 	});
 
+	it("counts no start whose folder the person declined, and hides it until a new start (#4391)", () => {
+		seed();
+		const declined = (startFailedAtMs: number, patch: Partial<FailedStart> = {}) => useFailedStarts.setState({
+			starts: new Map([["local\nlost", {
+				agentId: "lost", name: "lost", onlyRemove: true, folderDeclined: true, startFailedAtMs, ...patch,
+			} as FailedStart]]),
+		});
+		const read = () => readWorkConversationList().rows.find(({ key }) => key === "local\nlost")!;
+		mocks.rows = [...mocks.rows, { ...talk("lost", "person"), unread: 0 }];
+		declined(10);
+		expect(read().waits).toBe(false);
+		expect(orange()).toEqual(["approval", "asked"]);
+		expect([nextUp().length, waitingCount()]).toEqual([2, 2]);
+		const choices = changeRow(noChoices, read(), { operation: "hide" });
+		expect(choices.hidden["local\nlost"]).toMatch(/@10$/);
+		expect(rowChoices(read(), choices).hidden).toBe(true);
+		// The app doesn't know of the start yet, as after a restart.
+		useFailedStarts.setState({ starts: new Map() });
+		expect(rowChoices(read(), choices).hidden).toBe(true);
+		declined(11);
+		expect(rowChoices(read(), choices).hidden).toBe(false);
+		// Nor does a child of an agent, which has no conversation.
+		declined(12, { agentId: "child", unlisted: { profile: "local", sinceMs: 12 } });
+		expect(readWorkNeedsPerson().has("child")).toBe(false);
+	});
+
+	it("leaves the unread words of a hidden declined start out of the count (#4391)", () => {
+		mocks.workspaces = { local: "here" };
+		const row = { ...told("lost", "local"), unread: 2 };
+		mocks.rows = [row];
+		useTeamUnread.setState({
+			channels: 0, agents: 2, unreadFrom: ["lost"],
+			personal: new Map([[conversationKey("here", row.conversation), { unread: 2, lastSeq: row.newest.seq, agentId: "lost" }]]),
+		});
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", { agentId: "lost", name: "lost", onlyRemove: true, folderDeclined: true, startFailedAtMs: 10 } as FailedStart]]),
+		});
+		expect(waitingCount()).toBe(2);
+		useWorkListChoices.setState(changeRow(noChoices, readWorkConversationList().rows[0], { operation: "hide" }));
+		expect(waitingCount()).toBe(0);
+	});
+
 	it("retires only the child's recovered login across Work, Next up and the app count", async () => {
 		seed();
 		vi.useFakeTimers();

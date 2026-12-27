@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use dure_app::{
@@ -71,7 +71,8 @@ struct ProgressRecord {
 pub(crate) struct PersonalProgressStore {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, StoredProgress>>,
-    wake: watch::Sender<i64>,
+    wake: Arc<watch::Sender<i64>>,
+    cutoff: Mutex<Option<(i64, tokio::task::JoinHandle<()>)>>,
 }
 
 impl PersonalProgressStore {
@@ -81,7 +82,8 @@ impl PersonalProgressStore {
         Self {
             path,
             entries: Mutex::new(entries),
-            wake: watch::Sender::new(0),
+            wake: Arc::new(watch::Sender::new(0)),
+            cutoff: Mutex::new(None),
         }
     }
 
@@ -157,7 +159,41 @@ impl PersonalProgressStore {
 
     /// A Work annotation changed without a new workspace event.
     pub(crate) fn invalidate(&self) {
+        if let Some((_, timer)) = self
+            .cutoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            timer.abort();
+        }
         self.wake.send_replace(now_ms().unwrap_or_default());
+    }
+
+    /// One deadline across all phones. An earlier change already asks readers
+    /// to check again, and the next page sets the next deadline if needed.
+    pub(super) fn invalidate_at(&self, at: i64) {
+        let mut cutoff = self.cutoff.lock().unwrap_or_else(PoisonError::into_inner);
+        if cutoff
+            .as_ref()
+            .is_some_and(|(due, timer)| *due <= at && !timer.is_finished())
+        {
+            return;
+        }
+        if let Some((_, timer)) = cutoff.take() {
+            timer.abort();
+        }
+        let wake = Arc::downgrade(&self.wake);
+        let wait = at.saturating_sub(now_ms().unwrap_or(at)).max(0) as u64;
+        *cutoff = Some((
+            at,
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                if let Some(wake) = wake.upgrade() {
+                    wake.send_replace(now_ms().unwrap_or(at));
+                }
+            }),
+        ));
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<i64> {

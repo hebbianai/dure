@@ -29,8 +29,8 @@ use hmux_client::recovery_journal::managed_create_ledger::{
 };
 use hmux_client::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, LocalSession, LocalSessionCatalog, ProcessDescriptor,
-    SessionSelector, prepare_managed_attach_receipt, serve_catalog_census,
-    serve_exact_discovery_lookup,
+    SessionSelector, managed_attach_refusal_code, prepare_managed_attach_receipt,
+    serve_catalog_census, serve_exact_discovery_lookup,
 };
 use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ExitedManifest,
@@ -69,7 +69,9 @@ use hmux_host::terminal_replay::{
     ExecutionLocationObservation, ProviderConversationIdentityObservation, ReplayResult,
     TerminalReplayLimits, WorkingDirectoryObservation,
 };
-use hmux_host::terminal_replay::{AgentIdentityObservation, AgentRuntimeObservation};
+use hmux_host::terminal_replay::{
+    AgentIdentityObservation, AgentRuntimeObservation, FreshPromptHold,
+};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND, MANAGED_ATTACH_BROKER_SUBCOMMAND,
@@ -77,21 +79,21 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND,
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedAttachRequest,
-    ManagedCreateBrokerResponse, ManagedCreateGenerationFence, ManagedCreateOutcome,
-    ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
-    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
-    PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+    ManagedAttachBrokerResponse, ManagedAttachRequest, ManagedCreateBrokerResponse,
+    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedStopBrokerResponse,
+    ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
+    ManagedStopRefusalReason, ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
     PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse,
     StandaloneCreateReceipt, StandaloneCreateRequest, StandaloneRecipeRequirement,
-    TerminalDefaultColors, TerminalEnvironment,
-    read_json_frame, read_managed_attach_finalization, read_managed_attach_request,
-    read_managed_create_request, read_managed_stop_reconcile_request, read_managed_stop_request,
-    read_standalone_create_request, write_json_frame, write_managed_attach_response,
-    write_managed_create_response, write_managed_stop_response, write_standalone_create_response,
+    TerminalDefaultColors, TerminalEnvironment, read_json_frame, read_managed_attach_finalization,
+    read_managed_attach_request, read_managed_create_request, read_managed_stop_reconcile_request,
+    read_managed_stop_request, read_standalone_create_request, write_json_frame,
+    write_managed_attach_response, write_managed_create_response, write_managed_stop_response,
+    write_standalone_create_response,
 };
 use hmux_runtime_contract::{
     TERMINAL_INPUT_INTENT_CAPABILITY, terminal_capability_permitted_for_agent_prompt,
@@ -194,6 +196,7 @@ fn advertised_capabilities() -> Vec<String> {
         ]
         .map(str::to_string),
     );
+    capabilities.extend(question_wait::HOST_CAPABILITIES.map(str::to_string));
     capabilities
 }
 
@@ -338,6 +341,9 @@ fn run() -> Result<()> {
         [command] if command == MANAGED_ATTACH_BROKER_SUBCOMMAND => managed_attach_broker(),
         [command] if command == MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND => {
             managed_agent_state_report::broker()
+        }
+        [command] if command == MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND => {
+            managed_question_wait::broker()
         }
         [command] if command == MANAGED_STOP_BROKER_SUBCOMMAND => managed_stop_broker(),
         [command] if command == MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND => {
@@ -681,14 +687,12 @@ fn managed_attach_broker() -> Result<()> {
 }
 
 fn prepare_managed_attach(request: &ManagedAttachRequest) -> ManagedAttachBrokerResponse {
-    let prepared = (|| -> Result<ManagedAttachReceipt> {
-        let catalog = LocalSessionCatalog::from_environment()?;
-        Ok(prepare_managed_attach_receipt(&catalog, request)?)
-    })();
+    let prepared = LocalSessionCatalog::from_environment()
+        .and_then(|catalog| prepare_managed_attach_receipt(&catalog, request));
     match prepared {
         Ok(receipt) => ManagedAttachBrokerResponse::prepared(receipt),
         Err(error) => ManagedAttachBrokerResponse::refused(
-            "hmux_managed_attach_unavailable",
+            managed_attach_refusal_code(&error),
             error.to_string(),
         ),
     }
@@ -1807,6 +1811,35 @@ struct WindowsServerState {
     termination_tx: mpsc::SyncSender<()>,
 }
 
+impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
+    fn admission_signal(&self) -> &agent_prompt_admission::AgentPromptAdmissionSignal {
+        &self.agent_prompt_admission
+    }
+
+    fn host(&self) -> &Mutex<SessionHost> {
+        &self.host
+    }
+
+    fn fence(&self) -> &SessionFence {
+        &self.fence
+    }
+
+    fn exiting(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    fn write_held_prompt(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &crate::input_transaction::InputAdmission,
+    ) -> Option<crate::input_transaction::InputTransactionOutcome> {
+        self.try_write_held_prompt(intent, input_effect, admission)
+            .ok()
+            .flatten()
+    }
+}
+
 impl WindowsServerState {
     fn apply_pty_input_transaction(
         &self,
@@ -1846,6 +1879,40 @@ impl WindowsServerState {
         );
         self.agent_prompt_admission.notify();
         Ok(transaction)
+    }
+
+    /// Writes the brief the Host holds (`held_fresh_prompt`) in the order of
+    /// every structured write, so it never lands inside a reply to the
+    /// provider's output, and keeps the exit from being published before what
+    /// it changed. `None` once the Host exits.
+    fn try_write_held_prompt(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &crate::input_transaction::InputAdmission,
+    ) -> Result<Option<crate::input_transaction::InputTransactionOutcome>> {
+        let _agent_prompt_publication = self.agent_prompt_admission.begin_publication()?;
+        let _publication = lock(&self.structured_publication)?;
+        let mut host = lock(&self.host)?;
+        if self.stopping.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let generation = host.controller_generation();
+        host.admit_mutation(&self.fence, generation)?;
+        let transaction = match self.apply_pty_input_transaction(
+            &mut host,
+            crate::input_transaction::PtyInput::Structured(intent),
+            input_effect,
+            admission.clone(),
+        )? {
+            Ok(transaction) => transaction,
+            Err(failure) => return Ok(Some(failure.outcome())),
+        };
+        drop(host);
+        if let Some(runtime_state) = transaction.runtime_state {
+            self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
+        }
+        Ok(Some(transaction.outcome))
     }
 
     fn expire_agent_runtime_state(&self, now: Instant) -> Result<()> {
@@ -1906,7 +1973,7 @@ impl WindowsServerState {
         }
     }
 
-    fn apply_structured_upstream(&self, client_id: u64, payload: &[u8]) -> Result<()> {
+    fn apply_structured_upstream(self: &Arc<Self>, client_id: u64, payload: &[u8]) -> Result<()> {
         let surface = lock(&self.subscribers)?
             .get(&client_id)
             .and_then(|subscriber| subscriber.surface.as_ref())
@@ -2052,7 +2119,7 @@ impl WindowsServerState {
     }
 
     fn apply_structured_input(
-        &self,
+        self: &Arc<Self>,
         client_id: u64,
         surface: &Arc<Mutex<WindowsTerminalSurface>>,
         record_id: u64,
@@ -2104,6 +2171,34 @@ impl WindowsServerState {
         let Some(terminal_state_record::Body::InputIntent(intent)) = record.body.as_ref() else {
             return Err("structured input record lost its typed intent".into());
         };
+        let input_effect = intent
+            .intent
+            .as_ref()
+            .and_then(ControllerInputEffect::from_non_resize_structured);
+        let held = agent_prompt_wait
+            .zip(input_effect)
+            .and_then(|(waited, input_effect)| {
+                let host_exiting = self.stopping.load(Ordering::Acquire);
+                held_fresh_prompt::claim(&mut host, &self.fence, &admission, waited, host_exiting)
+                    .map(|hold| (hold, input_effect))
+            });
+        if let Some((hold, input_effect)) = held {
+            // The writer's start may let the hold go, which takes the Host.
+            drop(host);
+            let reason = if hold == FreshPromptHold::Started {
+                held_fresh_prompt::start_writer(self, intent.clone(), input_effect, &admission)
+            } else {
+                OperationReceiptReason::FreshPromptHeld
+            };
+            return Ok((
+                windows_terminal::terminal_record(
+                    &*lock(&self.host)?,
+                    &self.fence,
+                    windows_terminal::input_not_written(record_id, reason, None),
+                ),
+                false,
+            ));
+        }
         let exact_host_exiting = admission.agent_prompt().is_some_and(|(target, _)| {
             matches!(
                 host.agent_prompt_admission(&self.fence, target),
@@ -2247,8 +2342,8 @@ impl WindowsServerState {
             ));
         }
 
-        let input_effect = ControllerInputEffect::from_non_resize_structured(input)
-            .ok_or("structured PTY input lost its non-resize semantic effect")?;
+        let input_effect =
+            input_effect.ok_or("structured PTY input lost its non-resize semantic effect")?;
         let generation = host.controller_generation();
         if let Err(error) = host.admit_mutation(&self.fence, generation) {
             let reason = crate::input_transaction::input_operation_reason(&error);
@@ -2259,49 +2354,29 @@ impl WindowsServerState {
                 false,
             ));
         }
-        let transaction = match self.apply_pty_input_transaction(
+        let applied = self.apply_pty_input_transaction(
             &mut host,
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission,
-        )? {
-            Ok(transaction) => transaction,
-            Err(failure) => {
-                let body = match failure.outcome() {
-                    crate::input_transaction::InputTransactionOutcome::NotWritten(reason) => {
-                        windows_terminal::input_not_written(record_id, reason, failure.detail())
-                    }
-                    crate::input_transaction::InputTransactionOutcome::Failed(reason) => {
-                        windows_terminal::input_failed(record_id, reason, failure.detail())
-                    }
-                    crate::input_transaction::InputTransactionOutcome::Written => {
-                        unreachable!("a transaction failure cannot report a completed write")
-                    }
-                };
-                return Ok((
-                    windows_terminal::terminal_record(&host, &self.fence, body),
-                    false,
-                ));
-            }
+        )?;
+        let (outcome, detail) = match &applied {
+            Ok(transaction) => (transaction.outcome, None),
+            Err(failure) => (failure.outcome(), failure.detail()),
         };
-        let body = match transaction.outcome {
-            crate::input_transaction::InputTransactionOutcome::Written => {
-                windows_terminal::input_written(
-                    record_id,
-                    host.current_output_seq(),
-                    transaction.admitted_agent_runtime_revision,
-                )
-            }
-            crate::input_transaction::InputTransactionOutcome::NotWritten(reason) => {
-                windows_terminal::input_not_written(record_id, reason, None)
-            }
-            crate::input_transaction::InputTransactionOutcome::Failed(reason) => {
-                windows_terminal::input_failed(record_id, reason, None)
-            }
-        };
+        let transaction = applied.ok();
+        let body = terminal_state_record::Body::InputReceipt(crate::input_receipt::of_outcome(
+            record_id,
+            outcome,
+            detail,
+            host.current_output_seq(),
+            transaction
+                .as_ref()
+                .and_then(|transaction| transaction.admitted_agent_runtime_revision),
+        ));
         let receipt = windows_terminal::terminal_record(&host, &self.fence, body);
         drop(host);
-        if let Some(runtime_state) = transaction.runtime_state {
+        if let Some(runtime_state) = transaction.and_then(|applied| applied.runtime_state) {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
         Ok((receipt, false))
@@ -2595,6 +2670,24 @@ fn serve_client(
         )?;
         return Ok(());
     }
+    // A waiting hook attaches to nothing, so nothing below applies to it.
+    if question_wait::is_requested(&state.common, &hello) {
+        let managed = state.common.session_class == SessionClass::Managed;
+        if hello.authorization_proof_reference.as_deref() != managed.then_some(token) {
+            send_body(
+                &codec,
+                &writer,
+                1,
+                error_body(
+                    ErrorCode::AuthorizationDenied,
+                    "Hmux question wait authorization was denied",
+                    RetryPosture::Never,
+                ),
+            )?;
+            return Ok(());
+        }
+        return question_wait::serve(&*state, &state.common, selected_version, transport);
+    }
 
     let client_id = state.next_client.fetch_add(1, Ordering::Relaxed);
     let mut owns_control = false;
@@ -2794,15 +2887,11 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
-    let profiles = selected_capabilities
-        .iter()
-        .any(|capability| capability == SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
-    let reconnect = selected_capabilities
-        .iter()
-        .any(|capability| capability == RECONNECT_RESUME_CAPABILITY);
-    let structured = selected_capabilities
-        .iter()
-        .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
+    let selected =
+        |capability: &str| selected_capabilities.iter().any(|value| value == capability);
+    let profiles = selected(SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
+    let reconnect = selected(RECONNECT_RESUME_CAPABILITY);
+    let structured = selected(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
     let profile = if profiles {
         hello
             .initial_snapshot_profile
@@ -3293,6 +3382,10 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         state.publish_structured_viewports_locked()?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
+        }
+        // A brief waiting for the program's dialog to close looks again.
+        if ingested.program_records_changed {
+            state.agent_prompt_admission.notify();
         }
     }
 }

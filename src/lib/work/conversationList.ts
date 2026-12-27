@@ -33,6 +33,8 @@ export interface ListAgent {
 	/** When it was last active, the time its rows show; absent when nobody
 	 * saw it. */
 	activityAt?: number;
+	/** Since when its backend has it at rest (#3928); absent while it runs. */
+	restingSince?: number;
 	/** When it was made; absent on agents recorded before that was kept. */
 	startedAt?: number;
 }
@@ -57,7 +59,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	 * open, or a question or approval in the agent's own dialog. */
 	waits: boolean;
 	/** Its agent has not started: the person's message waits for another try
-	 * (#3532), or the start for their answer about its folder (#3460). */
+	 * (#3532), or the start for their answer about its folder (#3460). Never
+	 * one whose folder they declined (`folderDeclined`). */
 	startWaits?: boolean;
 	/** A child that needs a sign-in or folder answer before it can run. */
 	child?: { agentId: string; name: string; profile: string; lead?: string };
@@ -116,6 +119,12 @@ export function directOfAgent<D extends ListDirect>(
 	return directs.find((direct) => direct.source.profile === profile && partyAgentId(direct) === agentId);
 }
 
+/** The person didn't trust the folder of the conversation's agent, which ended
+ * its start: they decided it themselves, so nothing waits for them (#4391). */
+export function folderDeclined(direct: ListDirect | undefined): boolean {
+	return direct?.failedStart?.stage === "folder_not_trusted";
+}
+
 /** Every agent whose session didn't end: the person can talk to it. Nothing
  * else decides, not who started it, its folder or whether it spoke yet. A
  * pinned agent stays even after its session ends, as does one with words
@@ -128,6 +137,9 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	startedKey?: string,
 	/** The rows whose agent never started and whose message waits, by key. */
 	failedStarts?: ReadonlyMap<string, { child?: WorkConversationRow["child"]; sinceMs: number }>,
+	/** The starts the desktop read itself, by row key. The phone's
+	 * conversations name theirs (`failedStart`); this names a declined one. */
+	starts?: ReadonlyMap<string, { readonly folderDeclined?: true; readonly startFailedAtMs?: number }>,
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -151,7 +163,11 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	for (const direct of unmatched) {
 		const agentId = partyAgentId(direct);
 		const key = agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId);
-		rows.push(row<A, D>(key, undefined, direct, failedStarts?.has(key)));
+		const { folderDeclined: declined, startFailedAtMs } = starts?.get(key) ?? {};
+		const named: D = declined && startFailedAtMs !== undefined
+			? { ...direct, failedStart: { stage: "folder_not_trusted", startFailedAtMs } }
+			: direct;
+		rows.push(row<A, D>(key, undefined, named, failedStarts?.has(key) && !folderDeclined(named)));
 		known.add(key);
 	}
 	for (const [key, { child, sinceMs }] of failedStarts ?? []) {

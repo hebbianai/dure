@@ -494,6 +494,114 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
     );
 }
 
+/// Claude's limit message is the conversation's latest word while nothing
+/// ran since its turn ran out of a window: it is read with its record's ID,
+/// and with the model it names where the window is that model's own. A
+/// turn, a prompt or a `/model` since leaves none, and a subagent's is not
+/// the conversation's (#2662).
+#[test]
+fn claudes_limit_message_stands_until_something_runs_since() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000000292";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let transcripts = roots(&root.path().join("projects"), &root.path().join("sessions"));
+    let at = |second: u32| format!("2026-12-27T07:00:{second:02}.000Z");
+    let message = |lines: &[serde_json::Value], since: Option<u32>| {
+        let content = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+        let since = since.map(|second| {
+            u64::try_from(
+                chrono::DateTime::parse_from_rfc3339(&at(second))
+                    .unwrap()
+                    .timestamp_millis(),
+            )
+            .unwrap()
+        });
+        read_limit_message_roots(&transcripts, "claude", id, since)
+    };
+    let turn = |second: u32| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),
+            "requestedModel":"claude-fable-5-2",
+            "message":{"model":"claude-fable-5-2","content":"ok"}})
+    };
+    let limit = |second: u32, name: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),
+            "uuid":format!("limit-{second}"),"isApiErrorMessage":true,"error":"rate_limit",
+            "isSidechain":false,"message":{"model":"<synthetic>","role":"assistant",
+                "content":[{"type":"text","text":
+                    format!("You've hit your {name} limit · resets Dec 28 at 4pm (Asia/Seoul)")}]}})
+    };
+    let stands = |uuid: &str, model: Option<&str>| {
+        Ok(Some(LimitMessage {
+            uuid: uuid.into(),
+            model: model.map(str::to_owned),
+        }))
+    };
+    let prompt = |second: u32| serde_json::json!({"type":"user","timestamp":at(second),"message":{"content":"go on"}});
+    let model_command = serde_json::json!({"type":"user","timestamp":at(9),"message":{"content":
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}});
+    assert_eq!(
+        message(&[turn(1), limit(2, "Fable")], None),
+        stands("limit-2", Some("Fable"))
+    );
+    // A window over every model names no model.
+    for name in ["weekly", "session", "5-hour"] {
+        assert_eq!(
+            message(&[turn(1), limit(2, name)], None),
+            stands("limit-2", None),
+            "{name}"
+        );
+    }
+    // Claude answers a prompt it cannot run with the same message again.
+    assert_eq!(
+        message(
+            &[turn(1), limit(2, "weekly"), prompt(3), limit(4, "weekly")],
+            None
+        ),
+        stands("limit-4", None)
+    );
+    // A note Claude adds itself is no input.
+    let mut note = prompt(3);
+    note["isMeta"] = true.into();
+    assert_eq!(
+        message(&[turn(1), limit(2, "weekly"), note], None),
+        stands("limit-2", None)
+    );
+    // Something may run since: a prompt, a turn, or a `/model`.
+    for since in [prompt(3), turn(5), model_command] {
+        assert_eq!(
+            message(&[turn(1), limit(2, "Fable"), since.clone()], None),
+            Ok(None),
+            "{since}"
+        );
+    }
+    // A subagent's message, a message with no ID, or one from before Dure
+    // relaunched the conversation, is not the conversation's.
+    let mut subagent = limit(2, "Fable");
+    subagent["isSidechain"] = true.into();
+    let mut unnamed = limit(2, "Fable");
+    unnamed.as_object_mut().unwrap().remove("uuid");
+    for lines in [vec![turn(1), subagent], vec![turn(1), unnamed]] {
+        assert_eq!(message(&lines, None), Ok(None), "{lines:?}");
+    }
+    assert_eq!(message(&[turn(1), limit(2, "Fable")], Some(3)), Ok(None));
+    assert_eq!(
+        message(&[turn(1), limit(4, "Fable")], Some(3)),
+        stands("limit-4", Some("Fable"))
+    );
+    // Only Claude writes one.
+    assert!(writes_limit_messages("claude"));
+    assert!(!writes_limit_messages("codex"));
+    assert_eq!(
+        read_limit_message_roots(&transcripts, "codex", id, None),
+        Ok(None)
+    );
+}
+
 /// Records written before Dure relaunched the conversation with a selection
 /// of its own are of what ran before, so neither reader counts them; what
 /// it wrote since counts as before (#2662).
