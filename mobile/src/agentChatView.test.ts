@@ -980,6 +980,52 @@ describe("the chat of a chat-owned agent", () => {
     afterEach(() => {
       controller?.dispose();
       document.body.replaceChildren();
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    });
+
+    it.each([["en", "Show all 13 lines"], ["ko", "13줄 모두 보기"]] as const)(
+      "keeps all signed lines under their own paths and folds after twelve in %s",
+      async (language, label) => {
+        saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+        const { card, labels } = await cardOf({
+          whole_with_files: true, summary: "Reason",
+          files: [
+            { ...outside, diff: "+one\n".repeat(12) + "+last\n" },
+            { ...inside, diff: "--- a\n+++ b\n@@ -1 +1 @@\n-gone\n+새\n\\ No newline at end of file\n" },
+          ],
+        });
+        const [first, second] = card.querySelectorAll(".agent-chat__file");
+        expect(first?.querySelectorAll(".diff__row")).toHaveLength(12);
+        expect(second?.querySelectorAll(".diff__row")).toHaveLength(6);
+        expect(second?.querySelector(".diff__row--removed .diff__body")?.textContent).toBe("gone");
+        expect(second?.querySelector(".diff__row--added .diff__sign")?.textContent).toBe("+");
+        expect(second?.textContent).toContain("\\ No newline at end of file");
+        expect(card.querySelector("pre")?.textContent).toBe("Reason");
+        expect(labels).toContain(t("agentChat.permission.allow"));
+        const show = first?.querySelector("button");
+        expect(show?.textContent).toBe(label);
+        show?.click();
+        expect(first?.querySelectorAll(".diff__row")).toHaveLength(13);
+        expect(first?.textContent).toContain("last");
+      },
+    );
+
+    it("shows twelve lines without a fold and keeps the older computer's text when there is no diff", async () => {
+      const { card, labels } = await cardOf({
+        files: [{ ...inside, diff: "+line\n".repeat(12) }], whole_with_files: true, summary: null,
+      });
+      expect(card.querySelectorAll(".diff__row")).toHaveLength(12);
+      expect(labels).toEqual([deny, once]);
+      controller?.dispose();
+      const legacy = await cardOf({ files: [inside], whole: true, summary: '{"changes":[]}' });
+      expect(legacy.card.querySelector("pre")?.textContent).toBe('{"changes":[]}');
+      expect(legacy.labels).toEqual([deny, once]);
+    });
+
+    it("keeps only Deny beside an incomplete change", async () => {
+      const { labels, card } = await cardOf({ files: [{ ...inside, diff: "-gone\n" }, outside], summary: null });
+      expect(card.querySelector(".diff__row--removed")).not.toBeNull();
+      expect(labels).toEqual([deny]);
     });
 
     it("lists those outside the working folder first, each with what happens to it and where it really is", async () => {

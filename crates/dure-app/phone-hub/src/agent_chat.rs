@@ -207,6 +207,7 @@ pub enum ChatAction<'a> {
     Answer {
         request_id: &'a str,
         answer: &'a AgentChatAnswer,
+        shows_chat_diffs: bool,
     },
 }
 
@@ -217,6 +218,7 @@ pub trait AgentChatSink: Send + Sync {
         agent_id: &str,
         before: Option<u64>,
         limit: Option<u32>,
+        shows_chat_diffs: bool,
     ) -> HubAgentChatTimelineResult;
     fn act(
         &self,
@@ -262,6 +264,7 @@ pub fn answer_request(
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
     permission: &PhonePermission,
+    shows_chat_diffs: bool,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
@@ -283,7 +286,7 @@ pub fn answer_request(
             limit,
         } => {
             let result = match admit(box_id) {
-                Ok(sink) => sink.timeline(agent_id, *before, *limit),
+                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
             encode_timeline(&result)
@@ -328,7 +331,11 @@ pub fn answer_request(
             box_id,
             agent_id,
             action_id,
-            ChatAction::Answer { request_id, answer },
+            ChatAction::Answer {
+                request_id,
+                answer,
+                shows_chat_diffs,
+            },
         ),
         _ => return None,
     })
@@ -724,6 +731,7 @@ impl Asked<'_> {
         action_id: &str,
         request_id: &str,
         answer: &AgentChatAnswer,
+        shows_chat_diffs: bool,
     ) -> HubAgentChatActionResult {
         let Some(pending) = page
             .pending_requests
@@ -735,7 +743,12 @@ impl Asked<'_> {
                 "The request is no longer waiting for an answer",
             );
         };
-        let answer = match provider_answer(bound.binding.provider_id.as_str(), pending, answer) {
+        let answer = match provider_answer(
+            bound.binding.provider_id.as_str(),
+            pending,
+            answer,
+            shows_chat_diffs,
+        ) {
             Ok(answer) => answer,
             Err(refused) => return refused,
         };
@@ -784,6 +797,7 @@ impl AgentChatSink for BackendAgentChats {
         agent_id: &str,
         before: Option<u64>,
         limit: Option<u32>,
+        shows_chat_diffs: bool,
     ) -> HubAgentChatTimelineResult {
         let limit = limit
             .and_then(|limit| usize::try_from(limit).ok())
@@ -805,7 +819,7 @@ impl AgentChatSink for BackendAgentChats {
                     None => waiting_prompts(&page.rows, page.active_turn.as_ref()),
                     Some(_) => BTreeSet::new(),
                 };
-                let mut timeline = project(&bound.binding, page, &held);
+                let mut timeline = project(&bound.binding, page, &held, shows_chat_diffs);
                 if let Some(turn) = &mut timeline.turn {
                     turn.cannot_stop = cannot_stop;
                 }
@@ -835,10 +849,21 @@ impl AgentChatSink for BackendAgentChats {
                 .map_or_else(refused, |(bound, page)| {
                     asked.interrupt_turn(&bound, &page, action_id, turn_id)
                 }),
-            ChatAction::Answer { request_id, answer } => asked
+            ChatAction::Answer {
+                request_id,
+                answer,
+                shows_chat_diffs,
+            } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {
-                    asked.answer_pending(&bound, &page, action_id, request_id, answer)
+                    asked.answer_pending(
+                        &bound,
+                        &page,
+                        action_id,
+                        request_id,
+                        answer,
+                        shows_chat_diffs,
+                    )
                 }),
         }
     }
@@ -873,6 +898,7 @@ fn provider_answer(
     provider_id: &str,
     pending: &AgentPendingRequestV1,
     answer: &AgentChatAnswer,
+    shows_chat_diffs: bool,
 ) -> Result<Value, HubAgentChatActionResult> {
     let invalid = |detail: &str| {
         Err(HubAgentChatActionResult::refused(
@@ -883,7 +909,8 @@ fn provider_answer(
     match (&pending.request.kind, answer) {
         (AgentPendingRequestKindV1::Permission, AgentChatAnswer::Permission { allow, shown }) => {
             let payload = &pending.request.payload;
-            if *allow && !takes_phone_allow(provider_id, payload, shown.as_ref()) {
+            if *allow && !takes_phone_allow(shows_chat_diffs, provider_id, payload, shown.as_ref())
+            {
                 return Err(HubAgentChatActionResult::refused(
                     AgentChatRefusal::Rejected,
                     ANSWER_ON_COMPUTER,
@@ -923,6 +950,7 @@ fn project(
     binding: &AgentInteractionBindingV1,
     page: AgentTimelinePageV1,
     held: &BTreeSet<AgentClientMessageIdV1>,
+    shows_chat_diffs: bool,
 ) -> AgentChatTimeline {
     let sequence = |value: i64| u64::try_from(value).unwrap_or(0);
     let older = page
@@ -1200,7 +1228,9 @@ fn project(
         pending: page
             .pending_requests
             .iter()
-            .map(|pending| pending_for_phone(binding.provider_id.as_str(), pending))
+            .map(|pending| {
+                pending_for_phone(binding.provider_id.as_str(), pending, shows_chat_diffs)
+            })
             .collect(),
         queued: page
             .queued_inputs
@@ -1232,10 +1262,16 @@ pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
 
 /// A pending request with what the person is asked: a permission and what it
 /// asks to run, or a question and its choices.
-fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
+fn pending_for_phone(
+    provider_id: &str,
+    pending: &AgentPendingRequestV1,
+    shows_chat_diffs: bool,
+) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => permission_for_phone(provider_id, payload),
+        AgentPendingRequestKindV1::Permission => {
+            permission_for_phone(shows_chat_diffs, provider_id, payload)
+        }
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
             None => reconnect_for_phone(payload).unwrap_or(AgentChatPendingKind::Unknown),

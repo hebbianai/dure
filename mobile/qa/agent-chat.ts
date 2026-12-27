@@ -56,6 +56,7 @@ import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
 import { limitedPlace } from "../src/chatOnlyScreen";
 import { watchTextSize } from "../src/textSize";
+import { chatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
 import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 
@@ -260,13 +261,13 @@ const RECONNECT: AgentChatPending = {
   url: "https://chatgpt.com/apps/github/connector_1",
 };
 
-const shown = query.get("case") ?? "overloaded";
+const shown = query.has("diff") ? "diff" : query.get("case") ?? "overloaded";
 const cloud = cloudTurnFailures.find(({ code }) => code === shown);
 const items: AgentChatItem[] = shown === "notices" ? notices() : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
     "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
 ];
-if (shown === "notices") {
+if (shown === "notices" || shown === "diff") {
   // Its rows are all above.
 } else if (shown === "history") {
   items.push(
@@ -322,7 +323,7 @@ if (shown === "hooks") {
 const last = [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
-  provider_id: cloud ? "codex" : "claude",
+  provider_id: cloud || shown === "diff" ? "codex" : "claude",
   items,
   older: null,
   history_complete: true,
@@ -336,7 +337,7 @@ const timeline: AgentChatTimeline = {
       ? { sequence: last.sequence, user_input: opened?.kind === "message" ? opened.text : null }
       : null,
   live_text: null,
-  pending: shown === "files" ? [fileRequest(query.get("list"))] : shown === "reconnect" ? [RECONNECT] : [],
+  pending: shown === "diff" ? [chatDiff(query)] : shown === "files" ? [fileRequest(query.get("list"))] : shown === "reconnect" ? [RECONNECT] : [],
   queued:
     shown === "unread" && !query.has("withdrawn")
       ? [{ preview: "Run the login suite now." }]

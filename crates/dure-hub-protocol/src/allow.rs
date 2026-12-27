@@ -25,12 +25,17 @@ pub struct AllowShown {
     /// that predates it sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
-    /// The card showed every file outside the workspace that the request lists
+    /// The card showed the requested file list, including every outside file
     /// (`AgentChatPendingKind::Permission`, `whole_with_files`). It does not
     /// repeat the list: what waits under a request's ID never changes. For any
     /// other request it says nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// Every listed file's complete diff was available on the card (#2596).
+    /// Separate from the older paths-only proof. Like the list, the changes
+    /// are immutable under the request ID and never echoed in the greeting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diffs: bool,
 }
 
 #[cfg(test)]
@@ -45,6 +50,7 @@ mod tests {
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         };
         assert_eq!(
             serde_json::to_value(&once).unwrap(),
@@ -67,8 +73,16 @@ mod tests {
                 partial: true,
                 rule: None,
                 files: false,
+                diffs: false,
             }
         );
+    }
+
+    #[test]
+    fn showing_chat_diffs_is_distinct_from_showing_paths() {
+        let wire = json!({"scope":"once", "files":true, "diffs":true});
+        let shown: AllowShown = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(shown).unwrap(), wire);
     }
 
     #[test]
@@ -78,6 +92,7 @@ mod tests {
             partial: false,
             rule: Some("Bash(*)".to_string()),
             files: false,
+            diffs: false,
         };
         let sent = serde_json::to_value(&always).unwrap();
         assert_eq!(sent, json!({"scope": "always", "rule": "Bash(*)"}));

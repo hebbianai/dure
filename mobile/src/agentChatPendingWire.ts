@@ -19,6 +19,8 @@ export interface AgentChatQuestion {
 /** Rust `AgentChatFile`: a file a request changes, where the computer says it is. */
 export interface AgentChatFile {
   path: string;
+  /** This file's complete change on a computer that sends readable diffs. */
+  diff?: string | null;
   /** `add`, `update` or `delete`, or what a later computer adds. */
   change: string;
   moved_to?: string | null;
@@ -37,7 +39,7 @@ export type AgentChatPending =
       display_name?: string | null;
       /** What it asks to run, bounded. Absent from an older computer. */
       summary?: string | null;
-      /** The names and the summary say everything the person would allow. */
+      /** The name and summary alone say everything the person would allow. */
       whole?: boolean;
       /** How long Allow holds, such as `turn`. Without it, for this once. */
       allow_scope?: string | null;
@@ -45,7 +47,7 @@ export type AgentChatPending =
       files?: AgentChatFile[];
       /** How many more there are. */
       more_files?: number;
-      /** `whole`, once the card shows the files outside the working folder. */
+      /** `whole`, once the card shows every diff, or on older computers the files outside. */
       whole_with_files?: boolean;
     }
   | { request_id: string; kind: "question"; questions: AgentChatQuestion[] }
@@ -62,8 +64,8 @@ export type AgentChatPending =
 
 /** The phone's answer to a pending request. */
 export type AgentChatAnswer =
-  /** `shown`: with Allow, how long it holds as the card named it. `files`: it showed those outside (`dure_hub_protocol::allow`). */
-  | { kind: "permission"; allow: boolean; shown?: { scope: string; files?: true } }
+  /** With Allow, the scope, file list and complete changes the card showed (AllowShown). */
+  | { kind: "permission"; allow: boolean; shown?: { scope: string; files?: true; diffs?: true } }
   | { kind: "question"; answers: Record<string, string> }
   /** Whether the person reconnected the connector, or declined to. */
   | { kind: "reconnect"; reconnected: boolean };

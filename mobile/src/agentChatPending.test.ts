@@ -78,6 +78,22 @@ describe("permissionRules and permissionAnswer", () => {
 		}
 	});
 
+	it("attests to every diff only for a complete card from the computer", () => {
+		const file = { path: "a", change: "update", diff: "+new\n" };
+		const complete = { whole: false, whole_with_files: true, summary: undefined, files: [file] };
+		const rules = permissionRules(base(complete));
+		expect(rules.allowable).toBe(true);
+		expect(permissionAnswer(rules, true)).toMatchObject({ shown: { scope: "once", files: true, diffs: true } });
+		for (const patch of [
+			{ whole_with_files: false }, { whole: true }, { more_files: 1 }, { allow_scope: "turn" },
+			{ files: [file, { ...file, diff: undefined }] },
+			{ files: [{ ...file, change: "unknown" }] },
+			{ files: [{ ...file, diff: "" }] }, { files: [{ ...file, diff: "+a\u202eb" }] },
+		]) {
+			expect(permissionRules(base({ ...complete, summary: "Reason", ...patch })).allowable).toBe(false);
+		}
+	});
+
 	it("allows file-change requests whole with outside files only for scope once", () => {
 		const outside = { path: "/tmp/out.txt", change: "add", outside_workspace: true };
 		const ok = permissionRules(

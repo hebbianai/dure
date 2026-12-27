@@ -6,6 +6,8 @@
 
 import type { AgentChatFile, AgentChatPending } from "./agentChatPendingWire";
 import { element } from "./dom";
+import { parseUnifiedDiff } from "./fileDiff";
+import { diffRow } from "./fileDiffView";
 import { t } from "./i18n";
 
 type Permission = AgentChatPending & { kind: "permission" };
@@ -27,6 +29,19 @@ export function showsFilesOutside(pending: Permission): boolean {
     pending.whole_with_files === true &&
     outside.length > 0 &&
     outside.every((file) => CHANGE_LABELS.has(file.change))
+  );
+}
+
+/** The computer decides completeness. A card with even one diff also
+ * needs a readable change for every file before it can attest to them. */
+export function showsAllDiffs(pending: Permission): boolean {
+  return (
+    !pending.more_files &&
+    !!pending.files?.length &&
+    pending.files.every((file) =>
+      CHANGE_LABELS.has(file.change) && file.path.trim() && file.diff?.trim() &&
+      !/[\p{Cc}\p{Cf}]/u.test(file.diff.replaceAll("\n", "")),
+    )
   );
 }
 
@@ -58,6 +73,24 @@ function place(label: string, path: string | null | undefined): HTMLElement[] {
   return [line];
 }
 
+const FOLDED_LINES = 12;
+
+function fileDiff(diff: string): HTMLElement {
+  const block = element("div", "agent-chat__diff");
+  const { rows } = parseUnifiedDiff(diff, "approval");
+  block.append(...rows.slice(0, FOLDED_LINES).map(diffRow));
+  if (rows.length > FOLDED_LINES) {
+    const show = element("button", "agent-chat__show-diff", t("agentChat.files.showAll", { count: rows.length }));
+    show.type = "button";
+    show.addEventListener("click", () => {
+      show.remove();
+      for (const row of rows.slice(FOLDED_LINES)) block.append(diffRow(row));
+    });
+    block.append(show);
+  }
+  return block;
+}
+
 function fileRow(file: AgentChatFile): HTMLElement {
   const row = element("li", "agent-chat__file");
   const places = element("span", "agent-chat__file-places");
@@ -67,6 +100,7 @@ function fileRow(file: AgentChatFile): HTMLElement {
     ...place(t("agentChat.files.newLocation"), file.moved_to),
   );
   row.append(element("span", "agent-chat__file-note", changeLabel(file)), places);
+  if (file.diff) row.append(fileDiff(file.diff));
   return row;
 }
 

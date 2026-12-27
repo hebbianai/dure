@@ -141,7 +141,7 @@ function header(model: FileDiffModel, actions: FileDiffActions): HTMLElement {
 }
 
 /** One line of the file. */
-function diffRow(row: DiffRow): HTMLElement {
+export function diffRow(row: DiffRow): HTMLElement {
   if (row.kind === "hunk") {
     const node = element("div", "diff__row diff__row--hunk");
     node.append(element("span", "diff__gutter"));

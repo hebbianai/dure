@@ -191,6 +191,43 @@
   max-width: 100%;
 }
 
+.agent-chat__diff {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-bottom: 4px;
+  background: var(--background);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.agent-chat__diff .diff__row {
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.agent-chat__diff .diff__gutter {
+  display: none;
+}
+
+.agent-chat__diff .diff__text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat__diff .diff__body {
+  color: var(--foreground);
+}
+
+.agent-chat__show-diff {
+  width: 100%;
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+}
+
 .agent-chat__card-actions {
   display: flex;
   justify-content: flex-end;

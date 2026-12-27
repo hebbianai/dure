@@ -32,6 +32,7 @@ import {
 	type RecoveryScenario,
 	withHost,
 } from "./homeFixture";
+import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
 import { applyQaStore } from "./store";
 import { watchTextSize } from "../src/textSize";
@@ -253,6 +254,7 @@ if (quiet !== null) {
 		unread: unreadHubs(hubs, {}, errors),
 	};
 }
+model = withChatDiff(model, query);
 const root = document.getElementById("home-qa")!;
 function draw(): void {
 	root.replaceChildren(renderHomeScreen(model, actions));
@@ -265,6 +267,7 @@ function draw(): void {
 	);
 }
 const actions: CensusActions = {
+	...(query.has("diff") ? { answerChat: () => {} } : {}),
 	open: (source) => {
 		model = { ...model, opening: source.session.session_id };
 		preserveHomeScroll(root, draw);

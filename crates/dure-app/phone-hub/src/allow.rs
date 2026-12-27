@@ -35,6 +35,7 @@ mod tests {
             partial,
             rule: None,
             files: false,
+            diffs: false,
         }
     }
 

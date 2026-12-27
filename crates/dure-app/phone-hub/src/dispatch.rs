@@ -14,8 +14,7 @@
 use super::devices::DeviceRegistry;
 use super::folder_questions::AnsweringPhone;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
-use super::identity::DeviceToken;
-use super::listener::TlsConnection;
+use super::listener::{AuthenticatedHello, TlsConnection};
 use super::may_answer;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
@@ -40,10 +39,14 @@ use std::io::Write;
 pub(super) fn serve(
     mut tls: TlsConnection,
     registry: &DeviceRegistry,
-    device: &DeviceToken,
-    request: HubRequest,
+    hello: AuthenticatedHello<'_>,
     hub: &ServedHub<'_>,
 ) {
+    let AuthenticatedHello {
+        device,
+        request,
+        shows_chat_diffs,
+    } = hello;
     let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
         write_frame(&mut tls, framed, name);
@@ -625,9 +628,13 @@ pub(super) fn serve(
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
-            if let Some(framed) =
-                agent_chat::answer_request(hub.agent_chats, route, &request, &hub.permission)
-            {
+            if let Some(framed) = agent_chat::answer_request(
+                hub.agent_chats,
+                route,
+                &request,
+                &hub.permission,
+                shows_chat_diffs,
+            ) {
                 write_frame(&mut tls, framed, "chat_answer");
             }
         }

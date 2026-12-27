@@ -237,7 +237,13 @@ impl ConversationSink for Sides {
 }
 
 impl AgentChatSink for Sides {
-    fn timeline(&self, _: &str, _: Option<u64>, _: Option<u32>) -> HubAgentChatTimelineResult {
+    fn timeline(
+        &self,
+        _: &str,
+        _: Option<u64>,
+        _: Option<u32>,
+        _: bool,
+    ) -> HubAgentChatTimelineResult {
         unreachable!("no example reads")
     }
 

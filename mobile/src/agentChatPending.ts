@@ -10,7 +10,7 @@
 
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { type AgentChatNotice, actionError, actionNotice, questionAnswers } from "./agentChat";
-import { showsFilesOutside } from "./agentChatFiles";
+import { showsAllDiffs, showsFilesOutside } from "./agentChatFiles";
 import type { AgentChatAnswer, AgentChatPending, AgentChatQuestion } from "./agentChatPendingWire";
 import { element, withMessageLang } from "./dom";
 import { t } from "./i18n";
@@ -32,6 +32,7 @@ export interface PermissionRules {
 	readonly summary?: string;
 	readonly scope: string;
 	readonly withFiles: boolean;
+	readonly withDiffs: boolean;
 	/** Locale key for the Allow button when `allowable` holds. */
 	readonly allowLabel?: string;
 	/** Allow is offered only when the phone showed the whole request (#1735). */
@@ -42,7 +43,10 @@ export interface PermissionRules {
 export function permissionRules(pending: AgentChatPermission): PermissionRules {
 	const name = pending.tool_name?.trim() || pending.display_name?.trim();
 	const scope = pending.allow_scope ?? "once";
-	const withFiles = showsFilesOutside(pending) && scope === "once";
+	const hasDiffs = pending.files?.some((file) => file.diff !== undefined) === true;
+	const withDiffs = hasDiffs && pending.whole_with_files === true && !pending.whole &&
+		scope === "once" && showsAllDiffs(pending);
+	const withFiles = hasDiffs ? withDiffs : showsFilesOutside(pending) && scope === "once";
 	// Read as a terminal agent's request is: what it can't show is not whole.
 	const request = parseAgentApprovalRequest({
 		toolName: name || t("agentChat.permission.unnamed"),
@@ -51,12 +55,14 @@ export function permissionRules(pending: AgentChatPermission): PermissionRules {
 		whole: pending.whole === true || withFiles,
 	});
 	const allowLabel = ALLOW_LABELS.get(scope);
-	const allowable = request?.whole === true && request.summary !== undefined && allowLabel !== undefined;
+	const allowable = request?.whole === true && allowLabel !== undefined &&
+		(hasDiffs ? withDiffs : request.summary !== undefined);
 	return {
 		...(name ? { toolName: request?.toolName ?? name } : {}),
 		...(request?.summary !== undefined ? { summary: request.summary } : {}),
 		scope,
 		withFiles,
+		withDiffs,
 		...(allowLabel !== undefined ? { allowLabel } : {}),
 		allowable,
 	};
@@ -116,7 +122,11 @@ export function permissionAnswer(rules: PermissionRules, allow: boolean): AgentC
 		? {
 				kind: "permission",
 				allow: true,
-				shown: rules.withFiles ? { scope: rules.scope, files: true } : { scope: rules.scope },
+				shown: {
+					scope: rules.scope,
+					...(rules.withFiles ? { files: true } : {}),
+					...(rules.withDiffs ? { diffs: true } : {}),
+				},
 			}
 		: { kind: "permission", allow: false };
 }

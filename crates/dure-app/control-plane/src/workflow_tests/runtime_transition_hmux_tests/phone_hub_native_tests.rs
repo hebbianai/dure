@@ -210,6 +210,7 @@ exec cat > "$typed"
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         })))
         .await;
     assert_eq!(

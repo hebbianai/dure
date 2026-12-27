@@ -104,6 +104,7 @@ impl From<HelloError> for HandshakeError {
 pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
+    pub shows_chat_diffs: bool,
 }
 
 /// Read the greeting, before anything is known about who sent it. What its
@@ -130,6 +131,7 @@ pub fn authenticate(
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
+        shows_chat_diffs: hello.shows_chat_diffs,
     })
 }
 

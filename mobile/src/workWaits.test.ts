@@ -1335,6 +1335,23 @@ describe("answering from home", () => {
 			expect(chatCard("chat-partial")).not.toBeNull();
 		});
 
+		it("shows a folded change and answers for all its lines on Home", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("edit", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([{
+				request_id: "edit", kind: "permission", whole_with_files: true,
+				files: [{ path: "/notes", change: "add", outside_workspace: true, diff: "+note\n".repeat(13) }],
+			}]));
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+			dispose = startApp(root);
+			await settle();
+			expect(chatCard("edit")?.querySelectorAll(".diff__row")).toHaveLength(12);
+			pressIn("edit", t("agentChat.permission.allow"));
+			await settle();
+			expect(native.hubAgentChatAction.mock.calls[0][2]).toMatchObject({
+				answer: { shown: { scope: "once", files: true, diffs: true } },
+			});
+		});
+
 		it("shows outside files and sends shown.files when whole_with_files holds", async () => {
 			native.hubOpen.mockResolvedValue(probe([chatSession("chat-files", "blocked")]));
 			native.hubAgentChatTimeline.mockResolvedValue(
@@ -1543,6 +1560,24 @@ describe("answering from home", () => {
 	});
 
 	describe("tapping a Needs you card and styling Open as a button (#3573)", () => {
+		it("expands a change on Work without opening the chat", () => {
+			const hub = { hubId: "qa-hub", hubLabel: "QA", reachable: true, sessions: [
+				session("edit", "blocked", { session_class: "chat_owned", agent_chat: true, approval_answer: false }),
+			] };
+			const input = { census: [], hubs: [hub], layout: { desktop_order: [], placements: {} } };
+			const key = homeRows(input).rows[0]!.row.key;
+			const { list } = projectWork({ ...input, chatPending: { [key]: [{
+				request_id: "edit", kind: "permission", whole_with_files: true,
+				files: [{ path: "a", change: "add", diff: "+one\n".repeat(13) }],
+			}] } });
+			const open = vi.fn();
+			document.body.replaceChildren(...renderWorkList({ list, now, approvalAnswers: {} }, { open, answerChat: vi.fn() }));
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(12);
+			buttonIn(document.body, t("agentChat.files.showAll", { count: 13 })).click();
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(13);
+			expect(open).not.toHaveBeenCalled();
+		});
+
 		it("opens the agent when tapping anywhere on an approval, chat permission, or chat question card without answering", () => {
 			vi.useFakeTimers();
 			const chatPerm = session("chat-p", "blocked", {

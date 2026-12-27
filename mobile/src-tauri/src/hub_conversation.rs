@@ -1427,6 +1427,7 @@ pub(crate) mod tests {
                     partial: false,
                     rule: None,
                     files: true,
+                    diffs: false,
                 }),
             }
         );

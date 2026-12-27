@@ -691,6 +691,7 @@ export const ko: Record<string, string> = {
   "agentChat.files.move": "이동",
   "agentChat.files.actualLocation": "실제 위치:",
   "agentChat.files.newLocation": "옮길 위치:",
+  "agentChat.files.showAll": "{count}줄 모두 보기",
   "agentChat.files.more": "{count}개 더",
   "agentChat.files.notListed": "여기에 표시하지 않은 파일(작업 폴더 밖일 수 있음): {count}개",
   "agentChat.question.submit": "답하기",

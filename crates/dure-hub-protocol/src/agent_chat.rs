@@ -99,6 +99,11 @@ pub const MAX_AGENT_CHAT_ACTION_ID_BYTES: usize = 64;
 /// The files a permission request lists at most.
 pub const MAX_AGENT_CHAT_FILES: usize = 20;
 
+/// UTF-8 bytes across a request. Even doubled by JSON escaping, 20 such
+/// requests with 20 three-path files each leave over 512 KiB of the 4 MiB
+/// timeline for other fields (see the frame test below).
+pub const MAX_AGENT_CHAT_DIFF_BYTES: usize = 24 * 1024;
+
 /// Room kept free for the fields around the items when they are fitted.
 const FRAME_SLACK_BYTES: usize = 1024;
 
@@ -526,6 +531,9 @@ pub enum AgentChatFileChange {
 pub struct AgentChatFile {
     pub path: String,
     pub change: AgentChatFileChange,
+    /// The file's complete change. Only for a phone that shows Chat diffs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
     /// Where the file is moved to, with links followed when they lead outside
     /// the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -579,7 +587,8 @@ pub enum AgentChatPendingKind {
         /// when the request is `whole` or `whole_with_files`.
         #[serde(default, skip_serializing_if = "is_zero")]
         more_files: u32,
-        /// `whole`, but for files outside the workspace, each of them in
+        /// `whole`, once the card shows all diffs (#2596), or on an older
+        /// card, the files outside the workspace, each of them in
         /// `files`. A phone offers Allow with it only when its card shows
         /// them, and says so ([`AllowShown::files`]). Never with `whole`, so a
         /// phone that predates it offers no Allow, and only for an Allow that
@@ -1258,6 +1267,37 @@ mod tests {
         let logged = format!("{:?}", timeline(Vec::new()).pending);
         assert!(!logged.contains("npm test"), "{logged}");
         assert!(logged.contains("summary_len: Some(8)"), "{logged}");
+    }
+
+    #[test]
+    fn chat_diffs_cross_only_in_the_card_and_leave_room_for_the_timeline() {
+        let path = "\\".repeat(1024);
+        let mut files = vec![
+            serde_json::json!({
+                "path": path, "change":"update", "target":path, "moved_to":path, "outside_workspace":true
+            });
+            MAX_AGENT_CHAT_FILES
+        ];
+        files[0]["diff"] = serde_json::json!(format!(
+            "+private{}",
+            "\\".repeat(MAX_AGENT_CHAT_DIFF_BYTES - 8)
+        ));
+        let wire = serde_json::json!({
+            "request_id":"r", "kind":"permission", "files":files, "summary":"\\".repeat(2048)
+        });
+        let pending: AgentChatPending = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!format!("{pending:?}").contains("private"));
+        assert_eq!(
+            serde_json::to_value(&pending).unwrap()["files"][0]["diff"]
+                .as_str()
+                .unwrap()
+                .len(),
+            MAX_AGENT_CHAT_DIFF_BYTES
+        );
+        let mut page = timeline(Vec::new());
+        page.pending = vec![pending; 20];
+        let frame = encode_timeline(&HubAgentChatTimelineResult::timeline(page)).unwrap();
+        assert!(frame.len() < MAX_AGENT_CHAT_TIMELINE_BYTES - 512 * 1024);
     }
 
     /// The wire names of the files a request changes. A diagnostic line names

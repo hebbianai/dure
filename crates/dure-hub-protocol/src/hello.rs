@@ -87,6 +87,11 @@ pub struct HubHello {
     /// the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tells_held_hosts: bool,
+    /// This app shows and acknowledges per-file changes on Chat cards.
+    /// Absent on older phones, ignored by older hubs. Sent on the read and
+    /// the answer so both choose the same presentation independently.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_chat_diffs: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -924,6 +929,7 @@ impl std::fmt::Debug for HubHello {
             .field("request", &self.request)
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
+            .field("shows_chat_diffs", &self.shows_chat_diffs)
             .finish()
     }
 }
@@ -981,7 +987,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
 /// removal notice ([`HubHello::removal_notice`]) and says that the app tells
-/// which Hosts it holds ([`HubHello::tells_held_hosts`]).
+/// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
+/// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -994,6 +1001,11 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            shows_chat_diffs: from_the_phone_app
+                && matches!(
+                    request,
+                    HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+                ),
             token: token.to_string(),
             request,
             removal_notice: from_the_phone_app,
@@ -1058,6 +1070,28 @@ pub fn read_ack<R: Read>(reader: &mut R) -> Result<HubHelloAck, HelloError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_diffs_are_opted_in_by_the_phone_greeting_only() {
+        for request in agent_chat_requests() {
+            let expected = matches!(
+                request,
+                HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+            );
+            let phone = encode_phone_hello_for("token", request.clone()).unwrap();
+            let old = encode_hello_for("token", request).unwrap();
+            for (frame, enabled) in [(old, false), (phone, expected)] {
+                let hello = read_hello(&mut frame.as_slice()).unwrap();
+                assert_eq!(hello.shows_chat_diffs, enabled);
+                let wire = serde_json::to_value(hello).unwrap();
+                assert_eq!(
+                    wire.get("shows_chat_diffs")
+                        .and_then(serde_json::Value::as_bool),
+                    enabled.then_some(true)
+                );
+            }
+        }
+    }
 
     #[test]
     fn hello_round_trips_between_the_two_halves() {
@@ -1316,6 +1350,7 @@ mod tests {
                 partial: true,
                 rule: None,
                 files: false,
+                diffs: false,
             }),
         };
         let watch = HubRequest::ConversationWatchV1 {
@@ -1593,6 +1628,7 @@ mod tests {
                         partial: false,
                         rule: None,
                         files: false,
+                        diffs: false,
                     }),
                 },
             },
@@ -1973,6 +2009,7 @@ mod tests {
                 request: HubRequest::Catalog,
                 removal_notice: false,
                 tells_held_hosts: false,
+                shows_chat_diffs: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -2015,6 +2052,7 @@ mod tests {
             },
             removal_notice: true,
             tells_held_hosts: true,
+            shows_chat_diffs: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");

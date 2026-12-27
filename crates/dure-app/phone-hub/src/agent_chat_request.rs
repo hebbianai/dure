@@ -8,7 +8,7 @@
 //! And the connector a provider asks the person to reconnect.
 
 use super::agent_chat::text_field;
-use super::agent_chat_files::{Outside, request_files};
+use super::agent_chat_files::{Outside, changes_files, request_files};
 use super::allow::{Asked, takes_allow};
 use dure_hub_protocol::agent_chat::{AgentChatPendingKind, MAX_AGENT_CHAT_LABEL_BYTES};
 use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
@@ -21,7 +21,12 @@ use hmux_session_protocol::{
 };
 use serde_json::{Map, Value, json};
 
-pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentChatPendingKind {
+pub(super) fn permission_for_phone(
+    shows_chat_diffs: bool,
+    provider_id: &str,
+    payload: &Value,
+) -> AgentChatPendingKind {
+    let with_diffs = shows_chat_diffs && provider_id == "codex" && changes_files(payload);
     let tool_name = text_field(payload.get("toolName")).or_else(|| said(payload, "toolName"));
     let (summary, says_all) = if provider_id == "claude" {
         claude_text(
@@ -29,7 +34,7 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
             payload.get("input"),
         )
     } else {
-        presented_text(payload)
+        presented_text(payload, with_diffs)
     };
     // What a phone can show: a name on one line, a text with its lines.
     let named = tool_name
@@ -37,7 +42,7 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         .map(|name| bounded(printable(name, false), MAX_TOOL_NAME_BYTES));
     let shown = summary.as_deref().map(|text| printable(text, true));
     let says_everything = says_all
-        && shown.is_some()
+        && (shown.is_some() || with_diffs)
         && shown == summary
         && named == tool_name
         && tool_name.as_deref().is_none_or(is_drawn_as_written);
@@ -45,29 +50,27 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         payload.get("presentation").and_then(|says| says.get(flag)) == Some(&Value::Bool(true))
     };
     let allow_scope = said(payload, "allowScope");
-    let files = request_files(payload);
-    // A change outside the workspace is whole only with its files, so a phone
-    // that does not show them offers no Allow. They say all of one change, not
-    // of what an Allow that holds longer would let through.
-    let (whole, whole_with_files) = match files.as_ref().map(|files| files.outside) {
-        Some(Outside::None) => (passed_on("whole"), false),
-        Some(Outside::Listed) => (
-            false,
-            passed_on("wholeWithFiles") && holds_once(allow_scope.as_deref()),
-        ),
-        Some(Outside::Unlisted) => (false, false),
-        None => (passed_on("whole"), false),
-    };
+    let files = request_files(payload, with_diffs);
+    // Even inside the workspace a summary alone cannot speak for a diff.
+    // A file list says everything about one change only.
+    let outside = files.as_ref().map(|files| files.outside);
+    let complete = match outside {
+        Some(Outside::Listed) => passed_on("wholeWithFiles"),
+        Some(Outside::Unlisted) => false,
+        _ => passed_on("whole"),
+    } && says_everything
+        && (!with_diffs || files.as_ref().is_some_and(|files| files.all_diffs));
+    let needs_files = with_diffs || outside == Some(Outside::Listed);
     let (files, more_files) = files.map_or((Vec::new(), 0), |files| (files.listed, files.more));
     AgentChatPendingKind::Permission {
         tool_name: named,
         display_name: said(payload, "displayName"),
         summary: shown,
-        whole: whole && says_everything,
+        whole: complete && !needs_files,
+        whole_with_files: complete && needs_files && holds_once(allow_scope.as_deref()),
         allow_scope,
         files,
         more_files,
-        whole_with_files: whole_with_files && says_everything,
     }
 }
 
@@ -96,7 +99,10 @@ fn holds_once(scope: Option<&str>) -> bool {
 /// that is whole with its files when it showed them. That it did is enough to
 /// know which: the store keeps what waits under a request's ID as it is
 /// (`a_request_never_changes_under_its_id` in its tests).
+/// The greeting chooses the card even on the answer. A paths-only proof
+/// cannot select the legacy rules on a phone that opted into diffs.
 pub(super) fn takes_phone_allow(
+    shows_chat_diffs: bool,
     provider_id: &str,
     payload: &Value,
     shown: Option<&AllowShown>,
@@ -105,8 +111,9 @@ pub(super) fn takes_phone_allow(
         whole,
         whole_with_files,
         allow_scope,
+        files,
         ..
-    } = permission_for_phone(provider_id, payload)
+    } = permission_for_phone(shows_chat_diffs, provider_id, payload)
     else {
         return false;
     };
@@ -114,7 +121,11 @@ pub(super) fn takes_phone_allow(
         whole: whole || (whole_with_files && shown.is_some_and(|shown| shown.files)),
         scope: allow_scope.as_deref().unwrap_or(ALLOW_ONCE),
     };
-    takes_allow(&asked, shown.filter(|shown| !shown.partial))
+    let diffs = files.iter().any(|file| file.diff.is_some());
+    takes_allow(
+        &asked,
+        shown.filter(|shown| !shown.partial && shown.diffs == diffs),
+    )
 }
 
 fn said(payload: &Value, field: &str) -> Option<String> {
@@ -144,8 +155,10 @@ fn claude_text(tool_name: &str, input: Option<&Value>) -> (Option<String>, bool)
 }
 
 /// What the other providers' bridges present, and the input.
-fn presented_text(payload: &Value) -> (Option<String>, bool) {
-    let input = payload.get("input").filter(|input| !input.is_null());
+fn presented_text(payload: &Value, with_diffs: bool) -> (Option<String>, bool) {
+    let input = payload
+        .get("input")
+        .filter(|input| !with_diffs && !input.is_null());
     let command = input.and_then(|input| input.get("command"));
     let description =
         said(payload, "description").filter(|text| command.and_then(Value::as_str) != Some(text));
@@ -168,7 +181,7 @@ fn presented_text(payload: &Value) -> (Option<String>, bool) {
     .collect::<Vec<_>>()
     .join("\n\n");
     if text.is_empty() {
-        return (None, false);
+        return (None, with_diffs);
     }
     let whole = shows_whole(&text);
     (Some(bounded(text, MAX_SUMMARY_BYTES)), whole)
@@ -210,7 +223,7 @@ mod tests {
     use super::*;
 
     fn asked(provider_id: &str, payload: Value) -> (Option<String>, bool) {
-        match permission_for_phone(provider_id, &payload) {
+        match permission_for_phone(false, provider_id, &payload) {
             AgentChatPendingKind::Permission { summary, whole, .. } => (summary, whole),
             other => panic!("{other:?}"),
         }
@@ -345,6 +358,7 @@ mod tests {
     fn a_tool_name_crosses_as_a_phone_can_show_it() {
         let named = |name: &str| {
             permission_for_phone(
+                false,
                 "codex",
                 &json!({
                     "presentation": { "toolName": name, "description": "Remove it?", "whole": true },
@@ -410,23 +424,36 @@ mod tests {
             partial,
             rule: None,
             files: false,
+            diffs: false,
         };
         let turn = AllowShown {
             scope: "turn".to_string(),
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         };
         let bash = json!({ "toolName": "Bash", "input": { "command": "ls" }, "presentation": { "whole": true } });
-        assert!(takes_phone_allow("claude", &bash, Some(&once(false))));
+        assert!(takes_phone_allow(
+            false,
+            "claude",
+            &bash,
+            Some(&once(false))
+        ));
         // A phone that predates it showed only the tool's name.
-        assert!(!takes_phone_allow("claude", &bash, None));
-        assert!(!takes_phone_allow("claude", &bash, Some(&turn)));
+        assert!(!takes_phone_allow(false, "claude", &bash, None));
+        assert!(!takes_phone_allow(false, "claude", &bash, Some(&turn)));
         // A chat agent's card offers Allow only for a whole request.
-        assert!(!takes_phone_allow("claude", &bash, Some(&once(true))));
+        assert!(!takes_phone_allow(
+            false,
+            "claude",
+            &bash,
+            Some(&once(true))
+        ));
         let not_passed_on =
             json!({ "toolName": "Bash", "input": { "command": "ls" }, "presentation": {} });
         assert!(!takes_phone_allow(
+            false,
             "claude",
             &not_passed_on,
             Some(&once(false))
@@ -435,14 +462,16 @@ mod tests {
             "presentation": { "description": "Network", "allowScope": "turn", "whole": true },
             "input": { "network": true },
         });
-        assert!(takes_phone_allow("codex", &permissions, Some(&turn)));
+        assert!(takes_phone_allow(false, "codex", &permissions, Some(&turn)));
         assert!(!takes_phone_allow(
+            false,
             "codex",
             &permissions,
             Some(&once(false))
         ));
         let opencode = json!({ "presentation": { "title": "bash", "description": "[\"ls\"]" } });
         assert!(!takes_phone_allow(
+            false,
             "opencode",
             &opencode,
             Some(&once(false))
@@ -459,7 +488,7 @@ mod tests {
             "input": { "id": 7 },
         });
         assert_eq!(
-            permission_for_phone("codex", &payload),
+            permission_for_phone(false, "codex", &payload),
             AgentChatPendingKind::Permission {
                 tool_name: Some("remove_file".into()),
                 display_name: None,
@@ -486,8 +515,151 @@ mod tests {
         })
     }
 
+    fn diff_card(payload: &Value) -> Value {
+        serde_json::to_value(permission_for_phone(true, "codex", payload)).unwrap()
+    }
+
+    #[test]
+    fn chat_diffs_sign_whole_file_contents_and_keep_their_own_signs() {
+        let mut payload =
+            file_change(json!({"files":[{"path":"/b","change":"add"}], "whole":true}));
+        for (kind, expected) in [
+            ("add", "@@ -0,0 +1,3 @@\n+first\n+\n+-second\n"),
+            ("delete", "@@ -1,3 +0,0 @@\n-first\n-\n--second\n"),
+        ] {
+            payload["presentation"]["files"][0]["change"] = json!(kind);
+            payload["input"]["changes"][0] =
+                json!({"path":"/b", "kind":{"type":kind}, "diff":"first\n\n-second\n"});
+            assert_eq!(diff_card(&payload)["files"][0]["diff"], expected);
+        }
+    }
+
+    #[test]
+    fn chat_diffs_accept_codex_path_metadata_and_reject_legacy_proof_even_for_a_small_edit() {
+        let mut payload =
+            file_change(json!({"files":[{"path":"/b","change":"update"}], "whole":true}));
+        payload["input"]["changes"][0] = json!({
+            "path":"/b", "pathUri":"file:///b", "kind":{"type":"update", "move_path":null,"movePathUri":null},
+            "diff":"@@ -1 +1 @@\n-old\n+new\n"
+        });
+        let old = serde_json::to_value(permission_for_phone(false, "codex", &payload)).unwrap();
+        assert!(old["files"][0]["diff"].is_null());
+        assert!(old["summary"].as_str().unwrap().contains("\"changes\""));
+        assert_eq!(old["whole"], true);
+        let shown = serde_json::from_value(json!({"scope":"once", "files":true})).unwrap();
+        assert!(takes_phone_allow(false, "codex", &payload, Some(&shown)));
+        assert!(!takes_phone_allow(true, "codex", &payload, Some(&shown)));
+        assert_eq!(diff_card(&payload)["whole_with_files"], true);
+    }
+
+    #[test]
+    fn chat_diffs_follow_paths_even_when_the_bridge_puts_outside_files_first() {
+        let mut payload = file_change(json!({
+            "files":[
+                {"path":"b","change":"update","movedTo":"/c","outsideWorkspace":true},
+                {"path":"a","change":"add"}, {"path":"d","change":"delete"}
+            ],
+            "title":"Apply?", "description":"Repair", "blockedPath":"/c", "wholeWithFiles":true
+        }));
+        payload["input"] = json!({"command":null,"changes":[
+            {"path":"a","kind":{"type":"add"},"diff":"new\n"},
+            {"path":"b","kind":{"type":"update","move_path":"/c"},"diff":"@@ -1 +1 @@\n-old\n+새\n"},
+            {"path":"d","kind":{"type":"delete"},"diff":"gone\n"}
+        ]});
+        let card = diff_card(&payload);
+        assert_eq!(card["summary"], "Apply?\n\nRepair\n\n/c");
+        assert_eq!(card["whole_with_files"], true);
+        assert!(card["whole"].is_null());
+        assert_eq!(card["files"][0]["diff"], "@@ -1 +1 @@\n-old\n+새\n");
+        assert_eq!(card["files"][1]["diff"], "@@ -0,0 +1,1 @@\n+new\n");
+        assert_eq!(card["files"][2]["diff"], "@@ -1,1 +0,0 @@\n-gone\n");
+        for (pointer, value) in [
+            ("/input/changes/1/kind/move_path", json!("/elsewhere")),
+            ("/input/changes/1/path", json!("a")),
+            ("/input/changes/1/kind/type", json!("unknown")),
+            ("/input/changes/2/diff", Value::Null),
+            ("/presentation/wholeWithFiles", json!(false)),
+            ("/presentation/files/1/path", json!("short…")),
+        ] {
+            let mut bad = payload.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(diff_card(&bad)["whole_with_files"].is_null(), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn chat_diffs_need_every_file_and_only_drawable_text() {
+        let payload = file_change(json!({"files":[{"path":"/b","change":"add"}], "whole":true}));
+        let card = diff_card(&payload);
+        assert_eq!(
+            card["files"][0]["diff"],
+            "@@ -0,0 +1,1 @@\n++1\n\\ No newline at end of file\n"
+        );
+        assert!(card["summary"].is_null());
+        assert!(card["whole"].is_null());
+        assert_eq!(card["whole_with_files"], true);
+        for invalid in [
+            "",
+            "+a\tb",
+            "+a\u{202e}b",
+            "+a\u{200b}",
+            "+abc\0",
+            "GIT binary patch\nliteral 1",
+            "Binary files a and b differ",
+        ] {
+            let mut bad = payload.clone();
+            bad["input"]["changes"][0]["diff"] = json!(invalid);
+            let shown = diff_card(&bad);
+            assert!(shown["whole"].is_null() && shown["whole_with_files"].is_null());
+            assert!(shown["files"][0]["diff"].is_null());
+            assert!(shown["summary"].is_null());
+        }
+        for field in ["shortened", "binary", "truncated", "more", "scope", "extra"] {
+            let mut bad = payload.clone();
+            match field {
+                "shortened" => bad["presentation"]["files"][0]["shortened"] = json!(true),
+                "more" => bad["presentation"]["moreFilesInside"] = json!(1),
+                "scope" => bad["presentation"]["allowScope"] = json!("turn"),
+                "extra" => bad["input"]["other"] = json!(1),
+                _ => bad["input"]["changes"][0][field] = json!(true),
+            }
+            let shown = diff_card(&bad);
+            assert!(
+                shown["whole"].is_null() && shown["whole_with_files"].is_null(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_diffs_share_one_byte_limit_and_require_a_matching_allow() {
+        use dure_hub_protocol::agent_chat::MAX_AGENT_CHAT_DIFF_BYTES;
+        let mut payload = file_change(json!({"files":[
+            {"path":"/b","change":"update","outsideWorkspace":true}, {"path":"a","change":"update"}
+        ], "wholeWithFiles":true}));
+        payload["input"]["changes"][0]["kind"]["type"] = json!("update");
+        let changes = payload["input"]["changes"].as_array_mut().unwrap();
+        changes.push(json!({"path":"a","kind":{"type":"update","move_path":null},
+            "diff":format!("+한{}", "x".repeat(MAX_AGENT_CHAT_DIFF_BYTES - 6))}));
+        assert_eq!(flags(&payload), (false, false));
+        let allow = |payload: &Value, files, diffs| {
+            let shown =
+                serde_json::from_value(json!({"scope":"once", "files":files, "diffs":diffs}))
+                    .unwrap();
+            takes_phone_allow(true, "codex", payload, Some(&shown))
+        };
+        let card = diff_card(&payload);
+        assert_eq!(card["whole_with_files"], true);
+        assert!(!allow(&payload, true, false));
+        assert!(!allow(&payload, false, true));
+        assert!(allow(&payload, true, true));
+        payload["input"]["changes"][0]["diff"] = json!("+12");
+        assert!(diff_card(&payload)["whole_with_files"].is_null());
+        assert!(!allow(&payload, true, true));
+    }
+
     fn flags(payload: &Value) -> (bool, bool) {
-        match permission_for_phone("codex", payload) {
+        match permission_for_phone(false, "codex", payload) {
             AgentChatPendingKind::Permission {
                 whole,
                 whole_with_files,
@@ -546,8 +718,9 @@ mod tests {
                     partial: false,
                     rule: None,
                     files,
+                    diffs: false,
                 };
-                takes_phone_allow("codex", &payload, Some(&shown))
+                takes_phone_allow(false, "codex", &payload, Some(&shown))
             };
             assert_eq!(
                 (allowed(ALLOW_ONCE, false), allowed(ALLOW_ONCE, true)),
@@ -555,7 +728,10 @@ mod tests {
                 "{payload}"
             );
             assert!(!allowed("turn", true), "{payload}");
-            assert!(!takes_phone_allow("codex", &payload, None), "{payload}");
+            assert!(
+                !takes_phone_allow(false, "codex", &payload, None),
+                "{payload}"
+            );
         }
     }
 
@@ -576,7 +752,7 @@ mod tests {
         let payload = file_change(
             json!({ "files": [outside], "moreFilesInside": 2, "wholeWithFiles": true }),
         );
-        let sent = serde_json::to_value(permission_for_phone("codex", &payload)).unwrap();
+        let sent = serde_json::to_value(permission_for_phone(false, "codex", &payload)).unwrap();
         assert_eq!(
             sent["files"],
             json!([{ "path": "/b", "change": "add", "outside_workspace": true }])
