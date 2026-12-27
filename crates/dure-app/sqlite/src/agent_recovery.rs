@@ -1656,13 +1656,13 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .acquire()
                 .await
                 .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
-            // No attempt is ever deleted, so only one whose terminal its open
-            // Agent still has can be on a screen.
+            // No attempt is ever deleted, so only one whose terminal its Agent
+            // still has can be on a screen, also while a close stops it.
             let terminals: BTreeMap<String, String> = sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT sb.agent_id, authority.terminal_epoch FROM {AUTHORITY_TABLES} \
                  WHERE NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
                  JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
-                 WHERE selections.agent_id = sb.agent_id)"
+                 WHERE selections.agent_id = sb.agent_id AND closes.state = 'stopped')"
             )))
             .fetch_all(&mut *connection)
             .await

@@ -2606,6 +2606,7 @@ mod native {
             if closes {
                 let source = selection(AgentInteractionProfileV1::NativeCli);
                 let close = admit_close(&store, &source, "stopped-close").await;
+                assert_eq!(store.settled_passing_faults().await.unwrap(), listed);
                 settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
             } else {
                 store
