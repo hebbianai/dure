@@ -153,7 +153,7 @@ export interface AgentChatSessionPort {
 	update(
 		patch: Pick<
 			AgentChatSessionSnapshot,
-			"providerResume" | "resentFailureItemId" | "actionError"
+			"providerResume" | "resentFailureItemId" | "answeredCloudQuestion" | "actionError"
 		>,
 	): void;
 	authority(): {

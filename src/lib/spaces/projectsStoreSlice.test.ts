@@ -4,6 +4,12 @@ import type { Project, SshHostConfig } from "@/types";
 const remoteProjectDirectoryMock = vi.hoisted(() => vi.fn());
 const trustProjectFolderMock = vi.hoisted(() => vi.fn(async (_path: string) => true));
 
+const backendMock = vi.hoisted(() => vi.fn());
+const trustServerProjectsMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
+	resolveSshHostDureBackendRouteAuthority: backendMock,
+}));
+vi.mock("@/lib/ipc/dureFolderQuestions", () => ({ trustServerProjects: trustServerProjectsMock }));
 vi.mock("@/lib/ipc/telemetry", () => ({ track: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
 	hostToOpts: vi.fn(() => ({ target: "host" })),
@@ -216,4 +222,30 @@ it("does not register a folder when its remote inspection fails", async () => {
 		host.state.addRemoteProject("remote", "C:/gone"),
 	).rejects.toThrow("directory was removed");
 	expect(host.state.projects).toEqual([]);
+});
+
+it("trusts a folder the person adds on a server there, and no folder an agent works in (#4448)", async () => {
+	const host = harness();
+	host.state.sshHosts = [
+		{ id: "box", name: "box", host: "box.example.com", port: 22, user: "dev", auth: "auto" },
+	];
+	remoteProjectDirectoryMock.mockResolvedValue({ path: "/srv/repo", isRepo: true, origin: null });
+	backendMock.mockResolvedValue({ profileId: "box-backend" });
+	const registered = await host.state.addRemoteProject("box", "/srv/repo");
+	expect(await host.state.ensureProjectForPath("/srv/repo", "box")).toBe(registered);
+	expect(trustServerProjectsMock).not.toHaveBeenCalled();
+
+	// Listed already or not, adding it is the person's choice.
+	expect(await host.state.addServerProject("box", "/srv/repo")).toBe(registered);
+	expect(trustServerProjectsMock.mock.calls).toEqual([["box-backend", ["/srv/repo"]]]);
+
+	// The project stays where nobody there can take the answer.
+	const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	trustServerProjectsMock.mockRejectedValueOnce(new Error("folder_trust_other_app"));
+	expect(await host.state.addServerProject("box", "/srv/repo")).toBe(registered);
+	expect(logged).toHaveBeenCalledOnce();
+	logged.mockRestore();
+	backendMock.mockResolvedValue(undefined);
+	expect(await host.state.addServerProject("box", "/srv/repo")).toBe(registered);
+	expect(trustServerProjectsMock).toHaveBeenCalledTimes(2);
 });

@@ -38,7 +38,7 @@ export const PRODUCT_TOUR_CLIPS = [
     [11000, "outcome", "Your layout changes. The agent sessions stay open."],
   ] },
   { id: "appearance", title: "Switch between light and dark themes", intro: "Change the whole workspace appearance.", durationMs: 11000, steps: [
-    [1100, "settings", "1. Open Settings → Appearance"],
+    [1100, "settings", "1. Open Settings → Appearance & language"],
     [3500, "theme", "2. Switch from dark to light"],
     [6500, "close-settings", "3. Return to the terminal to see the new theme"],
     [7300, "outcome", "A clear workspace-wide appearance change."],

@@ -90,6 +90,7 @@ mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
+mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
@@ -865,6 +866,8 @@ struct ServiceState {
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
     /// Messages typed into terminals that have no inbox (#1925).
     typed_messages: agent_inbox::TypedMessages,
+    /// The first prompts Hosts hold, and what became of them (#4363).
+    first_prompts: first_prompt::FirstPrompts,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -2540,6 +2543,7 @@ async fn show_agent_spawn(
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
     let include_start = body.include_start;
+    let observe_first_prompt = body.observe_first_prompt;
     if observe_conversation && include_start {
         return Err("agent_spawn_status_request_invalid".into());
     }
@@ -2550,6 +2554,12 @@ async fn show_agent_spawn(
     if observe_conversation && let Some(receipt) = &receipt {
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
+    }
+    if observe_first_prompt
+        && let Some(receipt) = &receipt
+        && let Some(answer) = agent_spawn_apply::first_prompt(state, receipt).await.wire()
+    {
+        shown["firstPrompt"] = answer;
     }
     if include_start && let Some(receipt) = &receipt {
         agent_start::add_status(state, receipt, &mut shown).await?;
@@ -2748,6 +2758,11 @@ async fn apply_agent_spawn_once(
         state.phone_hub.personal_progress.invalidate();
     }
     let applied = applied?;
+    if let Some(session) = agent_spawn_apply::session_holding_prompt(&applied) {
+        state
+            .first_prompts
+            .follow(session, first_prompt::HeldFor::Start);
+    }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // A child started before the update can still have a held note.
@@ -4672,6 +4687,12 @@ async fn dispatch_authorized(
         signed_folder_trust::GIVE => {
             boxed_operation(|| signed_folder_trust::give(state, &request.body)).await
         }
+        signed_folder_trust::GIVE_PROJECTS => {
+            boxed_operation(|| signed_folder_trust::give_projects(state, &request.body)).await
+        }
+        signed_folder_trust::UNTRUSTED_PROJECTS => {
+            boxed_operation(|| signed_folder_trust::untrusted_projects(state, &request.body)).await
+        }
         signed_folder_trust::GIVEN => {
             boxed_operation(|| signed_folder_trust::given(state, &request.body)).await
         }
@@ -4751,6 +4772,9 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
+        operation if agent_runtime_native_io::takes(operation) => {
+            boxed_operation(|| agent_runtime_api::dispatch(state, request)).await
+        }
         "agent_runtime.project_move.availability.v1"
         | "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
@@ -4763,10 +4787,6 @@ async fn dispatch_authorized(
         | agent_runtime_session_lookup::LIST_OPERATION
         | agent_runtime_conversation_lookup::OPERATION
         | agent_runtime_stake::OPERATION
-        | "agent_runtime.native.read"
-        | "agent_runtime.native.input"
-        | "agent_runtime.native.answer"
-        | "agent_runtime.native.answer_question"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.stop"
