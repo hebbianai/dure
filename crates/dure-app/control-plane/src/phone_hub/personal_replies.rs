@@ -28,21 +28,33 @@ tokio::task_local! {
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
+///
+/// It names each form this backend keeps, so an agent need not find them in the
+/// guide (#4479). The first page of `cli/skills/dure/SKILL.md` says the same.
 pub(super) fn how_to_answer(auto_reply: bool) -> String {
-    let delivery = if auto_reply {
-        "Your final response returns to this conversation automatically unless you already wrote \
-         to the person after their latest message. You can write directly with `dure notify -- \
-         <text>`. If you do after their latest message, send your final answer with it too."
+    let (delivery, instead) = if auto_reply {
+        (
+            "Your final response returns to this conversation automatically, as text.",
+            " Once a message by `dure notify` without `--progress` is kept, your final response is \
+             not sent: put your whole answer in that message.",
+        )
     } else {
         // Dure cannot read this provider's transcript.
-        "Your terminal response is not sent to this conversation automatically. To answer the \
-         user, run `dure notify -- <text>`."
+        (
+            "Your terminal response is not sent to this conversation automatically. To answer the \
+             user, run `dure notify -- <text>`.",
+            "",
+        )
     };
     format!(
-        "{delivery} An answer kept in this conversation is there for the person to read, even \
-         when no app or phone could be notified: the command's receipt says both, and a kept \
-         answer is never sent again. Give a command the person should run in a fenced code block \
-         of its own: the exact text to paste, without `$`. Say why first."
+        "{delivery} Use the form that fits. A choice for the person: `dure notify --option A \
+         --option B -- <question>`, not a numbered list; add `--permission` only when it asks \
+         leave to spend, delete, publish, give access or sign in. A picture, page or document: \
+         `dure notify --file PATH -- <text>`. More than a minute of work: first `dure notify \
+         --progress -- <one line>`. Several things compared: a table. Give a command the person \
+         should run in a fenced code block of its own: the exact text to paste, without `$`. Say \
+         why first.{instead} A kept message can be read even when nobody was notified: never send \
+         it again."
     )
 }
 

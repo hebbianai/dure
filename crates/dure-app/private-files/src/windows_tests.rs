@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use hmux_local_platform::private_storage::{PathOwner, path_owner};
+
 use super::*;
 
 /// SIDs, since the names differ by the language of Windows.
@@ -49,6 +51,11 @@ fn junction(at: &Path, to: &Path) {
             to.to_str().unwrap(),
         ],
     );
+}
+
+/// Of a link, the link's own.
+fn owner(path: &Path) -> PathOwner {
+    path_owner(path, false).unwrap().owner
 }
 
 /// A private folder in a temporary one.
@@ -111,13 +118,8 @@ fn a_file_another_program_writes_in_a_private_folder_is_kept_too() {
     let folder = private_folder(base.path());
     let path = folder.join("auth.json");
     fs::write(&path, "{}").unwrap();
-    icacls(&path, &["/setowner", &whoami()]);
     assert_owner_regular_file(&path).unwrap();
     assert_eq!(read_owned_file(&path, 16).unwrap(), b"{}");
-}
-
-fn whoami() -> String {
-    run("whoami", &[]).trim().to_string()
 }
 
 #[test]
@@ -149,15 +151,83 @@ fn a_file_moved_in_shows_the_list_it_came_with() {
     refusal(assert_owner_regular_file(&moved));
 }
 
+/// A program with an administrator's rights leaves such files in the folder
+/// Dure keeps for this account, and there Dure takes them.
 #[test]
-fn a_file_of_the_administrators_group_is_refused_with_the_way_out() {
+fn a_file_of_the_administrators_group_in_a_private_folder_becomes_ours() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let inner = folder.join("inner");
+    fs::create_dir(&inner).unwrap();
+    let path = inner.join("sign-in.json");
+    fs::write(&path, "{}").unwrap();
+    for made in [&path, &inner] {
+        icacls(made, &["/setowner", ADMINISTRATORS]);
+        assert!(!Entry::at(made).unwrap().owner_only());
+    }
+    assert_owner_regular_file(&path).unwrap();
+    assert_owner_directory(&inner).unwrap();
+    for made in [&path, &inner] {
+        assert!(Entry::at(made).unwrap().owner_only());
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+}
+
+#[test]
+fn nothing_but_the_owner_of_such_a_file_is_ever_repaired() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let open = base.path().join("open");
+    fs::create_dir(&open).unwrap();
+    icacls(&open, &["/grant", &format!("{EVERYONE}:(OI)(CI)R")]);
+    let sign_in = |place: &Path, name: &str| {
+        let path = place.join(name);
+        drop(create_private_file(&path).unwrap());
+        path
+    };
+    let others = sign_in(&folder, "others.json");
+    icacls(&others, &["/grant", &format!("{EVERYONE}:R")]);
+    let twice = sign_in(&folder, "twice.json");
+    fs::hard_link(&twice, folder.join("second-name.json")).unwrap();
+    let outside = sign_in(&open, "outside.json");
+    for (path, told) in [(&others, false), (&twice, true), (&outside, true)] {
+        icacls(path, &["/setowner", ADMINISTRATORS]);
+        let why = refusal(assert_owner_regular_file(path));
+        assert_eq!(why.contains("make your account its owner"), told, "{why}");
+        assert_eq!(owner(path), PathOwner::Administrators);
+    }
+    let target = private_folder(&open);
+    let link = folder.join("link");
+    junction(&link, &target);
+    for path in [&target, &link] {
+        icacls(path, &["/setowner", ADMINISTRATORS, "/L"]);
+    }
+    refusal(assert_owner_directory(&link));
+    for path in [&target, &link] {
+        assert_eq!(owner(path), PathOwner::Administrators);
+    }
+    // Nor through a link above it.
+    refusal(assert_owner_regular_file(&{
+        let path = sign_in(&target, "behind.json");
+        icacls(&path, &["/setowner", ADMINISTRATORS]);
+        link.join("behind.json")
+    }));
+}
+
+/// Several of Dure's programs find such a file at the same time.
+#[test]
+fn a_file_that_many_repair_at_once_is_refused_to_none() {
     let base = tempfile::tempdir().unwrap();
     let path = private_folder(base.path()).join("sign-in.json");
     drop(create_private_file(&path).unwrap());
-    icacls(&path, &["/setowner", ADMINISTRATORS]);
-    assert!(!Entry::at(&path).unwrap().owner_only());
-    let why = refusal(assert_owner_regular_file(&path));
-    assert!(why.contains("make your account its owner"), "{why}");
+    for _ in 0..5 {
+        icacls(&path, &["/setowner", ADMINISTRATORS]);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| assert_owner_regular_file(&path).unwrap());
+            }
+        });
+    }
 }
 
 #[test]

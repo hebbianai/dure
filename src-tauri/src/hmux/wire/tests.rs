@@ -10,7 +10,9 @@ use hmux_client::{
     SessionSelector, VersionRange,
 };
 
-use super::observer::{project_agent_runtime_state, project_provider_conversation_identity};
+use super::observer::{
+    project_agent_runtime_state, project_provider_conversation_identity, ObserverQuestionRequest,
+};
 use super::retirement::project_receipt;
 use super::session::{
     project_exact_session_inspection, project_session, project_session_with_health,
@@ -444,6 +446,24 @@ fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
             "otherAnswer": true,
         }], "dialogName": "answer: Which checks should run? (Lint · Tests)" })
     );
+}
+
+/// Only a question that takes the person's answers whole says so: a chat
+/// then sends them, and otherwise picks an option by its key as before.
+#[test]
+fn agent_runtime_state_projection_says_when_a_question_takes_answers() {
+    let projected = |takes_answers| {
+        let request = hmux_client::AgentQuestionRequest {
+            takes_answers,
+            ..Default::default()
+        };
+        serde_json::to_value(ObserverQuestionRequest::from(request)).unwrap()
+    };
+    assert_eq!(
+        projected(true),
+        serde_json::json!({ "questions": [], "takesAnswers": true })
+    );
+    assert_eq!(projected(false), serde_json::json!({ "questions": [] }));
 }
 
 #[test]

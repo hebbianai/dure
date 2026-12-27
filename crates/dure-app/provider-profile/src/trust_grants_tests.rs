@@ -384,3 +384,49 @@ fn a_codex_answer_is_written_in_that_home_and_taken_back() {
         assert_eq!(left.trim_end(), "# mine\nmodel = \"x\"");
     }
 }
+
+/// Trust in a project reaches every provider, and each answer goes on its own.
+#[test]
+fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
+    let homes = Homes::new().with_codex();
+    let folder = homes.folder.to_str().unwrap();
+    let asks = || crate::project_asks(&homes.dure(), &homes.home, &homes.folder).unwrap();
+    let trust = |may: Result<(), String>| {
+        grant_project_trust(&homes.dure(), &homes.home, folder, 7, move || may.clone())
+    };
+    assert!(asks());
+    let refused = trust(Err("changed".into())).unwrap_err();
+    assert_eq!(refused.matches("changed").count(), 3, "{refused}");
+    assert!(homes.grants().is_empty() && asks());
+
+    trust(Ok(())).unwrap();
+    assert!(!asks());
+    let answers = ["claude", "antigravity", "codex"].map(|provider| homes.answer(provider, None));
+    assert_eq!(homes.grants(), answers);
+    // Said again, it adds nothing.
+    trust(Ok(())).unwrap();
+    assert_eq!(homes.grants().len(), 3);
+    for answer in &answers {
+        homes.take_back(answer).unwrap();
+    }
+    assert!(homes.grants().is_empty() && asks());
+}
+
+/// With no record in the person's own login, their accounts have the answer.
+#[test]
+fn a_project_is_trusted_in_the_accounts_where_the_own_login_has_no_record() {
+    let homes = Homes::new();
+    std::fs::remove_file(homes.file("", AGY)).unwrap();
+    std::fs::remove_file(homes.file("", ".claude.json")).unwrap();
+    let folder = homes.folder.to_str().unwrap();
+    grant_project_trust(&homes.dure(), &homes.home, folder, 7, || Ok(())).unwrap();
+    for (provider, account) in [
+        ("claude", "claude-work"),
+        ("antigravity", "antigravity-work"),
+        ("antigravity", "antigravity-spare"),
+    ] {
+        let trusted = crate::workspace_trusted(provider, &homes.file(account, ""), &homes.folder);
+        assert_eq!(trusted, Some(Ok(true)), "{account}");
+    }
+    assert!(!homes.file("", AGY).exists());
+}

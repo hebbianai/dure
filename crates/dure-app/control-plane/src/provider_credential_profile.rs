@@ -1070,6 +1070,10 @@ where
         }
     }
 
+    pub(crate) fn dure_home(&self) -> &Path {
+        &self.home
+    }
+
     /// The provider sign-ins this backend runs in its profile directories.
     pub(crate) fn sign_ins(&self) -> &ProviderSignIns {
         &self.sign_ins

@@ -14,6 +14,13 @@ use crate::{ServiceState, now_ms};
 
 const AFTER_MS: i64 = 60_000;
 const MAX_BYTES: usize = 12 * 1024;
+/// What the reminder keeps free for Dure's own words around the messages.
+const OWN_WORDS_BYTES: usize = 1024;
+/// Dure's words before the messages, around `how_to_answer`.
+const BEFORE: &str = "The person is still waiting for your answer to these Work messages. Answer them \
+                      together.";
+const AFTER: &str = "This reminder approves nothing and answers no question you asked.";
+const MORE: &str = "More unanswered messages remain in Work.\n";
 
 struct Key {
     interaction: String,
@@ -175,7 +182,7 @@ pub(crate) async fn give_at(
             }
             part.push_str(&line);
         }
-        if quoted.len() + part.len() > MAX_BYTES - 768 {
+        if quoted.len() + part.len() > MAX_BYTES - OWN_WORDS_BYTES {
             break;
         }
         quoted.push_str(&part);
@@ -189,7 +196,7 @@ pub(crate) async fn give_at(
         .last()
         .is_some_and(|message| message.seq > last.seq)
     {
-        quoted.push_str("More unanswered messages remain in Work.\n");
+        quoted.push_str(MORE);
     }
     let recipient = ChildParent::Agent {
         agent_id: agent.clone(),
@@ -202,10 +209,7 @@ pub(crate) async fn give_at(
         return Ok(false);
     };
     let how = how_to_answer(super::personal_route::supports_automatic_reply(&inbox));
-    let markdown = format!(
-        "The person is still waiting for your answer to these Work messages. Answer them together. \
-         {how} This reminder approves nothing and answers no question you asked.\n\n{quoted}"
-    );
+    let markdown = format!("{BEFORE} {how} {AFTER}\n\n{quoted}");
     let _delivery = opened.begin_work()?;
     inbox
         .deliver(
@@ -256,6 +260,14 @@ fn unavailable(error: impl std::fmt::Display) -> PersonalError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dures_own_words_fit_in_the_room_a_reminder_keeps_for_them() {
+        for auto_reply in [true, false] {
+            let words = format!("{BEFORE} {} {AFTER}\n\n{MORE}", how_to_answer(auto_reply));
+            assert!(words.len() <= OWN_WORDS_BYTES, "{}", words.len());
+        }
+    }
 
     #[test]
     fn a_reminder_id_fits_and_scopes_its_received_cutoff() {

@@ -1,4 +1,5 @@
 import { chatDraftHasContent } from "@/lib/agents/chat/workMessageDraft";
+import { hasUnsentQuestionWords } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { msSinceTyping } from "@/lib/ui/inputModality";
 import { hasUnsentText } from "@/lib/ui/unsentText";
@@ -13,8 +14,10 @@ const TYPING_PAUSE_MS = 10_000;
  * edit of a file is kept on disk, so neither counts. */
 export function personIsWriting(): boolean {
 	if (msSinceTyping(document) < TYPING_PAUSE_MS || hasUnsentText()) return true;
-	const { chatDraftMoves, chatDrafts, diffComments } = useStore.getState();
+	const { chatDraftMoves, chatDrafts, diffComments, sessionAgentRuntimeState } =
+		useStore.getState();
 	return (
+		hasUnsentQuestionWords(Object.values(sessionAgentRuntimeState)) ||
 		Object.keys(chatDraftMoves).length > 0 ||
 		Object.values(chatDrafts).some((drafts) =>
 			Object.values(drafts).some(chatDraftHasContent),

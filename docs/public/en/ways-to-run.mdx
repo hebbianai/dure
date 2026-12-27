@@ -18,7 +18,7 @@ Dure starts agents on this computer unless you choose another machine. It can ru
 
 ## How to choose
 
-- **This computer** is enough when it stays awake while agents work. Quitting the app doesn't stop them. They pause while it sleeps, and a shutdown or restart ends them until [recovery](/en/session-model) continues them.
+- **This computer** is enough when it stays awake while agents work. They [normally keep running](/en/session-model#return-to-an-existing-agent) when you quit the app. They pause while it sleeps, and a shutdown or restart ends them until [recovery](/en/session-model) continues them.
 - **An SSH host** fits when the code, tools or compute live on another machine and you work in the app. Agents keep running there while you are away; reviewing their changes, sending them files and reading GitHub issues need the app connected.
 - **A remote backend** fits when work must go on without your computer: Chat agents, schedules, pull-request watch, and agents that message yours. It runs on a Linux host that [`dure backend install`](/en/cli-and-automation#add-a-remote-backend) accepts, or on an Apple silicon Mac that runs the Dure app.
 - **A VM environment** fits when one task needs its own machine that you create and throw away from a recipe in your repository.

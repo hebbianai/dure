@@ -29,6 +29,7 @@ function fixture(account = true) {
   const home = join(root, account ? ".dure/accounts/codex-work" : ".codex");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const env = scriptTestEnvironment({
+    NODE_ENV: "test", DURE_TEST_CODEX_SYSTEM_DIR: join(root, "etc/codex"),
     HOME: root, DURE_HOME: join(root, ".dure"), HMUX_DISCOVERY_ROOT: join(root, "hmux"),
     CODEX_HOME: account ? home : undefined, DISPLAY: ":1", PATH: root + ":" + dirname(process.execPath),
   });
@@ -40,6 +41,7 @@ function fixture(account = true) {
 const fs = require("node:fs");
 const { CODEX_HOME: dir, HOME, END } = process.env;
 const auth = dir + "/auth.json";
+if (END === "no-file" || process.env.TRACE_START) console.error("started");
 if (END === "broken") {
   console.error("Codex found invalid TOML");
   process.exit(1);
@@ -99,6 +101,126 @@ if (END === "crash") process.kill(process.pid, "SIGKILL");
   });
   return { root, home, env, auth, old, check, call, run };
 }
+
+const storeName = process.platform === "darwin" ? "Keychain" : "the system keyring";
+const warnings = {
+  keyring: `Codex keeps this login in ${storeName}. If you start signing in again and don't finish, the account is signed out.`,
+  auto: `Codex may keep this login in ${storeName}. If you start signing in again and don't finish, the account may be signed out.`,
+};
+const setting = (store) => `cli_auth_credentials_store = "${store}"`;
+
+for (const account of ["file", "auto", "keyring", undefined]) {
+  for (const system of ["file", "auto", "keyring", undefined]) {
+    posix(`account ${account} over system ${system} warns before launch and checks the result`, () => {
+      const f = fixture();
+      fs.unlinkSync(f.auth);
+      const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+      fs.mkdirSync(etc, { recursive: true });
+      if (account) fs.writeFileSync(join(f.home, "config.toml"), setting(account));
+      if (system) fs.writeFileSync(join(etc, "config.toml"), setting(system));
+      const warning = warnings[account ?? system];
+      const result = f.run("no-file");
+      assert.equal(result.status, warning ? 0 : 2);
+      assert.equal(result.stdout, "");
+      if (warning) assert.equal(result.stderr, `${warning}\nstarted\n`);
+      else assert.match(result.stderr, /^started\nCodex finished without a login file/u);
+    });
+  }
+}
+
+for (const [required, system, account, managed, expected] of [
+  ["file", "keyring", undefined, undefined, "file"],
+  ["keyring", "file", "file", undefined, "keyring"],
+  ["auto", "file", undefined, "file", "auto"],
+  ["file", "auto", undefined, "keyring", "file"],
+  ["broken", "keyring", undefined, undefined, "keyring"],
+]) {
+  posix(`required ${required} over system ${system}, account ${account}, managed ${managed}`, () => {
+    const f = fixture();
+    const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+    fs.mkdirSync(etc, { recursive: true });
+    fs.writeFileSync(join(etc, "config.toml"), setting(system));
+    if (account) fs.writeFileSync(join(f.home, "config.toml"), setting(account));
+    if (managed) fs.writeFileSync(join(etc, "managed_config.toml"), setting(managed));
+    fs.writeFileSync(join(etc, "requirements.toml"), required === "broken" ? setting("file") + "\n[" : setting(required));
+    const result = f.run("no-file");
+    if (expected === "file") {
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /^started\nCodex finished without a login file/u);
+      f.check();
+    } else {
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, warnings[expected] + "\nstarted\n");
+      assert.equal(f.call().dir, f.home);
+    }
+  });
+}
+
+posix("managed settings win, and a failed direct login still exits 2", () => {
+  const f = fixture();
+  const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+  fs.mkdirSync(etc, { recursive: true });
+  fs.writeFileSync(join(etc, "managed_config.toml"), setting("auto"));
+  fs.writeFileSync(join(f.home, "config.toml"), setting("file"));
+  const result = f.run("fail");
+  assert.equal(result.stderr, warnings.auto + "\n");
+  assert.equal(result.status, 2);
+  assert.equal(f.call().dir, f.home);
+});
+
+posix("a linked login still stays in place and warns when the store is auto", () => {
+  const f = fixture();
+  fs.unlinkSync(f.auth);
+  fs.symlinkSync(join(f.root, "elsewhere"), f.auth);
+  fs.writeFileSync(join(f.home, "config.toml"), setting("auto"));
+  f.env.TRACE_START = "1";
+  const result = f.run("direct");
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, warnings.auto + "\nstarted\n");
+  assert.ok(fs.lstatSync(f.auth).isSymbolicLink());
+  assert.equal(f.call().dir, f.home);
+});
+
+posix("invalid UTF-8 in the system file does not disable file protection", () => {
+  const f = fixture();
+  const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+  fs.mkdirSync(etc, { recursive: true });
+  fs.writeFileSync(join(etc, "config.toml"), Buffer.concat([Buffer.from(setting("auto") + " # "), Buffer.from([255])]));
+  const result = f.run("no-file");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /^started\nCodex finished without a login file/u);
+  f.check();
+});
+
+posix("damaged system settings do not disable file protection", () => {
+  const f = fixture();
+  const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+  fs.mkdirSync(etc, { recursive: true });
+  fs.writeFileSync(join(etc, "config.toml"), setting("keyring") + "\n[");
+  assert.equal(f.run("no-file").status, 2);
+  f.check();
+});
+
+posix("a first sign-in in a folder the desktop just prepared needs no warning", () => {
+  const f = fixture();
+  fs.unlinkSync(f.auth);
+  fs.writeFileSync(join(f.home, "config.toml"), setting("keyring"));
+  f.env.DURE_CODEX_FIRST_LOGIN = "1";
+  const result = f.run("no-file");
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "started\n");
+});
+
+posix("a newly created home has nothing to lose", () => {
+  const f = fixture();
+  f.env.CODEX_HOME = join(f.root, "new");
+  const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+  fs.mkdirSync(etc, { recursive: true });
+  fs.writeFileSync(join(etc, "config.toml"), setting("keyring"));
+  const result = f.run("no-file");
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "started\n");
+});
 
 test("accounts login is local, interactive and Codex only", () => {
   assert.match(ACCOUNTS_HELP, /dure accounts login codex \[--device-auth\]/u);
@@ -378,6 +500,31 @@ posix("Windows copies relative inputs without copying a second name for the logi
   assert.deepEqual(copies.mock.calls.map(([path]) => basename(path)), [".env", "ca.pem"]);
   assert.deepEqual(f.call().exposed, []);
   f.check();
+});
+
+posix("Windows uses ProgramData, ignores legacy managed settings and names Credential Manager", async () => {
+  const f = fixture();
+  const dir = join(f.root, "OpenAI", "Codex");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(join(dir, "config.toml"), setting("keyring"));
+  fs.writeFileSync(join(dir, "managed_config.toml"), setting("file"));
+  const events = [];
+  vi.spyOn(programs, "spawn").mockImplementation(() => {
+    events.push("started");
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit("close", 0));
+    return child;
+  });
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const ok = await runAccountsCommand(["login", "codex"], {
+    environment: { ...f.env, NODE_ENV: undefined, ProgramData: f.root }, homeDirectory: f.root,
+    onInterrupt: () => () => {}, errorOutput: line => events.push(line),
+  });
+  vi.unstubAllGlobals();
+  assert.equal(ok, true);
+  assert.deepEqual(events, [
+    "Codex keeps this login in Windows Credential Manager. If you start signing in again and don't finish, the account is signed out.", "started",
+  ]);
 });
 
 posix("Windows runs an absolute non-npm codex.cmd shim with fixed device arguments", async () => {
