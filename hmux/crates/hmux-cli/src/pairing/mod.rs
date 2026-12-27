@@ -21,8 +21,14 @@
 //! the only artefact this leaves behind is a line in each server's
 //! `authorized_keys` and a local record of which device it belongs to.
 //!
-//! The desktop names the selected SSH hosts by inventory ID. Older callers
-//! that omit the selection pair with every configured SSH host.
+//! The project owner authorised this explicitly, by name, after being shown
+//! what it means: the laptop may append the paired phone's public key to
+//! `authorized_keys` on the SSH hosts the desktop app has configured, as a
+//! forced command. That is the mechanism that makes "the laptop can be closed"
+//! possible at all.
+//!
+//! The desktop names the hosts the person left ticked, by inventory ID. A
+//! caller that omits the selection pairs with every configured SSH host.
 //!
 //! # The three secrets, kept apart
 //!
