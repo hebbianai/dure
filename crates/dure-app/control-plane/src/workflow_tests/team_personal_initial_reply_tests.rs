@@ -1245,7 +1245,7 @@ async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to
     ] {
         let (_root, state, _, _) = backend().await;
         trust_in_codex(&state.home, folder.path());
-        let mut request = note("reports", place);
+        let mut request = note("00000000-1234-4567-89ab-000000000001", place);
         request["parentClaim"] = json!({"agentId":"agent-lead"});
         request["name"] = json!("Release notes");
         let sent = start(&state, request).await.unwrap();
@@ -1258,7 +1258,7 @@ async fn a_replay_uses_its_own_place_until_the_person_has_a_note() {
     let (_root, state, launcher, _) = backend().await;
     let repo = children::register_child_project(&state).await;
     let mut request = note(
-        "replay",
+        "00000000-1234-4567-89ab-000000000002",
         json!({"kind":"project","projectId":"child-result-project"}),
     );
     request["parentClaim"] = json!({"agentId":"agent-lead"});
