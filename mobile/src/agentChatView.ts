@@ -49,11 +49,10 @@ import {
   toolRunCall,
   turnFailures,
 } from "./agentChat";
-import { openedDiffs, requestFiles } from "./agentChatFiles";
+import { openedDiffs } from "./agentChatFiles";
 import {
-  canAllowPermission,
+  addPermissionAnswers,
   hasOptionDescriptions,
-  permissionAnswer,
   permissionRules,
   permissionTitle,
   questionOptionButton,
@@ -450,11 +449,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    const files = requestFiles(pending, diffs.forRequest(pending.request_id));
+    const { groups, changes } = diffs.forRequest(pending.request_id, pending);
     const rules = permissionRules(pending);
     const refusedNotice = options.refusals.of(pending.request_id);
-    const allowOffered = canAllowPermission(rules, refusedNotice !== undefined);
-    card.append(element("p", "agent-chat__card-title", permissionTitle(rules, files.length > 0)), ...files);
+    card.append(element("p", "agent-chat__card-title", permissionTitle(rules, groups.length > 0)), ...groups);
     if (rules.summary) card.append(element("pre", "chat__approval-summary", rules.summary));
     if (!rules.allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
     if (refusedNotice) {
@@ -463,16 +461,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       card.append(problem);
     }
     const actions = element("div", "agent-chat__card-actions");
-    const choose = (allow: boolean, className: string, label: string) => {
-      const button = element("button", `pair-button ${className}`, label);
-      button.type = "button";
-      presses.wire(button, pending.request_id, () => answering !== undefined, () => {
-        void answer(pending, permissionAnswer(rules, allow));
-      });
-      actions.append(button);
-    };
-    choose(false, "pair-button--outline", t("agentChat.permission.deny"));
-    if (allowOffered && rules.allowLabel) choose(true, "pair-button--solid", t(rules.allowLabel));
+    addPermissionAnswers(actions, {
+      card, key: pending.request_id, rules, changes, refused: refusedNotice !== undefined, presses, surface: "chat",
+      sending: () => answering !== undefined,
+      answer: (value) => void answer(pending, value),
+    });
     card.append(actions);
     return card;
   };

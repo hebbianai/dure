@@ -31,7 +31,7 @@ pub struct AllowShown {
     /// other request it says nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
-    /// Every listed file's complete diff was available on the card (#2596).
+    /// Every listed file's complete diff stood open on the card (#2596).
     /// Separate from the older paths-only proof. Like the list, the changes
     /// are immutable under the request ID and never echoed in the greeting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

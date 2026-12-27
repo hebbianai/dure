@@ -1048,6 +1048,7 @@ export const en: Record<string, string> = {
   "agentChat.files.move": "Move",
   "agentChat.files.actualLocation": "Actual location:",
   "agentChat.files.newLocation": "New location:",
+  "agentChat.files.showChanges": "Show all changes",
   "agentChat.files.showAll": "Show all {count} lines",
   "agentChat.files.showAllFor": "Show all {count} lines in {path}",
   "agentChat.files.omitted": "This change isn't shown here.",

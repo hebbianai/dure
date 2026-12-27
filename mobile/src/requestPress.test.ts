@@ -64,6 +64,33 @@ describe("presses on request cards", () => {
 		expect(answered).toEqual(["b"]);
 	});
 
+	it("holds a newly offered answer through redraws while Deny remains available", () => {
+		const requests = createRequestPresses();
+		requests.place(["card"]);
+		const send = vi.fn();
+		const draw = (key: string) => {
+			const button = document.createElement("button");
+			requests.wire(button, key, () => false, () => send(key));
+			return button;
+		};
+		const deny = draw("deny");
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		requests.hold("allow");
+		const allow = draw("allow");
+		press(allow);
+		press(deny);
+		expect(send).toHaveBeenCalledExactlyOnceWith("deny");
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS - 1);
+		const again = draw("allow");
+		expect(again.disabled).toBe(true);
+		down(again);
+		vi.advanceTimersByTime(1);
+		up(again);
+		expect(send).toHaveBeenCalledTimes(1);
+		press(again);
+		expect(send).toHaveBeenLastCalledWith("allow");
+	});
+
 	it("does not count a press that began while the card was held", () => {
 		const draw = presses();
 		const [button] = draw("a");

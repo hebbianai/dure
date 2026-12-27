@@ -1,4 +1,4 @@
-/** On agent-chat.html, home.html and work.html use ?diff=small|three|long|opened|partial|tabs|empty
+/** On agent-chat.html, home.html and work.html use ?diff=small|three|long|opened|two|partial|tabs|empty
  * with &lang=en|ko and optionally &light. The app ships dark. */
 import "./device.css";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
@@ -9,9 +9,7 @@ export function chatDiff(query: URLSearchParams): AgentChatPending {
   const scene = query.get("diff");
   if (query.has("light")) document.documentElement.classList.add("qa-light");
   if (scene === "opened") requestAnimationFrame(() => {
-    document.querySelector<HTMLButtonElement>(".agent-chat__show-diff")?.click();
-    const cards = document.querySelector<HTMLElement>(".agent-chat__cards");
-    if (cards) cards.scrollTop = cards.scrollHeight;
+    document.querySelector<HTMLButtonElement>(".agent-chat__show-changes")?.click();
   });
   const edit: AgentChatFile = {
     path: "test/login.test.ts",
@@ -34,7 +32,7 @@ export function chatDiff(query: URLSearchParams): AgentChatPending {
     };
   } else if (scene === "empty") {
     files[0] = { path: "test/fixtures/.gitkeep", change: "add", diff: "" };
-  } else if (scene === "long" || scene === "opened") {
+  } else if (scene === "long" || scene === "opened" || scene === "two") {
     edit.diff = [
       "@@ -1,5 +1,17 @@", ' import { login } from "./login"', "-const delay = 500",
       '+const name = "session"', "+async function cookie() {", "+  return page.waitForFunction(",
@@ -42,6 +40,16 @@ export function chatDiff(query: URLSearchParams): AgentChatPending {
       "+    name,", "+  )", "+}", ' test("login", async () => {', "-  await wait(delay)",
       "+  await login()", "+  await cookie()", "+  expect(page.url()).toContain(", '+    "/account/preferences/notifications"', "+  )", " })",
     ].join("\n");
+    if (scene === "two") {
+      files.push({
+        path: "test/session.ts", change: "add",
+        diff: [
+          "@@ -0,0 +1,13 @@", "+export function session() {", "+  return {", '+    name: "session",',
+          '+    path: "/",', "+    httpOnly: true,", "+    secure: true,", "+  }", "+}", "+",
+          "+export async function clear() {", "+  const context = page.context()", "+  await context.clearCookies()", "+}",
+        ].join("\n"),
+      });
+    }
   }
   return { kind: "permission", request_id: "edit", files, whole_with_files: scene !== "partial" };
 }

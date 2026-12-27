@@ -1001,14 +1001,83 @@ describe("the chat of a chat-owned agent", () => {
         expect(second?.querySelector(".diff__row--added .diff__sign")?.textContent).toBe("+");
         expect(second?.textContent).toContain("\\ No newline at end of file");
         expect(card.querySelector("pre")?.textContent).toBe("Reason");
-        expect(labels).toContain(t("agentChat.permission.allow"));
+        expect(labels).not.toContain(t("agentChat.permission.allow"));
+        expect(labels).toContain(language === "ko" ? "변경 모두 보기" : "Show all changes");
         const show = first?.querySelector("button");
         expect(show?.textContent).toBe(label);
         show?.click();
         expect(first?.querySelectorAll(".diff__row")).toHaveLength(13);
         expect(first?.textContent).toContain("last");
+        expect(card.querySelector(".pair-button--solid")?.textContent).toBe(t("agentChat.permission.allow"));
       },
     );
+
+    const change = { ...inside, diff: "+one\n".repeat(14) };
+    const action = (card: HTMLElement, label: string) =>
+      [...card.querySelectorAll("button")].find((button) => button.textContent === label);
+
+    it("opens all changes in this card, focuses the first new row and holds Allow against a second tap", async () => {
+      vi.useFakeTimers();
+      const { card, options } = await cardOf({
+        whole_with_files: true, files: [change, { ...outside, diff: "+two\n".repeat(15) }],
+      });
+      const column = card.parentElement!;
+      column.scrollTop = 52;
+      expect(action(card, once)).toBeUndefined();
+      const show = action(card, "Show all changes")!;
+      await stood(show);
+      expect(show.classList.contains("pair-button--outline")).toBe(true);
+      show.focus();
+      show.click();
+      expect(document.activeElement).toBe(card.querySelectorAll(".diff__row")[12]);
+      expect(card.querySelectorAll(".diff__row")).toHaveLength(29);
+      expect(column.scrollTop).toBe(52);
+      expect(action(card, "Show all changes")).toBeUndefined();
+      const allow = action(card, once)!;
+      expect(allow.disabled).toBe(true);
+      expect(action(card, deny)?.disabled).toBe(false);
+      // A disabled button still gets pointerdown, which would blur the revealed line.
+      const second = new Event("pointerdown", { bubbles: true, cancelable: true });
+      allow.dispatchEvent(second);
+      expect(second.defaultPrevented).toBe(true);
+      allow.click();
+      expect(options.act).not.toHaveBeenCalled();
+      await stood(allow);
+      allow.click();
+      await flush();
+      expect(options.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        answer: { kind: "permission", allow: true, shown: { scope: "once", files: true, diffs: true } },
+      }));
+    });
+
+    it("denies a still folded change without any proof", async () => {
+      vi.useFakeTimers();
+      const { card, options } = await cardOf({ whole_with_files: true, files: [change] });
+      expect(action(card, once)).toBeUndefined();
+      const no = action(card, deny)!;
+      await stood(no);
+      no.click();
+      await flush();
+      expect(options.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        answer: { kind: "permission", allow: false },
+      }));
+    });
+
+    it("requires both long files even when opened individually", async () => {
+      vi.useFakeTimers();
+      const { card } = await cardOf({
+        whole_with_files: true, files: [change, { ...outside, diff: change.diff }],
+      });
+      const [first, second] = card.querySelectorAll<HTMLButtonElement>(".agent-chat__show-diff");
+      await stood(first);
+      first.click();
+      expect(action(card, once)).toBeUndefined();
+      expect(action(card, "Show all changes")).toBeDefined();
+      second.click();
+      expect(action(card, "Show all changes")).toBeUndefined();
+      expect(action(card, once)?.disabled).toBe(true);
+      await stood(action(card, once));
+    });
 
     it("names the file in the fold and moves focus to the first revealed row", async () => {
       const { card } = await cardOf({ files: [{ ...inside, diff: "+one\n".repeat(14) }] });
@@ -1061,7 +1130,7 @@ describe("the chat of a chat-owned agent", () => {
         files: [inside, outside].map((file) => ({ ...file, diff: "+line\n".repeat(13) })),
       };
       let page = timeline({ pending: [edit] });
-      const { container } = open({ watch, fetch: async () => answer(page) });
+      const { container, options } = open({ watch, fetch: async () => answer(page) });
       await flush();
       const redraw = async (pending: AgentChatTimeline["pending"]) => {
         page = timeline({ pending });
@@ -1072,6 +1141,16 @@ describe("the chat of a chat-owned agent", () => {
       container.querySelector<HTMLButtonElement>(".agent-chat__show-diff")!.click();
       await redraw([edit, { ...edit, request_id: "next" }]);
       expect(sizes()).toEqual([13, 12, 12, 12]);
+      const [first, next] = container.querySelectorAll<HTMLElement>(".agent-chat__card");
+      action(first, "Show all changes")!.click();
+      expect(sizes()).toEqual([13, 13, 12, 12]);
+      expect(action(next, once)).toBeUndefined();
+      const stale = action(first, once)!;
+      await redraw([{ ...edit, files: [edit.files[0], { ...edit.files[1], diff: "+other\n".repeat(13) }] }]);
+      expect(sizes()).toEqual([12, 12]);
+      expect(action(container, once)).toBeUndefined();
+      stale.click();
+      expect(options.act).not.toHaveBeenCalled();
       await redraw([]);
       await redraw([edit]);
       expect(sizes()).toEqual([12, 12]);

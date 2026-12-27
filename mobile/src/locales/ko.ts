@@ -708,6 +708,7 @@ export const ko: Record<string, string> = {
   "agentChat.files.move": "이동",
   "agentChat.files.actualLocation": "실제 위치:",
   "agentChat.files.newLocation": "옮길 위치:",
+  "agentChat.files.showChanges": "변경 모두 보기",
   "agentChat.files.showAll": "{count}줄 모두 보기",
   "agentChat.files.showAllFor": "{path}의 {count}줄 모두 보기",
   "agentChat.files.omitted": "이 변경은 여기에 표시되지 않습니다.",

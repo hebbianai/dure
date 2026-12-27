@@ -1,5 +1,6 @@
 import diffCases from "../../crates/dure-app/phone-hub/testdata/chat-diffs-v1.json";
 import { describe, expect, it, vi } from "vitest";
+import { openedDiffs } from "./agentChatFiles";
 import {
 	canAllowPermission,
 	hasOptionDescriptions,
@@ -88,12 +89,39 @@ describe("permissionRules and permissionAnswer", () => {
 		expect(rules.withDiffs).toBe(shown);
 	});
 
+	it("cannot build a diff proof from the wire alone while a file is folded", () => {
+		const rules = permissionRules(base({
+			whole: false, whole_with_files: true,
+			files: [{ path: "a", change: "update", diff: "+line\n".repeat(13) }],
+		}));
+		expect(permissionAnswer(rules, true)).toBeUndefined();
+		expect(permissionAnswer(rules, false)).toEqual({ kind: "permission", allow: false });
+	});
+
+	it("checks the opened changes of this exact request again at the press", () => {
+		const pending = base({
+			whole: false, whole_with_files: true,
+			files: [{ path: "a", change: "update", diff: "+line\n".repeat(13) }],
+		});
+		const rules = permissionRules(pending);
+		const { changes } = openedDiffs().forRequest(pending.request_id, pending);
+		expect(permissionAnswer(rules, true, changes)).toBeUndefined();
+		changes.showAll();
+		expect(permissionAnswer(rules, true, changes)).toMatchObject({ shown: { diffs: true } });
+		const other = permissionRules({ ...pending, request_id: "other" });
+		expect(permissionAnswer(other, true, changes)).toBeUndefined();
+		pending.files![0].diff = "+replacement\n".repeat(13);
+		expect(permissionAnswer(rules, true, changes)).toBeUndefined();
+	});
+
 	it("attests to every diff only for a complete card from the computer", () => {
 		const file = { path: "a", change: "update", diff: "+new\n" };
 		const complete = { whole: false, whole_with_files: true, summary: undefined, files: [file] };
-		const rules = permissionRules(base(complete));
+		const pending = base(complete);
+		const rules = permissionRules(pending);
+		const { changes } = openedDiffs().forRequest(pending.request_id, pending);
 		expect(rules.allowable).toBe(true);
-		expect(permissionAnswer(rules, true)).toMatchObject({ shown: { scope: "once", files: true, diffs: true } });
+		expect(permissionAnswer(rules, true, changes)).toMatchObject({ shown: { scope: "once", files: true, diffs: true } });
 		for (const patch of [
 			{ whole_with_files: false }, { whole: true }, { more_files: 1 }, { allow_scope: "turn" },
 			{ files: [file, { ...file, diff: undefined }] },

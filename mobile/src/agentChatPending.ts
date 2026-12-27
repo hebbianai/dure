@@ -10,11 +10,12 @@
 
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { type AgentChatNotice, actionError, actionNotice, questionAnswers } from "./agentChat";
-import { showsAllDiffs, showsFilesOutside } from "./agentChatFiles";
+import { type CardChanges, showsAllDiffs, showsFilesOutside } from "./agentChatFiles";
 import type { AgentChatAnswer, AgentChatPending, AgentChatQuestion } from "./agentChatPendingWire";
 import { element, withMessageLang } from "./dom";
 import { t } from "./i18n";
 import type { AgentChatAction, AgentChatActionAnswer } from "./ipc";
+import type { RequestPresses } from "./requestPress";
 
 type AgentChatPermission = Extract<AgentChatPending, { kind: "permission" }>;
 type AgentChatQuestionPending = Extract<AgentChatPending, { kind: "question" }>;
@@ -28,6 +29,7 @@ const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
 
 /** What a card can show and offer for one chat-owned permission request. */
 export interface PermissionRules {
+	readonly pending: AgentChatPermission;
 	readonly toolName?: string;
 	readonly summary?: string;
 	readonly scope: string;
@@ -58,6 +60,7 @@ export function permissionRules(pending: AgentChatPermission): PermissionRules {
 	const allowable = request?.whole === true && allowLabel !== undefined &&
 		(hasDiffs ? withDiffs : request.summary !== undefined);
 	return {
+		pending,
 		...(name ? { toolName: request?.toolName ?? name } : {}),
 		...(request?.summary !== undefined ? { summary: request.summary } : {}),
 		scope,
@@ -116,19 +119,79 @@ export function questionOptionButton(
 	return button;
 }
 
-/** The `AgentChatAnswer` payload for allowing or denying a permission request. */
-export function permissionAnswer(rules: PermissionRules, allow: boolean): AgentChatAnswer {
-	return allow
-		? {
-				kind: "permission",
-				allow: true,
-				shown: {
-					scope: rules.scope,
-					...(rules.withFiles ? { files: true } : {}),
-					...(rules.withDiffs ? { diffs: true } : {}),
-				},
-			}
-		: { kind: "permission", allow: false };
+/** Read the card at the press. A complete wire request alone cannot prove the changes stood open. */
+export function permissionAnswer(
+	rules: PermissionRules,
+	allow: boolean,
+	changes?: CardChanges,
+): AgentChatAnswer | undefined {
+	if (!allow) return { kind: "permission", allow: false };
+	if (!rules.allowable || (rules.withDiffs && !changes?.allOpen(rules.pending))) return undefined;
+	return {
+		kind: "permission",
+		allow: true,
+		shown: {
+			scope: rules.scope,
+			...(rules.withFiles ? { files: true } : {}),
+			...(rules.withDiffs ? { diffs: true } : {}),
+		},
+	};
+}
+
+/** The same permission choices, hold and proof in Chat and the lists. */
+export function addPermissionAnswers(
+	actions: HTMLElement,
+	{ card, key, rules, changes, refused, presses, sending, answer, surface }: {
+		card: HTMLElement;
+		key: string;
+		rules: PermissionRules;
+		changes: CardChanges;
+		refused: boolean;
+		presses: RequestPresses;
+		sending: () => boolean;
+		answer: (value: AgentChatAnswer) => void;
+		surface: "chat" | "list";
+	},
+): void {
+	const plain = surface === "chat" ? "pair-button pair-button--outline" : "needs-you__action";
+	const primary = surface === "chat" ? "pair-button pair-button--solid" : "needs-you__action needs-you__action--primary";
+	const allowKey = JSON.stringify([key, "allow"]);
+	const choice = (allow: boolean, label: string) => {
+		const button = element("button", allow ? primary : plain, t(label));
+		button.type = "button";
+		presses.wire(button, allow ? allowKey : key, sending, () => {
+			const value = permissionAnswer(rules, allow, changes);
+			if (value) answer(value);
+		});
+		return button;
+	};
+	actions.append(choice(false, "agentChat.permission.deny"));
+	const label = rules.allowLabel;
+	if (!label || !canAllowPermission(rules, refused)) return;
+	if (rules.withDiffs) {
+		// A second tap hits either the disabled Allow or, when the answers
+		// moved down, the card itself. Keep focus and do not open the chat.
+		const guard = (event: Event) => {
+			if (!presses.holding(allowKey)) return;
+			if (event.target instanceof Element && event.target.closest("button:enabled")) return;
+			event.preventDefault();
+			event.stopPropagation();
+		};
+		card.addEventListener("pointerdown", guard, true);
+		card.addEventListener("click", guard, true);
+	}
+	if (changes.allOpen(rules.pending)) {
+		actions.append(choice(true, label));
+		return;
+	}
+	const show = element("button", `${plain} agent-chat__show-changes`, t("agentChat.files.showChanges"));
+	show.type = "button";
+	show.addEventListener("click", changes.showAll);
+	actions.append(show);
+	changes.whenOpen(() => {
+		presses.hold(allowKey);
+		show.replaceWith(choice(true, label));
+	});
 }
 
 /**

@@ -111,6 +111,7 @@ function sameControl(was: HTMLElement): (root: ParentNode) => HTMLElement | unde
 			if (sessionId) return button.dataset.sessionId === sessionId;
 			return (
 				button.className === was.className &&
+				button.dataset.diffPath === was.dataset.diffPath &&
 				button.textContent === was.textContent &&
 				button.getAttribute("aria-label") === was.getAttribute("aria-label")
 			);

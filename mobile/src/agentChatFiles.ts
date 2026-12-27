@@ -107,15 +107,53 @@ function changeRow(row: DiffRow): HTMLElement {
   return diffRow(row, text);
 }
 
-function fileDiff(diff: string, path: string, opened: Set<string>): HTMLElement {
+/** Keep the rows to reveal in drawing order. Only the opened paths survive a redraw. */
+function cardChanges(paths: Set<string>, current: (request?: Permission) => boolean) {
+  type Reveal = () => HTMLElement;
+  const folded = new Set<Reveal>();
+  let onComplete: (() => void) | undefined;
+
+  const open = (changes: Iterable<Reveal>) => {
+    if (!current()) return;
+    let first: HTMLElement | undefined;
+    for (const reveal of changes) {
+      if (!folded.delete(reveal)) continue;
+      const line = reveal();
+      first ??= line;
+    }
+    if (!first) return;
+    if (!folded.size) onComplete?.();
+    first.focus({ preventScroll: true });
+  };
+
+  return {
+    paths,
+    fold(button: HTMLButtonElement, reveal: Reveal) {
+      folded.add(reveal);
+      button.addEventListener("click", () => open([reveal]));
+    },
+    showAll: () => open(folded),
+    allOpen: (request: Permission) => current(request) && folded.size === 0,
+    whenOpen(listener: () => void) {
+      onComplete = listener;
+    },
+  };
+}
+
+export type CardChanges = ReturnType<typeof cardChanges>;
+
+function fileDiff(diff: string, path: string, changes: CardChanges): HTMLElement {
   const block = element("div", "agent-chat__diff");
   const { rows } = parseUnifiedDiff(diff, "approval");
   const count = rows.length;
-  const folded = count > FOLDED_LINES && !opened.has(path);
+  const folded = count > FOLDED_LINES && !changes.paths.has(path);
   // The first line that opening reveals can take the focus, in every redraw.
   const lines = rows.map((row, index) => {
     const line = changeRow(row);
-    if (index === FOLDED_LINES) line.tabIndex = -1;
+    if (index === FOLDED_LINES) {
+      line.tabIndex = -1;
+      line.dataset.diffPath = path;
+    }
     return line;
   });
   block.append(...(folded ? lines.slice(0, FOLDED_LINES) : lines));
@@ -123,18 +161,18 @@ function fileDiff(diff: string, path: string, opened: Set<string>): HTMLElement 
     const show = element("button", "agent-chat__show-diff", t("agentChat.files.showAll", { count }));
     show.type = "button";
     show.setAttribute("aria-label", t("agentChat.files.showAllFor", { count, path }));
-    show.addEventListener("click", () => {
-      opened.add(path);
+    changes.fold(show, () => {
       show.remove();
       block.append(...lines.slice(FOLDED_LINES));
-      lines[FOLDED_LINES].focus();
+      changes.paths.add(path);
+      return lines[FOLDED_LINES];
     });
     block.append(show);
   }
   return block;
 }
 
-function fileRow(file: AgentChatFile, withDiffs: boolean, opened: Set<string>): HTMLElement {
+function fileRow(file: AgentChatFile, withDiffs: boolean, changes: CardChanges): HTMLElement {
   const row = element("li", "agent-chat__file");
   const places = element("span", "agent-chat__file-places");
   places.append(
@@ -144,7 +182,7 @@ function fileRow(file: AgentChatFile, withDiffs: boolean, opened: Set<string>): 
   );
   row.append(element("span", "agent-chat__file-note", changeLabel(file)), places);
   if (file.diff) {
-    row.append(fileDiff(file.diff, file.path, opened));
+    row.append(fileDiff(file.diff, file.path, changes));
   } else if (withDiffs) {
     const note = t(emptyFile(file) ? "agentChat.files.empty" : "agentChat.files.omitted");
     row.append(element("span", "agent-chat__file-note agent-chat__change-note", note));
@@ -161,14 +199,18 @@ function group(heading: HTMLElement | undefined, rows: HTMLElement[]): HTMLEleme
   return [section];
 }
 
-/** The paths opened on each pending card live through replacement of its DOM. */
+/** A changed file list invalidates the entire review, even under the same ID. */
 export function openedDiffs() {
-  const byRequest = new Map<string, Set<string>>();
+  const byRequest = new Map<string, { version: string; paths: Set<string> }>();
   return {
-    forRequest(key: string): Set<string> {
-      const paths = byRequest.get(key) ?? new Set<string>();
-      byRequest.set(key, paths);
-      return paths;
+    forRequest(key: string, pending: Permission) {
+      const version = JSON.stringify(pending);
+      const previous = byRequest.get(key);
+      const state = previous?.version === version ? previous : { version, paths: new Set<string>() };
+      byRequest.set(key, state);
+      const current = (request = pending) =>
+        request === pending && byRequest.get(key) === state && JSON.stringify(pending) === version;
+      return requestFiles(pending, cardChanges(state.paths, current));
     },
     keep(keys: readonly string[]) {
       const current = new Set(keys);
@@ -178,18 +220,19 @@ export function openedDiffs() {
 }
 
 /** The files `pending` changes; none for a request that names no files. */
-export function requestFiles(pending: Permission, opened: Set<string>): HTMLElement[] {
+function requestFiles(pending: Permission, changes: CardChanges) {
   const withDiffs = pending.files?.some((file) => file.diff != null) === true;
-  const render = (file: AgentChatFile) => fileRow(file, withDiffs, opened);
+  const render = (file: AgentChatFile) => fileRow(file, withDiffs, changes);
   const outside = outsideOf(pending);
   const inside = (pending.files ?? []).filter((file) => file.outside_workspace !== true);
   const more = pending.more_files ?? 0;
   // Only of a whole request is it known that the others are inside.
   const moreInside = more > 0 && (pending.whole === true || pending.whole_with_files === true);
+  const rowsOutside = outside.map(render);
   const rowsInside = inside.map(render);
   if (moreInside) rowsInside.push(element("li", "agent-chat__file-more", t("agentChat.files.more", { count: more })));
-  return [
-    ...group(element("p", "agent-chat__files-outside", t("agentChat.files.outside")), outside.map(render)),
+  const groups = [
+    ...group(element("p", "agent-chat__files-outside", t("agentChat.files.outside")), rowsOutside),
     ...group(
       outside.length > 0 ? element("p", "agent-chat__file-note", t("agentChat.files.inside")) : undefined,
       rowsInside,
@@ -198,4 +241,5 @@ export function requestFiles(pending: Permission, opened: Set<string>): HTMLElem
       ? [element("p", "agent-chat__card-hint", t("agentChat.files.notListed", { count: more }))]
       : []),
   ];
+  return { groups, changes };
 }
