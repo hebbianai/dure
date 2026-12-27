@@ -31,11 +31,12 @@ describe("the choice for an agent that goes on after a fault (#4529)", () => {
 	it("takes another press after one that did not go through", async () => {
 		const { choices, settle, readAgain } = over(async () => ({ outcome: "unavailable" }));
 		await choices.choose("hub", "attempt-1", true);
-		expect(choices.of("attempt-1")).toBe("failed");
+		expect(choices.of("attempt-1")).toBe("unavailable");
+		expect(readAgain).toHaveBeenCalledTimes(1);
 		settle.mockRejectedValueOnce(new Error("unreachable"));
 		await choices.choose("hub", "attempt-1", true);
-		expect(choices.of("attempt-1")).toBe("failed");
-		expect(readAgain).not.toHaveBeenCalled();
+		expect(choices.of("attempt-1")).toBe("not_reached");
+		expect(readAgain).toHaveBeenCalledTimes(2);
 		settle.mockResolvedValueOnce({ outcome: "settled" });
 		await choices.choose("hub", "attempt-1", true);
 		expect(choices.of("attempt-1")).toBe("goes_on");

@@ -191,10 +191,13 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		expect(off("sending")).toEqual([true, true]);
 		expect(off("goes_on")).toEqual([true, false]);
 		expect(off("over")).toEqual([true, true]);
-		expect(off("failed")).toEqual([false, false]);
-		expect(buttons(wait, "failed").line?.querySelector("[role=alert]")?.textContent).toBe(
-			"The computer did not answer in time. Try again.",
-		);
+		for (const [state, says] of [
+			["unavailable", "The computer could not do this now. Try again."],
+			["not_reached", "The computer could not be reached. Try again."],
+		] as const) {
+			expect(off(state)).toEqual([false, false]);
+			expect(buttons(wait, state).line?.querySelector("[role=alert]")?.textContent).toBe(says);
+		}
 		// The next wait is drawn anew, though it reads the same: its buttons are its own.
 		expect(buttons({ ...wait, attemptId: "attempt-2" }).line?.outerHTML).not.toBe(buttons(wait).line?.outerHTML);
 	});

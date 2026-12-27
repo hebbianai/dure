@@ -22,7 +22,7 @@ import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
-import type { FaultChoices } from "./faultChoices";
+import type { FaultChoiceState, FaultChoices } from "./faultChoices";
 import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { currentLanguage, t } from "./i18n";
@@ -208,6 +208,12 @@ function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | u
 	return item;
 }
 
+/** What a press that did not go through says. */
+const CHOICE_FAILED: Partial<Record<FaultChoiceState, string>> = {
+	unavailable: "agentChat.refused.unavailable",
+	not_reached: "agentChat.notReached",
+};
+
 /** The presses on those choices: a card that just came takes none yet. */
 const goesOnPresses = createRequestPresses();
 
@@ -220,8 +226,9 @@ function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: stri
 	const key = JSON.stringify([hubId, attemptId]);
 	item.dataset.request = key;
 	goesOnPresses.place([key]);
-	if (state === "failed") {
-		const problem = element("p", "needs-you__problem", t("agentSetting.refused.screenSilent"));
+	const failure = state && CHOICE_FAILED[state];
+	if (failure) {
+		const problem = element("p", "needs-you__problem", t(failure));
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
@@ -233,7 +240,7 @@ function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: stri
 	};
 	const buttons = element("div", "needs-you__actions");
 	buttons.append(
-		choice(t("agents.recovery.goOnNow"), true, state !== undefined && state !== "failed"),
+		choice(t("agents.recovery.goOnNow"), true, state !== undefined && !failure),
 		choice(t("agents.recovery.leaveStopped"), false, state === "sending" || state === "over"),
 	);
 	item.append(buttons);

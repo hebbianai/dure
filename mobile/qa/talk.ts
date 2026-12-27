@@ -49,7 +49,7 @@
  * - `goes-on`: it goes on by itself after a passing fault (#4529);
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
- *   two choices; `&choice=sending|goes_on|failed`: after a press.
+ *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and

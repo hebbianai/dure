@@ -16,8 +16,10 @@ export interface FaultChoiceAnswer {
 }
 
 /** `goes_on`: it goes on as soon as its provider answers. `over`: nothing is
- * left to choose, and the computer's next list says what holds. */
-export type FaultChoiceState = "sending" | "goes_on" | "over" | "failed";
+ * left to choose, and the computer's next list says what holds. The press did
+ * not go through for the last two: the computer could not do it, or no answer
+ * came. */
+export type FaultChoiceState = "sending" | "goes_on" | "over" | "unavailable" | "not_reached";
 
 export interface FaultChoices {
 	/** What became of this phone's press for the wait `attemptId`, if any. */
@@ -45,9 +47,9 @@ export function createFaultChoices(port: {
 		async choose(hubId, attemptId, goOn) {
 			if (choices.get(attemptId) === "sending") return;
 			put(attemptId, "sending");
-			const answer = await settle(hubId, attemptId, goOn).catch(() => undefined);
-			if (!answer || answer.outcome === "unavailable") return put(attemptId, "failed");
-			put(attemptId, goOn && answer.outcome === "settled" ? "goes_on" : "over");
+			const outcome = await settle(hubId, attemptId, goOn).then((answer) => answer.outcome, () => "not_reached" as const);
+			put(attemptId, outcome !== "settled" ? outcome : goOn ? "goes_on" : "over");
+			// Also after a failure: the answer may have been lost, not the choice.
 			port.readAgain();
 		},
 	};
