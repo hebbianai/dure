@@ -143,8 +143,9 @@ function branchRefusal(
  * without a typed branch.
  *
  * The name travels with the plan because the folder and the branch come from
- * it. A folder another worktree holds is planned all the same: the saga looks
- * at the folder before it makes anything and refuses a taken one.
+ * it. A folder another worktree holds is planned all the same, where the planner
+ * would reuse that worktree: the saga looks at the folder before it makes
+ * anything and refuses a taken one, and one deleted by hand is made again.
  */
 function agentNamedPlan(
 	project: Project,

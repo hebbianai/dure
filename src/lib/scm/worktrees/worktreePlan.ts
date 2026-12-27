@@ -268,7 +268,7 @@ export interface NamedAgentWorktreeInput {
  * The plan for a caller that names only the agent (a fork, a phone start
  * without a typed branch). It keeps the rule those callers have
  * always had: a linked checkout already registered at the agent's folder is
- * reused as it stands, an existing `agent/<name>` branch is checked out, and
+ * reused as it stands (a phone start refuses it), an existing `agent/<name>` branch is checked out, and
  * otherwise the branch is created from `baseRef`. Whatever the planner
  * refuses stays refused.
  */
