@@ -169,12 +169,10 @@ export function useHubSidebarLayoutForSpaces(
 	// Subscribe only to messages already read by the app. No new watch.
 	const list = directConversations();
 	const directs = useSyncExternalStore(list.subscribe, () => list.getState().rows);
-	const settledTimes = useMemo(() => createSettledWorkTimes("finished"), []);
-	const stoppedTimes = useMemo(() => createSettledWorkTimes("stopped"), []);
-	const [settled, stopped] = useMemo(() => {
-		const runtime = { sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers };
-		return [settledTimes, stoppedTimes].map((times) => times(verdicts, agents, directs, runtime, { restingSince, turns }));
-	}, [settledTimes, stoppedTimes, verdicts, agents, directs, runtimeStates, tiers, restingSince, turns]);
+	const settledWorkTimes = useMemo(createSettledWorkTimes, []);
+	const settled = useMemo(() => settledWorkTimes(verdicts, agents, directs, {
+		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
+	}, { restingSince, turns }), [settledWorkTimes, verdicts, agents, directs, runtimeStates, tiers, restingSince, turns]);
 	// The same history the Spaces pane reads for its unopened rows, and the
 	// same live-title revision counter `useSpaces` subscribes to.
 	const history = useRecentSessionHistory(sshHosts);
@@ -278,12 +276,12 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
 			return {
-				settledAtMs: settled.get(agent),
-				stoppedAtMs: stopped.get(agent),
+				settledAtMs: settled.finished.get(agent),
+				stoppedAtMs: settled.stopped.get(agent),
 				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
 			};
 		},
-		[turns, readMarks, readMarksKnown, settled, stopped],
+		[turns, readMarks, readMarksKnown, settled],
 	);
 
 	/** The repository a project's rows are listed under, named as this

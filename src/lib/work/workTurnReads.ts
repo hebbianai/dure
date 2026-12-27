@@ -181,19 +181,18 @@ function publishSettled() {
  * with Work closed. The phone compares the time of an agent without a
  * conversation to the rest and activity it lists itself. Constructing a turn identity never runs its read. */
 function settledWorkTimes(
-	outcome: "finished" | "stopped",
 	snapshot: Verdicts,
 	agents: readonly Agent[],
 	directs: readonly ListDirect[],
 	runtime: Runtime,
 	attention: Pick<Attention, "restingSince" | "turns">,
 ) {
-	const times = new Map<Agent, number>();
-	if (!snapshot.size) return times;
+	const finished = new Map<Agent, number>();
+	const stopped = new Map<Agent, number>();
 	const byKey = new Map(agents.map((agent) => [workRowKeyOf(agent), agent]));
 	const confirm = (key: string, agent: Agent, direct?: ListDirect) => {
 		const verdict = snapshot.get(key);
-		if (!verdict?.[outcome] || !verdict.quiet) return;
+		if (!verdict?.quiet || !(verdict.finished || verdict.stopped)) return;
 		const { quiet } = verdict;
 		if (quiet.direct !== direct?.key || quiet.seq !== direct?.newest.seq || (direct && quiet.atMs !== direct.newest.atMs)) return;
 		const current = turnRead(agent, runtime, attention, false);
@@ -201,7 +200,8 @@ function settledWorkTimes(
 		// Rest stops a provider without a new turn. Outside rest a changed
 		// lifecycle can mean lost cloud contact, so require the exact version.
 		const resting = attention.restingSince[agent.id] !== undefined;
-		if (resting ? current.completed === verdict.completed : matches(verdict, current)) times.set(agent, quiet.atMs);
+		if (resting ? current.completed === verdict.completed : matches(verdict, current))
+			(verdict.finished ? finished : stopped).set(agent, quiet.atMs);
 	};
 	for (const row of directs) {
 		const id = partyAgentId(row);
@@ -214,19 +214,17 @@ function settledWorkTimes(
 		if (!row.asking && !row.notSent) confirm(key, agent, row);
 	}
 	for (const [key, agent] of byKey) confirm(key, agent);
-	return times;
+	return { finished, stopped };
 }
-
-type Settled = Parameters<typeof settledWorkTimes> extends [unknown, unknown, ...infer Now] ? Now : never;
 
 /** Keep the layout's input stable across equivalent feed snapshots. This
  * cache belongs to the mounted layout, so it never retains agents globally. */
-export function createSettledWorkTimes(outcome: "finished" | "stopped") {
-	let previous = new Map<Agent, number>();
-	return (snapshot: Verdicts, ...now: Settled) => {
-		if (!snapshot.size && !previous.size) return previous;
-		const next = settledWorkTimes(outcome, snapshot, ...now);
-		if (!shallow(previous, next)) previous = next;
+export function createSettledWorkTimes() {
+	let previous = { finished: new Map<Agent, number>(), stopped: new Map<Agent, number>() };
+	return (...args: Parameters<typeof settledWorkTimes>) => {
+		if (!args[0].size && !previous.finished.size && !previous.stopped.size) return previous;
+		const next = settledWorkTimes(...args);
+		if (!shallow(previous.finished, next.finished) || !shallow(previous.stopped, next.stopped)) previous = next;
 		return previous;
 	};
 }
