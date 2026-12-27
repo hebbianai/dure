@@ -67,7 +67,7 @@ pub fn grant_folder_trust(
 ) -> Result<bool, String> {
     let (record, settings) = grant.target(dure_home, platform_home)?;
     let folder = Path::new(&grant.folder);
-    if folder.canonicalize().ok().as_deref() != Some(folder) {
+    if !crate::trust_file::is_canonical(folder) {
         return Err("the folder is gone or is a link now".into());
     }
     let ledger = TrustLedger::open(dure_home)?;

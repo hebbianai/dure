@@ -43,7 +43,7 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
     let levels = [Some(workspace.as_path()), checkout, repository.as_deref()]
         .into_iter()
         .flatten()
-        .filter_map(Path::to_str);
+        .flat_map(crate::trust_file::folder_names);
     for folder in levels {
         match level(&document, folder)? {
             Some("trusted") => return Ok(true),

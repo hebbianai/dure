@@ -1121,6 +1121,7 @@ dependencies = [
  "chrono",
  "dure-app",
  "dure-git-checkout",
+ "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-transcript",
  "fs2",

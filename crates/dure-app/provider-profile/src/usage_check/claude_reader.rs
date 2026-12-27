@@ -225,11 +225,18 @@ fn renewal_environment(
     let mut environment: BTreeMap<String, String> = shell
         .into_iter()
         .filter(|(name, _)| {
-            !selection.removals().contains(name)
+            !selection
+                .removals()
+                .iter()
+                .any(|key| super::launch::same_name(key, name))
                 && !policy
                     .selected_environment_removals()
-                    .contains(&name.as_str())
-                && !policy.state_roots().contains(&name.as_str())
+                    .iter()
+                    .any(|key| super::launch::same_name(key, name))
+                && !policy
+                    .state_roots()
+                    .iter()
+                    .any(|key| super::launch::same_name(key, name))
         })
         .collect();
     environment.extend(selection.values().clone());
@@ -317,8 +324,9 @@ pub fn claude_uses_login(
 /// script under a runtime.
 pub fn is_claude_program(name: &OsStr, exe: Option<&Path>, cmd: &[OsString]) -> bool {
     fn named(path: Option<&Path>, name: &str) -> bool {
-        path.and_then(Path::file_name)
-            .is_some_and(|file| file == name)
+        path.and_then(Path::file_name).is_some_and(|file| {
+            file == name || (cfg!(windows) && file.eq_ignore_ascii_case(OsStr::new(name)))
+        })
     }
     let claude_program = |path: &Path| {
         named(Some(path), "claude")
@@ -328,6 +336,7 @@ pub fn is_claude_program(name: &OsStr, exe: Option<&Path>, cmd: &[OsString]) -> 
             || path.to_string_lossy().contains("claude-code")
     };
     name == "claude"
+        || (cfg!(windows) && name.eq_ignore_ascii_case(OsStr::new("claude.exe")))
         || exe.is_some_and(claude_program)
         || cmd
             .iter()
@@ -351,7 +360,10 @@ fn selects_login(environment: &[OsString], selected: Option<&Path>, home: &Path)
         .iter()
         .filter_map(|entry| {
             let (name, value) = entry.to_str()?.split_once('=')?;
-            let name = policy.state_roots().iter().find(|root| **root == name)?;
+            let name = policy
+                .state_roots()
+                .iter()
+                .find(|root| super::launch::same_name(root, name))?;
             Some((*name, PathBuf::from(value)))
         })
         .collect();

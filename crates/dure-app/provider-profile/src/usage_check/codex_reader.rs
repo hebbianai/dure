@@ -49,7 +49,9 @@ const AMBIENT_PROVIDER_AUTH_ENVIRONMENT: [&str; 7] = [
 ];
 
 fn is_ambient_provider_auth_environment(key: &str) -> bool {
-    AMBIENT_PROVIDER_AUTH_ENVIRONMENT.contains(&key)
+    AMBIENT_PROVIDER_AUTH_ENVIRONMENT
+        .iter()
+        .any(|name| super::launch::same_name(name, key))
 }
 
 /// What the Codex reader needs from the host that runs the check.
@@ -143,6 +145,9 @@ async fn read_profile(
     if !std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)).is_ok_and(|metadata| metadata.is_file())
     {
         return Err(NOT_SIGNED_IN);
+    }
+    if cfg!(windows) && registered {
+        return Err(UNAVAILABLE);
     }
     let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
     let linked = tokio::task::spawn_blocking(move || {
@@ -467,6 +472,9 @@ fn sweep_abandoned_marketplace_staging(codex_home: &Path, now: SystemTime) -> us
 }
 
 async fn stop_probe(child: &mut Child) {
+    #[cfg(windows)]
+    let _ = child.start_kill();
+    #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the pid is the exact child this reader just spawned and
         // still owns.

@@ -45,7 +45,7 @@ pub fn confirmed(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;

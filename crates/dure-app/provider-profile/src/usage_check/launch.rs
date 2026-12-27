@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
+/// Windows matches environment names without regard to ASCII case.
+pub(super) fn same_name(one: &str, other: &str) -> bool {
+    one == other || (cfg!(windows) && one.eq_ignore_ascii_case(other))
+}
+
 /// What a host gives every reader that runs a provider's program.
 pub trait Launches: Send + Sync + 'static {
     /// `program` as a launch on this host would run it: the executable its

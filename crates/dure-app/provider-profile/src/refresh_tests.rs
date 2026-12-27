@@ -26,6 +26,24 @@ fn repeated_profile_preparation_preserves_unchanged_spawn_files() {
             std::fs::write(canonical.join(name), content).unwrap();
         }
         let prepare = || {
+            #[cfg(windows)]
+            {
+                crate::windows_tests::refresh(
+                    home,
+                    &account,
+                    policy,
+                    FaultInjection::default(),
+                    None,
+                )
+                .unwrap();
+                provider_state_environment(
+                    provider,
+                    home.to_str().unwrap(),
+                    account.canonicalize().unwrap(),
+                )
+                .unwrap()
+            }
+            #[cfg(unix)]
             prepare_managed_provider_profile(
                 provider,
                 home.to_str().unwrap(),
@@ -41,13 +59,13 @@ fn repeated_profile_preparation_preserves_unchanged_spawn_files() {
             let before: Vec<_> = policy
                 .spawn_sync_files
                 .iter()
-                .map(|name| FileGeneration::from(&std::fs::metadata(account.join(name)).unwrap()))
+                .map(|name| FileGeneration::of(&Entry::at(&account.join(name)).unwrap()))
                 .collect();
             let started = Instant::now();
             assert_eq!(prepare(), initial_environment);
             timings.push(started.elapsed().as_secs_f64() * 1000.0);
             for (name, previous) in policy.spawn_sync_files.iter().zip(before) {
-                let current = FileGeneration::from(&std::fs::metadata(account.join(name)).unwrap());
+                let current = FileGeneration::of(&Entry::at(&account.join(name)).unwrap());
                 replacements += usize::from(current != previous);
                 assert_eq!(
                     std::fs::read(account.join(name)).unwrap(),
@@ -65,6 +83,7 @@ fn repeated_profile_preparation_preserves_unchanged_spawn_files() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn repeated_profile_preparation_leaves_folder_attributes_alone() {
     // Setting a mode a folder already has still changes its attributes, and
@@ -142,6 +161,7 @@ fn changed_spawn_state_is_published_even_with_the_same_size_and_modification_tim
     assert_eq!(std::fs::read(&destination).unwrap(), b"new state");
 }
 
+#[cfg(unix)]
 #[test]
 fn identical_spawn_state_still_repairs_permissions_and_private_file_identity() {
     let temporary = tempfile::tempdir().unwrap();
@@ -167,6 +187,7 @@ fn identical_spawn_state_still_repairs_permissions_and_private_file_identity() {
     assert_eq!(std::fs::read(&destination).unwrap(), b"same state");
 }
 
+#[cfg(unix)]
 #[test]
 fn identical_spawn_state_does_not_accept_a_symlink_at_either_boundary() {
     let temporary = tempfile::tempdir().unwrap();
@@ -191,6 +212,7 @@ fn identical_spawn_state_does_not_accept_a_symlink_at_either_boundary() {
     assert_eq!(std::fs::read(&target).unwrap(), b"same state");
 }
 
+#[cfg(unix)]
 #[test]
 fn backend_launch_preparation_reuses_the_verified_profile_and_spawn_state() {
     let temporary = tempfile::tempdir().unwrap();

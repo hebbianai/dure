@@ -25,9 +25,8 @@ impl UsageHome for TestHome {
     }
 
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(root)?;
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
+        crate::platform::private_folders(root)?;
+        crate::restrict_mode(root, 0o700)
     }
 }
 
@@ -359,6 +358,8 @@ fn claude_readings_survive_failures_and_restarts() {
     assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
     assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
     assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
+    dure_private_files::assert_owner_regular_file(&cache).unwrap();
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(

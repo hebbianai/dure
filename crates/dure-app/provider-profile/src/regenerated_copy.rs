@@ -12,12 +12,17 @@
 //! The backend's log holds no text from run time (#2570): it is told which
 //! copy was set aside, of a closed list. Any other process prints that.
 
+#[cfg(unix)]
 use std::io::ErrorKind;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(unix)]
 use super::{FileGeneration, sync_parent_directory, typed_error};
 
 /// A copy of its own that a provider left where Dure links the shared one.
@@ -27,6 +32,7 @@ pub enum SetAside {
     CodexSystemSkills,
 }
 
+#[cfg(unix)]
 impl SetAside {
     fn words(self) -> &'static str {
         match self {
@@ -37,6 +43,7 @@ impl SetAside {
 
 /// A shared directory a provider regenerates, and the one shape of it that is
 /// set aside.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(crate) struct RegeneratedCopy {
     /// The shared directory, as the overlay links it.
@@ -49,6 +56,7 @@ pub(crate) struct RegeneratedCopy {
     what: SetAside,
 }
 
+#[cfg(unix)]
 pub(crate) const CODEX_SYSTEM_SKILLS: RegeneratedCopy = RegeneratedCopy {
     directory: "skills",
     entry: ".system",
@@ -57,6 +65,7 @@ pub(crate) const CODEX_SYSTEM_SKILLS: RegeneratedCopy = RegeneratedCopy {
     what: SetAside::CodexSystemSkills,
 };
 
+#[cfg(unix)]
 impl RegeneratedCopy {
     /// The folder's own copy at `destination`, when it has exactly this shape:
     /// a real directory the person owns whose only entry is a real directory
@@ -126,12 +135,14 @@ impl RegeneratedCopy {
 }
 
 /// A copy an overlay transaction set aside.
+#[cfg(unix)]
 pub(crate) struct SetAsideDirectory {
     path: PathBuf,
     kept: PathBuf,
     what: SetAside,
 }
 
+#[cfg(unix)]
 impl SetAsideDirectory {
     /// Whether what moved is the directory inspected as `original`: a
     /// process outside the profile lock could have put another in its place.
@@ -173,9 +184,10 @@ pub fn report_to(reporter: fn(SetAside)) {
     let _ = REPORTER.set(reporter);
 }
 
+#[cfg(unix)]
 #[allow(clippy::print_stderr)]
 fn report(what: SetAside) {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     REPORTED.with_borrow_mut(|reported| reported.push(what));
     match REPORTER.get() {
         Some(reporter) => reporter(what),
@@ -183,18 +195,18 @@ fn report(what: SetAside) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     static REPORTED: std::cell::RefCell<Vec<SetAside>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What this test's thread set aside since it last asked.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn take_reported() -> Vec<SetAside> {
     REPORTED.take()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "regenerated_copy_tests.rs"]
 mod tests;

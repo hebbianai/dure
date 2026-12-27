@@ -203,7 +203,7 @@ impl UsageAccount {
 struct AccountsInner<T> {
     loaded: bool,
     /// The file as last loaded, to load again only once it changed.
-    loaded_stamp: Option<Vec<crate::conversation_files::Stamp>>,
+    loaded_stamp: Option<crate::platform::CacheStamp>,
     accounts: BTreeMap<String, UsageAccount>,
     snapshots: BTreeMap<String, AccountUsageSnapshot<T>>,
 }
@@ -446,7 +446,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             inner.loaded = true;
             return;
         };
-        let stamp = crate::conversation_files::stamps(&path).ok();
+        let stamp = crate::platform::cache_stamp(&path).ok();
         if inner.loaded && stamp == inner.loaded_stamp {
             return;
         }
@@ -1128,11 +1128,6 @@ fn jitter(now: u64, max: Duration) -> Duration {
     Duration::from_secs(now % (max.as_secs() + 1))
 }
 
-fn owner_only(options: &mut std::fs::OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-}
-
 /// The outputs of `futures`, in their order, once each is ready. They run
 /// together in the caller's task, so dropping the call drops all of them.
 async fn each<F: Future>(mut futures: Vec<std::pin::Pin<Box<F>>>) -> Vec<F::Output> {
@@ -1172,17 +1167,14 @@ fn persist_cache<T: Serialize>(home: &dyn UsageHome, path: &Path, cache: &T) -> 
         TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed),
     ));
     let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        owner_only(&mut options);
-        let mut file = options
-            .open(&temporary)
+        let mut file = dure_private_files::create_private_file(&temporary)
             .map_err(|_| "account_usage_cache_unavailable".to_string())?;
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| "account_usage_cache_write_failed".to_string())?;
         std::fs::rename(&temporary, path)
             .map_err(|_| "account_usage_cache_publish_failed".to_string())?;
+        #[cfg(unix)]
         std::fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|_| "account_usage_cache_publish_failed".to_string())?;
