@@ -132,8 +132,6 @@ export async function startCliServer(
   let stopPaneOwnerReporter: UnlistenFn | undefined;
   let unlistenRequests: UnlistenFn | undefined;
   try {
-    stopSpaceOwnerReporter = await installCliSpaceOwnerReporter();
-    stopPaneOwnerReporter = await installMountedPaneWindowReporter();
     unlistenRequests = await listen<CliRequest>("cli:request", async (e) => {
       const { reqId, action, params } = e.payload;
       if (action === "work.list") {
@@ -313,6 +311,11 @@ export async function startCliServer(
         await completeCliRequest(reqId, result, "app.diagnostics");
 			} else if (await dispatchWorkspaceImportCliRequest(action, params, reqId)) return;
     });
+    // Only now does this window tell the others which Spaces and panes it
+    // shows: a request handed to it on such an answer, while its page still
+    // loaded, was heard by no window (#3635).
+    stopSpaceOwnerReporter = await installCliSpaceOwnerReporter();
+    stopPaneOwnerReporter = await installMountedPaneWindowReporter();
     stopObservers = await startCliServerObservers();
   } catch (error) {
     stopObservers?.();

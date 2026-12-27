@@ -1,4 +1,3 @@
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -12,11 +11,9 @@ use crate::{
 
 /// What a caller creates for one agent, private to the user.
 fn make(homes: &Homes, name: &str) -> PathBuf {
-    let folder = homes.home.join("Dure/Agents").join(name);
-    let mut private = std::fs::DirBuilder::new();
-    private.mode(0o700).recursive(true);
-    private.create(folder.parent().unwrap()).unwrap();
-    private.recursive(false).create(&folder).unwrap();
+    let folder = homes.home.join("Dure").join("Agents").join(name);
+    crate::platform::private_folders(folder.parent().unwrap()).unwrap();
+    dure_private_files::create_private_directory(&folder).unwrap();
     folder
 }
 
@@ -66,6 +63,16 @@ fn a_made_folder_is_trusted_alone_until_its_agent_is_removed() {
         let homes = Homes::new().with_codex();
         let (first, second) = (make(&homes, "first"), make(&homes, "second"));
         let at = account.unwrap_or_default();
+        if cfg!(windows) && account.is_some() {
+            let refused = crate::require_multiple_accounts().unwrap_err();
+            assert_eq!(
+                trust(&homes, "agent-1", provider, account, &first),
+                Err(refused)
+            );
+            assert!(!trusted(&homes, provider, at, &first));
+            assert!(made(&homes).is_empty());
+            continue;
+        }
         assert_eq!(
             trust(&homes, "agent-1", provider, account, &first),
             Ok(true)
@@ -98,7 +105,14 @@ fn trust_goes_with_the_folder_and_stays_out_of_the_one_in_its_place() {
         let homes = Homes::new().with_codex();
         let folder = make(&homes, "agent");
         let at = account.unwrap_or_default();
-        trust(&homes, "agent-1", provider, account, &folder).unwrap();
+        let result = trust(&homes, "agent-1", provider, account, &folder);
+        if cfg!(windows) && account.is_some() {
+            let refused = crate::require_multiple_accounts().unwrap_err();
+            assert_eq!(result, Err(refused));
+            assert!(made(&homes).is_empty());
+            continue;
+        }
+        result.unwrap();
         // Moved, not removed, so that the new one is surely another directory.
         std::fs::rename(&folder, homes.home.join("moved")).unwrap();
         make(&homes, "agent");
@@ -108,6 +122,7 @@ fn trust_goes_with_the_folder_and_stays_out_of_the_one_in_its_place() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn only_a_private_folder_nobody_else_can_replace_is_trusted() {
     use std::os::unix::fs::PermissionsExt;
@@ -135,7 +150,7 @@ fn only_a_private_folder_nobody_else_can_replace_is_trusted() {
 
 #[test]
 fn what_the_person_does_with_the_entry_stays_theirs() {
-    let homes = Homes::new();
+    let homes = Homes::for_project();
     let folder = make(&homes, "agent");
     trust(&homes, "agent-1", "antigravity", None, &folder).unwrap();
     // They took it out, then trusted the folder themselves.
@@ -164,6 +179,19 @@ fn copies_on_other_accounts_go_with_it() {
     let spare = homes.file("antigravity-spare", "");
     let carried =
         crate::carry_account_trust("antigravity", &spare, &homes.dure(), &homes.home, &folder);
+    if cfg!(windows) {
+        let refused = crate::require_multiple_accounts().unwrap_err();
+        assert_eq!(carried, Err(refused));
+        assert!(!trusted(
+            &homes,
+            "antigravity",
+            "antigravity-spare",
+            &folder
+        ));
+        take_back(&homes, "agent-1").unwrap();
+        assert!(made(&homes).is_empty());
+        return;
+    }
     assert_eq!(carried, Ok(true), "its agent moved to that account");
     take_back(&homes, "agent-1").unwrap();
     assert!(!trusted(
@@ -206,7 +234,14 @@ fn a_take_back_that_failed_is_tried_again() {
 fn removing_the_account_first_leaves_nothing_behind() {
     let homes = Homes::new();
     let folder = make(&homes, "agent");
-    trust(&homes, "agent-1", "claude", Some("claude-work"), &folder).unwrap();
+    let result = trust(&homes, "agent-1", "claude", Some("claude-work"), &folder);
+    if cfg!(windows) {
+        let refused = crate::require_multiple_accounts().unwrap_err();
+        assert_eq!(result, Err(refused));
+        assert!(made(&homes).is_empty());
+        return;
+    }
+    result.unwrap();
     let accounts = homes.dure().join("accounts");
     claude_shared_state::converge(&homes.home, &accounts, None, None).unwrap();
     std::fs::rename(accounts.join("claude-work"), homes.home.join("removed")).unwrap();
@@ -228,7 +263,11 @@ fn an_answer_for_the_folder_in_its_place_stays() {
     make(&homes, "agent");
     std::fs::write(homes.file("claude-work", ".claude.json"), "{").unwrap();
     let settle = || settle_made_trust(&homes.dure(), &homes.home, &folder);
+    #[cfg(unix)]
     assert!(settle().is_err());
+    // A broken record in a different account cannot block the default login.
+    #[cfg(windows)]
+    assert_eq!(settle(), Ok(()));
     assert!(!trusted(&homes, "claude", "", &folder));
     let answer = FolderTrustGrant {
         provider: "claude".into(),
@@ -246,6 +285,7 @@ fn an_answer_for_the_folder_in_its_place_stays() {
 }
 
 /// Folders and agents without a row don't wait for the ledger, or fail with it.
+#[cfg(unix)]
 #[test]
 fn a_ledger_that_cannot_be_used_stops_nothing_else() {
     let homes = Homes::new();

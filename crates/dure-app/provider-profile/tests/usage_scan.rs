@@ -196,7 +196,9 @@ fn filters_keep_warm_logs_exclude_old_files_and_count_identical_calls_in_distinc
     fs::create_dir_all(&dir).unwrap();
     let old = dir.join("old.jsonl");
     fs::write(&old, meta("old") + &codex(3, 4, 2, 1)).unwrap();
-    fs::File::open(old)
+    fs::File::options()
+        .write(true)
+        .open(old)
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
@@ -422,7 +424,9 @@ fn empty_claude_usage_is_not_a_call_and_copied_messages_prefer_the_original_file
     let original = dir.join("original.jsonl");
     let line = claude("message", 4);
     fs::write(&original, &line).unwrap();
-    fs::File::open(original)
+    fs::File::options()
+        .write(true)
+        .open(original)
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(FROM as u64 + 2000))
         .unwrap();

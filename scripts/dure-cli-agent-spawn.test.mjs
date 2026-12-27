@@ -39,6 +39,7 @@ import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { createPreviewWait } from "../cli/lib/agent-spawn-preview.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
+import { runReceiptGuidance } from "../cli/lib/run-presentation.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
 import {
   agentSpawnLaunchProjection,
@@ -274,6 +275,42 @@ describe("agent spawn query contract", () => {
       expect(formatAgentSpawnQuery(report)).toContain(`${action} Codex CLI 0.179.0 or later`);
       expect(JSON.stringify(report)).not.toContain("private path");
     });
+
+  it("names the step a cloud start is missing, whose it is and what it means", async () => {
+    const report = (code, over = {}, stage = "structured_prompt_delivery") => {
+      const request = { providerId: "codex", idempotencyKey: "spawn-request-1", worktree: { kind: "cloud" }, ...over };
+      const recovery = { stage, error_code: code };
+      return { receipt: { plan: { request }, recovery }, source: { profileId: "local" } };
+    };
+    const said = runReceiptGuidance(report("cloud_sign_in"));
+    expect(said).toContain("Codex Cloud couldn't start this task: Codex needs a ChatGPT sign-in");
+    expect(said).toContain("sign in on the backend's computer with ");
+    expect(said).toContain("Only a person does this step.");
+    expect(said).toContain("Their code goes to OpenAI, and they use up that account's usage.");
+    expect(said).toContain("run the command again with a new --idempotency-key");
+    const registered = { executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "g" } };
+    expect(runReceiptGuidance(report("cloud_sign_in", registered))).toContain("sign in to account work again");
+    expect(runReceiptGuidance(report("cloud_environment_unavailable", registered)))
+      .toContain("dure run --cloud --list-environments --account work --backend local and choose one with --env NAME");
+    // An agent that didn't launch goes on with its key: a new one would leave two.
+    const unlaunched = runReceiptGuidance(report("cloud_claude_github", {}, "structured_launch"));
+    expect(unlaunched).toContain("run the same command with --idempotency-key spawn-request-1");
+    expect(unlaunched).not.toContain("a new --idempotency-key");
+    expect(runReceiptGuidance(report("cloud_environment_unavailable"))).toContain("https://chatgpt.com/cloud-environments/new");
+    // Not a step of the person's, and not a cloud start.
+    expect(runReceiptGuidance(report("cloud_turn_failed"))).toBeNull();
+    expect(runReceiptGuidance(report("cloud_sign_in", { worktree: { kind: "none" } }))).toBeNull();
+    // The backend refuses these before it records a Run.
+    const refused = await collectAgentSpawnQuery({
+      action: "status", idempotencyKey: "spawn-request-1", backend: { profile: profile() },
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code: "cloud_claude_github", message: "private path" } });
+      },
+    });
+    expect(formatAgentSpawnQuery(refused)).toContain("gh auth login was done with a GitHub account that may read");
+    expect(formatAgentSpawnQuery(refused)).toContain("Their code goes to Anthropic");
+    expect(JSON.stringify(refused)).not.toContain("private path");
+  });
 
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
@@ -2252,13 +2289,15 @@ describe("dure run and spawn CLI", () => {
 
   it.each([
     [[], "private", prompt],
+    [["--provider", "claude"], "private", prompt],
     [["--push"], "public", `${prompt}\n\nPush your changes when you are done.`],
     [["--no-push"], "unknown", `${prompt}\n\nDon't publish your changes: don't push them.`],
   ])("sends the push choice %j as words of the task and says what Dure added", async (flags, repository, note) => {
     const root = temporaryRoot();
     const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
-      "agent_spawn.cloud.v1", "agent_conversation.inspect", "agent_conversation.read.v7"], { backendId: "fixture" });
-    const branch = "codex/dure-0123456789abcdef0123";
+      "agent_spawn.cloud.v1", "agent_spawn.cloud_claude.v1", "agent_conversation.inspect", "agent_conversation.read.v7"], { backendId: "fixture" });
+    const provider = flags[1] ?? "codex";
+    const branch = `${provider}/dure-0123456789abcdef0123`;
     let binding;
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "agent_conversation.inspect") return { schemaVersion: 1, binding };
@@ -2288,7 +2327,7 @@ describe("dure run and spawn CLI", () => {
       expect(backend.requests.filter(({ operation }) => operation === "agent_spawn.start").map(({ body }) => body.note))
         .toEqual([note, note]);
       const { cloud } = JSON.parse(result.stdout).summary;
-      expect(cloud).toEqual({ provider: "codex", pushRequest: { branch, repository, message: expect.stringContaining(branch) } });
+      expect(cloud).toMatchObject({ provider, pushRequest: { branch, repository, message: expect.stringContaining(branch) } });
       const text = await run();
       expect(text.status, text.stdout + text.stderr).toBe(0);
       expect(text.stdout).toContain(cloud.pushRequest.message);

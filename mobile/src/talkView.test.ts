@@ -669,6 +669,22 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
 	});
 
+	it.each([
+		["delivery.person_prompt", "team.notDelivered.personPrompt"],
+		["delivery.agent_exited", "team.notDelivered.agentExited"],
+		["delivery.write_failed", "team.notDelivered.writeFailed"],
+		// What this app doesn't know reads as it always did.
+		["delivery.moon_phase", "talk.delivery.other"],
+	])("says why the agent never got a message: %s", async (limit, key) => {
+		query.mockResolvedValue(page([mine(1, "Please check the build", { notDelivered: [{ agent: AGENT, limit }] })]));
+		open();
+		await settle();
+		expect(host.textContent).toContain(t(key, { agent: "login-fix" }));
+		// A receipt under "didn't get this" would say the opposite.
+		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
+		expect(sent("post")).toEqual([]);
+	});
+
 	it("leaves an unconfirmed message for the person to send again by hand", async () => {
 		query.mockResolvedValue(page([mine(1, "Please check the build", {
 			notDelivered: [{ agent: AGENT, limit: "delivery.unconfirmed" }],
