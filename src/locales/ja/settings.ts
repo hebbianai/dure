@@ -94,7 +94,6 @@ export const settings: Record<string, string> = {
 	"settings.backends.commandMessages.label": "コマンドからのメッセージをスマホに送る",
 	"settings.backends.commandMessages.description": "オフにすると、このサーバーのコマンドが dure notify で送ったメッセージは、このコンピュータにのみ表示されます。サーバーのエージェントからのメッセージは引き続きスマホに届きます。",
 	"settings.backends.commandMessages.offTogether": "ここでオフにすると、{host} でもオフになります。",
-	"settings.backends.commandMessages.direct": "{server} と直接ペアリングしたスマホには、サーバーから引き続き届きます。",
 	"settings.backends.messages.stopWith": "{host} を削除したときもオフになります。",
 	"settings.backends.messages.stopped": "{host} を削除したため、メッセージは止まりました。そこのエージェントは手元のエージェントにメッセージを送れません。",
 	"settings.backends.messages.alsoFor": "同じバックエンドの {host} でもオンです。ここでオフにすると、そちらでもオフになります。",

@@ -94,7 +94,6 @@ export const settings: Record<string, string> = {
 	"settings.backends.commandMessages.label": "将命令发来的消息发送到手机",
 	"settings.backends.commandMessages.description": "关闭后，该服务器上的命令通过 dure notify 发送的消息只会显示在这台电脑上。该服务器上的智能体发来的消息仍会送达手机。",
 	"settings.backends.commandMessages.offTogether": "在这里关闭后，{host} 上的这项设置也会关闭。",
-	"settings.backends.commandMessages.direct": "直接与 {server} 配对的手机仍会收到该服务器发来的这些消息。",
 	"settings.backends.messages.stopWith": "移除 {host} 后，消息也会停止。",
 	"settings.backends.messages.stopped": "移除 {host} 时，消息已停止。那里的智能体无法给你的智能体发消息。",
 	"settings.backends.messages.alsoFor": "对同一后端的 {host} 也已开启。在这里关闭，那里也会关闭。",

@@ -97,7 +97,6 @@ export const settings: Record<string, string> = {
 	"settings.backends.commandMessages.onTogether": "여기서 켜면 {host} 호스트에서도 켜집니다.",
 	"settings.backends.commandMessages.direct.one": "{server}에 직접 페어링한 휴대폰({phones})은 그곳에서 보낸 메시지를 계속 받습니다.",
 	"settings.backends.commandMessages.direct.other": "{server}에 직접 페어링한 휴대폰({phones})은 그곳에서 보낸 메시지를 계속 받습니다.",
-	"settings.backends.commandMessages.direct": "{server}에 직접 페어링한 휴대폰은 그곳에서 보낸 메시지를 계속 받습니다.",
 	"settings.backends.messages.stopWith": "{host} 호스트를 제거해도 꺼집니다.",
 	"settings.backends.messages.stopped": "{host} 호스트를 제거하면서 메시지가 꺼졌습니다. 그곳의 에이전트는 내 에이전트에게 메시지를 보낼 수 없습니다.",
 	"settings.backends.messages.alsoFor": "같은 백엔드인 {host} 호스트에도 켜져 있습니다. 여기서 끄면 그곳에서도 꺼집니다.",

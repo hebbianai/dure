@@ -94,7 +94,6 @@ export const settings: Record<string, string> = {
 	"settings.backends.commandMessages.label": "Enviar al teléfono los mensajes de los comandos",
 	"settings.backends.commandMessages.description": "Si lo desactivas, los mensajes que los comandos de ese servidor envíen con dure notify solo se mostrarán en este ordenador. Los mensajes de los agentes de ese servidor seguirán llegando a tu teléfono.",
 	"settings.backends.commandMessages.offTogether": "Si lo desactivas aquí, también se desactiva para {host}.",
-	"settings.backends.commandMessages.direct": "Un teléfono emparejado directamente con {server} seguirá recibiendo esos mensajes del servidor.",
 	"settings.backends.messages.stopWith": "También se detienen si se quita {host}.",
 	"settings.backends.messages.stopped": "Los mensajes se detuvieron al quitar {host}. Los agentes de allí no pueden enviar mensajes a tus agentes.",
 	"settings.backends.messages.alsoFor": "También están activados para {host} (mismo backend). Si los desactivas aquí, también se desactivan allí.",
