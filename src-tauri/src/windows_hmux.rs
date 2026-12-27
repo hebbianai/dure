@@ -1,47 +1,47 @@
 use dure_app::provider_credential_environment_policy_v1;
 use hmux_client::{
-    ClientError, ConnectionInterrupt, ConnectionRecord, CreatedManagedSession,
-    CreatedStandaloneSession, ExactDiscoveryWorker, LocalSessionCatalog,
+    inspect_local_sessions, inspect_local_sessions_exact_isolated, ClientError,
+    ConnectionInterrupt, ConnectionRecord, CreatedManagedSession, CreatedStandaloneSession,
+    ExactDiscoveryWorker, LocalSessionCatalog, ManagedCreateChainStopReceiptV2,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedSessionStopper, ManagedStopRequest,
+    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass,
+    SessionDescriptor, SessionRetirementPolicy, SessionSelector, TerminalDefaultColors,
+    TerminalEnvironment, TerminalSurfaceAccess, TerminalSurfaceAttachment,
+    TerminalSurfaceDetachHandle, TerminalUpstreamHandles,
     MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
-    ManagedCreateChainStopReceiptV2, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedSessionStopper, ManagedStopRequest, PermissionMode, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, SessionClass, SessionDescriptor, SessionRetirementPolicy,
-    SessionSelector, TerminalDefaultColors, TerminalEnvironment, TerminalSurfaceAccess,
-    TerminalSurfaceAttachment, TerminalSurfaceDetachHandle, TerminalUpstreamHandles,
-    inspect_local_sessions, inspect_local_sessions_exact_isolated,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
-    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
 };
 use std::time::Duration;
 use tauri::ipc::{CommandArg, CommandItem, InvokeBody, InvokeError, Response};
 use tauri::{Manager, Runtime, State, WebviewWindow, Window, WindowEvent};
 
 use crate::hmux::wire::retirement::{
-    PaneAttachmentStatus, PaneDepartureReceipt, preserved_receipt, project_receipt,
+    preserved_receipt, project_receipt, PaneAttachmentStatus, PaneDepartureReceipt,
 };
 use crate::hmux::wire::session::{
+    project_exact_session_inspection, project_inspection, project_managed_create, project_session,
     ClientSelectionKind, ExactSessionInspectionResult, ExactSessionTarget, ManagedCreateEcho,
     ManagedCreateSummary, ManagedStopFence, ProbeHealth, SessionPlatform, SessionSummary,
-    project_exact_session_inspection, project_inspection, project_managed_create, project_session,
 };
 use crate::hmux::wire::stream::{
-    StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt, encode_closed_pull_record,
-    encode_control_pull_record, encode_initial_records,
+    encode_closed_pull_record, encode_control_pull_record, encode_initial_records,
+    StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt,
 };
 use crate::hmux::wire::validate_identifier;
 use crate::hmux_input_contract::{
+    input_fence, input_selector, send_command_input, send_fresh_agent_prompt,
     HmuxCommandInputReceipt, HmuxCommandInputRequest, HmuxInitialAgentPromptReceipt,
-    HmuxInitialAgentPromptRequest, HmuxInputFailure, input_fence, input_selector,
-    send_command_input, send_fresh_agent_prompt,
+    HmuxInitialAgentPromptRequest, HmuxInputFailure,
 };
 use crate::managed_create_resolution::{
-    ManagedCreateAdvanceCommandResolution, project_checkout_advance,
+    project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
 use crate::structured_terminal_access::{
     AttachedStream, RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
@@ -532,23 +532,18 @@ impl WindowsHmuxState {
             None => Vec::new(),
         };
         let (operation, create) = request.prepare(command)?;
-        let create = create
-            .with_retirement_policy(
-                SessionRetirementPolicy::AfterGracefulLastClientDepartureV1 {
-                    grace_period_ms: APP_STANDALONE_RETIREMENT_GRACE_MS,
-                },
-            )
-            .map_err(|error| error.to_string())?;
+        let create = create.with_retirement_policy(
+            SessionRetirementPolicy::AfterGracefulLastClientDepartureV1 {
+                grace_period_ms: APP_STANDALONE_RETIREMENT_GRACE_MS,
+            },
+        ).map_err(|error| error.to_string())?;
         let _operation = self
             .operations
             .lock()
             .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
         let catalog = self.catalog()?;
         let created = crate::session_checkout::create_standalone(
-            self.runtime()?,
-            Some(catalog.discovery_root().to_path_buf()),
-            operation,
-            create,
+            self.runtime()?, Some(catalog.discovery_root().to_path_buf()), operation, create,
         )?;
         let descriptor = created.session().descriptor().clone();
         if descriptor.session_class != SessionClass::Standalone {
@@ -851,13 +846,12 @@ impl WindowsHmuxState {
         let delivery = access.delivery(&page.webview_instance_id);
         // Windows binds no provider credentials to a conversation yet, so it
         // observes nothing before the identity record is encoded.
-        let initial_records =
-            encode_initial_records(&surface, &delivery, |_| {}).map_err(|error| {
-                StructuredTerminalAttachFailure::adapter(
-                    "hmux_structured_record_encoding_failed",
-                    error,
-                )
-            })?;
+        let initial_records = encode_initial_records(&surface, &delivery, |_| {}).map_err(|error| {
+            StructuredTerminalAttachFailure::adapter(
+                "hmux_structured_record_encoding_failed",
+                error,
+            )
+        })?;
         let initial_delivery_record_count = initial_records.len();
         let attached = Arc::new(WindowsSurface {
             window_label: page.window_label,
@@ -1325,15 +1319,23 @@ impl WindowsHmuxState {
         session_id: String,
         workspace_id: String,
     ) -> Result<ManagedCreateChainStopReceiptV2, String> {
-        let root = ManagedCreateReconcileRequest::new(idempotency_key, session_id, workspace_id)
-            .map_err(|error| error.to_string())?;
+        let root = ManagedCreateReconcileRequest::new(
+            idempotency_key,
+            session_id,
+            workspace_id,
+        )
+        .map_err(|error| error.to_string())?;
         let runtime = self.runtime()?;
         let catalog = self.catalog()?;
         let _operation = self
             .operations
             .lock()
             .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
-        crate::session_checkout::close(runtime, Some(catalog.discovery_root().to_path_buf()), root)
+        crate::session_checkout::close(
+            runtime,
+            Some(catalog.discovery_root().to_path_buf()),
+            root,
+        )
     }
 }
 
@@ -1422,7 +1424,12 @@ fn run_provider_preflight(
             return Ok(result);
         }
     };
-    result.command_path = Some(resolved_command.command_path.to_string_lossy().into_owned());
+    result.command_path = Some(
+        resolved_command
+            .command_path
+            .to_string_lossy()
+            .into_owned(),
+    );
     result.resolved_path = Some(
         resolved_command
             .resolved_path
@@ -1728,7 +1735,10 @@ pub(crate) async fn hmux_initial_agent_prompt(
     tauri::async_runtime::spawn_blocking(move || state.initial_agent_prompt(request))
         .await
         .map_err(|error| {
-            HmuxInputFailure::unknown("hmux_initial_agent_prompt_task_failed", error.to_string())
+            HmuxInputFailure::unknown(
+                "hmux_initial_agent_prompt_task_failed",
+                error.to_string(),
+            )
         })?
 }
 
@@ -1869,9 +1879,9 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
     use terminal_state_protocol::{
-        ENVELOPE_MAGIC, InputIntent, ResizeInputIntent, TerminalStateRecord, TextInputIntent,
         decode_record, encode_record_for_minor, input_intent, input_receipt, resize_receipt,
-        terminal_state_record,
+        terminal_state_record, InputIntent, ResizeInputIntent, TerminalStateRecord,
+        TextInputIntent, ENVELOPE_MAGIC,
     };
 
     #[test]
@@ -1981,10 +1991,9 @@ mod tests {
             "{}",
             std::fs::read_to_string(&said).unwrap_or_default()
         );
-        assert!(
-            root.join("application/backend/application-state.sqlite3")
-                .is_file()
-        );
+        assert!(root
+            .join("application/backend/application-state.sqlite3")
+            .is_file());
     }
 
     #[test]
@@ -2127,12 +2136,10 @@ mod tests {
                 RequestedTerminalSurfaceAccess::Writer,
             )
             .expect("native Windows adapter must attach its structured terminal surface");
-        assert!(
-            attached
-                .selected_capabilities
-                .iter()
-                .any(|capability| capability == "terminal_state_binary_v1")
-        );
+        assert!(attached
+            .selected_capabilities
+            .iter()
+            .any(|capability| capability == "terminal_state_binary_v1"));
         let seed = next_binary_record(
             &state,
             &observer_one,
@@ -2281,12 +2288,10 @@ mod tests {
             state.asking_page("main", "windows-adapter-webview-3".to_string());
         assert_eq!(state.end_page("another-window"), 0);
         assert_eq!(state.end_page("main"), 1);
-        assert!(
-            state
-                .next_structured_terminal_record(&observer_three, "windows-adapter-webview-3")
-                .unwrap_err()
-                .starts_with("hmux_structured_pull_retired")
-        );
+        assert!(state
+            .next_structured_terminal_record(&observer_three, "windows-adapter-webview-3")
+            .unwrap_err()
+            .starts_with("hmux_structured_pull_retired"));
         let observer_late = "windows-adapter-observer-late".to_string();
         cleanup.observer_ids.push(observer_late.clone());
         let late = state

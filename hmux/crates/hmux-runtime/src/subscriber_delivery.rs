@@ -1136,11 +1136,9 @@ mod tests {
                 conversation_id: "second".into(),
                 source: ProviderConversationIdentitySource::ProviderEvent,
             });
-        assert!(
-            observer.deliver(&mut PreparedFrame::new(FrameBody::AgentRuntimeState(
-                state.clone()
-            )))
-        );
+        assert!(observer.deliver(&mut PreparedFrame::new(FrameBody::AgentRuntimeState(
+            state.clone()
+        ))));
         assert!(observer.deliver(&mut PreparedFrame::new(identity.clone())));
         state.revision += 1;
         let latest = FrameBody::AgentRuntimeState(state);
@@ -1295,9 +1293,10 @@ mod tests {
                 terminal_epoch: "terminal-ordered-encoding".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
-                    viewport_frame(1, "prepared-before-receipt"),
-                ))),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(viewport_frame(
+                    1,
+                    "prepared-before-receipt",
+                )))),
             },
             4,
             true,
@@ -1360,9 +1359,7 @@ mod tests {
                 terminal_epoch: "terminal-legacy".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
-                    frame.clone(),
-                ))),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame.clone()))),
             },
             4,
             false,
@@ -1379,9 +1376,7 @@ mod tests {
                 terminal_epoch: "terminal-maximum".into(),
                 through_output_seq: 1,
                 state_revision: 1,
-                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(
-                    frame.clone(),
-                ))),
+                body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame.clone()))),
             },
             4,
             true,
