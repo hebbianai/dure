@@ -272,6 +272,8 @@ describe("AgentPanel", () => {
 				expect(screen.queryByRole("button", { name })).toBeNull();
 				act(() => { vi.advanceTimersByTime(1); });
 				const button = screen.getByRole("button", { name });
+				// The button stands there because the pane may not reconnect by itself.
+				expect(screen.queryByText(t("workspace.rehost.progressDescription"))).toBeNull();
 				expect(inspect).not.toHaveBeenCalled();
 				if (answer === "refresh-unavailable") {
 					const pane = renderHook(() => usePaneRehostAction({

@@ -366,7 +366,7 @@ export function StructuredTerminalRecoveryStatus({
 					<Button
 						type="button"
 						variant="outline"
-						size="sm"
+						size="xs"
 						onClick={restart.finish}
 						disabled={restart.busy}
 					>

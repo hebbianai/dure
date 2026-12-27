@@ -35,7 +35,7 @@ export function AgentPanel(props: AgentPanelDockProps) {
 			pane={props.api}
 			contentSpeaks={statusCard.shown && !finish?.ready}
 			replacementAction={finish?.ready && (
-				<Button type="button" variant="outline" size="sm" onClick={finish.finish} disabled={finish.busy}>
+				<Button type="button" variant="outline" size="sm" className="text-foreground" onClick={finish.finish} disabled={finish.busy}>
 					{t("agents.restart.action")}
 				</Button>
 			)}

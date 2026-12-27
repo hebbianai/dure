@@ -75,9 +75,11 @@ export function PaneRehostBoundary({
 							<p className="text-sm font-medium text-foreground">
 								{replacement ?? t("workspace.rehost.progress")}
 							</p>
-							<p className="text-xs leading-5">
-								{t("workspace.rehost.progressDescription")}
-							</p>
+							{!replacementAction && (
+								<p className="text-xs leading-5">
+									{t("workspace.rehost.progressDescription")}
+								</p>
+							)}
 						</div>
 						{replacementAction}
 					</PanelStatus>

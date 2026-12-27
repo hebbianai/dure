@@ -358,6 +358,11 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						/>
 					) : (
 						<div className="flex flex-wrap gap-2">
+							{restart && (
+								<span role="status" className="basis-full text-xs text-muted-foreground">
+									{t("agents.restart.restarting")}
+								</span>
+							)}
 							<Button
 								type="button"
 								variant="outline"
@@ -374,9 +379,6 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							>
 								{t("work.detail.showInSpace")}
 							</Button>
-							{restart && (
-								<span role="status">{t("agents.restart.restarting")}</span>
-							)}
 							{finish?.ready && (
 								<Button type="button" variant="outline" size="sm" onClick={finish.finish} disabled={finish.busy}>
 									{t("agents.restart.action")}
