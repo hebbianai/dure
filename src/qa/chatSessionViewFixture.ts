@@ -104,6 +104,7 @@ export function qaChatSessionView({
 		readProviderHistory: async () => null,
 		send: noop,
 		resendFailedTurn: noop,
+		answerCloudQuestion: noop,
 		retryTurn: noop,
 		editRetryableTurn: async () => undefined,
 		answerPending: noop,

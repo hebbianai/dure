@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
+import {
+	readCloudChangesWaiting,
+	readCloudPushRequest,
+	readCloudResult,
+} from "@/lib/agents/chat/cloudResult";
 
 const evidence = (value: unknown, namespace = "dure", kind = "cloud_result") =>
 	({ type: "provider_evidence", namespace, kind, value }) as const;
@@ -37,7 +41,27 @@ describe("readCloudPushRequest", () => {
 		for (const repository of ["private", "internal", "public", "unknown"])
 			expect(read({ branch, repository })).toBe(`agents.chat.cloudPush.${repository}`);
 		expect(read({ branch, repository: "newer" })).toBe("agents.chat.cloudPush.unknown");
+		expect(read({ branch, repository: "public", allowed: true })).toBe("agents.chat.cloudPush.allowed");
 		expect(read({ repository: "private" })).toBeUndefined();
 		expect(read({ branch, repository: "private" }, "cloud_result")).toBeUndefined();
+	});
+});
+
+describe("readCloudChangesWaiting", () => {
+	it("reads the question, and a repository to remember only where it is named", () => {
+		const branch = "codex/dure-1";
+		const read = (value: unknown, kind = "cloud_changes_waiting") =>
+			readCloudChangesWaiting(evidence(value, "dure", kind));
+		expect(read({ branch, repository: "public", name: "sample/repo" })).toEqual({
+			branch,
+			repository: "sample/repo",
+			copy: "agents.chat.cloudQuestion.public",
+		});
+		expect(read({ branch, repository: "newer" })).toEqual({
+			branch,
+			copy: "agents.chat.cloudQuestion.unknown",
+		});
+		expect(read({ repository: "public" })).toBeUndefined();
+		expect(read({ branch, repository: "public" }, "cloud_result")).toBeUndefined();
 	});
 });

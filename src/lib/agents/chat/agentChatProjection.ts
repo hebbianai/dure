@@ -6,7 +6,11 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
+import {
+	readCloudChangesWaiting,
+	readCloudPushRequest,
+	readCloudResult,
+} from "@/lib/agents/chat/cloudResult";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -557,7 +561,7 @@ export function projectAgentChatTranscript(
 			blocks.push(...standaloneBlocks(row));
 			continue;
 		}
-		if (readCloudResult(body)) {
+		if (readCloudResult(body) || readCloudChangesWaiting(body)) {
 			cloudResult = row;
 			continue;
 		}

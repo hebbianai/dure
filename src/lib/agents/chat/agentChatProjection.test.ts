@@ -1190,6 +1190,14 @@ describe("agent chat projection", () => {
 		// The start of the turn is on an earlier page.
 		expect(kinds([...rows.slice(1), ended])).toEqual(["turn", "provider_evidence"]);
 		expect(kinds(rows)).toEqual(["turn"]);
+		// So do changes that the turn left in the cloud.
+		const left = row(4);
+		left.item.body = {
+			...result.item.body,
+			kind: "cloud_changes_waiting",
+			value: { branch: "codex/dure-1", repository: "public" },
+		};
+		expect(kinds([...rows.slice(0, 2), left, ended])).toEqual(["turn", "provider_evidence"]);
 		// It stays with its own turn when another follows.
 		const next = [
 			lifecycleRow(6, "turn_started", { turnId: "turn-2", clientMessageId: "message-2" }),

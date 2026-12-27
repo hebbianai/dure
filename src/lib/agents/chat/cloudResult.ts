@@ -1,11 +1,15 @@
 /** Reads what Dure asked a cloud agent to do with its changes, and where they
  * are, which the backend keeps in the turn as evidence (dure-app
- * `AgentCloudPushRequestV1`, `AgentCloudResultV1`). */
+ * `AgentCloudPushRequestV1`, `AgentCloudResultV1`,
+ * `AgentCloudChangesWaitingV1`). */
 
 import type { AgentTimelineItemBodyV1 } from "@/lib/agents/chat/agentConversationTypes";
 
 /** dure_app::AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1 */
 const CLOUD_RESULT_EVIDENCE_KIND = "cloud_result";
+
+/** dure_app::AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1 */
+const CLOUD_CHANGES_WAITING_EVIDENCE_KIND = "cloud_changes_waiting";
 
 /** dure_app::AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1 */
 const CLOUD_PUSH_REQUEST_EVIDENCE_KIND = "cloud_push_request";
@@ -42,10 +46,19 @@ const PUSH_COPY = {
 	unknown: "agents.chat.cloudPush.unknown",
 } as const;
 
+const PUSH_ALLOWED_COPY = "agents.chat.cloudPush.allowed";
+
 export interface CloudPushRequest {
 	readonly branch: string;
-	readonly copy: (typeof PUSH_COPY)[keyof typeof PUSH_COPY];
+	/** Dure asked for a push because the person allowed it for the project. */
+	readonly allowed: boolean;
+	readonly copy: (typeof PUSH_COPY)[keyof typeof PUSH_COPY] | typeof PUSH_ALLOWED_COPY;
 }
+
+/** Who sees a push there. Any other word reads as one nobody could tell. */
+const repositoryOf = (value: unknown): keyof typeof PUSH_COPY =>
+	Object.keys(PUSH_COPY).find((known): known is keyof typeof PUSH_COPY => known === value) ??
+	"unknown";
 
 /** What Dure added to the message that opened this turn; undefined for any
  * other body. */
@@ -54,12 +67,39 @@ export function readCloudPushRequest(
 ): CloudPushRequest | undefined {
 	const value = branchEvidence(body, CLOUD_PUSH_REQUEST_EVIDENCE_KIND);
 	if (!value) return undefined;
-	// Only a private repository is asked by default, so any other one this app
-	// doesn't know reads as one nobody could tell.
-	const repository = Object.keys(PUSH_COPY).find((known) => known === value.repository);
+	const allowed = value.allowed === true;
 	return {
 		branch: value.branch,
-		copy: PUSH_COPY[(repository as keyof typeof PUSH_COPY | undefined) ?? "unknown"],
+		allowed,
+		copy: allowed ? PUSH_ALLOWED_COPY : PUSH_COPY[repositoryOf(value.repository)],
+	};
+}
+
+const WAITING_COPY = {
+	private: "agents.chat.cloudQuestion.private",
+	internal: "agents.chat.cloudQuestion.internal",
+	public: "agents.chat.cloudQuestion.public",
+	unknown: "agents.chat.cloudQuestion.unknown",
+} as const;
+
+/** Changes that a cloud agent's turn left in the cloud. */
+export interface CloudChangesWaiting {
+	readonly branch: string;
+	/** `owner/name` on GitHub, which a lasting yes is given for. */
+	readonly repository?: string;
+	/** Asks whether to bring them here, and says who would see the branch. */
+	readonly copy: (typeof WAITING_COPY)[keyof typeof WAITING_COPY];
+}
+
+export function readCloudChangesWaiting(
+	body: AgentTimelineItemBodyV1,
+): CloudChangesWaiting | undefined {
+	const value = branchEvidence(body, CLOUD_CHANGES_WAITING_EVIDENCE_KIND);
+	if (!value) return undefined;
+	return {
+		branch: value.branch,
+		...(typeof value.name === "string" && value.name ? { repository: value.name } : {}),
+		copy: WAITING_COPY[repositoryOf(value.repository)],
 	};
 }
 

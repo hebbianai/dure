@@ -39,6 +39,8 @@ pub(crate) async fn cloud_push_take_back<R: tauri::Runtime>(
     repository: String,
 ) -> Result<(), String> {
     main_window_only(&window, "cloud_push_take_back")?;
-    in_homes(move |dure_home, _| dure_provider_profile::take_back_cloud_push(&dure_home, &repository))
-        .await
+    in_homes(move |dure_home, _| {
+        dure_provider_profile::take_back_cloud_push(&dure_home, &repository)
+    })
+    .await
 }

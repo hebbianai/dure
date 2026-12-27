@@ -67,6 +67,9 @@ export interface AgentChatSessionSnapshot {
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
+	/** The changes left in the cloud (`openCloudQuestion`) that the person
+	 * answered for: a yes that was sent, or Not now. */
+	answeredCloudQuestion?: string;
 	/** The runtime for which the backend last refused the composer's input, as
 	 * it does for a Chat its person stopped. A Resume starts another one. */
 	inputRefusedFor?: AgentProviderRuntimeFenceV1;
@@ -188,6 +191,9 @@ interface AgentChatSessionActions {
 	/** Sends the latest failed turn's own message again, at most once for
 	 * that failure (`canResendFailedTurn`). */
 	resendFailedTurn(): Promise<void>;
+	/** Answers whether to bring the newest turn's changes from the cloud:
+	 * `message` asks the agent for them, none is Not now. */
+	answerCloudQuestion(message?: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

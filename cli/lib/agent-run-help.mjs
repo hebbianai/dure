@@ -53,7 +53,7 @@ Follow-ups are queued from standard input. Open Claude to
 read replies or stop the remote session. Set up environments at https://claude.ai/code.
 Only Codex accepts --env.
 Codex starts from what's pushed to GitHub. When the project's repository on
-GitHub is private, Dure asks Codex to push its changes to a branch that Dure names, unless the
+GitHub is private, or you chose Always for this project in the app, Dure asks Codex to push its changes to a branch that Dure names, unless the
 task says not to publish. Otherwise, also when Dure can't tell, it asks Codex to push only if
 the task asks for it. --push adds a request to push to the task, --no-push one not to publish;
 both work for Codex and Claude. Dure brings the pushed branch into the project when the turn
