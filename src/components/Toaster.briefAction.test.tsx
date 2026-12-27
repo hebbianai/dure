@@ -46,6 +46,23 @@ describe("a brief toast's action", () => {
 		expect(other.querySelector("code")).toBeNull();
 	});
 
+	it("puts the action below the text in a narrow column, and leaves the close beside it", () => {
+		render(<BriefToasts className="" />);
+		act(() => {
+			shown.push(
+				showErrorToast("The backend needs an update.", {
+					action: { label: "Check for updates", run: () => {} },
+				}),
+			);
+		});
+		const notice = screen.getByRole("alert");
+		expect(notice.closest(".\\@container\\/notices")).toBeTruthy();
+		const wrapping = notice.querySelector(".\\@max-sm\\/notices\\:flex-wrap");
+		expect(wrapping?.contains(screen.getByRole("button", { name: "Check for updates" }))).toBe(true);
+		expect(wrapping?.textContent).toContain("The backend needs an update.");
+		expect(screen.getAllByRole("button").filter((button) => !wrapping?.contains(button))).toHaveLength(1);
+	});
+
 	it("draws no action for a report without one", () => {
 		render(<BriefToasts className="" />);
 		act(() => {

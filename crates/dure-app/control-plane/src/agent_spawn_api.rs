@@ -1106,13 +1106,51 @@ mod tests {
             agent_id: receipt.plan.agent_id.clone(),
             run: receipt.operation_id.clone(),
         };
+        let other = dure_app::PullRequestEventSubjectV1 {
+            run: dure_app::OperationIdV1::new("off-page").unwrap(),
+            ..subject.clone()
+        };
+        let event = |kind, number, owner, at| {
+            dure_app::PullRequestEventV1::observed(
+                kind,
+                dure_app::PullRequestRefV1 {
+                    number,
+                    url: format!("https://github.com/example/app/pull/{number}"),
+                    ..reference.clone()
+                },
+                owner,
+                at,
+                250,
+            )
+        };
+        use dure_app::PullRequestEventKindV1::{Closed, Opened, Reopened};
         store
             .record_pull_request_events(&[
+                // Only the opening or merge puts a pull request on this Run.
+                event(Opened, 13, other.clone(), 100),
+                event(Closed, 13, subject.clone(), 120),
+                event(Reopened, 13, subject.clone(), 140),
+                event(Opened, 14, subject.clone(), 100),
+                event(Closed, 14, other, 120),
                 dure_app::PullRequestEventV1::observed(
                     dure_app::PullRequestEventKindV1::Opened,
                     reference.clone(),
                     subject.clone(),
                     100,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Reopened,
+                    reference.clone(),
+                    subject.clone(),
+                    140,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Closed,
+                    reference.clone(),
+                    subject.clone(),
+                    120,
                     150,
                 ),
                 dure_app::PullRequestEventV1::observed(
@@ -1143,8 +1181,17 @@ mod tests {
             serde_json::json!([{
                 "number": 12,
                 "url": "https://github.com/example/app/pull/12",
+                "state": "merged",
                 "openedAtMs": 100,
+                "closedAtMs": 120,
+                "reopenedAtMs": 140,
                 "mergedAtMs": 200
+            }, {
+                "number": 14,
+                "url": "https://github.com/example/app/pull/14",
+                "state": "closed",
+                "openedAtMs": 100,
+                "closedAtMs": 120
             }])
         );
         // Every repository is observed, so the page carries no notices.
