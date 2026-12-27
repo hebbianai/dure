@@ -300,7 +300,7 @@ pub fn account_login_identity(
             )?;
             codex_identity_at(
                 &account,
-                Path::new(dure_provider_profile::sign_in::CODEX_SYSTEM_DIRECTORY),
+                &dure_provider_profile::sign_in::codex_system_directory(),
             )
         }
         // The login the usage check last read, so that the name shown is that

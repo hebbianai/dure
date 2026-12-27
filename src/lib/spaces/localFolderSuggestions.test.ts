@@ -110,6 +110,20 @@ describe("localFolderSuggestions", () => {
 		expect(suggestions.map((s) => s.path)).toEqual(["/other"]);
 	});
 
+	it("knows a Windows repository by either way its folder is written", () => {
+		const records = [
+			record({
+				cwd: "C:\\work\\app\\.worktrees\\task",
+				repositoryRoot: "C:\\work\\app\\.worktrees\\task",
+				repositoryCommonDir: "C:\\work\\app\\.git",
+			}),
+		];
+		expect(localFolderSuggestions({ records, registeredPaths: [] })).toEqual([
+			expect.objectContaining({ path: "C:\\work\\app", name: "app" }),
+		]);
+		expect(localFolderSuggestions({ records, registeredPaths: ["C:/work/app"] })).toEqual([]);
+	});
+
 	it("ignores remote sessions and unusable paths", () => {
 		const suggestions = localFolderSuggestions({
 			records: [

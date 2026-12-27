@@ -360,6 +360,7 @@ pub(super) struct Chat {
     pub(super) organization: OrgId,
     pub(super) plans: ResourceId,
     /// Zoe's record of Harbor, as her app kept it on joining.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) zoe: Kept,
 }
 

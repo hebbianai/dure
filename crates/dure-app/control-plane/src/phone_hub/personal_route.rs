@@ -1065,7 +1065,12 @@ async fn give(
         at_home,
     };
     inbox
-        .deliver_with(state, message, false, Some(typing))
+        .deliver_with(
+            state,
+            message,
+            false,
+            Some(crate::agent_inbox::Typing::Work(typing)),
+        )
         .await
 }
 
