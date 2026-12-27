@@ -1125,7 +1125,8 @@ impl TerminalReplay {
                 continue;
             }
             return Some(
-                text.strip_prefix(['·', '✢', '✳', '✶', '✻', '✽'])
+                // On Linux Claude draws `*` where macOS shows `✳`.
+                text.strip_prefix(['·', '✢', '✳', '*', '✶', '✻', '✽'])
                     .and_then(|s| s.strip_prefix(" Compacting conversation…"))
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(" (")),
             );

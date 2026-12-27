@@ -1800,13 +1800,15 @@ fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound
 }
 
 // Claude Code 2.1.358, successive frames recorded 400 ms apart.
-const CLAUDE_FRAMES: [&str; 6] = [
+const CLAUDE_FRAMES: [&str; 7] = [
     "✽ Compacting conversation… (0s)",
     "✳ Compacting conversation… (0s · ↓ 3 tokens)",
     "· Compacting conversation… (1s · ↓ 28 tokens)",
     "✻ Compacting conversation… (2s · ↓ 220 tokens)",
     "✢ Compacting conversation… (3s · ↓ 279 tokens)",
     "✶ Compacting conversation… (4s · ↓ 517 tokens)",
+    // Linux draws this where macOS shows `✳`.
+    "* Compacting conversation… (5s · ↓ 530 tokens)",
 ];
 
 fn preparing() -> AgentStateReportObservation {
