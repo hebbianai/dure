@@ -6,6 +6,8 @@ pub const SPEECH_RATE: u32 = 16_000;
 /// Below this the recording holds no voice: a room's noise floor, or a muted
 /// microphone. An engine asked to read silence writes words nobody said.
 const SILENCE_RMS: f32 = 0.002;
+/// A moment this much quieter than the loudest one is the room, not the voice.
+const QUIET_SHARE: f32 = 0.02;
 /// Shorter than this is a click on the button, not a word.
 const SHORTEST_SPEECH_SAMPLES: usize = SPEECH_RATE as usize * 3 / 10;
 
@@ -14,7 +16,8 @@ const SHORTEST_SPEECH_SAMPLES: usize = SPEECH_RATE as usize * 3 / 10;
 pub struct Speech(Vec<f32>);
 
 impl Speech {
-    /// Mixes the channels down and resamples to [`SPEECH_RATE`].
+    /// Mixes the channels down, resamples to [`SPEECH_RATE`] and leaves out the
+    /// quiet before and after the voice.
     pub fn from_captured(captured: &Captured) -> Self {
         let channels = usize::from(captured.channels.max(1));
         let mono: Vec<f32> = captured
@@ -22,7 +25,11 @@ impl Speech {
             .chunks_exact(channels)
             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
             .collect();
-        Self(resample(&mono, captured.sample_rate, SPEECH_RATE))
+        Self(without_quiet_ends(resample(
+            &mono,
+            captured.sample_rate,
+            SPEECH_RATE,
+        )))
     }
 
     pub fn samples(&self) -> &[f32] {
@@ -35,11 +42,31 @@ impl Speech {
             return false;
         }
         // By its loudest moment: one word in a long quiet is still a word.
-        self.0.chunks(SHORTEST_SPEECH_SAMPLES).any(|moment| {
-            let power = moment.iter().map(|s| s * s).sum::<f32>() / moment.len() as f32;
-            power.sqrt() >= SILENCE_RMS
-        })
+        loudness(&self.0).any(|moment| moment >= SILENCE_RMS)
     }
+}
+
+/// How loud each moment is, a moment being as long as the shortest word.
+fn loudness(samples: &[f32]) -> impl DoubleEndedIterator<Item = f32> + ExactSizeIterator + '_ {
+    samples
+        .chunks(SHORTEST_SPEECH_SAMPLES)
+        .map(|moment| (moment.iter().map(|s| s * s).sum::<f32>() / moment.len() as f32).sqrt())
+}
+
+/// An engine fills a long quiet with words nobody said. One quiet moment stays
+/// at each end, for a word that starts or ends softly.
+fn without_quiet_ends(mut samples: Vec<f32>) -> Vec<f32> {
+    let loudest = loudness(&samples).fold(0.0, f32::max);
+    let voiced = |moment: f32| moment >= SILENCE_RMS.max(loudest * QUIET_SHARE);
+    let (Some(first), Some(last)) = (
+        loudness(&samples).position(voiced),
+        loudness(&samples).rposition(voiced),
+    ) else {
+        return samples;
+    };
+    samples.truncate((last + 2) * SHORTEST_SPEECH_SAMPLES);
+    samples.drain(..first.saturating_sub(1) * SHORTEST_SPEECH_SAMPLES);
+    samples
 }
 
 /// Averages over each output sample's span when the rate goes down, which
@@ -118,6 +145,30 @@ mod tests {
         assert_eq!(
             Speech::from_captured(&captured).samples(),
             captured.samples.as_slice()
+        );
+    }
+
+    #[test]
+    fn the_quiet_around_the_voice_is_left_out_and_the_pause_within_it_stays() {
+        let word = tone(16_000, 220.0, 0.9, 1).samples;
+        let quiet = |seconds: usize| vec![0.0005f32; seconds * 16_000];
+        let said = [word.clone(), quiet(3), word].concat();
+        let speech = Speech::from_captured(&Captured {
+            samples: [quiet(20), said.clone(), quiet(10)].concat(),
+            channels: 1,
+            sample_rate: 16_000,
+        });
+        assert!(speech.has_voice());
+        let around = speech.samples().len() - said.len();
+        assert!(
+            (1..=4 * SHORTEST_SPEECH_SAMPLES).contains(&around),
+            "{around}"
+        );
+        assert!(
+            speech
+                .samples()
+                .windows(said.len())
+                .any(|part| part == said)
         );
     }
 
