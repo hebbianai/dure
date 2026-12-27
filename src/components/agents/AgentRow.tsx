@@ -259,7 +259,9 @@ export function AgentRow({
 		// limit caused says which, and when it resets.
 		row.status &&
 		!(row.status.kind === "error" && row.limitResetsAtMs !== undefined)
-			? agentRowStatusLabel(row.status)
+			? row.status.kind === "error" && row.dot.state === "limit"
+				? activityLabel("limit")
+				: agentRowStatusLabel(row.status)
 			: (agentRecoveryText(row, now) ??
 				(variant === "card" && row.dot.state && !row.dot.unnamed
 					? activityLabel(row.dot.state)

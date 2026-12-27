@@ -14,7 +14,8 @@ pub struct CodexFileSettings {
     pub inputs: BTreeSet<PathBuf>,
 }
 
-pub const CODEX_SYSTEM_DIRECTORY: &str = "/etc/codex";
+#[cfg(not(windows))]
+const CODEX_SYSTEM_DIRECTORY: &str = "/etc/codex";
 
 /// Only a file-only store makes a missing auth.json proof of sign-out.
 pub fn codex_uses_file_store(account: &Path, system: &Path) -> bool {
@@ -27,6 +28,12 @@ pub fn codex_system_directory() -> PathBuf {
     if let Some(dir) = std::env::var_os("DURE_TEST_CODEX_SYSTEM_DIR") {
         return dir.into();
     }
+    #[cfg(windows)]
+    return std::env::var_os("ProgramData")
+        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+        .join("OpenAI")
+        .join("Codex");
+    #[cfg(not(windows))]
     PathBuf::from(CODEX_SYSTEM_DIRECTORY)
 }
 

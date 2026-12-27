@@ -25,6 +25,7 @@ const RESTS: Readonly<Record<AgentDisplayState, boolean>> = {
 	input: false,
 	blocked: false,
 	error: false,
+	limit: false,
 	signedOut: false,
 };
 

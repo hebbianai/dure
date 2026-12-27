@@ -35,7 +35,10 @@ import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useTerminalGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { currentLang, t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -129,7 +132,7 @@ function TerminalAgentAsks({
 	}
 	const matchedLimit = matchedLimitReached(runtime, limitReached);
 	const failure =
-		state === "error" || state === "input"
+		isFailedDisplayState(state) || state === "input"
 			? terminalTurnFailure(runtime, matchedLimit)
 			: undefined;
 	if (failure && stoppedAtLimit(failure.reason)) {
@@ -171,7 +174,7 @@ function ChatAgentAsks({
 	line: ReactNode;
 }) {
 	const { state } = useAgentDisplayState(agent);
-	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
+	if (isFailedDisplayState(state)) return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (

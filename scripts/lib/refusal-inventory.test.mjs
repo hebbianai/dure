@@ -57,6 +57,10 @@ test("reports each reason once with its producers, leaving consumers and tests o
       'mod tests {',
       '  return Err("example_unavailable");',
       '}',
+      '#[cfg(all(test, unix))]',
+      'mod unix_tests {',
+      '  return Err("example_expired");',
+      '}',
       'f().map_err(|_| "binding_stale")?',
     ].join("\n"),
     "cli/lib/send.mjs": 'const SEND_UNAVAILABLE =\n  "send_unavailable";',
@@ -87,7 +91,7 @@ test("reports each reason once with its producers, leaving consumers and tests o
     ["session_writer_conflict", "harm"],
     ["target_ambiguous", "ambiguous"],
   ]);
-  expect(rows[0].sites[0]).toMatch(/call.rs:9$/);
+  expect(rows[0].sites[0]).toMatch(/call.rs:13$/);
   expect(rows[1].sites).toHaveLength(2);
 });
 

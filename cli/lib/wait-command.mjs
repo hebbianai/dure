@@ -525,8 +525,10 @@ export async function collectWait(options, {
         if (subject === "first_prompt") {
           const epoch = runtime?.generation?.terminalEpoch ?? asking.epoch();
           if (epoch === target.terminalEpoch && answer) lastError = undefined;
-          firstPrompt = (epoch && epoch !== target.terminalEpoch) || endedHost(lastError)
-            ? { state: "unknown" } : firstPromptAnswer(runtime?.agentRuntimeState?.freshPrompt) ?? firstPrompt;
+          const currentPrompt = firstPromptAnswer(runtime?.agentRuntimeState?.freshPrompt) ?? firstPrompt;
+          const gone = endedHost(lastError) || report.session?.liveness?.state === "exited";
+          firstPrompt = (epoch && epoch !== target.terminalEpoch) || (gone && !["written", "let_go"].includes(currentPrompt?.state))
+            ? { state: "unknown" } : currentPrompt;
         }
         if (subject === "first_prompt" ? !lastError || firstPrompt?.state === "unknown" : (firstPrompt || current) && report.receipt) {
           observation = report.receipt ?? runtime?.agentRuntimeState ?? null;

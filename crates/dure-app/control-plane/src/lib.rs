@@ -895,6 +895,7 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
@@ -1107,7 +1108,7 @@ enum BackendFailureDispositionV1 {
     Terminal,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct BackendDispatchError {
     code: String,
     message: String,
@@ -1124,6 +1125,13 @@ impl BackendDispatchError {
             details: None,
             disposition: BackendFailureDispositionV1::RetrySame,
         }
+    }
+
+    fn deadline_exceeded() -> Self {
+        Self::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )
     }
 
     fn terminal(code: &str) -> Self {
@@ -2377,7 +2385,24 @@ async fn show_session(state: &ServiceState, body: &SessionsShowBody) -> Result<V
     if let Some(workspace_id) = &body.workspace_id {
         arguments.extend(["--workspace".into(), workspace_id.clone()]);
     }
-    let mut session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
+    let mut session = match query_hmux_sessions(&state.hmux_identity, &arguments).await {
+        Err(error) if error == "hmux_session_query_failed" && body.workspace_id.is_some() => {
+            // A failed show alone proves nothing. Only exact discovery can confirm
+            // that the manifest is gone or the recorded session has exited.
+            use hmux_client::{LocalSessionCatalog, SessionLifecycle, SessionSelector};
+            let catalog = LocalSessionCatalog::new(&state.hmux_identity.discovery_root);
+            let selector = SessionSelector::new(&body.session_id, body.workspace_id.clone());
+            let lookup = tokio::task::spawn_blocking(move || catalog.find(&selector));
+            return Err(match timeout(HMUX_QUERY_TIMEOUT, lookup).await {
+                Ok(Ok(Err(e))) if e.is_session_absent() => "hmux_session_not_found".into(),
+                Ok(Ok(Ok(s))) if s.lifecycle == SessionLifecycle::Exited => {
+                    "hmux_session_exited".into()
+                }
+                _ => error,
+            });
+        }
+        result => result?,
+    };
     if !session.is_object()
         || session["session_id"] != body.session_id
         || body
@@ -4774,6 +4799,9 @@ async fn dispatch_authorized(
         agent_start::CHOOSE_PLACE => {
             boxed_operation(|| agent_start::choose_place(state, &request.body)).await
         }
+        agent_spawn_preview::suggest::OPERATION => {
+            boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -5370,16 +5398,10 @@ fn execution_result(
         RequestExecutionOutcome::Completed(result) => result,
         RequestExecutionOutcome::ResponseDeadlineExceeded => {
             log_request_deadline_exceeded(operation, elapsed);
-            Err(BackendDispatchError::retry_same(
-                "backend_request_deadline_exceeded",
-                "backend request deadline exceeded",
-            ))
+            Err(BackendDispatchError::deadline_exceeded())
         }
         // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )),
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::deadline_exceeded()),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",

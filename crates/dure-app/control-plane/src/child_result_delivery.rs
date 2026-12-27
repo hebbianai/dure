@@ -445,10 +445,14 @@ impl LinkedChild {
         now.saturating_sub(i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX))
     }
 
+    fn is_old(&self, now: i64) -> bool {
+        now.saturating_sub(self.created_at_ms) > OLD_RUN_MS
+    }
+
     /// Keeps what an old Run already showed when it was first read as no news
     /// ([`OLD_RUN_MS`]).
     fn note_old_news(&mut self, observed: &ObservedOutcome, now: i64) {
-        if now.saturating_sub(self.created_at_ms) > OLD_RUN_MS
+        if self.is_old(now)
             && matches!(
                 observed.outcome,
                 ChildOutcomeV1::TurnCompleted
@@ -472,10 +476,22 @@ impl LinkedChild {
 
     /// Takes in its part in its Chat parent's notice.
     fn take_in(&mut self, part: &ChildResultNoticeV1) {
-        self.loss_told |= part
-            .heard
-            .as_ref()
-            .is_some_and(|m| m.starts_with("first_prompt:"));
+        // A later outcome for this terminal could only follow the loss. A
+        // queued loss itself still has to reach the lead.
+        if let Some(epoch) = self.held_epoch.as_deref() {
+            let pending = part.pending.as_ref().map(|p| &p.marker);
+            self.loss_told |= part
+                .heard
+                .iter()
+                .chain(&part.heard_turn)
+                .chain(pending.filter(|m| !m.starts_with("first_prompt:")))
+                .any(|marker| {
+                    marker.split_once(':').is_some_and(|(_, rest)| {
+                        rest == epoch
+                            || rest.strip_prefix(epoch).is_some_and(|s| s.starts_with(':'))
+                    })
+                });
+        }
         self.heard_turn.clone_from(&part.heard_turn);
         self.waiting_in = part
             .pending
@@ -909,8 +925,7 @@ async fn deliver_outcome(
         child.terminal = None;
         return Ok(nothing(child));
     }
-    let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
-    let observation = observe_child(state, operation_id, child, turns_reported).await?;
+    let observation = observe_child(state, operation_id, child, notify).await?;
     let mut pending = None;
     if !matches!(observation, Observation::Unknown) {
         child.settled = matches!(observation, Observation::Gone | Observation::Settled);
@@ -941,11 +956,11 @@ async fn deliver_outcome(
             child.settled = true;
             return Ok(nothing(child));
         }
-        Observation::Working => {
+        Observation::Working | Observation::Settled => {
             child.read = true;
             return Ok(nothing(child));
         }
-        Observation::Gone | Observation::Settled | Observation::Unknown => return Ok(None),
+        Observation::Gone | Observation::Unknown => return Ok(None),
     };
     let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
@@ -1304,8 +1319,9 @@ async fn observe_child(
     state: &ServiceState,
     run: &OperationIdV1,
     child: &mut LinkedChild,
-    turns_reported: bool,
+    notify: ChildResultNotifyV1,
 ) -> Result<Observation, BackendDispatchError> {
+    let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
     // An inspection is kept only while the child runs on the Host it read.
     let held = child.terminal.take();
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
@@ -1389,12 +1405,22 @@ async fn observe_child(
     // A person's own turn may already be over when we first see the loss.
     // Tell the parent what happened to its task first, then report that turn.
     if let FirstPrompt::LetGo(reason) = answer {
-        if !child.loss_told {
+        // Skip the historical loss without spending the first reading. The
+        // turn or exit behind it still needs its own old-news check below.
+        if !child.read && child.prompt_failed && matches!(&child.parent, LinkedParent::Here(_)) {
+            let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+            child.loss_told |= child.is_old(now);
+        }
+        if !child.loss_told && ChildOutcomeV1::Error.reported_under(notify) {
             let wire = answer.wire().expect("a lost prompt carries a reason");
             let (why, send) =
                 first_prompt_words::prompt_words(Some(&wire), &child.name, child.agent_id.as_str());
             let diagnostic = if settlement == "launch_failed" {
-                format!("{why}\n\n{}", send.unwrap_or_default())
+                let mut send = send.unwrap_or_default();
+                if reason == AgentExited {
+                    send = format!("Resume it: dure runs resume {}\n{send}", child.agent_id);
+                }
+                format!("{why}\n\n{send} (Put the prompt's text in the file. Dure keeps no copy.)")
             } else {
                 match why.rsplit_once(". ") {
                     Some((fact, _)) => format!("{fact}."),
@@ -1405,7 +1431,17 @@ async fn observe_child(
                 outcome: ChildOutcomeV1::Error,
                 interface: AgentInterface::Terminal,
                 marker: format!("first_prompt:{epoch}:{}", reason.as_str()),
-                open_requests: Vec::new(),
+                open_requests: outcome
+                    .filter(|o| {
+                        matches!(
+                            o,
+                            ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
+                        )
+                    })
+                    .zip(host)
+                    .map(|(request, host)| outcome_marker(request, epoch, host))
+                    .into_iter()
+                    .collect(),
                 result: None,
                 diagnostic: Some(diagnostic),
                 cloud_result: None,

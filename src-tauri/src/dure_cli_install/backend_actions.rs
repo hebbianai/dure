@@ -838,6 +838,6 @@ fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "backend_actions_tests.rs"]
 mod tests;

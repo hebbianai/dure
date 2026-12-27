@@ -162,7 +162,15 @@
   color: var(--foreground);
 }
 
-.talk-ask__why > p {
+/* One that goes on by itself asks nothing: a plain line in the same place. */
+.talk__asks > .talk-ask--goes-on {
+  border-color: var(--border);
+  background: none;
+  color: var(--muted-foreground);
+}
+
+.talk-ask__why > p,
+.talk-ask--goes-on > p {
   margin: 0;
 }
 

@@ -1,6 +1,10 @@
 // What a Work row says of its agent (#3407), for the desktop's list and the
 // phone's alike. It imports no store, i18n or React, so the phone's build can
 // share it; `agentNow` is the desktop's reading of the agent.
+import {
+	isFailedDisplayState,
+	type RestingAfterFailure,
+} from "@/lib/agents/agentStateModel";
 import type { AgentNow, AgentStop } from "@/lib/work/agentNow";
 
 /** An agent that isn't running or can't be reached, as its Work row says it. */
@@ -17,14 +21,14 @@ export interface RowAgentAway {
 	 * it to rest (#3928). */
 	restingSinceMs?: number;
 	/** Its last turn had failed before the rest, and the row says that (#4550). */
-	restsAfterFailure?: true;
+	restsAfterFailure?: RestingAfterFailure;
 }
 
 /** What a Work row says of its agent (#3407). */
 export type RowAgentNow =
 	| Extract<AgentNow, { kind: "responding" | "continues" }>
 	/** It stopped on an error, and only a person moves it on (#4550). */
-	| ({ kind: "stopped" } & AgentStop)
+	| ({ kind: "stopped"; atLimit?: true } & AgentStop)
 	| RowAgentAway;
 
 /** What a Work row says of its agent, as the line under its conversation
@@ -79,10 +83,18 @@ export function rowAgentNow(
 			...away("notRunning"),
 			restingSinceMs: now.restingSinceMs,
 			// The person's message wakes it, so that it waits says more.
-			...(now.restsAfterFailure && !messageWaits && !asks ? { inPlace: true, restsAfterFailure: true } : {}),
+			...(now.restsAfterFailure && !messageWaits && !asks ? { inPlace: true, restsAfterFailure: now.restsAfterFailure } : {}),
 		};
 	if (now?.kind === "responding" || now?.kind === "continues") return wordsWait && !unanswered ? undefined : now;
-	if (now?.kind === "waits" && now.display === "error") return asks ? undefined : { kind: "stopped", ...now.stop };
+	if (now?.kind === "waits" && isFailedDisplayState(now.display)) {
+		return asks
+			? undefined
+			: {
+					kind: "stopped",
+					...(now.display === "limit" ? { atLimit: true as const } : {}),
+					...now.stop,
+				};
+	}
 	if (now?.kind !== "away") return undefined;
 	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;
 	return kind && away(kind);
