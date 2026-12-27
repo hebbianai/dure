@@ -132,7 +132,6 @@ fn hear_page_end(webview: Webview<Wry>) {
 
 /// Ends what the page of the window `label` held in the app, as when a page
 /// loads again, and says how much of it there was.
-#[cfg(not(windows))]
 fn end_what_page_held(app: &AppHandle<Wry>, label: &str) -> String {
     crate::mobile_simulator::live::close_window(label);
     dure_agent_transcripts::follow::end_page(label, true);
@@ -151,16 +150,6 @@ fn end_what_page_held(app: &AppHandle<Wry>, label: &str) -> String {
     format!(
         " retired_plugin_subscribers={retired_plugin_subscribers} retired_hmux_observers={retired_hmux_observers} retired_backend_subscriptions={retired_backend_subscriptions}"
     )
-}
-
-/// The Windows shell keeps a page's attached terminals in the app, and nothing
-/// else.
-#[cfg(windows)]
-fn end_what_page_held(app: &AppHandle<Wry>, label: &str) -> String {
-    let ended = app
-        .try_state::<std::sync::Arc<crate::windows_hmux::WindowsHmuxState>>()
-        .map_or(0, |hmux| hmux.end_page(label));
-    format!(" retired_hmux_observers={ended}")
 }
 
 /// The page of `webview` ended on its own, for the `reason` its system gave

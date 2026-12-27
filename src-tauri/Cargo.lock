@@ -1538,6 +1538,7 @@ dependencies = [
  "block2",
  "chrono",
  "dirs",
+ "dunce",
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-protocol",

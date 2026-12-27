@@ -21,7 +21,6 @@ pub(crate) fn current() -> io::Result<AppChannel> {
 /// [`current`] for an app started from the bundle `identifier`: a development
 /// bundle takes only its own channel. The Windows shell starts with
 /// [`current`].
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn current_for_bundle(identifier: &str) -> io::Result<AppChannel> {
     let name = current_name()?;
     validate_bundle_channel(identifier, &name)?;

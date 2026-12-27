@@ -1,5 +1,3 @@
-#![cfg(not(windows))]
-
 mod accounts;
 mod resources;
 mod agent_naming;
@@ -53,8 +51,10 @@ mod files;
 #[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod folder_trust;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_notifications;
+#[cfg(windows)]
+mod windows_notifications;
 mod full_window;
 mod presented_media;
 mod local_directories;
@@ -2289,6 +2289,8 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            #[cfg(windows)]
+            windows_notifications::sent_as(&app.config().identifier);
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());

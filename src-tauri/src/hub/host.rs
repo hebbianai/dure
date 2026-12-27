@@ -18,10 +18,10 @@ use dure_phone_hub::app_host::app_data::AppData;
 use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
 use dure_phone_hub::app_host::{self, Action, AppFacts, HostState, ScreenAddress};
 use dure_phone_hub::host::ListedBox;
+use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::screen::{self, Address, Answers, Attachment};
 use dure_phone_hub::terminal_width::{self, Snapshot};
 use std::future::Future;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter as _, Manager as _};
@@ -288,7 +288,7 @@ impl Answers for Screen {
         serves
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         if self.round_trips.serves().any(|kind| kind == serves) {
             self.round_trips.answer(serves, stream);
         } else {
@@ -315,6 +315,7 @@ fn show_widths(app: &AppHandle, widths: Option<Snapshot>) {
 mod tests {
     use super::super::backend_hub::script::status;
     use super::*;
+    use std::os::unix::net::UnixStream;
     use dure_hub_protocol::{frame, HubGitStatusResult};
     use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
     use dure_phone_hub::roundtrip::RoundTrip as _;

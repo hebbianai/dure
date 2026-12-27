@@ -20,10 +20,9 @@ pub(super) fn resolve(executable: &Path) -> Result<PathBuf, String> {
         _ => directory.to_path_buf(),
     };
     let valid = worker.canonicalize().is_ok_and(|program| {
-        use std::os::unix::fs::PermissionsExt;
         (program.starts_with(&shipped) || program.starts_with(directory))
             && std::fs::metadata(&program).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                metadata.is_file() && may_run(&metadata)
             })
     });
     if !valid {
@@ -33,6 +32,20 @@ pub(super) fn resolve(executable: &Path) -> Result<PathBuf, String> {
         );
     }
     Ok(worker)
+}
+
+/// Windows runs a program by its name, which the caller asked for.
+fn may_run(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        true
+    }
 }
 
 #[cfg(test)]

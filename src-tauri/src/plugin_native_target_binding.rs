@@ -813,7 +813,7 @@ fn stable_package_root_route(
     Ok(route)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn stable_package_root_route(
     _package_root: &Path,
     _package_root_lease: &File,

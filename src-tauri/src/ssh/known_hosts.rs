@@ -4,7 +4,6 @@
 
 use super::refusal::{record, HostRefusal, Reason};
 use hmux_ssh_transport::{KnownHost, Untrusted};
-#[cfg(not(windows))]
 use hmux_ssh_transport::{SavedAlias, SshEndpoint};
 
 pub(crate) use hmux_ssh_transport::types_of;
@@ -13,7 +12,6 @@ pub(crate) use hmux_ssh_transport::types_of;
 /// through its SSH config alias, which logs in with `auth`.
 /// They are looked up as OpenSSH looks them up for it, through that alias when
 /// it has one. Only remote Hmux asks, which the Windows build does not have.
-#[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
     endpoint: &SshEndpoint,
     user: &str,

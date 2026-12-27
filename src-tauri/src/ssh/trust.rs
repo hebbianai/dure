@@ -19,7 +19,6 @@
 //! the first rule. A check for a registered Host whose key is unknown asks the
 //! person on that card ([`super::accepted::asks`]).
 
-#[cfg(not(windows))]
 pub(crate) mod profile_pin;
 
 use super::accepted::asks::{self, Ask, AskReceipt};
@@ -248,7 +247,6 @@ pub(crate) enum Answerer<'a> {
     /// showed: under `name`, since `since`, and accepted in one press. The
     /// phone must still be paired (`may_write`) when the answer is written. The
     /// Windows build has no phone hub.
-    #[cfg_attr(windows, allow(dead_code))]
     Phone {
         name: &'a str,
         since: &'a str,
@@ -757,7 +755,6 @@ impl Local {
 
 impl KeyQuestion {
     /// The registered Host's ID, where the question names one.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn host_id(&self) -> Option<&str> {
         self.host_id.as_deref()
     }
@@ -765,7 +762,6 @@ impl KeyQuestion {
     /// Whether `label` is one Dure gives a Host the person didn't name,
     /// `user@host` or `user@host:port`: it says who logs in, not what the
     /// Host is.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn is_default_label(&self, label: &str) -> bool {
         let at = format!("{}@{}", self.user, self.host);
         label == at || label == format!("{at}:{}", self.port)

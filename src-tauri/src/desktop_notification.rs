@@ -545,7 +545,11 @@ fn send(
     event_id: Option<&str>,
     _target: Option<&NotificationTarget>,
 ) -> Result<(), String> {
-    crate::freedesktop_notifications::dispatch(title, body, sound, event_id)
+    #[cfg(unix)]
+    use crate::freedesktop_notifications as system;
+    #[cfg(windows)]
+    use crate::windows_notifications as system;
+    system::dispatch(title, body, sound, event_id)
 }
 
 #[tauri::command(async)]

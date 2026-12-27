@@ -32,7 +32,6 @@ pub(crate) trait SessionPlatform {
 /// How this app reaches a session's Host. Only the Unix runtime manager
 /// reaches older Hosts through a version-matched CLI, so Windows never
 /// selects the other kinds.
-#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ClientSelectionKind {
@@ -43,7 +42,6 @@ pub(crate) enum ClientSelectionKind {
 
 /// The health a summary names. The compatible-older classes come only from
 /// the Unix runtime manager's build census and version-matched CLI.
-#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProbeHealth {
     CurrentHealthy,
@@ -247,7 +245,6 @@ pub(crate) fn project_session(
 
 /// A Host this app has just verified, projected without another probe. Only
 /// the Unix runtime manager has such callers (census, rehost, upgrade).
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn project_known_healthy_session(
     platform: &impl SessionPlatform,
     session: SessionDescriptor,

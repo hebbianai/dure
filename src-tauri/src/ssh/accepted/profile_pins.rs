@@ -219,7 +219,6 @@ fn tell(root: &Path, profiles: &[String]) {
     }
 }
 
-#[cfg(not(windows))]
 impl super::Locked<'_> {
     /// Pins `copy`, which holds the keys `fingerprints` that Dure trusts
     /// now, as profile `profile`'s copy. A listed withdrawn key among them is

@@ -153,7 +153,6 @@ impl Local {
 
 /// Removes the folders that routes of a process which ended first left, and
 /// returns how many. This app's own go with it ([`hmux_ssh_transport::end_routes`]).
-#[cfg(not(windows))]
 pub(crate) fn remove_left_route_folders() -> usize {
     let folders = hmux_ssh_transport::RouteFolders::of_this_account();
     let files: Vec<&str> = folders.files.iter().map(String::as_str).collect();

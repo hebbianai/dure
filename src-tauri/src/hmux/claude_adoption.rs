@@ -127,10 +127,8 @@ fn owned_real_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
 /// "it exists but cannot be trusted". Only the caller knows whether absence is
 /// a pending state or a refusal.
 fn owned_real_directory_if_present(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match dure_private_files::Entry::at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
             return Err(format!(
@@ -138,36 +136,26 @@ fn owned_real_directory_if_present(path: &Path, label: &str) -> Result<Option<Pa
             ));
         }
     };
-    // SAFETY: geteuid has no pointer arguments and only reads process identity.
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
+    if entry.is_link() || !entry.metadata().is_dir() || !entry.is_this_accounts() {
         return Err(format!(
             "conversation_identity_unverified: {label} directory is untrusted"
         ));
     }
-    fs::canonicalize(path)
+    dunce::canonicalize(path)
         .map(Some)
         .map_err(|_| format!("conversation_identity_unverified: {label} directory is unavailable"))
 }
 
 fn private_regular_file(path: &Path) -> Result<Option<PathBuf>, ()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match dure_private_files::Entry::at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
-    // SAFETY: geteuid has no pointer arguments and only reads process identity.
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
+    if entry.is_link() || !entry.metadata().is_file() || !entry.is_this_accounts() {
         return Err(());
     }
-    fs::canonicalize(path).map(Some).map_err(|_| ())
+    dunce::canonicalize(path).map(Some).map_err(|_| ())
 }
 
 fn read_live_session(path: &Path) -> Result<LiveSessionEvidence, String> {
@@ -363,41 +351,13 @@ fn process_start_evidence(process_start_time: u64) -> Result<ProcessStartEvidenc
 }
 
 fn utc_label(unix_ms: u64) -> Result<String, String> {
-    let seconds = libc::time_t::try_from(unix_ms / 1_000).map_err(|_| {
-        "conversation_identity_process_unverified: provider start time is invalid".to_string()
-    })?;
-    let mut broken_down: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers reference live, correctly sized values and
-    // gmtime_r writes only to `broken_down`.
-    if unsafe { libc::gmtime_r(&seconds, &mut broken_down) }.is_null() {
-        return Err(
-            "conversation_identity_process_unverified: provider start time is invalid".to_string(),
-        );
-    }
-    let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let weekday = usize::try_from(broken_down.tm_wday)
+    i64::try_from(unix_ms / 1_000)
         .ok()
-        .and_then(|index| weekdays.get(index))
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|started| started.format("%a %b %e %H:%M:%S %Y").to_string())
         .ok_or_else(|| {
             "conversation_identity_process_unverified: provider start time is invalid".to_string()
-        })?;
-    let month = usize::try_from(broken_down.tm_mon)
-        .ok()
-        .and_then(|index| months.get(index))
-        .ok_or_else(|| {
-            "conversation_identity_process_unverified: provider start time is invalid".to_string()
-        })?;
-    Ok(format!(
-        "{weekday} {month} {:>2} {:02}:{:02}:{:02} {}",
-        broken_down.tm_mday,
-        broken_down.tm_hour,
-        broken_down.tm_min,
-        broken_down.tm_sec,
-        broken_down.tm_year + 1900
-    ))
+        })
 }
 
 

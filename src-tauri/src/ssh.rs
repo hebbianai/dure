@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod accepted;
 pub(crate) mod command;
 pub(crate) mod known_hosts;
-// It reaches the hub, which the Windows build has none of.
-#[cfg(unix)]
 pub(crate) mod phone;
 pub(crate) mod refusal;
 pub(crate) mod route;

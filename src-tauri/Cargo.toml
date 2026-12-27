@@ -115,6 +115,17 @@ memchr = "2.8.2"
 # The one writer of a message's files, shared with the phone hubs; the
 # Windows app saves pastes and drops with it too.
 dure-private-files = { path = "../crates/dure-app/private-files" }
+# The phone hub this app hosts (`src/hub`), and the transcript reads and
+# follows its conversation views and the hub share (`src/conv`).
+dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
+# Reading backend profiles and reaching their backends (`src/dure_backend_transport.rs`).
+dure-backend-client = { path = "../crates/dure-app/backend-client" }
+dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
+hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
+hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
+# A folder's real path as other programs write it: Windows answers with a
+# `\\?\` in front.
+dunce = "1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # The menu bar item, or tray icon, the frontend draws (`src/menu_bar.rs`). It
@@ -135,15 +146,6 @@ tauri-plugin-global-shortcut = "2"
 dure-dictation = { path = "../crates/dure-app/dictation", features = ["microphone"] }
 
 [target.'cfg(unix)'.dependencies]
-# The phone hub this app hosts (`src/hub`), and the transcript reads and
-# follows its conversation views and the hub share (`src/conv`). The app
-# library is Unix-only, so Windows does not compile them.
-dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
-# Reading backend profiles and reaching their backends (`src/dure_backend_transport.rs`).
-dure-backend-client = { path = "../crates/dure-app/backend-client" }
-dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
-hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
-hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 # `getifaddrs`: the addresses phone pairing and the phone hub can offer
 # (`src/mobile_pairing.rs`).
 nix = { version = "0.31", default-features = false, features = ["net"] }
@@ -178,8 +180,7 @@ x11rb = { version = "0.13", features = ["shape"] }
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
-hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
-windows = { version = "0.62.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 # The quick message box's picture, copied off the screen, becomes a PNG file
 # (`src/quick_message/capture/screen/windows.rs`); the version the tray icon links on
 # macOS and Linux.

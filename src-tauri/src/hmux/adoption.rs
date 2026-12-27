@@ -697,17 +697,11 @@ fn is_codex_runtime_database(name: &str) -> bool {
 }
 
 fn private_regular_file(path: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::symlink_metadata(path).ok()?;
-    // SAFETY: geteuid has no pointer arguments and only reads process identity.
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
+    let entry = dure_private_files::Entry::at(path).ok()?;
+    if entry.is_link() || !entry.metadata().is_file() || !entry.is_this_accounts() {
         return None;
     }
-    fs::canonicalize(path).ok()
+    dunce::canonicalize(path).ok()
 }
 
 fn session_meta(path: &Path) -> Result<Option<SessionMeta>, String> {

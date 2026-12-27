@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::SqliteDomainStore;
-use dure_backend_client::local_stream::LocalListener;
 use fs2::FileExt as _;
 use hebbian_bounded_process::launch_umask;
 use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
@@ -480,6 +479,7 @@ impl PreparedControlPlane {
 #[cfg(unix)]
 fn let_go_of_start_report() {
     use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::fs::MetadataExt as _;
     let stderr = std::io::stderr();
     let unlinked = stderr
         .as_fd()

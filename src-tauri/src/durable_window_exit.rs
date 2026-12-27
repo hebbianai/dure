@@ -317,7 +317,6 @@ impl DurableWindowExitCoordinator {
 
     /// Why the process is ending, once `RunEvent::Exit` arrives, for the
     /// record of the app's runs. The Windows shell keeps no such record.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn exit_cause(&mut self) -> ExitCause {
         self.allowed
             .take()

@@ -49,7 +49,6 @@ fn command(plan: &AgentProviderLaunchPlanV1) -> String {
 
 /// The executable every reviewed launch of this provider starts, for the
 /// managed hooks, which Windows does not build.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn executable(provider_id: &str) -> Option<String> {
     fresh_plan(provider_id, PermissionMode::Default).map(|plan| plan.executable)
 }
@@ -81,7 +80,6 @@ pub(crate) fn exact_plan(
 /// A new conversation with the history of `source`. `conversation_id` is its
 /// own ID, for a provider that takes one. Only the library's SSH fork calls
 /// it; the Windows program, which compiles this file too, does not.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn fork_plan(
     provider_id: &str,
     permission_mode: PermissionMode,
@@ -162,7 +160,6 @@ pub(crate) fn reviewed_create_plan(
     )
 }
 
-#[cfg(any(not(windows), test))]
 pub(crate) fn reviewed_command_accepts_launch_prompt(
     provider_id: &str,
     permission_mode: PermissionMode,
@@ -191,7 +188,6 @@ pub(crate) fn reviewed_command_accepts_launch_prompt(
 
 /// Render the reviewed plan after negotiation. An older runtime needs
 /// the adapter's complete argument form, including any input placeholder.
-#[cfg(any(not(windows), test))]
 pub(crate) fn negotiated_command(
     provider_id: &str,
     permission_mode: PermissionMode,
@@ -237,12 +233,10 @@ pub(crate) fn reviewed_plan_matching_command(
     None
 }
 
-#[cfg(any(not(windows), test))]
 pub(crate) fn fresh_command(provider_id: &str, permission_mode: PermissionMode) -> Option<String> {
     fresh_plan(provider_id, permission_mode).map(|plan| command(&plan))
 }
 
-#[cfg(any(not(windows), test))]
 pub(crate) fn exact_command(
     provider_id: &str,
     permission_mode: PermissionMode,

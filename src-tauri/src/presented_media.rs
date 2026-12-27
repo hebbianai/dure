@@ -9,7 +9,6 @@
 //! answers only the presentation window's own requests.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -208,7 +207,19 @@ fn parse_range(header: Option<&str>, len: u64) -> RangeRequest {
 
 fn read_exact_at(file: &File, offset: u64, len: u64) -> std::io::Result<Vec<u8>> {
     let mut buffer = vec![0; usize::try_from(len).map_err(std::io::Error::other)?];
-    file.read_exact_at(&mut buffer, offset)?;
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::read_exact_at(file, &mut buffer, offset)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        let mut read = 0;
+        while read < buffer.len() {
+            match file.seek_read(&mut buffer[read..], offset + read as u64)? {
+                0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                more => read += more,
+            }
+        }
+    }
     Ok(buffer)
 }
 

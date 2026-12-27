@@ -22,10 +22,9 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File, OpenOptions};
+use dure_private_files::{create_private_directory, create_private_file, open_without_following, sync_folder, Entry};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use subtle::ConstantTimeEq;
@@ -153,51 +152,25 @@ fn active_capacity_exhausted(detail: impl std::fmt::Display) -> PluginPermission
     )
 }
 
-fn current_uid() -> u32 {
-    // SAFETY: `geteuid` has no preconditions and does not borrow memory.
-    unsafe { libc::geteuid() }
-}
-
-fn exact_mode(metadata: &std::fs::Metadata, expected: u32) -> bool {
-    metadata.mode() & 0o7777 == expected
-}
-
-fn trusted_directory_shape(
-    is_symlink: bool,
-    is_directory: bool,
-    owner_uid: u32,
-    mode: u32,
-) -> bool {
-    !is_symlink && is_directory && owner_uid == current_uid() && mode & 0o7777 == 0o700
-}
-
-fn trusted_file_shape(is_file: bool, owner_uid: u32, links: u64, mode: u32) -> bool {
-    is_file && owner_uid == current_uid() && links == 1 && mode & 0o7777 == 0o600
-}
-
 fn validate_owned_directory(path: &Path) -> StoreResult<()> {
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| io_error("inspect directory", path, error))?;
-    if !trusted_directory_shape(
-        metadata.file_type().is_symlink(),
-        metadata.is_dir(),
-        metadata.uid(),
-        metadata.mode(),
-    ) {
+    let entry = Entry::kept_at(path).map_err(|error| io_error("inspect directory", path, error))?;
+    if entry.is_link() || !entry.metadata().is_dir() || !entry.owner_only() {
         return Err(untrusted(
             path,
-            "must be a real 0700 directory owned by the current user",
+            entry
+                .way_out()
+                .unwrap_or("must be a real directory only the current user can open"),
         ));
     }
     Ok(())
 }
 
 fn validate_control_root(path: &Path) -> StoreResult<PathBuf> {
-    let canonical = std::fs::canonicalize(path)
+    let canonical = dunce::canonicalize(path)
         .map_err(|error| io_error("canonicalize app-channel control root", path, error))?;
-    let metadata = std::fs::symlink_metadata(&canonical)
+    let entry = Entry::at(&canonical)
         .map_err(|error| io_error("inspect app-channel control root", &canonical, error))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != current_uid() {
+    if entry.is_link() || !entry.metadata().is_dir() || !entry.is_this_accounts() {
         return Err(untrusted(
             &canonical,
             "must resolve to a real directory owned by the current user",
@@ -207,53 +180,28 @@ fn validate_control_root(path: &Path) -> StoreResult<PathBuf> {
 }
 
 fn open_owned_file(path: &Path, writable: bool) -> StoreResult<File> {
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .write(writable)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    let file = options
-        .open(path)
+    let file = open_without_following(path, OpenOptions::new().read(true).write(writable))
         .map_err(|error| io_error("open protected file", path, error))?;
-    validate_open_file(path, &file)?;
-    Ok(file)
-}
-
-fn validate_open_file(path: &Path, file: &File) -> StoreResult<()> {
-    let metadata = file
-        .metadata()
-        .map_err(|error| io_error("inspect protected file", path, error))?;
-    if !trusted_file_shape(
-        metadata.is_file(),
-        metadata.uid(),
-        metadata.nlink(),
-        metadata.mode(),
-    ) {
+    let entry =
+        Entry::of(&file).map_err(|error| io_error("inspect protected file", path, error))?;
+    if !entry.metadata().is_file() || !entry.owner_only() || entry.links() != 1 {
         return Err(untrusted(
             path,
-            "must be a singly linked 0600 regular file owned by the current user",
+            entry
+                .way_out()
+                .unwrap_or("must be a singly linked file only the current user can open"),
         ));
     }
-    Ok(())
+    Ok(file)
 }
 
 fn create_owned_file(path: &Path) -> StoreResult<File> {
-    let file = OpenOptions::new()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|error| io_error("create protected file", path, error))?;
-    validate_open_file(path, &file)?;
-    Ok(file)
+    create_private_file(path).map_err(|error| io_error("create protected file", path, error))?;
+    open_owned_file(path, true)
 }
 
 fn sync_directory(path: &Path) -> StoreResult<()> {
-    File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| io_error("sync directory", path, error))
+    sync_folder(path).map_err(|error| io_error("sync directory", path, error))
 }
 
 fn random_suffix() -> StoreResult<String> {
@@ -269,26 +217,15 @@ fn random_suffix() -> StoreResult<String> {
 }
 
 fn cleanup_initialization_directory(path: &Path) {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != current_uid()
-        || !exact_mode(&metadata, 0o700)
-    {
+    if validate_owned_directory(path).is_err() {
         return;
     }
     for name in [SECRET_FILE, JOURNAL_FILE, LOCK_FILE, TRANSITION_LOCK_FILE] {
         let candidate = path.join(name);
-        if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
-            if metadata.is_file()
-                && !metadata.file_type().is_symlink()
-                && metadata.uid() == current_uid()
-                && metadata.nlink() == 1
-            {
-                let _ = std::fs::remove_file(candidate);
-            }
+        if Entry::at(&candidate).is_ok_and(|entry| {
+            entry.metadata().is_file() && entry.is_this_accounts() && entry.links() == 1
+        }) {
+            let _ = std::fs::remove_file(candidate);
         }
     }
     let _ = std::fs::remove_dir(path);
@@ -297,9 +234,7 @@ fn cleanup_initialization_directory(path: &Path) {
 fn initialize_store(control_root: &Path, store_directory: &Path) -> StoreResult<()> {
     let suffix = random_suffix()?;
     let staging = control_root.join(format!(".{STORE_DIRECTORY}.init-{suffix}"));
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&staging)
+    create_private_directory(&staging)
         .map_err(|error| io_error("create permission store staging directory", &staging, error))?;
 
     let initialize_staging = || -> StoreResult<()> {
@@ -359,10 +294,13 @@ fn initialize_store(control_root: &Path, store_directory: &Path) -> StoreResult<
 
     match std::fs::rename(&staging, store_directory) {
         Ok(()) => sync_directory(control_root),
+        // Another start published its own meanwhile. Windows says no more than
+        // that it may not be replaced.
         Err(error)
-            if error
-                .raw_os_error()
-                .is_some_and(|code| code == libc::EEXIST || code == libc::ENOTEMPTY) =>
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty
+            ) || (cfg!(windows) && store_directory.is_dir()) =>
         {
             cleanup_initialization_directory(&staging);
             validate_owned_directory(store_directory)?;
@@ -408,19 +346,13 @@ fn ensure_transition_lock(directory: &Path) -> StoreResult<()> {
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let created = OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(&path);
-            match created {
+            match create_private_file(&path) {
                 Ok(file) => {
-                    validate_open_file(&path, &file)?;
                     file.sync_all().map_err(|error| {
                         io_error("initialize permission transition lock", &path, error)
                     })?;
+                    drop(file);
+                    open_owned_file(&path, false)?;
                     sync_directory(directory)
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -529,7 +461,7 @@ fn canonical_workspace_root(workspace_root: &Path) -> StoreResult<PathBuf> {
 
 fn workspace_hmac(secret: &[u8; SECRET_BYTES], canonical_root: &Path) -> StoreResult<String> {
     const DOMAIN: &[u8] = b"dure.plugin.workspace.v1\0";
-    let path = canonical_root.as_os_str().as_bytes();
+    let path = canonical_root.as_os_str().as_encoded_bytes();
     let path_len = u64::try_from(path.len()).map_err(|_| {
         PluginPermissionStoreError::new(
             "plugin_permission_workspace_invalid",

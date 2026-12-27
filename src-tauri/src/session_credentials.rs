@@ -16,9 +16,9 @@ use hmux_client::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use dure_private_files::{create_private_file, open_without_following, sync_folder, Entry};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -65,23 +65,9 @@ fn default_root() -> Result<PathBuf, String> {
 }
 
 fn ensure_owned_directory(path: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.is_dir()
-                || metadata.file_type().is_symlink()
-                || metadata.uid() != unsafe { libc::geteuid() }
-            {
-                return Err(typed_error(
-                    "credential_binding_storage_untrusted",
-                    format!(
-                        "{} must be a real directory owned by the current user",
-                        path.display()
-                    ),
-                ));
-            }
-        }
+    let entry = match Entry::at(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::create_dir(path) {
+            match dure_private_files::create_private_directory(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
@@ -91,38 +77,54 @@ fn ensure_owned_directory(path: &Path) -> Result<(), String> {
                     ));
                 }
             }
-            let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-                typed_error(
-                    "credential_binding_io",
-                    format!("reinspect {}: {error}", path.display()),
-                )
-            })?;
-            if !metadata.is_dir()
-                || metadata.file_type().is_symlink()
-                || metadata.uid() != unsafe { libc::geteuid() }
-            {
-                return Err(typed_error(
-                    "credential_binding_storage_untrusted",
-                    format!(
-                        "{} must be a real directory owned by the current user",
-                        path.display()
-                    ),
-                ));
-            }
+            Entry::at(path)
         }
-        Err(error) => {
-            return Err(typed_error(
-                "credential_binding_io",
-                format!("inspect {}: {error}", path.display()),
-            ));
-        }
+        entry => entry,
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|error| {
+    .map_err(|error| {
         typed_error(
             "credential_binding_io",
-            format!("secure {}: {error}", path.display()),
+            format!("inspect {}: {error}", path.display()),
         )
-    })
+    })?;
+    if entry.is_link() || !entry.metadata().is_dir() || !entry.is_this_accounts() {
+        return Err(typed_error(
+            "credential_binding_storage_untrusted",
+            format!(
+                "{} must be a real directory owned by the current user",
+                path.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|error| {
+            typed_error(
+                "credential_binding_io",
+                format!("secure {}: {error}", path.display()),
+            )
+        })
+    }
+    #[cfg(windows)]
+    refuse_others(path, &entry)
+}
+
+/// An access list is set as a file is made there, so one that lets others in
+/// is refused, not changed.
+#[cfg(windows)]
+fn refuse_others(path: &Path, entry: &Entry) -> Result<(), String> {
+    if entry.owner_only() {
+        return Ok(());
+    }
+    Err(typed_error(
+        "credential_binding_storage_untrusted",
+        format!(
+            "{}: {}",
+            path.display(),
+            entry.way_out().unwrap_or("other accounts can open it")
+        ),
+    ))
 }
 
 fn journal_directory(root: &Path) -> Result<PathBuf, String> {
@@ -143,9 +145,7 @@ fn journal_directory(root: &Path) -> Result<PathBuf, String> {
     ensure_owned_directory(root)?;
     let directory = root.join(JOURNAL_DIRECTORY);
     ensure_owned_directory(&directory)?;
-    File::open(root)
-        .and_then(|root| root.sync_all())
-        .map_err(|error| {
+    sync_folder(root).map_err(|error| {
             typed_error(
                 "credential_binding_io",
                 format!("sync {}: {error}", root.display()),
@@ -155,27 +155,21 @@ fn journal_directory(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn open_owned_file(path: &Path) -> Result<File, String> {
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|error| {
-            typed_error(
-                "credential_binding_io",
-                format!("open {}: {error}", path.display()),
-            )
-        })?;
-    let metadata = file.metadata().map_err(|error| {
+    let io_error = |doing: &str, error: std::io::Error| {
         typed_error(
             "credential_binding_io",
-            format!("inspect {}: {error}", path.display()),
+            format!("{doing} {}: {error}", path.display()),
         )
-    })?;
-    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } || metadata.nlink() != 1
-    {
+    };
+    match create_private_file(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(io_error("open", error)),
+    }
+    let file = open_without_following(path, OpenOptions::new().read(true).write(true))
+        .map_err(|error| io_error("open", error))?;
+    let entry = Entry::of(&file).map_err(|error| io_error("inspect", error))?;
+    if !entry.metadata().is_file() || !entry.is_this_accounts() || entry.links() != 1 {
         return Err(typed_error(
             "credential_binding_storage_untrusted",
             format!(
@@ -184,13 +178,14 @@ fn open_owned_file(path: &Path) -> Result<File, String> {
             ),
         ));
     }
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| {
-            typed_error(
-                "credential_binding_io",
-                format!("secure {}: {error}", path.display()),
-            )
-        })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| io_error("secure", error))?;
+    }
+    #[cfg(windows)]
+    refuse_others(path, &entry)?;
     Ok(file)
 }
 

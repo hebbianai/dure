@@ -464,7 +464,7 @@ fn project_entry_with_hook(
     let repository_before = observed_repository_id(&root);
     before_root_recheck();
     let root_after = owner_directory_snapshot(&root).map_err(|_| "backend_project_root_changed")?;
-    if root_before.device != root_after.device || root_before.inode != root_after.inode {
+    if root_before.id != root_after.id {
         return Err("backend_project_root_changed");
     }
     if dunce::canonicalize(&root).map_err(|_| "backend_project_root_changed")? != root {

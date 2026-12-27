@@ -51,7 +51,6 @@ pub(crate) mod listing;
 mod profile_pins;
 mod withdrawn;
 pub(crate) use listing::tell_windows_of_changes;
-#[cfg(not(windows))]
 pub(crate) use profile_pins::tell_lost_to;
 
 const RECORD_VERSION: u32 = 1;

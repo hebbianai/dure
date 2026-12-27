@@ -741,7 +741,6 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
 /// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
 /// as before. `may_write` is asked right before each of the two. The Windows
 /// build has no phone hub.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn paste_on_remote_box(
     opts: super::ssh::SshOptions,
     file_name: &str,

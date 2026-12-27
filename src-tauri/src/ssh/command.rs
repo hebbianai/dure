@@ -285,7 +285,6 @@ fn run(
 pub(crate) enum Runs<'a> {
     /// A command line. Only `remote_github` starts one, which the Windows
     /// build leaves out.
-    #[cfg_attr(windows, allow(dead_code))]
     Command(&'a str),
     Subsystem(&'a str),
 }

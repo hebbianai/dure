@@ -10,10 +10,12 @@
 //! withdrawal answers that it is unsupported and changes nothing. The event
 //! id stays claimed either way: a withdrawn message never alerts again.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use crate::freedesktop_notifications as system;
 #[cfg(target_os = "macos")]
 use crate::macos_notification_center as system;
+#[cfg(windows)]
+use crate::windows_notifications as system;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};

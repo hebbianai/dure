@@ -1235,7 +1235,15 @@ impl SessionPlatform for LocalRuntime {
     }
 
     fn host_socket_owner_absent(&self, session: &SessionDescriptor) -> bool {
-        hmux_client::local_host_socket_owner_absent(session)
+        #[cfg(unix)]
+        return hmux_client::local_host_socket_owner_absent(session);
+        // Nothing tells there who owns a pipe that no longer answers, so the
+        // session stays.
+        #[cfg(windows)]
+        {
+            let _ = session;
+            false
+        }
     }
 }
 
