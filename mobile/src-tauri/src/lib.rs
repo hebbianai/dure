@@ -377,10 +377,24 @@ fn list_servers(app: AppHandle) -> Result<ServerListing, CommandError> {
 }
 
 #[tauri::command]
-fn save_server(app: AppHandle, entry: ServerEntry) -> Result<ServerListing, CommandError> {
+fn save_server(
+    app: AppHandle,
+    entry: ServerEntry,
+    label_edit: Option<server_store::LabelEdit>,
+) -> Result<ServerListing, CommandError> {
     let generation = device_reset::current_generation();
     let _guard = device_reset::mutation_guard(generation)?;
-    server_store::upsert(&store_path(&app)?, entry)?;
+    let edit = label_edit.unwrap_or(server_store::LabelEdit::Keep);
+    let fallback_boxes = if matches!(edit, server_store::LabelEdit::Clear) && entry.paired {
+        hub_store_path(&app)
+            .ok()
+            .and_then(|path| hub_store::load(&path).ok())
+            .map(|document| hub_store::named_box_labels(&document))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    server_store::save_edit(&store_path(&app)?, entry, edit, &fallback_boxes)?;
     listing(&app)
 }
 
@@ -547,6 +561,7 @@ async fn add_ssh_host(app: AppHandle, draft: SshHostDraft) -> Result<SshHostAdde
         // reads as "the laptop did not say", and no laptop was here.
         attach_key_confinement: server_store::KeyConfinement(String::new()),
         granted_by: Vec::new(),
+        label_given: false,
     };
     let guard = device_reset::mutation_guard(generation)?;
     let keys = key_root(&app)?;

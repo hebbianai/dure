@@ -8,7 +8,7 @@ import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
-import type { ServerEntry } from "./servers";
+import type { ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { EndedSessionOffers } from "./sessionResume";
@@ -641,7 +641,7 @@ export const ipc = {
     await invoke<void>("push_activations", { channel });
   },
   resetDevice: () => invoke<void>("reset_device"),
-  saveServer: (entry: ServerEntry) => invoke<ServerListing>("save_server", { entry }),
+  saveServer: (entry: ServerEntry, labelEdit?: ServerLabelEdit) => invoke<ServerListing>("save_server", { entry, labelEdit }),
   /**
    * Adds a host somebody typed in, by asking the host who it is.
    *
