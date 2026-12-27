@@ -55,6 +55,7 @@ export const work: Record<string, string> = {
 	"work.conversations.files": "ファイルあり",
 	"work.conversations.unread": "未読 {count} 件",
 	"work.conversations.notSent": "送信できなかった返信あり",
+	"work.conversations.deliveryUnconfirmed": "送信未確認",
 	"work.conversations.notRunning": "実行していません",
 	"work.conversations.notRunningMessageWaits": "実行していません · メッセージが待っています",
 	"work.conversations.restingMessageWaits": "休止中 · メッセージが待っています",

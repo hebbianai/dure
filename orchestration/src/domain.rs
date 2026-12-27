@@ -707,7 +707,20 @@ pub struct InteractionSender {
     pub origin: Option<SenderOrigin>,
 }
 
+/// Child delivery settles this group explicitly. Two requests can be open
+/// at once, so opening one is not evidence that another was replaced.
+pub const CHILD_REQUEST_KEY_PREFIX: &str = "dure.child-request.";
+
 impl InteractionSender {
+    pub fn replaces_on_open(&self, id: &InteractionId) -> bool {
+        self.agent.is_some()
+            && !(id.as_str().starts_with("message.child-result.")
+                && self
+                    .replace_key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with(CHILD_REQUEST_KEY_PREFIX)))
+    }
+
     /// A Message that came from `origin`, with the label a client that
     /// doesn't read `origin` shows, which also groups its Messages. It names
     /// no Agent: a Message from it is never a repeat of another
@@ -1068,7 +1081,7 @@ impl InteractionRecord {
         let sender = common
             .sender
             .as_ref()
-            .filter(|sender| sender.agent.is_some())?;
+            .filter(|sender| sender.replaces_on_open(&common.id))?;
         if common.sender != earlier_common.sender
             || common.id == earlier_common.id
             || purpose != earlier_purpose
