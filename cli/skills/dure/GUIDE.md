@@ -188,7 +188,7 @@ dure run "implement user authentication"
 dure run --prompt-file brief.md
 dure run --prompt-file - < brief.md
 
-# Check this local repository for a live owner and record a new Run's claim.
+# Check for other live owners. New local terminal Runs claim the issue.
 # A warning leaves the start in place. Numbers in the brief have no effect.
 dure run --issue 245 --prompt-file brief.md
 

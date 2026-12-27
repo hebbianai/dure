@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
 import { issueOwners, missingTargetHint } from "../cli/lib/handoff.mjs";
 import { prepareIssue } from "../cli/lib/run-issue.mjs";
-import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 const backend = { profile: { id: "local", transport: { kind: "local" } } };
 const state = { lifecycle: "running", activity: "waiting", attention: "none" };
@@ -71,6 +71,23 @@ describe("dure run --issue", () => {
       held("new", { sessionId: "session-new", workspaceId: "another" }),
       held("new", { issue: "92" }), held("session-kept", { sessionId: "session-kept" }), held("agent-kept"),
     ], "91")).toEqual([{ agentId: "agent-kept", name: "kept", idle: true }]);
+  });
+
+  it("omits the caller by agent or session identity, keeping the other owner", async () => {
+    const list = scope([row("lead"), row("other")]);
+    for (const environment of [{ DURE_AGENT_ID: "agent-lead" }, { HMUX_SESSION_ID: "session-lead" }]) {
+      expect(await issueOwners({ ...list, environment }, [held("lead"), held("other")], "91"))
+        .toEqual([{ agentId: "agent-other", name: "other", idle: true }]);
+    }
+  });
+
+  it("leaves a Chat worker's claim to the worker's own session", async () => {
+    using repository = mkdtempDisposableSync(join(tmpdir(), "handoff-chat-"));
+    execFileSync("git", ["init", "-q", repository.path]);
+    const requestBackend = vi.fn(async () => ({ result: { claims: [], complete: true } }));
+    const finish = await prepareIssue({ backend, requestBackend, issue: "91", root: repository.path, warn: vi.fn() });
+    expect(await finish({ receipt: succeededStructuredReceipt() }, true)).toEqual({ number: "91", owners: [] });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
   });
 
   it("records a successful new start only, never a replay or a failed start", async () => {

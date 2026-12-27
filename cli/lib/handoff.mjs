@@ -8,6 +8,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 
 const list = withFolderQuestions(withBackendProjections(collectAliveSessionQuery));
+const isCaller = (agent, env) => agent.id === env?.DURE_AGENT_ID || agent.sessionId === env?.HMUX_SESSION_ID;
 const label = (value) => String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 100);
 
 async function roster({ backend, registry, requestBackend, collect = list }) {
@@ -41,8 +42,7 @@ export async function missingTargetHint(scope) {
     const result = await roster(scope);
     if (!result) return "";
     const selected = backendSpecified || backend.profile.transport.kind !== "local" ? ["--backend", backend.profile.id] : [];
-    const idle = result.agents.filter((a) => a.idle && a.id !== environment.DURE_AGENT_ID &&
-      a.sessionId !== environment.HMUX_SESSION_ID && a.id !== target && a.name !== target);
+    const idle = result.agents.filter((a) => a.idle && !isCaller(a, environment) && a.id !== target && a.name !== target);
     const file = typeof source === "string" && source === label(source) ? source : null;
     const brief = file ?? "brief.md";
     const save = file ? "" : " Save the task in brief.md first.";
@@ -68,7 +68,7 @@ export async function issueOwners(scope, claims, issue) {
     const matches = result.agents.filter((a) => claim.sessionId
       ? a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId)
       : a.id === claim.holder || (result.complete && a.name === claim.holder));
-    if (matches.length !== 1) continue;
+    if (matches.length !== 1 || isCaller(matches[0], scope.environment)) continue;
     const [{ id, name, idle }] = matches;
     owners.set(id, { agentId: id, name: label(name) || id, idle });
   }

@@ -64,7 +64,7 @@ describe("exact managed Session send without a client registry", () => {
     const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--workspace", "workspace-1", "--json", "hello"]);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).ok).toBe(true);
-    expect(result.stderr.match(/background work .*dure run/g)).toHaveLength(1);
+    expect(result.stderr.match(/busy with background work\. .*dure run/g)).toHaveLength(1);
     for (const action of ["show", "command-input"]) expect(f.calls().filter((args) => args.includes(action))).toHaveLength(1);
   });
 

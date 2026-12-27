@@ -6,7 +6,7 @@ import { runReceiptSummary } from "./run-presentation.mjs";
  * remote path on this computer or fall back to the caller's checkout. */
 export async function prepareIssue({ issue, root, backend, requestBackend, registry, deadlineMs, warn }) {
   if (!root || backend.profile?.transport.kind !== "local") return null;
-  const scope = { backend, registry, requestBackend, deadlineMs: Math.min(1000, deadlineMs ?? 1000) };
+  const scope = { backend, registry, requestBackend, environment: process.env, deadlineMs: Math.min(1000, deadlineMs ?? 1000) };
   try {
     const checkout = inspectRepository(root);
     if (!checkout) return null;
@@ -22,15 +22,15 @@ export async function prepareIssue({ issue, root, backend, requestBackend, regis
       const result = { number: issue, owners };
       // A replay must not replace a claim the worker has since changed.
       if (!fresh || report.receipt?.state !== "succeeded") return result;
-      const { agentId, sessionId, workspaceId } = runReceiptSummary(report);
-      const holder = sessionId ?? agentId;
-      if (!holder) return result;
-      const claim = { repository, holder, issue, paths: [], ...(sessionId ? { sessionId, workspaceId } : {}) };
+      const { sessionId, workspaceId } = runReceiptSummary(report);
+      // A Chat receipt lacks the Session that the worker's own claim will use.
+      if (!sessionId) return result;
+      const claim = { repository, holder: sessionId, issue, paths: [], sessionId, workspaceId };
       try {
         // The worker can make a more specific claim before its launcher gets
         // the receipt. A put replaces that holder's entire record.
         const latest = await list();
-        const current = latest.claims.find((entry) => entry.claim.holder === holder);
+        const current = latest.claims.find((entry) => entry.claim.holder === sessionId);
         if (current) return { ...result, recorded: current.claim.issue === issue };
         if (!latest.complete) return result;
         const put = await requestClaim(scope, "work_claim.put", { schemaVersion: 1, claim, dryRun: false });
