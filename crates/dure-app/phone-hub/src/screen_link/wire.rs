@@ -18,6 +18,7 @@ use crate::folder_questions::AnsweringPhone;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::terminal_width::Snapshot;
+use dure_hub_protocol::attach::Failure;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::folder_question::{FolderAnswer, HubFolderQuestion};
 use dure_hub_protocol::frame::{self, FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
@@ -149,7 +150,13 @@ pub enum FromScreen {
     SshKeyAsks { asks: Vec<HubSshKeyAsk> },
     /// Every start that waits for the person to trust its folder. As for
     /// [`FromScreen::SshKeyAsks`].
-    FolderQuestions { questions: Vec<HubFolderQuestion> },
+    FolderQuestions {
+        questions: Vec<HubFolderQuestion>,
+        /// Those that wait on a server. A hub before them reads the others
+        /// alone, and shows no phone a server's folder as the computer's.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_servers: Vec<HubFolderQuestion>,
+    },
     /// The answer to [`ToScreen::RemoteRowsAsk`] ([`FromScreen::listed`]).
     RemoteRows {
         id: String,
@@ -266,7 +273,30 @@ pub struct RemotePasteRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RemoteAttachAnswer {
     Opened,
-    Refused { detail: String },
+    Refused {
+        /// Required by older hubs. New screens discard the diagnostic and
+        /// leave this empty so no SSH address or key path crosses the link.
+        detail: String,
+        /// Older screens send none. Ignore a later code without losing the refusal.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_failure"
+        )]
+        code: Option<Failure>,
+    },
+}
+
+fn known_failure<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Failure>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if !value.is_string() {
+        return Ok(None);
+    }
+    Ok(Failure::deserialize(value)
+        .ok()
+        .filter(|code| *code != Failure::Unknown))
 }
 
 /// The first frame on a [`CHAT_REQUEST`] stream: one request to a backend the

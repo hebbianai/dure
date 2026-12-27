@@ -310,8 +310,6 @@ mod tests {
         // Sooner, it was refused before it was asked.
         assert!((within..within * 8).contains(&took), "{took:?}: {listed:?}");
 
-        // A terminal that the hub no longer asks for, as its phone was removed, is
-        // given up at once.
         use dure_hub_protocol::frame;
         use std::io::Write as _;
         let question = wire::RemoteAttachRequest {
@@ -319,10 +317,31 @@ mod tests {
             writable: true,
             within_ms: 12_000,
         };
+        // The server is trusted, but neither credential can be read. No
+        // connection is needed and no part of the target may cross the link.
+        let question = frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap();
+        let original = screen.layout.get();
+        for (auth, code) in [("password", "password"), ("key", "no_key_file")] {
+            let mut changed = original.clone();
+            let ssh = changed.remote_hosts[0].ssh.as_mut().unwrap();
+            ssh.auth = auth.into();
+            ssh.key_path = None;
+            screen.layout.set(changed);
+            let (mut backend, app) = UnixStream::pair().unwrap();
+            backend.write_all(&question).unwrap();
+            screen.answer(wire::REMOTE_ATTACH, app);
+            let bytes = frame::read_bytes(&mut backend, wire::MAX_REQUEST_BYTES).unwrap();
+            assert_eq!(
+                bytes,
+                format!(r#"{{"type":"refused","detail":"","code":"{code}"}}"#).as_bytes()
+            );
+        }
+        screen.layout.set(original);
+
+        // A terminal that the hub no longer asks for, as its phone was removed, is
+        // given up at once.
         let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
-        hub_end
-            .write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
-            .unwrap();
+        hub_end.write_all(&question).unwrap();
         let asked = Instant::now();
         std::thread::scope(|scope| {
             let answers = scope.spawn(|| screen.answer(wire::REMOTE_ATTACH, screen_end));

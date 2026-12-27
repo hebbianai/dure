@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const {
 	homeDir,
+	hubCodeWithdraw,
 	hubDeviceRevoke,
 	hubDevices,
 	hubHostAct,
@@ -12,10 +13,12 @@ const {
 	hubConnectionOn,
 	hubPushService,
 	hubRemovals,
+	mobilePairingSupportsHostIds,
 	mobilePairingNetworks,
 	mobilePairingQr,
 	onHubHostState,
 } = vi.hoisted(() => ({
+		hubCodeWithdraw: vi.fn(async (_id: string) => "withdrawn"),
 		hubDeviceRevoke: vi.fn(async (_id: string, _label?: string) => true),
 		hubRemovals: vi.fn(async () => []),
 		hubDevices: vi.fn(async () => [] as PairedDevice[]),
@@ -23,12 +26,13 @@ const {
 		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "backend", notice: null })),
 		onHubHostState: vi.fn(async (_callback: (state: HubHostState) => void) => () => {}),
 		hubPairingOffer: vi.fn(
-			async (_label: string, _address: string, _relay: string, _oneTime: boolean) => ({
+			async (_label: string, _address: string, _relay: string, _oneTime: boolean, _sshHostIds: string[]) => ({
 				payload: "dure-hub:3?o=abc",
 				device_id: "phone-1",
 				redeemable_for_ms: null as number | null,
 			}),
 		),
+		mobilePairingSupportsHostIds: vi.fn(async () => true),
 		mobilePairingNetworks: vi.fn(async () => [
 			{ address: "100.64.1.2", interface: "utun3", tailnet: true },
 			{ address: "192.168.0.11", interface: "en0", tailnet: false },
@@ -44,6 +48,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 
 vi.mock("@/lib/ipc", () => ({
 	homeDir,
+	hubCodeWithdraw,
 	hubDeviceRevoke,
 	hubDevices,
 	hubHostAct,
@@ -52,6 +57,7 @@ vi.mock("@/lib/ipc", () => ({
 	hubConnectionOn,
 	hubPushService,
 	hubRemovals,
+	mobilePairingSupportsHostIds,
 	mobilePairingNetworks,
 	mobilePairingQr,
 	onHubHostState,
@@ -68,14 +74,19 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 import type { HubHostState } from "@/lib/hub/hostState";
 import type { PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
+import { settingsEnglishTranslations as english } from "@/locales/en/settings";
+import { useStore } from "@/store";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 afterEach(() => {
 	cleanup();
+	useStore.setState({ sshHosts: [] });
 	writeText.mockReset();
+	hubCodeWithdraw.mockReset();
 	hubDeviceRevoke.mockReset();
 	hubPairingOffer.mockReset();
 	mobilePairingQr.mockReset();
+	mobilePairingSupportsHostIds.mockReset();
 	hubDevices.mockReset();
 	hubDevices.mockResolvedValue([]);
 	hubHostAct.mockReset();
@@ -85,6 +96,478 @@ afterEach(() => {
 	hubConnectionOn.mockResolvedValue(true);
 	hubPushService.mockReset();
 	hubPushService.mockResolvedValue({ kind: "official" });
+});
+
+describe("SSH servers for the next phone", () => {
+	const hosts = [
+		{ id: "abc", name: "Build", host: "build.example" },
+		{ id: "def", name: "Full Host", host: "full.example" },
+		{ id: "ghi", name: "", host: "archive.example" },
+	].map((host) => ({ ...host, port: 22, auth: "auto" as const, user: "dev" }));
+	const pair = () => screen.findByRole("button", { name: t("settings.mobile.install.pairCta") });
+	const next = () => screen.findByRole("button", { name: t("settings.mobile.pair.continue") });
+	const openServers = async () => {
+		fireEvent.click(await next());
+		return next();
+	};
+	const code = () => screen.findByRole("img", { name: t("settings.mobile.pair.qrAlt") });
+	const box = (name: string) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+
+	it("requires a separate server step between installation and the first pairing code", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		await next();
+		expect(screen.queryByRole("button", { name: t("settings.mobile.install.pairCta") })).toBeNull();
+		expect(screen.getByText("1/3")).toBeTruthy();
+		expect(screen.queryByText(t("settings.mobile.subtitle"))).toBeNull();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		const button = await openServers();
+		expect(screen.getByText("2/3")).toBeTruthy();
+		expect(screen.getByRole("heading", { name: t("settings.mobile.pair.servers") })).toBeTruthy();
+		expect(screen.queryByText(t("settings.mobile.install.heading"))).toBeNull();
+		expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+		for (const name of ["Build", "Full Host", "archive.example"]) expect(box(name).checked).toBe(true);
+		expect(hubPairingOffer).not.toHaveBeenCalled();
+		fireEvent.click(button);
+		await code();
+		expect(screen.getByText("3/3")).toBeTruthy();
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([["abc", "def", "ghi"]]);
+	});
+
+	it("goes back to installation without starting an invite and preserves the choice", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		await openServers();
+		fireEvent.click(box("Build"));
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		expect(screen.getByText(t("settings.mobile.install.heading"))).toBeTruthy();
+		await openServers();
+		expect(box("Build").checked).toBe(false);
+		expect(hubPairingOffer).not.toHaveBeenCalled();
+	});
+
+	it("offers all servers from five on and reflects partial selection", async () => {
+		const four = [...hosts, { ...hosts[0], id: "4", name: "Studio" }];
+		useStore.setState({ sshHosts: four });
+		render(<MobileConnectivityPage />);
+		const button = await openServers();
+		expect(screen.getAllByRole("checkbox")).toHaveLength(4);
+		act(() => useStore.setState({ sshHosts: [...four, { ...hosts[0], id: "5", name: "Home" }] }));
+		const all = box("모든 서버 (5대)");
+		expect(screen.getAllByRole("checkbox")[0]).toBe(all);
+		expect(all.checked).toBe(true);
+		fireEvent.click(box("Home"));
+		expect(all.checked).toBe(false);
+		expect(all.indeterminate).toBe(true);
+		fireEvent.click(all);
+		expect(box("Home").checked).toBe(true);
+		expect(all.indeterminate).toBe(false);
+		fireEvent.click(all);
+		for (const input of screen.getAllByRole("checkbox")) {
+			expect((input as HTMLInputElement).checked).toBe(false);
+		}
+		expect(all.indeterminate).toBe(false);
+		fireEvent.click(button);
+		await code();
+		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
+	});
+
+	it("keeps the server list scrollable without fading names", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		await openServers();
+		const viewport = screen.getByRole("list").closest('[data-slot="scroll-area-viewport"]');
+		expect(viewport).toBeTruthy();
+		expect((viewport as HTMLElement).style.maskImage).toBe("");
+	});
+
+	it("shows an older runtime before drawing and continues with this computer alone", async () => {
+		useStore.setState({ sshHosts: hosts });
+		mobilePairingSupportsHostIds.mockResolvedValue(false);
+		const onShowUpdates = vi.fn();
+		render(<MobileConnectivityPage onShowUpdates={onShowUpdates} />);
+		const button = await openServers();
+		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		expect(document.activeElement).toBe(screen.getByRole("heading", { name: t("settings.mobile.pair.computerOnly") }));
+		expect(screen.queryByRole("button", { name: t("settings.mobile.pair.regenerate") })).toBeNull();
+		expect(hubPairingOffer).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.nav.storage") }));
+		expect(onShowUpdates).toHaveBeenCalledTimes(1);
+		fireEvent.click(button);
+		await code();
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([[]]);
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(mobilePairingSupportsHostIds).toHaveBeenCalledTimes(1);
+	});
+
+	it("replaces the second phone's list when a pending capability read returns false", async () => {
+		useStore.setState({ sshHosts: hosts });
+		hubDevices.mockResolvedValue([{ device_id: "existing", label: "Pixel" }]);
+		let finish = () => {};
+		mobilePairingSupportsHostIds.mockImplementation(() => new Promise((resolve) => {
+			finish = () => resolve(false);
+		}));
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mobile.devices.add") }));
+		expect(screen.getByText("1/2")).toBeTruthy();
+		fireEvent.click(box("Build"));
+		await act(async () => finish());
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		expect(document.activeElement).toBe(screen.getByRole("heading", { name: t("settings.mobile.pair.computerOnly") }));
+		fireEvent.click(await next());
+		await code();
+		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
+		expect(mobilePairingSupportsHostIds).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the choice drawn while a capability read was pending", async () => {
+		useStore.setState({ sshHosts: hosts });
+		let finish = () => {};
+		mobilePairingSupportsHostIds.mockImplementation(() => new Promise((resolve) => {
+			finish = () => resolve(false);
+		}));
+		render(<MobileConnectivityPage />);
+		const button = await openServers();
+		fireEvent.click(box("Build"));
+		fireEvent.click(button);
+		await code();
+		await act(async () => finish());
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([["def", "ghi"]]);
+		expect(hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(mobilePairingSupportsHostIds).toHaveBeenCalledTimes(1);
+	});
+
+	it("leaves the step without starting an invite when the last server disappears", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		await openServers();
+		act(() => useStore.setState({ sshHosts: [] }));
+		expect(screen.queryByText(t("settings.mobile.pair.servers"))).toBeNull();
+		expect(screen.getByText("1/2")).toBeTruthy();
+		expect(hubPairingOffer).not.toHaveBeenCalled();
+	});
+
+	it("keeps the chosen IDs for a new code but resets them for another phone", async () => {
+		useStore.setState({ sshHosts: hosts });
+		hubDevices.mockResolvedValue([{ device_id: "existing", label: "My phone" }]);
+		render(<MobileConnectivityPage />);
+		const add = await screen.findByRole("button", { name: t("settings.mobile.devices.add") });
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		fireEvent.click(add);
+		expect(screen.queryByText(t("settings.mobile.install.heading"))).toBeNull();
+		expect(screen.getByText("1/2")).toBeTruthy();
+		expect(hubPairingOffer).not.toHaveBeenCalled();
+		fireEvent.click(box("Build"));
+		expect(box("Build").checked).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.continue") }));
+		await code();
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await waitFor(() =>
+			expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([
+				["def", "ghi"],
+				["def", "ghi"],
+			]),
+		);
+		await code();
+		fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
+		await screen.findByText("My phone");
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.devices.add") }));
+		expect(box("Build").checked).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		expect(screen.getByText("My phone")).toBeTruthy();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+	});
+
+	it("can pair with only this computer and never reuses a broader code", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await code();
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		const button = await next();
+		for (const input of screen.getAllByRole("checkbox")) fireEvent.click(input);
+		fireEvent.click(button);
+		await code();
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([["abc", "def", "ghi"], []]);
+	});
+
+	it("waits for an in-flight broader code before accepting a different choice", async () => {
+		useStore.setState({ sshHosts: hosts });
+		let finish = () => {};
+		hubPairingOffer.mockImplementationOnce(() => new Promise((resolve) => {
+			finish = () => resolve({ device_id: "older", payload: "broad", redeemable_for_ms: null });
+		}));
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(1));
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		const button = (await next()) as HTMLButtonElement;
+		fireEvent.click(box("Build"));
+		expect(button.disabled).toBe(true);
+		expect(button.getAttribute("aria-busy")).toBe("true");
+		expect(screen.getByRole("status").textContent).toContain(t("settings.mobile.qr.building"));
+		await act(async () => finish());
+		expect(button.disabled).toBe(false);
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("older");
+		fireEvent.click(button);
+		await code();
+		expect(hubPairingOffer.mock.calls[1][4]).toEqual(["def", "ghi"]);
+		expect(mobilePairingQr).toHaveBeenLastCalledWith("dure-hub:3?o=abc");
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it("keeps the add button busy after Back when there is no server step", async () => {
+		hubDevices.mockResolvedValue([{ device_id: "existing", label: "Pixel" }]);
+		let finish = () => {};
+		hubPairingOffer.mockImplementationOnce(() => new Promise((resolve) => {
+			finish = () => resolve({ device_id: "late", payload: "late", redeemable_for_ms: null });
+		}));
+		render(<MobileConnectivityPage />);
+		const add = () => screen.findByRole("button", { name: t("settings.mobile.devices.add") });
+		fireEvent.click(await add());
+		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(1));
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		const button = (await add()) as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		expect(button.getAttribute("aria-busy")).toBe("true");
+		await act(async () => finish());
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("late");
+		expect(button.disabled).toBe(false);
+	});
+
+	it("cannot start a replacement with the old selection while its withdrawal is pending", async () => {
+		useStore.setState({ sshHosts: hosts });
+		let finish = () => {};
+		hubCodeWithdraw.mockImplementationOnce(() => new Promise((resolve) => {
+			finish = () => resolve("withdrawn");
+		}));
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await code();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		fireEvent.click(box("Build"));
+		const button = (await next()) as HTMLButtonElement;
+		if (!button.disabled) fireEvent.click(button);
+		await act(async () => finish());
+		if (button.isConnected) fireEvent.click(button);
+		await code();
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([
+			["abc", "def", "ghi"],
+			["def", "ghi"],
+		]);
+		expect(hubCodeWithdraw).toHaveBeenCalledTimes(1);
+	});
+
+	it("withdraws the first invite on Back even if drawing its replacement fails", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await code();
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		await next();
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
+		fireEvent.click(box("Build"));
+		hubPairingOffer.mockRejectedValueOnce("hmux_pairing_update_required");
+		fireEvent.click(await next());
+		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(hubPairingOffer.mock.calls[1][4]).toEqual(["def", "ghi"]);
+		expect(hubCodeWithdraw).toHaveBeenCalledTimes(1);
+	});
+
+	it("replaces a registration reported as redeemed without connection data on an older hub", async () => {
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await pair());
+		await code();
+		hubCodeWithdraw.mockResolvedValueOnce("redeemed");
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "Old registration" }]);
+		hubPairingOffer.mockResolvedValueOnce({ device_id: "phone-2", payload: "new", redeemable_for_ms: null });
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await waitFor(() => expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", undefined, []));
+		await code();
+		expect(hubDeviceRevoke.mock.invocationCallOrder[0]).toBeLessThan(hubPairingOffer.mock.invocationCallOrder[1]);
+		expect(mobilePairingQr).toHaveBeenLastCalledWith("new");
+	});
+
+	it("keeps an older hub's registration on Back and lets the next choice through", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await code();
+		hubCodeWithdraw.mockResolvedValueOnce("redeemed");
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "Old registration" }]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		});
+		fireEvent.click(box("Build"));
+		fireEvent.click(await next());
+		await code();
+		expect(hubPairingOffer.mock.calls[1][4]).toEqual(["def", "ghi"]);
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it("keeps a redeemed registration when reading its connection status fails", async () => {
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await pair());
+		await code();
+		hubCodeWithdraw.mockImplementationOnce(async () => {
+			hubDevices.mockRejectedValue(new Error("List unavailable"));
+			return "redeemed";
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await screen.findByText(t("settings.mobile.pair.failed"));
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["close", "remove server"])("leaves a known connection to finish SSH pairing on %s", async (action) => {
+		useStore.setState({ sshHosts: hosts });
+		const page = render(<MobileConnectivityPage />);
+		const button = await openServers();
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "Pixel", connected: true }]);
+		fireEvent.click(button);
+		await screen.findByText("Pixel");
+		hubCodeWithdraw.mockRejectedValueOnce(new Error("Hub unavailable"));
+		if (action === "close") page.unmount();
+		else act(() => useStore.setState({ sshHosts: hosts.slice(1) }));
+		expect(hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it("keeps and shows a legacy phone that connected before replacement", async () => {
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await pair());
+		await code();
+		hubCodeWithdraw.mockResolvedValueOnce("redeemed");
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "Pixel", connected: true }]);
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await screen.findByText("Pixel");
+		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+		expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).toBeNull();
+	});
+
+	it("shows a connected phone on Back instead of inviting a replacement", async () => {
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await pair());
+		await code();
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "Galaxy", connected: true }]);
+		hubCodeWithdraw.mockResolvedValueOnce("redeemed");
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		await screen.findByText("Galaxy");
+		expect(hubDeviceRevoke).not.toHaveBeenCalled();
+		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+	});
+
+	it("ends the displayed code when a selected server disappears", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await code();
+		act(() => useStore.setState({ sshHosts: hosts.slice(1) }));
+		await screen.findByText(t("settings.mobile.pair.serversChanged"));
+		expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).toBeNull();
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		fireEvent.click(await next());
+		await code();
+		expect(hubPairingOffer.mock.calls[1][4]).toEqual(["def", "ghi"]);
+	});
+
+	it("offers Back for a stale inventory and keeps the command output in details", async () => {
+		const detail = "hmux pair did not produce a QR code: error: unknown SSH host ID 'abc'";
+		hubPairingOffer.mockRejectedValueOnce(detail);
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await openServers());
+		await screen.findByText(t("settings.mobile.pair.serversChanged"));
+		expect(screen.queryByText(detail)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+		expect(screen.getByText(detail)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		await next();
+	});
+
+	it("shows a plain sentence for an unexpected pairing error", async () => {
+		hubPairingOffer.mockRejectedValueOnce("hmux_exit_2");
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await pair());
+		await screen.findByText(t("settings.mobile.pair.failed"));
+		expect(screen.queryByText("hmux_exit_2")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+		expect(screen.getByText("hmux_exit_2")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await code();
+		expect(hubPairingOffer).toHaveBeenCalledTimes(2);
+	});
+
+	it("describes direct access separately from sessions reached through this computer", () => {
+		expect(english["settings.mobile.pair.servers"]).toBe(
+			"Servers your phone connects to directly",
+		);
+		expect(english["settings.mobile.pair.serversDesc"]).toBe(
+			"This works even when this computer is off. Your phone gets its own SSH key on each one.",
+		);
+		expect(english["settings.mobile.pair.desc"]).toBe(
+			"Once paired, everything from this computer's local sessions to its SSH sessions opens on the phone.",
+		);
+		expect(english["settings.mobile.pair.updateRuntime"]).toContain(english["settings.nav.storage"]);
+	});
+
+	it("distinguishes equal names by account and address", async () => {
+		useStore.setState({ sshHosts: hosts.map((host) => ({ ...host, name: "Lab" })) });
+		render(<MobileConnectivityPage />);
+		await openServers();
+		expect(screen.getByRole("img", { name: "dev@full.example" }).className).toContain("text-muted-foreground");
+		fireEvent.click(screen.getByRole("checkbox", { name: /Lab.*dev@full.example/ }));
+		expect(screen.getByRole("heading", { name: "폰이 직접 연결할 서버" })).toBeTruthy();
+		expect(screen.getByText("이 컴퓨터가 꺼져 있어도 연결됩니다. 고른 서버마다 폰의 SSH 키가 등록됩니다.")).toBeTruthy();
+		fireEvent.click(await next());
+		await code();
+		expect(hubPairingOffer.mock.calls[0][4]).toEqual(["abc", "ghi"]);
+		expect(screen.getByText("페어링하면 이 컴퓨터의 로컬 세션부터 SSH 세션까지 폰에서 그대로 열립니다.")).toBeTruthy();
+	});
+
+	it("omits the list with no servers and sends an explicit empty selection", async () => {
+		render(<MobileConnectivityPage />);
+		const button = await pair();
+		expect(mobilePairingSupportsHostIds).not.toHaveBeenCalled();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		expect(screen.queryByText(t("settings.mobile.pair.servers"))).toBeNull();
+		fireEvent.click(button);
+		await code();
+		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
+	});
+
+	it.each([
+		"hmux_pairing_update_required",
+		"hmux_independent_install_pairing_capability_unavailable",
+	])("opens updates without retrying with every server on runtime update error %s", async (error) => {
+		const onShowUpdates = vi.fn();
+		useStore.setState({ sshHosts: hosts });
+		mobilePairingSupportsHostIds.mockRejectedValue(new Error("No answer"));
+		hubPairingOffer.mockRejectedValueOnce(error);
+		render(<MobileConnectivityPage onShowUpdates={onShowUpdates} />);
+		const button = await openServers();
+		fireEvent.click(box("Full Host"));
+		fireEvent.click(button);
+		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(screen.queryByRole("button", { name: t("settings.mobile.pair.regenerate") })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.nav.storage") }));
+		expect(onShowUpdates).toHaveBeenCalledTimes(1);
+		expect(screen.queryByText(t("settings.mobile.qr.building"))).toBeNull();
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([["abc", "ghi"]]);
+		expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).toBeNull();
+		fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "이 컴퓨터와만 페어링" }));
+		await code();
+		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([["abc", "ghi"], []]);
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await waitFor(() => expect(hubPairingOffer.mock.calls[2][4]).toEqual([]));
+		expect(mobilePairingSupportsHostIds).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("설정 → 모바일", () => {
@@ -130,21 +613,22 @@ describe("설정 → 모바일", () => {
 	});
 
 	it("takes back the same code again after that failed", async () => {
-		hubDeviceRevoke.mockRejectedValueOnce(new Error("The hub did not answer"));
-		hubDeviceRevoke.mockResolvedValueOnce(true);
+		hubCodeWithdraw.mockRejectedValueOnce(new Error("The hub did not answer"));
+		hubCodeWithdraw.mockResolvedValueOnce("withdrawn");
 		render(<MobileConnectivityPage />);
 		fireEvent.click(await screen.findByRole("button", { name: /이 컴퓨터와 페어링/ }));
 		await screen.findByRole("img", { name: "페어링 QR" });
 
 		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
+		fireEvent.click(await screen.findByRole("button", { name: t("common.viewErrorDetails") }));
 		await screen.findByText(/The hub did not answer/);
 		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
 
 		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
-		expect(hubDeviceRevoke.mock.calls).toEqual([
-			["phone-1", undefined, []],
-			["phone-1", undefined, []],
+		expect(hubCodeWithdraw.mock.calls).toEqual([
+			["phone-1"],
+			["phone-1"],
 		]);
 	});
 
@@ -238,6 +722,7 @@ describe("설정 → 모바일", () => {
 
 		finish?.();
 
+		fireEvent.click(await screen.findByRole("button", { name: t("common.viewErrorDetails") }));
 		expect(
 			await screen.findByText(/서버의 키를 지우지 못했습니다: build box/),
 		).toBeTruthy();
@@ -254,6 +739,7 @@ describe("설정 → 모바일", () => {
 			{ device_id: "old-b", label: "B" },
 		];
 		hubDevices.mockImplementation(async () => [...listed]);
+		hubCodeWithdraw.mockResolvedValueOnce("redeemed");
 		hubPairingOffer.mockImplementation(async () => {
 			listed.push({ device_id: "phone-1", label: "Code" });
 			return { payload: "dure-hub:3?o=a", device_id: "phone-1", redeemable_for_ms: null };
@@ -281,11 +767,20 @@ describe("설정 → 모바일", () => {
 		expect(listed).toEqual([{ device_id: "old-b", label: "B" }]);
 	});
 
-	/**
-	 * `hub_pairing_offer`는 부를 때마다 기기를 하나 등록한다. 뒤로 갔다 오는
-	 * 것만으로 새 제안을 만들면, 아무도 쓰지 않은 기기가 목록에 쌓인다.
-	 */
+	/** An unanswered withdrawal must still prevent a second registration. */
 	it("2단계를 다시 열어도 제안을 새로 만들지 않는다", async () => {
+		hubCodeWithdraw.mockRejectedValue(new Error("No reply"));
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mobile.install.pairCta") }));
+		await screen.findByRole("img", { name: t("settings.mobile.pair.qrAlt") });
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mobile.install.pairCta") }));
+		await screen.findByText(t("settings.mobile.pair.failed"));
+		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).toBeNull();
+	});
+
+	it("draws a fresh code after withdrawing the previous one on Back", async () => {
 		render(<MobileConnectivityPage />);
 		fireEvent.click(await screen.findByRole("button", { name: /이 컴퓨터와 페어링/ }));
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(1));
@@ -294,7 +789,8 @@ describe("설정 → 모바일", () => {
 		fireEvent.click(await screen.findByRole("button", { name: /이 컴퓨터와 페어링/ }));
 
 		expect(await screen.findByText("휴대폰에서 Dure Mobile을 여세요.")).toBeTruthy();
-		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
 	});
 
 	/** 코드 재생성은 새 기기를 등록한다 — 앞의 것은 지우고 간다. */
@@ -307,7 +803,7 @@ describe("설정 → 모바일", () => {
 		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
 
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
-		expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", undefined, []);
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
 	});
 
 	/** 목록에서 '다른 장치와 페어링'은 설치 단계를 건너뛰고 코드로 간다. */
