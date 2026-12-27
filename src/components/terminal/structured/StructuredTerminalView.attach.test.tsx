@@ -2602,7 +2602,77 @@ describe("StructuredTerminalView resize transaction", () => {
 			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
 		});
 
-		it("shows it for a pane that was left scrolled up", async () => {
+		it.each([
+			{ before: false, atExit: false },
+			{ before: true, atExit: true },
+			{ before: true, atExit: false },
+			{ before: false, atExit: true },
+		])("preserves a scrolled writer on screen and shows the end away (visible before $before, at exit $atExit)", async ({ before, atExit }) => {
+			const props = freeTerminal(`ended-writer-${before}-${atExit}`);
+			const records = installAttachMock(() => ({
+				selectedCapabilities: ["terminal_exit_tail_v1", "terminal_viewport_wheel_v1"],
+			}));
+			const view = renderTerminalView(props);
+			const show = async (visible: boolean) => {
+				mocks.workspaceActive = visible;
+				await act(async () => {
+					view.rerender(<StructuredTerminalView surfaceId="pane-a" {...props} />);
+				});
+			};
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			expect(mocks.attach.mock.calls[0]?.[0]).toMatchObject({ access: "writer" });
+			await deliverViewportFrame(records[0], { texts: ["running"], hasMoreBefore: true });
+			fireEvent.wheel(terminalViewport(view.container), { deltaY: -120 });
+			await flushFrames();
+			await waitFor(() => expect(sentRecords("viewportIntent")).toHaveLength(1));
+			await deliverViewportFrame(records[0], {
+				projectionRevision: 2n, appliedIntentSeq: 1n, followTail: false,
+				hasMoreAfter: true, texts: ["reading here"],
+			});
+			expect(visibleTerminalText(view.container)).toContain("reading here");
+			await show(before);
+			await deliverViewportFrame(records[0], {
+				projectionRevision: 3n, appliedIntentSeq: 1n, followTail: true,
+				texts: ["disk full"],
+			});
+			expect(visibleTerminalText(view.container)).toContain("reading here");
+			await show(atExit);
+			expect(mocks.detach).not.toHaveBeenCalled();
+			await end(records[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			if (atExit) {
+				expect(visibleTerminalText(view.container)).toContain("reading here");
+				mocks.send.mockClear();
+				fireEvent.click(await view.findByRole("button", { name: t("terminal.chrome.scrollToBottom") }));
+				await flushFrames();
+				expect(visibleTerminalText(view.container)).toContain("disk full");
+				expect(mocks.send).not.toHaveBeenCalled();
+			} else {
+				await show(true);
+				await waitFor(() => expect(visibleTerminalText(view.container)).toContain("disk full"));
+				view.unmount();
+				const reopened = renderTerminalView(props);
+				await waitFor(() => expect(visibleTerminalText(reopened.container)).toContain("disk full"));
+			}
+			expect(mocks.attach).toHaveBeenCalledOnce();
+		});
+
+		it("shows a requested jump to the tail immediately, even with exit-tail support", async () => {
+			const records = installAttachMock(() => ({ selectedCapabilities: ["terminal_exit_tail_v1"] }));
+			const view = renderTerminalView(freeTerminal("ended-explicit-scroll"));
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(records[0], {
+				followTail: false, hasMoreAfter: true, texts: ["pinned"],
+			});
+			fireEvent.click(await view.findByRole("button", { name: t("terminal.chrome.scrollToBottom") }));
+			await waitFor(() => expect(sentRecords("viewportIntent")).toHaveLength(1));
+			await deliverViewportFrame(records[0], {
+				projectionRevision: 2n, appliedIntentSeq: 1n, followTail: true, texts: ["live tail"],
+			});
+			expect(visibleTerminalText(view.container)).toContain("live tail");
+		});
+
+		it("keeps the only picture an older Host sent for a scrolled pane", async () => {
 			const props = freeTerminal("ended-scrolled");
 			const onRecords = installAttachMock();
 			const left = renderTerminalView(props);

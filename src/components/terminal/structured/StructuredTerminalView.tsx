@@ -889,7 +889,7 @@ export function StructuredTerminalView({
 				onPresentationChange={onAttachRecoveryPresentationChange}
 			/>
 			<StructuredTerminalFindBar find={terminalFind} />
-			<StructuredTerminalScrollToBottom frame={paintedAttachmentIsCurrent ? presentedFrame?.frame ?? null : null} sendViewportIntent={sendViewportIntent} />
+			<StructuredTerminalScrollToBottom frame={paintedAttachmentIsCurrent ? presentedFrame?.frame ?? null : null} scrollToBottom={viewportTransport.scrollToBottom} />
 		</TerminalViewChrome>
 	);
 }

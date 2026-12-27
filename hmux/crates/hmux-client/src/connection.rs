@@ -267,7 +267,7 @@ impl ConnectionOptions {
         self
     }
 
-    /// Ask for the final output on an unseen observer. A Host that does not
+    /// Ask for the final output even if this viewport is scrolled. A Host that does not
     /// select this capability keeps publishing its ordinary viewport.
     #[cfg(feature = "terminal-state-stream")]
     #[must_use]

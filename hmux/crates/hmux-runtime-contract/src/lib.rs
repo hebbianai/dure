@@ -309,7 +309,7 @@ pub const TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY: &str = "terminal_draft_res
 /// rides the attachment's own viewport frames; other records keep their minor.
 pub const TERMINAL_HISTORY_FIND_CAPABILITY: &str = "terminal_history_find_v1";
 
-/// A read-only follower requests the output tail before Exit, even if its
+/// A viewport requests the output tail before Exit, even if its
 /// current viewport is scrolled. No change to the viewport record format.
 pub const TERMINAL_EXIT_TAIL_CAPABILITY: &str = "terminal_exit_tail_v1";
 
@@ -397,7 +397,7 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || WRITABLE_SURFACE_CAPABILITIES.into_iter().any(requested)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
     binary == viewport
-        && (!exit_tail || (!input && !agent_prompt))
+        && (!exit_tail || !agent_prompt)
         && (!dependent || (binary && viewport))
         && (!process_observed_agent_prompt || requested(AGENT_PROMPT_CAPABILITY))
 }
@@ -491,7 +491,7 @@ fn writable_surface_permits(selected_capabilities: &[String], capability: &str) 
     })
 }
 
-/// A visible reader, a writer, and older clients retain their own scroll.
+/// Input authority and the final viewport are negotiated independently.
 #[must_use]
 pub fn terminal_exit_tail_permitted(selected: &[String]) -> bool {
     selected.iter().any(|c| c == TERMINAL_EXIT_TAIL_CAPABILITY)
@@ -7082,21 +7082,21 @@ mod tests {
         selected.push(TERMINAL_EXIT_TAIL_CAPABILITY.to_string());
         assert!(terminal_exit_tail_permitted(&selected));
         selected.push(TERMINAL_INPUT_INTENT_CAPABILITY.to_string());
-        assert!(!terminal_exit_tail_permitted(&selected));
+        assert!(terminal_exit_tail_permitted(&selected));
     }
 
     #[test]
-    fn exit_tail_is_only_for_a_read_only_viewport() {
+    fn exit_tail_is_for_viewports_including_writers_but_not_agent_prompts() {
         let mut request = vec!["terminal_exit_tail_v1".to_string()];
         assert!(!terminal_capability_request_is_consistent(&request));
         request.push(TERMINAL_STATE_BINARY_CAPABILITY.to_string());
         request.push(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string());
         assert!(terminal_capability_request_is_consistent(&request));
-        for write in [TERMINAL_INPUT_INTENT_CAPABILITY, AGENT_PROMPT_CAPABILITY] {
-            request.push(write.to_string());
-            assert!(!terminal_capability_request_is_consistent(&request));
-            request.pop();
-        }
+        request.push(TERMINAL_INPUT_INTENT_CAPABILITY.to_string());
+        assert!(terminal_capability_request_is_consistent(&request));
+        request.pop();
+        request.push(AGENT_PROMPT_CAPABILITY.to_string());
+        assert!(!terminal_capability_request_is_consistent(&request));
     }
 
     #[test]

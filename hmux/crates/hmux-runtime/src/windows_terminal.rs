@@ -372,16 +372,17 @@ mod tests {
             };
             view
         };
-        for extra in [
-            None,
-            Some(TERMINAL_INPUT_INTENT_CAPABILITY),
-            Some(TERMINAL_EXIT_TAIL_CAPABILITY),
-        ] {
+        for (writer, requested) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut selected = vec![
                 TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
                 TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
             ];
-            selected.extend(extra.map(str::to_string));
+            if writer {
+                selected.push(TERMINAL_INPUT_INTENT_CAPABILITY.into());
+            }
+            if requested {
+                selected.push(TERMINAL_EXIT_TAIL_CAPABILITY.into());
+            }
             let (mut surface, seed) =
                 WindowsTerminalSurface::attach(&mut host, &fence, &selected, None).unwrap();
             assert!(!surface.prepare_exit());
@@ -398,10 +399,9 @@ mod tests {
             surface.apply_viewport(&mut host, &fence, &record).unwrap();
             let pinned = surface.capture(&mut host, &fence).unwrap().unwrap();
             assert!(!frame(&pinned).follow_tail);
-            let watching = extra == Some(TERMINAL_EXIT_TAIL_CAPABILITY);
-            assert_eq!(surface.prepare_exit(), watching);
+            assert_eq!(surface.prepare_exit(), requested);
             let last = surface.capture(&mut host, &fence).unwrap();
-            assert_eq!(last.is_some(), watching);
+            assert_eq!(last.is_some(), requested);
             if let Some(last) = last {
                 assert!(frame(&last).follow_tail);
                 assert!(frame(&last).rows == frame(&seed).rows);

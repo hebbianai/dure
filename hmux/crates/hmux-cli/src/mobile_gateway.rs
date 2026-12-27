@@ -3519,7 +3519,6 @@ fn admit_relayed_terminal_capabilities(
         wheel,
         multipart,
         exit_tail: viewport
-            && !input
             && !agent_prompt.is_some()
             && requested(hmux_runtime_contract::TERMINAL_EXIT_TAIL_CAPABILITY),
         input,
@@ -7093,6 +7092,23 @@ mod tests {
             .unwrap(),
             LocalAttachRole::Observer
         );
+    }
+
+    #[test]
+    fn the_gateway_relays_exit_tail_for_a_writer_too() {
+        let writer = hello(
+            AttachMode::Observer,
+            &[
+                TERMINAL_STATE_BINARY_CAPABILITY,
+                TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+                TERMINAL_INPUT_INTENT_CAPABILITY,
+                "terminal_exit_tail_v1",
+            ],
+        );
+        assert!(admit_relayed_terminal_capabilities(&writer, GatewayRole::Observer).is_err());
+        let selection =
+            admit_relayed_terminal_capabilities(&writer, GatewayRole::Controller).unwrap();
+        assert!(selection.input && selection.exit_tail);
     }
 
     #[test]

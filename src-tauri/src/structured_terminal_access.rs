@@ -230,7 +230,9 @@ impl RequestedTerminalSurfaceAccess {
     }
 
     fn wants_exit_tail(self) -> bool {
-        matches!(self, Self::Hidden | Self::Alerts)
+        // Hidden and alerts are fresh observers at the tail. A scrolled
+        // writer stays attached when its Space leaves the screen.
+        self == Self::Writer
     }
 
     pub(crate) fn surface_options(self) -> hmux_client::ConnectionOptions {
@@ -412,12 +414,10 @@ mod tests {
     }
 
     #[test]
-    fn only_unseen_viewports_request_exit_tail() {
+    fn only_the_writer_can_have_a_pinned_view_to_restore_at_exit() {
         use RequestedTerminalSurfaceAccess::*;
-        for access in [Hidden, Alerts] {
-            assert!(access.wants_exit_tail());
-        }
-        for access in [Writer, ReadOnly, Semantic] {
+        assert!(Writer.wants_exit_tail());
+        for access in [Hidden, Alerts, ReadOnly, Semantic] {
             assert!(!access.wants_exit_tail());
         }
     }

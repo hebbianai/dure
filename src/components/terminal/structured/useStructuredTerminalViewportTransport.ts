@@ -13,6 +13,7 @@ import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structu
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
 import {
 	endedTerminalViewport,
+	isExitTailCandidate,
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
 	reduceStructuredTerminalViewportRecord,
@@ -24,6 +25,7 @@ import {
 	createTerminalIntentReceiptSequence,
 	terminalIntentReceiptPendingKinds,
 } from "@/lib/terminal/state/terminalIntentReceiptSequence";
+import { encodeTerminalViewportFollowTailIntent } from "@/lib/terminal/state/terminalViewportIntent";
 import { runTerminalRecordDelivery } from "@/lib/terminal/state/terminalRecordDelivery";
 import type { DecodedTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import {
@@ -98,6 +100,7 @@ export function useStructuredTerminalViewportTransport({
 	const [replica, setReplica] = useState<
 		TerminalViewportFrameReplica<InstalledTerminalViewportFrame>
 	>(() => createTerminalViewportFrameReplica(surfaceId));
+	const endedTailRef = useRef<typeof replica | undefined>(undefined);
 	const replicaRef = useRef(replica);
 	const readLatestCompleteFrame = useCallback(
 		() => replicaRef.current.frame,
@@ -398,12 +401,16 @@ export function useStructuredTerminalViewportTransport({
 			createTerminalViewportFrameReplica<InstalledTerminalViewportFrame>(
 				observerId,
 			);
+		endedTailRef.current = undefined;
 		replicaRef.current = freshReplica;
 		if (!retainLastCompletePresentation) {
 			presentedAttachmentTokenRef.current = attachmentToken;
 			setReplica(freshReplica);
 		}
 
+		// Keep the writer pinned until Exit decides which view to present.
+		// Otherwise a paint or a Space switch can retire it before Exit arrives.
+		let exitTail: typeof freshReplica | undefined;
 		const consumeTerminalRecord = (
 			decoded: DecodedTerminalStateRecord,
 			present = true,
@@ -503,6 +510,11 @@ export function useStructuredTerminalViewportTransport({
 				}
 				if (reduction.status === "invalid") throw new Error(reduction.reason);
 				if (reduction.status === "applied") {
+					exitTail = undefined;
+					if (isExitTailCandidate(replicaRef.current, reduction.replica, selectedCapabilitiesRef.current)) {
+						exitTail = reduction.replica;
+						return true;
+					}
 					const firstCompleteFrame = replicaRef.current.frame === null;
 					const immediateResizePresentation =
 						present && sequence.resizePresentationPending;
@@ -660,6 +672,10 @@ export function useStructuredTerminalViewportTransport({
 			// Nothing follows these records, so a frame still waiting for its
 			// paint is the session's last screen: show it before the end.
 			const exited = record.kind === "control" && record.body?.kind === "exit";
+			if (exited && exitTail) {
+				if (onScreen()) endedTailRef.current = endedTerminalViewport(exitTail);
+				else replicaRef.current = exitTail;
+			}
 			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
 				commitPresentation(attachment, exited ? endedTerminalViewport(replicaRef.current) : replicaRef.current);
 			}
@@ -890,6 +906,19 @@ export function useStructuredTerminalViewportTransport({
 		observerIdRef,
 		attachedObserverRef,
 		sendInput,
+		scrollToBottom: () => {
+			const tail = endedTailRef.current;
+			const shown = lastGoodPresentationRef.current;
+			if (tail && shown?.attachmentToken === attachmentToken &&
+				shown.replica.attachmentId === tail.attachmentId) {
+				endedTailRef.current = undefined;
+				lastGoodPresentationRef.current = { ...shown, replica: tail };
+				replicaRef.current = tail;
+				setReplica(tail);
+				return;
+			}
+			sendViewportIntent(encodeTerminalViewportFollowTailIntent);
+		},
 		sendViewportIntent,
 		requestViewportRows,
 		supportsCapability,

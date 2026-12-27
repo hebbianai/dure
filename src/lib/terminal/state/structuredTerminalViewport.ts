@@ -1,9 +1,10 @@
-import type {
-	InputReceipt,
-	ResizeReceipt,
-	TerminalEvent,
-	ViewportFrame,
-	WheelReceipt,
+import {
+	type InputReceipt,
+	type ResizeReceipt,
+	type TerminalEvent,
+	ViewportAnchorStatus,
+	type ViewportFrame,
+	type WheelReceipt,
 } from "@/contracts/terminalStateProtocol";
 import type { DecodedTerminalStateRecord } from "../protocol/terminalStateProtocol";
 import type { TerminalInputFence } from "./terminalInputIntent";
@@ -101,6 +102,23 @@ export function reduceStructuredTerminalViewportRecord(
 		appliedIntentSeq: frame.appliedIntentSeq,
 		frame: { schemaMinor: decoded.record.schemaMinor, frame },
 	});
+}
+
+/** A negotiated return to the tail without a scroll intent can be the
+ * Host's exit picture. Buffer switches and pruned or clamped anchors are
+ * ordinary changes to the live viewport. */
+export function isExitTailCandidate(
+	previous: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>,
+	next: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>,
+	capabilities: ReadonlySet<string>,
+): boolean {
+	const pinned = previous.frame?.frame;
+	const tail = next.frame?.frame;
+	return pinned?.followTail === false && tail?.followTail === true &&
+		pinned.activeBuffer === tail.activeBuffer &&
+		tail.anchorStatus === ViewportAnchorStatus.FOLLOW_TAIL &&
+		next.appliedIntentSeq === previous.appliedIntentSeq &&
+		capabilities.has("terminal_exit_tail_v1");
 }
 
 /** The last screen of a session that ended. Nothing reads what is typed there

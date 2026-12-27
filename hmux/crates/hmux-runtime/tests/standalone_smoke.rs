@@ -2088,7 +2088,7 @@ fn preferred_width_failed_resize_retains_the_successful_proposal() {
 }
 
 #[test]
-fn exit_tail_reaches_hidden_surfaces_before_exit_and_preserves_visible_scroll() {
+fn exit_tail_reaches_only_opted_in_readers_and_writers_before_exit() {
     let state = tempfile::tempdir().unwrap();
     let fixture = IdleRetirementFixture::create(
         &state,
@@ -2102,14 +2102,15 @@ fn exit_tail_reaches_hidden_surfaces_before_exit_and_preserves_visible_scroll() 
     wait_for_replay_snapshot(&fixture.session, b"SURFACE_READY");
     use TerminalSurfaceAccess::{ReadOnly, Writer};
     let mut surfaces = Vec::new();
-    for (access, hidden, scroll) in [
+    for (access, requested, scroll) in [
         (ReadOnly, true, true),
         (ReadOnly, true, false),
         (ReadOnly, false, true),
+        (Writer, true, true),
         (Writer, false, true),
     ] {
         let mut options = TerminalSurfaceAttachment::connection_options(access, None);
-        if hidden {
+        if requested {
             options = options.with_terminal_exit_tail();
         }
         let connection = fixture.session.connect_with_options(options).unwrap();
@@ -2121,10 +2122,10 @@ fn exit_tail_reaches_hidden_surfaces_before_exit_and_preserves_visible_scroll() 
             assert!(!pinned.viewport().follow_tail);
         }
         let before = surface.current_frame().text().to_owned();
-        surfaces.push((surface, hidden, scroll, before));
+        surfaces.push((surface, requested, scroll, before));
     }
     fixture.session.send_input(b"done\n".to_vec()).unwrap();
-    for (mut surface, hidden, scroll, before) in surfaces {
+    for (mut surface, requested, scroll, before) in surfaces {
         let deadline = Instant::now() + STATE_WAIT;
         loop {
             if let TerminalSurfaceEvent::Control(body) =
@@ -2142,8 +2143,8 @@ fn exit_tail_reaches_hidden_surfaces_before_exit_and_preserves_visible_scroll() 
         }
         let last = surface.current_frame();
         assert_eq!(last.viewport().applied_intent_seq, u64::from(scroll));
-        assert_eq!(last.viewport().follow_tail, hidden);
-        if hidden {
+        assert_eq!(last.viewport().follow_tail, requested);
+        if requested {
             assert!(last.text().contains("FINAL_OUTPUT"));
         } else {
             assert_eq!(last.text(), before);

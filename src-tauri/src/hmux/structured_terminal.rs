@@ -12,7 +12,7 @@ use hmux_client::{
     SessionDescriptor, SessionSelector, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
 };
 use hmux_ssh_transport::{
-    attach_terminal_surface_over_ssh, connect_over_ssh, connect_resizer_over_ssh, AttachError,
+    connect_over_ssh, connect_resizer_over_ssh, AttachError,
     SessionFence, SshExecConfig,
 };
 use tauri::{
@@ -969,15 +969,13 @@ impl HmuxManager {
                 capabilities,
                 |options| connect_over_ssh(ssh.clone(), fence.clone(), options),
                 || {
-                    if access == RequestedTerminalSurfaceAccess::Writer {
-                        return attach_terminal_surface_over_ssh(
-                            ssh.clone(),
-                            fence.clone(),
-                            access.surface_access(),
-                        );
-                    }
+                    let gateway = if access == RequestedTerminalSurfaceAccess::Writer {
+                        ssh.clone().with_controller_gateway()
+                    } else {
+                        ssh.clone()
+                    };
                     let connection =
-                        connect_over_ssh(ssh.clone(), fence.clone(), access.surface_options())?;
+                        connect_over_ssh(gateway, fence.clone(), access.surface_options())?;
                     TerminalSurfaceAttachment::from_connection(connection)
                         .map_err(AttachError::Session)
                 },
