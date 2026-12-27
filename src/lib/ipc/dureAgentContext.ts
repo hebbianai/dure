@@ -4,6 +4,9 @@ import {
 } from "./dureBackend";
 import { type Handover, handover } from "./dureAgentLoad";
 
+/** The operation, and the capability of a backend that has handovers. */
+export const REDUCE_CONTEXT = "agent_runtime.reduce_context.v1";
+
 export async function reduceAgentContext(
 	agentId: string,
 	invokeCommand?: DureBackendInvoke,
@@ -21,7 +24,7 @@ export async function reduceAgentContext(
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
 	const action = episode ? "resend" : "handover";
-	const { result } = await request("agent_runtime.reduce_context.v1", {
+	const { result } = await request(REDUCE_CONTEXT, {
 		schemaVersion: 1,
 		agentId,
 		action,

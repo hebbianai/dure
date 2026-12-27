@@ -1,5 +1,6 @@
 import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "./dureBackendRoute";
 import { t } from "@/lib/i18n";
+import { REDUCE_CONTEXT } from "./dureAgentContext";
 import { createDureAgentRuntimeClient } from "./dureAgentRuntime";
 import {
 	createDureBackendRequester,
@@ -115,10 +116,7 @@ export async function sendNativeAgentPrompt(
 		? // Says that this app reads `kept_in_inbox`. A backend without
 			// handovers refuses the field before anything is written.
 			send({ text: input, keepDuringHandover: true }).catch((error) => {
-				if (
-					!dureBackendCapabilityMissing(error, "agent_runtime.reduce_context.v1")
-				)
-					throw error;
+				if (!dureBackendCapabilityMissing(error, REDUCE_CONTEXT)) throw error;
 				return send({ text: input });
 			})
 		: send({ retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }));
