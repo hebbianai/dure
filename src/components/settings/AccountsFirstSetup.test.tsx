@@ -192,7 +192,7 @@ it("names sign-in on the default setup button when the login is unknown", async 
 	const button = await screen.findByRole("button", { name: /Sign in and finish setup.*System login/ });
 	expect(button.textContent).toBe("Sign in and finish setup");
 	// Plain agy asks for no sign-in once it has one, so no menu offers it "again".
-	const row = within(screen.getByRole("radio", { name: t("agents.account.defaultCli") }));
+	const row = within(button.closest<HTMLElement>('[role="radio"]')!);
 	expect(row.queryByTitle(t("settings.accounts.actionsMenu"))).toBeNull();
 	fireEvent.click(button);
 	await screen.findByText("Exit agy");
