@@ -50,7 +50,7 @@ export const sidebarEnglishTranslations: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "All views are shown. Right-click an icon to hide it.",
 	"sidebar.rail.hide": "Hide",
 	"sidebar.rail.hideWhenNothingWaits": "Hide when nothing waits",
-	"sidebar.rail.pin": "Pin to rail",
-	"sidebar.rail.pinItem": "Pin {name} to rail",
+	"sidebar.rail.pin": "Pin",
+	"sidebar.rail.pinItem": "Pin {name}",
 	"sidebar.recentFiles.title": "Recent file",
 };

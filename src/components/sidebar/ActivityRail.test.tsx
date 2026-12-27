@@ -768,19 +768,22 @@ describe("ActivityRail", () => {
 			expect(screen.queryByRole("button", { name: "GitHub" })).toBeNull();
 		});
 
-		it("pins a view explicitly from More and hides it again from its right-click menu", async () => {
+		it("pins a view explicitly from More without leaving pointer focus on More, and hides it again from its right-click menu", async () => {
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const more = screen.getByRole("button", { name: t("sidebar.rail.more") });
 			await openMore();
-			fireEvent.click(
-				screen.getByRole("button", {
-					name: t("sidebar.rail.pinItem", { name: t("common.file") }),
-				}),
-			);
+			const pinFile = screen.getByRole("button", {
+				name: t("sidebar.rail.pinItem", { name: t("common.file") }),
+			});
+			fireEvent.pointerDown(pinFile, { button: 0, pointerType: "mouse" });
+			fireEvent.click(pinFile);
 			expect(useStore.getState().uiPrefs.railViews.files).toBe("shown");
 			expect(useStore.getState().uiPrefs.railViewsVersion).toBe(
 				RAIL_VIEWS_EXPLICIT_VERSION,
 			);
 			expect(screen.getByRole("button", { name: t("common.file") })).toBeTruthy();
+			await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+			expect(document.activeElement).not.toBe(more);
 
 			fireEvent.contextMenu(screen.getByRole("button", { name: t("common.file") }));
 			fireEvent.click(await screen.findByRole("menuitem", { name: t("sidebar.rail.hide") }));

@@ -13,7 +13,14 @@ import {
 	Settings,
 	Workflow,
 } from "lucide-react";
-import { type ComponentProps, type ComponentType, type ReactElement, type ReactNode, useSyncExternalStore } from "react";
+import {
+	type ComponentProps,
+	type ComponentType,
+	type ReactElement,
+	type ReactNode,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
@@ -47,6 +54,7 @@ import {
 	railItemSurface,
 } from "@/lib/sidebar/railTone";
 import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
+import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 import { cn } from "@/lib/utils";
 import {
 	appReleaseMessageKey,
@@ -236,6 +244,7 @@ export function ActivityRail({
 		),
 	);
 	const views = useRailViews({ pluginContainers, waiting });
+	const [moreOpen, setMoreOpen] = useState(false);
 	const language = useStore((state) => state.language);
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
@@ -344,7 +353,7 @@ export function ActivityRail({
 		label: string,
 		open: () => void,
 	) => (
-		<div key={key} className="flex items-center gap-0.5">
+		<div key={key} className="group/more flex items-center gap-0.5">
 			<DropdownMenuItem className="min-w-0 flex-1" onSelect={open}>
 				{icon}
 				<span className="truncate">{label}</span>
@@ -352,11 +361,12 @@ export function ActivityRail({
 			<Titled title={t("sidebar.rail.pin")} side="right">
 				<button
 					type="button"
-					className="my-0.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-glass-menu-hover hover:text-popover-foreground focus-visible:bg-glass-menu-hover focus-visible:text-popover-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+					className="my-0.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 opacity-0 transition-opacity hover:bg-glass-menu-hover hover:text-popover-foreground focus-visible:bg-glass-menu-hover focus-visible:text-popover-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring group-hover/more:opacity-100 group-focus-within/more:opacity-100"
 					aria-label={t("sidebar.rail.pinItem", { name: label })}
 					onClick={(event) => {
 						event.stopPropagation();
 						views.keep(key);
+						setMoreOpen(false);
 					}}
 				>
 					<Pin className="size-3" />
@@ -406,13 +416,23 @@ export function ActivityRail({
 				{views.plugins("rail").map(pluginItem)}
 				{placed("rail", true).map(viewItem)}
 			</div>
-			<DropdownMenu>
+			<DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
 				<DropdownMenuTrigger asChild>
 					<RailButton label={moreLabel} hint={moreLabel} selected={openInMore}>
 						<Ellipsis className={RAIL_ICON_SIZE} />
 					</RailButton>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent side="right" align="start" className="w-auto min-w-44">
+				<DropdownMenuContent
+					side="right"
+					align="start"
+					className="w-auto min-w-44"
+					onCloseAutoFocus={(event) => {
+						const doc =
+							(event.currentTarget as HTMLElement | null)?.ownerDocument ??
+							document;
+						if (!lastInputWasKeyboard(doc)) event.preventDefault();
+					}}
+				>
 					{/* Alone only when every view the person can see is on the rail. */}
 					<DropdownMenuLabel className="hidden max-w-56 font-normal only:block">
 						{t("sidebar.rail.moreEmpty")}

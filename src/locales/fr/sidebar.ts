@@ -50,7 +50,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "Toutes les vues sont affichées. Faites un clic droit sur une icône pour la masquer.",
 	"sidebar.rail.hide": "Masquer",
 	"sidebar.rail.hideWhenNothingWaits": "Masquer quand rien n’attend",
-	"sidebar.rail.pin": "Épingler à la barre",
-	"sidebar.rail.pinItem": "Épingler {name} à la barre",
+	"sidebar.rail.pin": "Épingler",
+	"sidebar.rail.pinItem": "Épingler {name}",
 	"sidebar.recentFiles.title": "Fichier récent",
 };
