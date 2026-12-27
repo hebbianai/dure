@@ -13,8 +13,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isRecordedVerification, isReleaseTag, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
+import { isRecordedVerification, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
+import { isReleaseTag } from "./release-version.mjs";
 
 // A version commit names the run that made it, so a tag costs one run's reads.
 const RUN_TRAILER = "Release-Run";

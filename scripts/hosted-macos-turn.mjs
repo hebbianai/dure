@@ -29,7 +29,7 @@ import {
   releaseNeed,
 } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
-import { isReleaseTag } from "./lib/public-release-contract.mjs";
+import { isReleaseTag } from "./lib/release-version.mjs";
 
 export const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
 // Pushes to main share one concurrency group, main's merge queue builds only a
