@@ -758,6 +758,7 @@ describe("the Grok Build usage view", () => {
 		});
 		expect(view.tip).toBe("Weekly — 28% of limit · resets in 1 day");
 		expect(view.notices).toEqual([t("usage.source.checkedAgo", { ago: "2 min" })]);
+		expect(view.metrics).toEqual([]);
 	});
 
 	it("names a monthly plan and shows a real zero", () => {

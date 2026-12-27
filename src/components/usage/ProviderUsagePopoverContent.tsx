@@ -127,35 +127,38 @@ export function ProviderUsagePopoverContent({
 				<UsageDivider />
 				<ProviderUsageReadout provider={provider} view={view} />
 			</div>
-			<UsageDivider />
+			{/* Dure keeps no accounts of the other providers to add to or manage. */}
 			{supportsAccounts(provider) && (
-				<Popover.Close asChild>
-					<UsageActionRow
-						label={t("settings.accounts.add")}
-						detail={
-							<Plus
-								aria-hidden="true"
-								className="size-3 text-muted-foreground"
-							/>
-						}
-						onClick={onAddAccount}
-					/>
-				</Popover.Close>
-			)}
-			{/* 이름 변경·제거는 설정 → 계정 한 곳에 둔다 — 팝업에 같은 확인 절차를
-			    두 벌 만들지 않는다. */}
-			<Popover.Close asChild>
-				<UsageActionRow
-					label={t("usage.action.manageAccounts")}
-					detail={
-						<UserCog
-							aria-hidden="true"
-							className="size-3 text-muted-foreground"
+				<>
+					<UsageDivider />
+					<Popover.Close asChild>
+						<UsageActionRow
+							label={t("settings.accounts.add")}
+							detail={
+								<Plus
+									aria-hidden="true"
+									className="size-3 text-muted-foreground"
+								/>
+							}
+							onClick={onAddAccount}
 						/>
-					}
-					onClick={() => openSettingsPage("accounts")}
-				/>
-			</Popover.Close>
+					</Popover.Close>
+					{/* Renaming and removing live in Settings → Accounts alone, so the
+					    popover needs no second copy of their confirmation. */}
+					<Popover.Close asChild>
+						<UsageActionRow
+							label={t("usage.action.manageAccounts")}
+							detail={
+								<UserCog
+									aria-hidden="true"
+									className="size-3 text-muted-foreground"
+								/>
+							}
+							onClick={() => openSettingsPage("accounts")}
+						/>
+					</Popover.Close>
+				</>
+			)}
 			{/* Only where that page has something about this provider. */}
 			{isUsageScope(provider) && (
 				<Popover.Close asChild>

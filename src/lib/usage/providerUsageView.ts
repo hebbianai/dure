@@ -618,7 +618,6 @@ function antigravityUsageView({
 /** Grok Build reports one limit, its plan's, and no tokens. */
 function grokUsageView({
 	u5,
-	working,
 	nowSec,
 	account,
 }: UsageViewInput): ProviderUsageView {
@@ -653,7 +652,9 @@ function grokUsageView({
 				: []),
 			...separateLimitRows(other, fallbackName),
 		],
-		metrics: [{ label: t("usage.agents.working"), value: String(working) }],
+		// An agent started by one of its names can run an older program on
+		// another login, so no count of agents is this plan's.
+		metrics: [],
 		notices: [source],
 		offerCollectorInstall: false,
 	};

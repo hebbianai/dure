@@ -721,8 +721,9 @@ describe("UsageBadge", () => {
 		expect(await screen.findByText("person@example.com")).toBeTruthy();
 		expect(screen.getByText("Premium")).toBeTruthy();
 		expect(accountLoginIdentityMock).toHaveBeenCalledWith("grok", undefined);
-		// Dure keeps no accounts of it to add one to.
+		// Dure keeps no accounts of it to add to or manage.
 		expect(screen.queryByText(t("settings.accounts.add"))).toBeNull();
+		expect(screen.queryByText(t("usage.action.manageAccounts"))).toBeNull();
 		shown.unmount();
 
 		useStore.getState().setUiPrefs({ hiddenUsageProviders: ["grok"] });

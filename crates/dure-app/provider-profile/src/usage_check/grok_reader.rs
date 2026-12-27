@@ -33,8 +33,10 @@ const LOGIN_FILE: &str = "auth.json";
 /// this check is compared by, or move its folder.
 const LOGIN_ENVIRONMENT_PREFIXES: [&str; 3] = ["GROK_", "XAI_", "CURSOR_"];
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-/// The program asks its service for the plan, so a read waits on the network.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The program asks its service for the plan and may renew its login first.
+/// Generous: a run ended between the service's answer and the program storing
+/// the renewed login would sign the person out.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_TEXT_CHARS: usize = 128;
 const UNRECOGNIZED: &str = "grok_usage_unrecognized";
@@ -180,14 +182,20 @@ fn run(
     })
 }
 
+fn names_login_environment(name: &str, any_case: bool) -> bool {
+    LOGIN_ENVIRONMENT_PREFIXES.iter().any(|prefix| {
+        name.get(..prefix.len()).is_some_and(|start| {
+            start == *prefix || (any_case && start.eq_ignore_ascii_case(prefix))
+        })
+    })
+}
+
 fn plan_command(program: &LaunchCommand, home: &Path, arguments: &[&str]) -> CommandSpec {
     let mut command = CommandSpec::new(&program.executable);
     command.clear_env();
     for (key, value) in &program.environment {
-        if !LOGIN_ENVIRONMENT_PREFIXES
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
-        {
+        // Windows names a variable without regard to case.
+        if !names_login_environment(key, cfg!(windows)) {
             command.env(key, value);
         }
     }

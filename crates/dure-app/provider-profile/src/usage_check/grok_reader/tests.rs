@@ -138,6 +138,21 @@ fn the_program_runs_in_the_home_on_no_other_login() {
     );
 }
 
+#[test]
+fn a_login_variable_is_known_in_any_case_where_names_have_none() {
+    for name in ["GROK_HOME", "XAI_API_KEY", "CURSOR_AUTH_TOKEN"] {
+        assert!(names_login_environment(name, false));
+        assert!(names_login_environment(name, true));
+    }
+    for name in ["Grok_Home", "xai_api_key", "Cursor_Auth_Token"] {
+        assert!(!names_login_environment(name, false));
+        assert!(names_login_environment(name, true));
+    }
+    for name in ["PATH", "GROK", "MY_GROK_HOME", "한글"] {
+        assert!(!names_login_environment(name, true));
+    }
+}
+
 /// Finds each program in the home's `bin`, as a launch would on its PATH.
 struct HomeBin;
 
