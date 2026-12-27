@@ -450,7 +450,7 @@ impl InputAdmission {
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
             #[cfg(unix)]
-            Self::BriefResubmit => None,
+            Self::Resubmit => None,
         }
     }
 
