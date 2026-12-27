@@ -39,8 +39,9 @@ const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string
 	start: { column: "w-full", latest: "justify-end pr-3" },
 };
 
-/** How close to its last row a view still shows the end. */
-const END_THRESHOLD_PX = 70;
+/** Allow for fractional scroll positions, but let even a small upward
+ * gesture stop following before the next streaming resize. */
+const END_THRESHOLD_PX = 1;
 /** How close to its first row a view the person scrolled up has reached it. */
 const START_THRESHOLD_PX = 200;
 
@@ -280,17 +281,18 @@ export function AgentChatVirtualTimeline({
 		}
 	}, [headerHeight, virtualizer, deviation]);
 
-	// A new last row moves a following view to the end. It can replace rows
-	// rather than add to them (a turn's progress line gives way to its
-	// message), so following keys on the last row and not on the count.
+	// A progress line can become an answer without changing the count.
+	// Conversely, Work can load steps above an answer without changing
+	// the last key. In either case keep a following view at the end.
 	const tailKey = items[items.length - 1]?.key;
-	const shownTail = useRef(tailKey);
+	const count = items.length;
+	const shownTail = useRef({ key: tailKey, count });
 	useLayoutEffect(() => {
-		if (shownTail.current === tailKey) return;
-		shownTail.current = tailKey;
+		if (shownTail.current.key === tailKey && shownTail.current.count === count) return;
+		shownTail.current = { key: tailKey, count };
 		if (endFollow.following && scrollRef.current?.offsetHeight)
 			virtualizer.scrollToEnd();
-	}, [tailKey, virtualizer, endFollow]);
+	}, [tailKey, count, virtualizer, endFollow]);
 
 	const handledShowToken = useRef<number | undefined>(undefined);
 	useLayoutEffect(() => {

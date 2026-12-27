@@ -9,6 +9,7 @@ const fixture = `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { AgentChatVirtualTimeline } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import "/src/index.css";
 const small = new URLSearchParams(location.search).has("small");
@@ -104,7 +105,19 @@ function Fixture() {
     dequeueMessage: noop };
   return <div id="pane" style={{height: 600, width: 720, display: new URLSearchParams(location.search).has("hidden") ? "none" : undefined}}><AgentChatSurface session={session} renderPending={pending => <AgentPendingRequestCard pending={pending} busy={false} onAnswer={noop} />} /></div>;
 }
-createRoot(document.getElementById("root")).render(<Fixture />);
+// In Work the steps of a turn can arrive after the reply they precede.
+function WorkFixture() {
+  const [height, setHeight] = useState(0);
+  window.showSteps = setHeight;
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    key: "message:" + i, content: <div style={{ height: 80 }}>Note {i}</div>,
+  }));
+  if (height) items.splice(-1, 0, { key: "steps", content: <div style={{ height }}>Steps</div> });
+  return <div className="flex flex-col" style={{ height: 600, width: 720 }}>
+    <AgentChatVirtualTimeline items={items} layout="start" rowsAtEnd />
+  </div>;
+}
+createRoot(document.getElementById("root")).render(new URLSearchParams(location.search).has("work") ? <WorkFixture /> : <Fixture />);
 `;
 
 const server = await createServer({
@@ -195,6 +208,31 @@ try {
   assert.ok(await tab.locator("li").count() < 100);
   await tab.getByRole("button", { name: /latest|최신/ }).click();
   await expect(tab.getByText("2000", { exact: true })).toBeVisible();
+
+  await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?work=1`);
+  const workScroller = tab.getByRole("log").locator(":scope > div").first();
+  const workGap = () => workScroller.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(tab.getByText("Note 39")).toBeInViewport();
+  await expect.poll(workGap).toBeLessThan(2);
+  await tab.evaluate(() => window.showSteps(160));
+  await expect(tab.getByText("Steps")).toBeVisible();
+  await expect.poll(workGap).toBeLessThan(2);
+  await tab.evaluate(() => window.showSteps(420));
+  await expect(tab.getByText("Steps")).toHaveCSS("height", "420px");
+  await expect.poll(workGap).toBeLessThan(2);
+  await expect(tab.getByText("Note 39")).toBeInViewport();
+  console.log("PASS: Work opens at the latest answer even when its steps load later");
+  await tab.reload();
+  await expect(tab.getByText("Note 39")).toBeInViewport();
+  await expect.poll(workGap).toBeLessThan(2);
+  await workScroller.evaluate(el => { el.scrollTop -= 16; });
+  await expect(tab.getByRole("button", { name: /latest|최신/ })).toBeVisible();
+  const reading = await workScroller.evaluate(el => el.scrollTop);
+  await tab.evaluate(() => window.showSteps(250));
+  await expect(tab.getByText("Steps")).toBeVisible();
+  await expect.poll(workGap).toBeGreaterThan(250);
+  assert.equal(await workScroller.evaluate(el => el.scrollTop), reading);
+  console.log("PASS: late steps preserve a reader's deliberate upward scroll");
 
   // Answers that arrive while the pane is hidden or detached (as when moved
   // to another group or background tab) are at the end once shown again (#2492).
