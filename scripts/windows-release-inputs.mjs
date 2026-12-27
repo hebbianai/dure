@@ -27,15 +27,20 @@ const SUPPLY = /^linux-packages-(v.+)-supply$/;
 
 const present = (listing) => (listing?.artifacts ?? []).filter((artifact) => !artifact.expired);
 
-function releaseSupply({ api, repository, releaseRun, tag }) {
+// Anybody's run may keep an artifact of this name, a fork's pull request included,
+// so the first one that a release on main made counts.
+function releaseSupply({ api, repository, workflowSha, releaseRun, tag }) {
   const route = tag
     ? `repos/${repository}/actions/artifacts?name=linux-packages-${tag}-supply&per_page=100`
     : `repos/${repository}/actions/runs/${releaseRun}/artifacts?per_page=100`;
-  const found = present(api(route)).find(({ name }) => isReleaseTag(SUPPLY.exec(name)?.[1]));
-  if (!found) {
-    throw new Error(`${tag ? `No release run keeps the Linux supply of ${tag}` : `Release run ${releaseRun} keeps no Linux supply`}. It is kept for 14 days.`);
+  let refused = "none is kept, and a release keeps it for 14 days";
+  for (const { id, name, workflow_run: run } of present(api(route))) {
+    const named = SUPPLY.exec(name)?.[1];
+    if (!isReleaseTag(named)) continue;
+    refused = mainReleaseRunRefusal(api(`repos/${repository}/actions/runs/${run.id}`), { read: api, repository, workflowSha });
+    if (refused === null) return { artifact: id, run: run.id, tag: named };
   }
-  return { artifact: found.id, run: found.workflow_run.id, tag: SUPPLY.exec(found.name)[1] };
+  throw new Error(`No Linux supply of ${tag ? `the release ${tag}` : `release run ${releaseRun}`}: ${refused}.`);
 }
 
 function nightlyProof({ api, repository, sha }) {
@@ -62,21 +67,16 @@ export function windowsReleaseInputs({ api, repository, workflowSha, releaseRun,
   if (tag ? !isReleaseTag(tag) : !/^[1-9]\d*$/.test(releaseRun ?? "")) {
     throw new Error("Name a release run by its ID, or a release by its tag (vX.Y.Z).");
   }
-  const helpers = releaseSupply({ api, repository, releaseRun, tag });
-  const refused = mainReleaseRunRefusal(api(`repos/${repository}/actions/runs/${helpers.run}`), {
-    read: api,
-    repository,
-    workflowSha,
-  });
-  if (refused) throw new Error(`The Linux supply of ${helpers.tag} is not a release's: ${refused}.`);
+  const helpers = releaseSupply({ api, repository, workflowSha, releaseRun, tag });
   const { type, sha } = api(`repos/${repository}/git/ref/tags/${helpers.tag}`).object;
   if (type !== "commit") throw new Error(`${helpers.tag} is not a tag on a commit.`);
   const proof = nightlyProof({ api, repository, sha });
   if (!proof) {
     throw new Error(
       `No nightly Windows build of the last days has a terminal core proof for the recipe of ${helpers.tag}. ` +
-        "When the recipe has just changed, the next nightly build (windows-desktop.yml) makes one. " +
-        `Then run: gh workflow run windows-release.yml -f tag=${helpers.tag}`,
+        "If main still has that recipe, the next nightly build (windows-desktop.yml) makes one. " +
+        `Then run: gh workflow run windows-release.yml -f tag=${helpers.tag}. ` +
+        "If main's recipe has changed since, this release can't be built any more.",
     );
   }
   return {

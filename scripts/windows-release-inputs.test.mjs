@@ -11,7 +11,7 @@ const WORKFLOW_SHA = "a".repeat(40);
 const RELEASE_SHA = "b".repeat(40);
 
 /** A GitHub with one release run (100) of v1.2.3 and the given nights, newest first. */
-function gitHub({ nights = [{ id: 7, recipe: "same" }], run = {}, supply = {}, tagType = "commit" } = {}) {
+function gitHub({ nights = [{ id: 7, recipe: "same" }], run = {}, supply = {}, others = [], tagType = "commit" } = {}) {
   const linux = { id: 900, name: "linux-packages-v1.2.3-supply", expired: false, workflow_run: { id: 100 }, ...supply };
   const recipes = new Map([[RELEASE_SHA, "same"], ...nights.map(({ id, recipe }) => [`night-${id}`, recipe])]);
   const routes = {
@@ -24,7 +24,8 @@ function gitHub({ nights = [{ id: 7, recipe: "same" }], run = {}, supply = {}, t
       ...run,
     },
     "actions/runs/100/artifacts?per_page=100": { artifacts: [{ id: 1, name: "linux-packages-v1.2.3-x86_64" }, linux] },
-    "actions/artifacts?name=linux-packages-v1.2.3-supply&per_page=100": { artifacts: [linux] },
+    "actions/artifacts?name=linux-packages-v1.2.3-supply&per_page=100": { artifacts: [...others, linux] },
+    "actions/runs/200": { repository: { full_name: repository }, path: ".github/workflows/linux-desktop.yml", event: "pull_request" },
     [`compare/${"c".repeat(40)}...${WORKFLOW_SHA}`]: { status: "ahead" },
     "git/ref/tags/v1.2.3": { object: { type: tagType, sha: RELEASE_SHA } },
     "actions/workflows/windows-desktop.yml/runs?event=schedule&branch=main&per_page=10": {
@@ -82,13 +83,16 @@ describe("the inputs of a release's Windows build", () => {
 
   it("refuse a supply that no release on main made", () => {
     for (const run of [{ path: ".github/workflows/linux-desktop.yml" }, { head_branch: "topic" }, { event: "push" }]) {
-      expect(() => find({ run }), JSON.stringify(run)).toThrow("is not a release's");
+      expect(() => find({ run }), JSON.stringify(run)).toThrow("not a release.yml dispatch on main");
     }
+    // One of the same name from another run does not hide the release's own.
+    const others = [{ id: 901, name: "linux-packages-v1.2.3-supply", expired: false, workflow_run: { id: 200 } }];
+    expect(find({ others }, { tag: "v1.2.3" })).toEqual(found);
   });
 
   it("refuse an expired supply, a tag that is no commit, and anything but a run ID or a release tag", () => {
-    expect(() => find({ supply: { expired: true } })).toThrow("keeps no Linux supply");
-    expect(() => find({ supply: { expired: true } }, { tag: "v1.2.3" })).toThrow("No release run keeps");
+    expect(() => find({ supply: { expired: true } })).toThrow("No Linux supply of release run 100: none is kept");
+    expect(() => find({ supply: { expired: true } }, { tag: "v1.2.3" })).toThrow("No Linux supply of the release v1.2.3: none is kept");
     expect(() => find({ tagType: "tag" })).toThrow("not a tag on a commit");
     for (const asked of [{}, { releaseRun: "" }, { releaseRun: "1/../2" }, { tag: "main" }, { tag: "v1.2.3&x=y" }]) {
       expect(() => find({}, asked), JSON.stringify(asked)).toThrow("Name a release run");

@@ -82,8 +82,10 @@ async function eventually(expected, observe, seconds = 30) {
 async function start() {
   const child = spawn(appProgram, [], { detached: true, stdio: "ignore" });
   child.unref();
-  await eventually("the app shows a window", () =>
-    powershell(`(Get-Process -Id ${child.pid}).MainWindowHandle`) !== "0",
+  await eventually(
+    "the app shows a window",
+    () => powershell(`(Get-Process -Id ${child.pid}).MainWindowHandle`) !== "0",
+    15,
   );
   const browser = await eventually("the app's window answers on its debugging port", () =>
     chromium.connectOverCDP(`http://127.0.0.1:${PORT}`).catch(() => undefined),
@@ -116,6 +118,7 @@ async function start() {
         "The app's window took no request to close",
       );
       await eventually("the app ends after its window was closed", () => child.exitCode !== null, 20);
+      expect(child.exitCode === 0, `The app ended with ${child.exitCode} when its window was closed`);
     },
     async describe() {
       console.error(`The window's errors:\n${errors.join("\n")}`);

@@ -246,9 +246,9 @@ release's own commit. The release doesn't wait for it, and it takes no Mac: the
 checkout helpers come from the release's Linux supply, and the terminal core
 proof from the newest nightly Windows build with the same recipe. It publishes
 nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
-If the recipe changed since the last night, the run fails and names the command
-to start it again after the next one:
-`gh workflow run windows-release.yml -f tag=vX.Y.Z`.
+If the recipe changed since the last night, the run fails; start it again after
+the next one with `gh workflow run windows-release.yml -f tag=vX.Y.Z`. It also
+fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
 
 ## Dependency advisories
 
