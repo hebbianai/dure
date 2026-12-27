@@ -12,7 +12,8 @@ import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { compactEventRead } from "./orchestration-compact-read.mjs";
-import { runEntryPoint } from "./process-exit.mjs";
+import { requireClosedHome } from "./app-control-location.mjs";
+import { isEntryPoint, runEntryPoint } from "./process-exit.mjs";
 import { completionRequestSchema } from "./contracts/orchestration-completion.mjs";
 import { answerDecisionRequestSchema, interactionOpenRequestSchema } from "./contracts/orchestration-interaction.mjs";
 import {
@@ -745,11 +746,14 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  requireClosedHome();
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of lines) {
     let message;
     try {
       message = JSON.parse(line);
+      // The home may have been made since, and not by this account.
+      requireClosedHome();
       const result = await handleMcpRequest(message, process.env, { integrationReceipt });
       if (message.id === undefined) continue;
       process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`);
@@ -766,4 +770,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) await runEntryPoint(main);
+if (isEntryPoint(import.meta)) await runEntryPoint(main);

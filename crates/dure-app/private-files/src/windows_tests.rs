@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use hmux_local_platform::private_storage::{PathOwner, path_owner};
+use hmux_local_platform::private_storage::{PathOwner, entry_facts, open_entry};
 
 use super::*;
 
@@ -55,7 +55,7 @@ fn junction(at: &Path, to: &Path) {
 
 /// Of a link, the link's own.
 fn owner(path: &Path) -> PathOwner {
-    path_owner(path, false).unwrap().owner
+    entry_facts(path, &open_entry(path).unwrap()).unwrap().owner
 }
 
 /// A private folder in a temporary one.

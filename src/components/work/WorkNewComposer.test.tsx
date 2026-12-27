@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkNewComposer } from "./WorkNewComposer";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import {
 	useComposerDrafts,
@@ -96,6 +97,7 @@ beforeEach(() => {
 	fixture.isRepo = true;
 	fixture.opened.mockClear();
 	useComposerDrafts.setState({ drafts: new Map() });
+	useWorkImportSessionStore.setState({ open: false, initialQuery: "", nonce: 0 });
 	useWorkNewStore.setState({
 		open: true,
 		attempt: null,
@@ -486,4 +488,11 @@ it("shows the greeting for each empty draft and leaves the composer focused", ()
 			})),
 	);
 	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
+});
+
+it("opens Work's past CLI session importer from the empty-list History shortcut (#4620)", () => {
+	render(<WorkNewComposer />);
+	expect(useWorkImportSessionStore.getState().open).toBe(false);
+	fireEvent.click(screen.getByRole("button", { name: t("work.new.history") }));
+	expect(useWorkImportSessionStore.getState().open).toBe(true);
 });

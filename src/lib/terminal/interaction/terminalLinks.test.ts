@@ -11,6 +11,7 @@ import {
 } from "@/contracts/terminalStateProtocol";
 import type { FileLocationContext } from "@/lib/files/fileLocation";
 import {
+	isPlainTerminalLinkGesture,
 	isTerminalLinkGesture,
 	isTerminalLinkModifier,
 	terminalLinkDestination,
@@ -358,6 +359,20 @@ describe("terminal link gestures", () => {
 				"macos",
 			),
 		).toBe(false);
+	});
+
+	it("accepts only unmodified primary clicks for plainClickLinks", () => {
+		expect(isPlainTerminalLinkGesture(pointer)).toBe(true);
+		expect(isPlainTerminalLinkGesture({ ...pointer, button: 2 })).toBe(false);
+		expect(isPlainTerminalLinkGesture({ ...pointer, metaKey: true })).toBe(
+			false,
+		);
+		expect(isPlainTerminalLinkGesture({ ...pointer, ctrlKey: true })).toBe(
+			false,
+		);
+		expect(isPlainTerminalLinkGesture({ ...pointer, altKey: true })).toBe(
+			false,
+		);
 	});
 });
 

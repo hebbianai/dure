@@ -1,6 +1,8 @@
+import { canSignInDirectory } from "@/lib/agents/backendSignIn";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { clearLoginIdentityCache } from "@/lib/agents/loginIdentity";
 import {
+	providerAccountDirectoryName,
 	providerAccountRemoveCmd,
 	providerLoginCmd,
 } from "@/lib/agents/providers";
@@ -49,42 +51,63 @@ export function noteProviderSignedIn(
 }
 
 /** The provider's own sign-in for one login: an account profile, or the
- * provider's default login without `account`. It runs the provider CLI against
- * that login's directory, where Runs and the backend read it. */
+ * provider's default login without `account`. Managed accounts whose sign-in
+ * runs through Dure's backend (`accountsThroughDure` + `backendSignIn`) use
+ * the native backend sign-in dialog on the local backend; every other login
+ * runs the provider CLI against that login's directory. */
 export function providerSignIn(
 	provider: Provider,
 	name: string,
 	account?: AccountProfile,
 	first = false,
 ) {
+	const onSignedIn = () => noteProviderSignedIn(provider, account);
+	if (
+		account &&
+		PROVIDERS[provider].accountsThroughDure &&
+		PROVIDERS[provider].backendSignIn
+	) {
+		const directory = providerAccountDirectoryName(account);
+		if (canSignInDirectory(provider, directory)) {
+			return {
+				label: signInTitle(provider, name),
+				action: { kind: "backend" as const, directory },
+				login: {
+					profileId: "local",
+					provider,
+					account: name,
+				},
+				onSignedIn,
+			};
+		}
+	}
 	return {
 		label: signInTitle(provider, name),
 		action: {
 			kind: "command" as const,
 			command: providerLoginCmd(provider, account, first),
 		},
-		onSignedIn: () => noteProviderSignedIn(provider, account),
+		onSignedIn,
 	};
 }
 
 /**
- * Opens `providerSignIn` in the active Space, for an agent's pane there. The
- * pane closes once the sign-in succeeds; a failed one stays open to read.
- * Brings the active Space forward when Work is in front. False when no Space
- * is open to hold the pane.
+ * Opens the provider's sign-in command in the active Space, for an agent's
+ * pane there. The pane closes once the sign-in succeeds; a failed one stays
+ * open to read. Brings the active Space forward when Work is in front. False
+ * when no Space is open to hold the pane.
  */
 export function openProviderSignIn(
 	provider: Provider,
 	name: string,
 	account?: AccountProfile,
 ): boolean {
-	const { label, action, onSignedIn } = providerSignIn(provider, name, account);
 	return openCommandInActiveSpace({
-		title: label,
-		command: action.command,
+		title: signInTitle(provider, name),
+		command: providerLoginCmd(provider, account),
 		closeOnSuccess: true,
 		onExit: (receipt) => {
-			if (receipt.exitCode === 0) onSignedIn();
+			if (receipt.exitCode === 0) noteProviderSignedIn(provider, account);
 		},
 	});
 }
