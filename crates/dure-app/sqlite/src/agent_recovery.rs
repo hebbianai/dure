@@ -1656,13 +1656,32 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .acquire()
                 .await
                 .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
+            // No attempt is ever deleted, so only one whose terminal its open
+            // Agent still has can be on a screen.
+            let terminals: BTreeMap<String, String> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT sb.agent_id, authority.terminal_epoch FROM {AUTHORITY_TABLES} \
+                 WHERE NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                 JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                 WHERE selections.agent_id = sb.agent_id)"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_open_agent_terminals", error))?
+            .into_iter()
+            .collect();
             let mut settled = Vec::new();
-            for (_, unfinished, source) in latest_native_attempts_on(&mut connection).await? {
+            for (agent_id, unfinished, source) in latest_native_attempts_on(&mut connection).await?
+            {
+                let Some(terminal_epoch) = terminals.get(&agent_id) else {
+                    continue;
+                };
                 let attempt = decode(&source)?;
                 if unfinished || !attempt.repairs_passing_fault() {
                     continue;
                 }
-                if let AgentRecoveryAttemptV1::Native(record) = attempt {
+                if let AgentRecoveryAttemptV1::Native(record) = attempt
+                    && record.native_failure.terminal_epoch == *terminal_epoch
+                {
                     settled.push(*record);
                 }
             }

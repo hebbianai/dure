@@ -623,10 +623,10 @@ pub trait AgentRecoveryStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryObservationV1>>;
 
-    /// Every Agent whose unfinished attempt waits for a reset, Chat and
-    /// terminal alike, in Agent order. Not one that waits out a passing
-    /// fault, since clients show each of these as a usage limit. A wait that a person's input or a
-    /// stop superseded leaves the list when its attempt is stopped.
+    /// Every Agent whose unfinished attempt waits, for a reset or to go on
+    /// after a passing fault, Chat and terminal alike, in Agent order. A wait
+    /// that a person's input or a stop superseded leaves the list when its
+    /// attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
 
     /// What a person chose for the Agent that waits in `attempt_id` after a
@@ -640,8 +640,8 @@ pub trait AgentRecoveryStore: Send + Sync {
         now_ms: i64,
     ) -> DomainStoreFuture<'a, bool>;
 
-    /// Each Agent whose latest native attempt was for a passing fault and went
-    /// on or stopped, with that attempt.
+    /// Each open Agent whose latest native attempt was for a passing fault in
+    /// the terminal it still has, and went on or stopped, with that attempt.
     fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>>;
 
     /// Every native terminal Agent whose expired sign-in recovery moves to
