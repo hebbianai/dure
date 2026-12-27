@@ -17,6 +17,7 @@ import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeR
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
+import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import {
 	type NativeAgentChatState,
@@ -404,6 +405,7 @@ function WorkNativeTranscript({
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
+	const rehost = usePaneRehost(agent, paneId);
 	// An ended conversation has no count and never works: it is read once.
 	const { page, older } = useNativeAgentTranscriptPage({
 		source: record.source,
@@ -468,7 +470,7 @@ function WorkNativeTranscript({
 						runtime={composer.runtime}
 						state={state}
 						chat={chat}
-						paneId={paneId}
+						rehost={rehost}
 						launchSelection={launchSelection}
 						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
 						placeholder={composerPlaceholder}

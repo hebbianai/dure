@@ -8,6 +8,7 @@
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { readPersonalMessagePage } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
+import { readFound, type TeamSearch } from "@/lib/team/client/searchContract";
 import { readAnswers, readAsk } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
@@ -63,6 +64,7 @@ export type TeamQuery =
 	 * their order. A host offers it with `messages.read.v1`; one that does
 	 * not refuses it as `feature_missing`. */
 	| { read: "messages"; conversation: ConversationId; range: TeamRange; limit: number }
+	| TeamSearch
 	| { read: "granted"; resource: TeamResourceRef }
 	/** Who is in a conversation, in principal id order after `after`: the
 	 * host's word, asked only by whoever may read it. */
@@ -204,6 +206,7 @@ export type TeamAnswer =
 	/** A page of the newest conversations; `next` while more may follow. */
 	| ({ answer: "recent" } & TeamRecentPage)
 	| ({ answer: "messages" } & TeamMessagePage)
+	| ({ answer: "found" } & ReturnType<typeof readFound>)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
 			answer: "people";
@@ -549,6 +552,8 @@ function readAnswer(
 			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
 			return readPersonalMessagePage(body, readOne, checked);
 		}
+		case "found":
+			return body ? { answer: "found", ...readFound(body, readOne) } : UNREADABLE;
 		case "granted":
 			return { answer: "granted", actions: texts(doc?.with) ?? [] };
 		case "channel_members":

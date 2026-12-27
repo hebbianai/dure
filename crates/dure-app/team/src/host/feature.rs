@@ -94,6 +94,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     FILES,
     CONVERSATIONS_ASK,
     CONVERSATIONS_DECISIONS,
+    SEARCH,
 ];
 
 fn offered<'r>(

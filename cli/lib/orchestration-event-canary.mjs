@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { runOrchestrationInvokeFromCli } from "./orchestration-command.mjs";
 import { requestOrchestration } from "./orchestration-client.mjs";
-import { inspectCliIdentity } from "./runtime-diagnostics.mjs";
+import { cliScriptIdentity } from "./runtime-diagnostics.mjs";
 
 const EVENT_OBSERVATION_API_VERSION =
   "dure.orchestration-event-observation/v1";
@@ -200,10 +200,7 @@ export async function runEventCanaryCommand(
         request(endpoint, payload, { ...transportOptions, signal }),
     });
     const receipt = observationReceipt(envelope, options);
-    const identity = inspectCliIdentity({
-      scriptPath,
-      environment: { PATH: "" },
-    });
+    const identity = cliScriptIdentity({ scriptPath });
     output(
       `${JSON.stringify({ ...receipt, cli: { packageVersion: identity.packageVersion, buildId: identity.buildId, installation: identity.installation } }, null, options["--json"] ? undefined : 2)}\n`,
     );
