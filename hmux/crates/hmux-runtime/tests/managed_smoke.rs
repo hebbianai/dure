@@ -777,7 +777,7 @@ fn managed_rehost_launches_the_successor_at_the_current_checkpoint_geometry() {
                     vec![
                         "/bin/sh".into(),
                         "-c".into(),
-                        "printf '%s:' \"$1\" > \"$2\"; stty size >> \"$2\"; sleep 30".into(),
+                        "printf '%s:' \"$1\" > \"$2\"; stty size >> \"$2\"; sleep 120".into(),
                         "--".into(),
                         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                         replacement_marker.to_string_lossy().into_owned(),
@@ -1005,7 +1005,7 @@ fn managed_rehost_fresh_ready_source_replays_one_conversationless_replacement() 
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 future_resume_marker.to_string_lossy().into_owned(),
@@ -1111,7 +1111,7 @@ fn managed_rehost_keeps_the_source_tail_scrollable_after_redraw_and_retry() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf 'SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE'; sleep 30"
+            "printf 'SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE'; sleep 120"
                 .into(),
         ],
         4,
@@ -1131,7 +1131,7 @@ fn managed_rehost_keeps_the_source_tail_scrollable_after_redraw_and_retry() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                r#"test "$1" = 'conversation-rehost-history'; printf '\033[2J\033[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B'; sleep 30"#
+                r#"test "$1" = 'conversation-rehost-history'; printf '\033[2J\033[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B'; sleep 120"#
                     .into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
@@ -1279,7 +1279,7 @@ fn managed_rehost_refuses_an_older_record_whose_conversation_went_on_before_stop
                 &marker,
                 suffix,
                 "went-on",
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             ))
             .unwrap();
         let source = created.session().descriptor().clone();
@@ -1389,7 +1389,7 @@ fn managed_rehost_admits_a_fresh_record_whose_conversation_another_create_claime
                 "codex",
                 PermissionMode::BypassApprovals,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -1403,7 +1403,7 @@ fn managed_rehost_admits_a_fresh_record_whose_conversation_another_create_claime
                     vec![
                         "/bin/sh".into(),
                         "-c".into(),
-                        "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                        "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                         "--".into(),
                         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                         fresh_marker.to_string_lossy().into_owned(),
@@ -1461,7 +1461,7 @@ fn fresh_rehostable_create_request(
         "codex",
         PermissionMode::BypassApprovals,
         cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -1475,7 +1475,7 @@ fn fresh_rehostable_create_request(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -1570,7 +1570,7 @@ fn managed_rehost_refuses_an_older_fresh_record_whose_observed_conversation_went
             &newer_marker,
             "observed-newer",
             "observed-went-on",
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         ))
         .unwrap()
         .session()
@@ -1832,7 +1832,7 @@ fn managed_rehost_retirement_errors_preserve_its_exact_abandoned_replacement() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "sleep 30".into(),
+                "sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
             ],
@@ -2239,7 +2239,7 @@ fn managed_rehost_uses_an_explicit_conversation_for_an_identityless_ready_source
         "codex",
         PermissionMode::BypassApprovals,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -2253,7 +2253,7 @@ fn managed_rehost_uses_an_explicit_conversation_for_an_identityless_ready_source
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -2683,7 +2683,7 @@ fn managed_rehost_retry_ignores_source_output_and_changed_hints_after_payload_jo
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "i=1; while [ \"$i\" -le 400 ]; do printf 'ADVANCE_%04d\\n' \"$i\"; i=$((i + 1)); sleep 0.01; done; sleep 30".into(),
+                "i=1; while [ \"$i\" -le 400 ]; do printf 'ADVANCE_%04d\\n' \"$i\"; i=$((i + 1)); sleep 0.01; done; sleep 120".into(),
             ],
         ))
         .unwrap();
@@ -2926,7 +2926,7 @@ fn managed_rehost_v2_replaces_a_pre_recipe_source_from_the_complete_packet() {
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -3026,7 +3026,7 @@ fn managed_rehost_refuses_a_pre_recipe_source_without_stopping_it() {
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -3162,7 +3162,7 @@ fn managed_rehost_ignores_an_unrestorable_optional_presentation() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf 'source\\n'; sleep 30".into(),
+                "printf 'source\\n'; sleep 120".into(),
             ],
         ))
         .unwrap();
@@ -3442,7 +3442,7 @@ fn managed_create_refuses_a_second_live_exact_conversation_writer_before_spawn()
         "live-owner",
         "writer-workspace-1",
         "conversation-writer-1",
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
@@ -3452,7 +3452,7 @@ fn managed_create_refuses_a_second_live_exact_conversation_writer_before_spawn()
         "competing-owner",
         "writer-workspace-2",
         "conversation-writer-1",
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
 
     let response =
@@ -3536,7 +3536,7 @@ fn exited_exact_conversation_writer_durably_yields_to_a_new_session() {
         "after-natural-exit",
         "writer-workspace-2",
         "conversation-writer-exited",
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let release_deadline = Instant::now() + STATE_WAIT;
     let replacement = loop {
@@ -3592,7 +3592,7 @@ fn completed_create_receipt_replays_after_the_provider_cwd_is_removed() {
         "codex",
         PermissionMode::Default,
         &provider_cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -3642,7 +3642,7 @@ fn definite_pre_spawn_failure_retries_without_poisoning_the_create_ledger() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3817,7 +3817,7 @@ fn crash_after_spawn_reservation_before_host_release_retries_exactly_once() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3874,7 +3874,7 @@ fn crash_after_launch_release_before_packet_write_retries_exactly_once() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3930,7 +3930,7 @@ fn released_create_stays_fail_closed_after_stop_and_manifest_gc() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3997,7 +3997,7 @@ fn chain_stop_uses_generation_authority_when_conversation_publishes_after_comple
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -4059,7 +4059,7 @@ fn chain_stop_recovers_a_ready_generation_after_create_response_loss() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -4601,7 +4601,7 @@ fn fenced_managed_stop_acknowledges_before_provider_cleanup_finishes() {
         "stop-admission",
         "workspace-stop-admission",
         conversation_id,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let session =
         run_managed_create_with_stop_pause(&discovery_root, &cwd, &request, &cleanup_marker, false);
@@ -4680,7 +4680,7 @@ fn managed_stop_converges_when_a_legacy_host_delays_its_receipt() {
         "legacy-stop",
         "workspace-legacy-stop",
         conversation_id,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let session = run_managed_create_with_stop_pause(
         &discovery_root,
@@ -4750,7 +4750,7 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -4938,7 +4938,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "while [ ! -f \"$1\" ]; do sleep 0.01; done; printf redraw; sleep 30".into(),
+                    "while [ ! -f \"$1\" ]; do sleep 0.01; done; printf redraw; sleep 120".into(),
                     "hmux-test".into(),
                     redraw_trigger.to_string_lossy().into_owned(),
                 ],
@@ -5503,7 +5503,7 @@ const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
      (await "$1.menu"; printf '\033[2J\033[HSELECT_MODEL\r\n ❯ 1. Default') &
      (await "$1.next"; ask make NEXT_DIALOG YXBwcm92ZSBCYXNoOiBtYWtl) &
      answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' "$answer" > "$1"
-     printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
+     printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 120"#;
 
 /// A managed agent that waits at the dialog of its `ls` approval.
 fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
@@ -6098,7 +6098,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "stty -echo; printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 30".into(),
+                    "stty -echo; printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 120".into(),
                 ],
                 24,
                 80,
@@ -6273,7 +6273,7 @@ fn managed_stop_broker_rejects_v1_and_v2_before_provider_stop() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -6348,7 +6348,7 @@ fn managed_stop_receipt_loss_reconciles_the_durable_completed_receipt() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -6408,7 +6408,7 @@ fn managed_stop_retry_after_receipt_gc_never_retargets_a_recreated_session() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -6726,7 +6726,7 @@ fn abandoned_starting_fixture_inner(
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$HMUX_RUNNER_PRINCIPAL\" \"$HMUX_RUNNER_INSTANCE\" \"$HMUX_CHANNEL_EPOCH\" \"$HMUX_HOST_INSTANCE_ID\" \"$HMUX_TERMINAL_EPOCH\" \"$$\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 30".into(),
+            "printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$HMUX_RUNNER_PRINCIPAL\" \"$HMUX_RUNNER_INSTANCE\" \"$HMUX_CHANNEL_EPOCH\" \"$HMUX_HOST_INSTANCE_ID\" \"$HMUX_TERMINAL_EPOCH\" \"$$\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 120".into(),
             "--".into(),
             source_identity.to_string_lossy().into_owned(),
         ]
@@ -7181,7 +7181,7 @@ fn managed_stop_reconciles_crashes_before_and_after_provider_stop() {
             "codex",
             PermissionMode::Default,
             &cwd,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             24,
             80,
         )
@@ -7256,7 +7256,7 @@ fn chain_stop_finishes_retiring_and_final_stop_journal_crashes() {
             "codex",
             PermissionMode::Default,
             &cwd,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             24,
             80,
         )
@@ -7811,7 +7811,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -8304,7 +8304,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "while [ ! -f \"$1\" ]; do sleep 0.05; done; printf '\\033[31m'; sleep 30"
+                    "while [ ! -f \"$1\" ]; do sleep 0.05; done; printf '\\033[31m'; sleep 120"
                         .into(),
                     "--".into(),
                     output_trigger.to_string_lossy().into_owned(),
@@ -8469,7 +8469,7 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -8717,7 +8717,7 @@ fn conversation_fenced_stop_refuses_an_identity_published_after_fresh_inspection
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -8948,7 +8948,7 @@ fn rehostable_create_request(
         cwd,
         replacement_marker,
         suffix,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     )
 }
 
@@ -8996,7 +8996,7 @@ fn rehostable_create_request_for_conversation(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -9049,7 +9049,7 @@ fn v2_managed_rehost_request(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -9091,7 +9091,7 @@ fn fresh_managed_rehost_request_from_wire(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 future_resume_marker.to_string_lossy().into_owned(),
@@ -9104,7 +9104,7 @@ fn fresh_managed_rehost_request_from_wire(
     .with_fresh_command(vec![
         "/bin/sh".into(),
         "-c".into(),
-        "printf 'fresh\\n' >> \"$1\"; sleep 30".into(),
+        "printf 'fresh\\n' >> \"$1\"; sleep 120".into(),
         "--".into(),
         fresh_marker.to_string_lossy().into_owned(),
     ])

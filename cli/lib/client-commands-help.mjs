@@ -224,8 +224,10 @@ liveness and idle time in a Space, mounted or not, use dure spaces show <space-i
     {
       about: ["state"],
       text: `Status detached: the pane is mounted but shows no terminal now, because it is too small (it
-shows a status card), hidden behind another tab, Space or window, or open in its large window.
+shows a status card), hidden behind another tab or window, or open in its large window.
 That says nothing about its session; dure ls does. The listed actions need no terminal.
+A Space behind another view lets go of its terminals after a while; state and act bring back
+the terminal of the pane they name.
 diagnostics.connection (--json) has the connection's last state, reason and time, or null.`,
     },
     {

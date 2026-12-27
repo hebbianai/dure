@@ -20,8 +20,8 @@ export interface StartStepFailure {
 	detail?: string;
 	providerId?: string;
 	/** The branch of the worktree the start was to make. Without one the start
-	 *  makes no worktree. */
-	branch?: string;
+	 *  makes no worktree. Null when the branch name was withheld. */
+	branch?: string | null;
 	/** The agent runs in its provider's cloud, not on a computer of the person's. */
 	cloud?: boolean;
 	/** The start can only go on with the account it has. */
@@ -100,8 +100,8 @@ function runtimeSentence(
 }
 
 function worktreeSentence({ errorCode, detail, branch }: StartStepFailure, t: Translate): string {
-	if (!branch) return t("agents.startFailure.general");
-	if (errorCode === BRANCH_OPEN) return t("agents.startFailure.branchOpen", { branch });
+	if (!branch && branch !== null) return t("agents.startFailure.general");
+	if (branch && errorCode === BRANCH_OPEN) return t("agents.startFailure.branchOpen", { branch });
 	if (errorCode === "workspace_git_timeout") return t("agents.startFailure.gitTimeout");
 	if (NOT_A_REPOSITORY.has(errorCode)) return t("agents.startFailure.notRepository");
 	const said = t("agents.startFailure.worktree");

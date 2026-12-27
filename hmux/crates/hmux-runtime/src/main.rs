@@ -6,6 +6,7 @@ mod capacity_maintenance;
 mod controller_input;
 mod controller_input_effect;
 mod direct_launch;
+mod held_fresh_prompt;
 mod input_receipt;
 mod input_transaction;
 #[cfg(any(unix, windows))]

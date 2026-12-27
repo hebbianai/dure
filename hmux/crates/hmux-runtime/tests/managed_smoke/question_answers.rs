@@ -22,7 +22,7 @@ const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
      printf '\033[5;3H\033]7501;state=blocked:kind=question:msg=%s\007' \
        YW5zd2VyOiBXaGljaCBkYXRhYmFzZT8gKFBvc3RncmVTUUwgwrcgU1FMaXRlKQ==
      answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' "$answer" > "$1"
-     printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
+     printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 120"#;
 
 /// The name of that dialog.
 const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";

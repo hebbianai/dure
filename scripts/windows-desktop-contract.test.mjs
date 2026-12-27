@@ -333,8 +333,9 @@ describe("Windows desktop build gate", () => {
       expect(verifyCommands).toContain(command);
       // A step that hangs ends long before the job's own limit.
       expect(step["timeout-minutes"]).toBeLessThanOrEqual(30);
-      // A dispatched build of an older commit keeps its installer green.
-      expect(step.if).toBe("${{ inputs.ref == '' }}");
+      // A dispatched build of an older commit keeps its installer green. A
+      // failed step before it must not hide what this one finds.
+      expect(step.if).toBe("${{ !cancelled() && inputs.ref == '' }}");
     }
   });
 

@@ -69,7 +69,9 @@ use hmux_host::terminal_replay::{
     ExecutionLocationObservation, ProviderConversationIdentityObservation, ReplayResult,
     TerminalReplayLimits, WorkingDirectoryObservation,
 };
-use hmux_host::terminal_replay::{AgentIdentityObservation, AgentRuntimeObservation};
+use hmux_host::terminal_replay::{
+    AgentIdentityObservation, AgentRuntimeObservation, FreshPromptHold,
+};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND, MANAGED_ATTACH_BROKER_SUBCOMMAND,
@@ -1809,6 +1811,35 @@ struct WindowsServerState {
     termination_tx: mpsc::SyncSender<()>,
 }
 
+impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
+    fn admission_signal(&self) -> &agent_prompt_admission::AgentPromptAdmissionSignal {
+        &self.agent_prompt_admission
+    }
+
+    fn host(&self) -> &Mutex<SessionHost> {
+        &self.host
+    }
+
+    fn fence(&self) -> &SessionFence {
+        &self.fence
+    }
+
+    fn exiting(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    fn write_held_prompt(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &crate::input_transaction::InputAdmission,
+    ) -> Option<crate::input_transaction::InputTransactionOutcome> {
+        self.try_write_held_prompt(intent, input_effect, admission)
+            .ok()
+            .flatten()
+    }
+}
+
 impl WindowsServerState {
     fn apply_pty_input_transaction(
         &self,
@@ -1848,6 +1879,40 @@ impl WindowsServerState {
         );
         self.agent_prompt_admission.notify();
         Ok(transaction)
+    }
+
+    /// Writes the brief the Host holds (`held_fresh_prompt`) in the order of
+    /// every structured write, so it never lands inside a reply to the
+    /// provider's output, and keeps the exit from being published before what
+    /// it changed. `None` once the Host exits.
+    fn try_write_held_prompt(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &crate::input_transaction::InputAdmission,
+    ) -> Result<Option<crate::input_transaction::InputTransactionOutcome>> {
+        let _agent_prompt_publication = self.agent_prompt_admission.begin_publication()?;
+        let _publication = lock(&self.structured_publication)?;
+        let mut host = lock(&self.host)?;
+        if self.stopping.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let generation = host.controller_generation();
+        host.admit_mutation(&self.fence, generation)?;
+        let transaction = match self.apply_pty_input_transaction(
+            &mut host,
+            crate::input_transaction::PtyInput::Structured(intent),
+            input_effect,
+            admission.clone(),
+        )? {
+            Ok(transaction) => transaction,
+            Err(failure) => return Ok(Some(failure.outcome())),
+        };
+        drop(host);
+        if let Some(runtime_state) = transaction.runtime_state {
+            self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
+        }
+        Ok(Some(transaction.outcome))
     }
 
     fn expire_agent_runtime_state(&self, now: Instant) -> Result<()> {
@@ -1908,7 +1973,7 @@ impl WindowsServerState {
         }
     }
 
-    fn apply_structured_upstream(&self, client_id: u64, payload: &[u8]) -> Result<()> {
+    fn apply_structured_upstream(self: &Arc<Self>, client_id: u64, payload: &[u8]) -> Result<()> {
         let surface = lock(&self.subscribers)?
             .get(&client_id)
             .and_then(|subscriber| subscriber.surface.as_ref())
@@ -2054,7 +2119,7 @@ impl WindowsServerState {
     }
 
     fn apply_structured_input(
-        &self,
+        self: &Arc<Self>,
         client_id: u64,
         surface: &Arc<Mutex<WindowsTerminalSurface>>,
         record_id: u64,
@@ -2106,6 +2171,34 @@ impl WindowsServerState {
         let Some(terminal_state_record::Body::InputIntent(intent)) = record.body.as_ref() else {
             return Err("structured input record lost its typed intent".into());
         };
+        let input_effect = intent
+            .intent
+            .as_ref()
+            .and_then(ControllerInputEffect::from_non_resize_structured);
+        let held = agent_prompt_wait
+            .zip(input_effect)
+            .and_then(|(waited, input_effect)| {
+                let host_exiting = self.stopping.load(Ordering::Acquire);
+                held_fresh_prompt::claim(&mut host, &self.fence, &admission, waited, host_exiting)
+                    .map(|hold| (hold, input_effect))
+            });
+        if let Some((hold, input_effect)) = held {
+            // The writer's start may let the hold go, which takes the Host.
+            drop(host);
+            let reason = if hold == FreshPromptHold::Started {
+                held_fresh_prompt::start_writer(self, intent.clone(), input_effect, &admission)
+            } else {
+                OperationReceiptReason::FreshPromptHeld
+            };
+            return Ok((
+                windows_terminal::terminal_record(
+                    &*lock(&self.host)?,
+                    &self.fence,
+                    windows_terminal::input_not_written(record_id, reason, None),
+                ),
+                false,
+            ));
+        }
         let exact_host_exiting = admission.agent_prompt().is_some_and(|(target, _)| {
             matches!(
                 host.agent_prompt_admission(&self.fence, target),
@@ -2249,8 +2342,8 @@ impl WindowsServerState {
             ));
         }
 
-        let input_effect = ControllerInputEffect::from_non_resize_structured(input)
-            .ok_or("structured PTY input lost its non-resize semantic effect")?;
+        let input_effect =
+            input_effect.ok_or("structured PTY input lost its non-resize semantic effect")?;
         let generation = host.controller_generation();
         if let Err(error) = host.admit_mutation(&self.fence, generation) {
             let reason = crate::input_transaction::input_operation_reason(&error);
@@ -3289,6 +3382,10 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         state.publish_structured_viewports_locked()?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
+        }
+        // A brief waiting for the program's dialog to close looks again.
+        if ingested.program_records_changed {
+            state.agent_prompt_admission.notify();
         }
     }
 }

@@ -9,6 +9,7 @@
  */
 
 import { recentKey } from "@/lib/team/recentConversations";
+import { noChoices, type WorkListChoices } from "@/lib/work/workSections";
 import type { ComposerItem } from "./composerPictures";
 
 /** An answer as the computer gave it, and when. */
@@ -59,6 +60,8 @@ interface KeptDraft extends Omit<Draft, "items" | "filesLost"> {
 	readonly files?: readonly string[];
 }
 
+const HIDDEN_KEY = "dure.phone.work.hidden.v1";
+const MOST_HIDDEN = 256;
 const LISTS_KEY = "dure.phone.personal.v1";
 const TALKS_KEY = "dure.phone.personal.talks.v1";
 const DRAFTS_KEY = "dure.phone.personal.drafts.v1";
@@ -86,6 +89,22 @@ function save(storage: Storage, key: string, value: unknown): void {
 	} catch {
 		// A full or blocked store: what was read now still shows.
 	}
+}
+
+/** Only hidden rows are kept. Forget clears them with the other phone stores. */
+function boundedHidden(value: unknown): WorkListChoices["hidden"] {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+	return Object.fromEntries(Object.entries(value)
+		.filter((pair): pair is [string, string] => typeof pair[1] === "string")
+		.slice(-MOST_HIDDEN));
+}
+
+export function keptWorkChoices(storage: Storage): WorkListChoices {
+	return { ...noChoices, hidden: boundedHidden(load(storage, HIDDEN_KEY)) };
+}
+
+export function keepWorkChoices(storage: Storage, choices: WorkListChoices): void {
+	save(storage, HIDDEN_KEY, boundedHidden(choices.hidden));
 }
 
 /** The files left in a field, by its conversation. Only a draft that is kept has any. */

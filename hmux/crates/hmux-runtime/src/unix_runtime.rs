@@ -8,7 +8,6 @@ mod connection_accept;
 mod connection_end;
 mod connection_shutdown;
 mod discovery_root_lifetime;
-mod held_fresh_prompt;
 mod host;
 mod host_resource_budget;
 mod idle_retirement;

@@ -457,6 +457,11 @@ pub struct AgentChatTurn {
     /// and an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The agent's provider has no Stop and refuses each, so the phone offers
+    /// none (#4082). Absent where it has one and from older desktops, and an
+    /// older phone ignores it: both show Stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_stop: bool,
 }
 
 /// The conversation's latest turn failed, and nothing has started since. A
@@ -470,9 +475,8 @@ pub struct AgentChatLatestFailure {
     /// phone may send again (`dure_app::AgentTimelineFailureV1::user_input`).
     /// Absent when the turn had none, when the page does not show that the
     /// turn, as the phone shows it, holds nothing else, such as work the
-    /// agent had begun (`dure_app::failed_turn_only_message`), while input
-    /// Dure queued again waits in the queue, or when it is too long to cross
-    /// whole.
+    /// agent had begun (`dure_app::failed_turn_only_message`), while anything
+    /// waits in the queue, or when it is too long to cross whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
 }
@@ -1112,6 +1116,7 @@ mod tests {
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),
                 held: false,
+                cannot_stop: false,
             }),
             latest_failure: None,
             live_text: None,
@@ -1757,6 +1762,7 @@ mod tests {
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),
                 held: true,
+                cannot_stop: false,
             }),
             ..timeline(Vec::new())
         })
@@ -1769,6 +1775,29 @@ mod tests {
         }))
         .expect("an unknown field is ignored");
         assert_eq!(later.sequence(), Some(4));
+    }
+
+    /// A turn that can't be stopped crosses only as such, so an older
+    /// desktop's turn reads as one that can (#4082).
+    #[test]
+    fn a_turn_that_cannot_be_stopped_is_optional_both_ways() {
+        let older = serde_json::json!({"turn_id": "turn-1"});
+        let read: AgentChatTurn = serde_json::from_value(older.clone()).expect("reads");
+        assert!(!read.cannot_stop);
+        assert_eq!(serde_json::to_value(&read).expect("to value"), older);
+        let newer = AgentChatTurn {
+            cannot_stop: true,
+            ..read
+        };
+        let wire = serde_json::to_value(&newer).expect("to value");
+        assert_eq!(
+            wire,
+            serde_json::json!({"turn_id": "turn-1", "cannot_stop": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentChatTurn>(wire).expect("reads"),
+            newer
+        );
     }
 
     /// A failed turn reaches the phone with its reason, its provider's cause

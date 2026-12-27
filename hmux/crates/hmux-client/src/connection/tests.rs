@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "terminal-state-stream")]
+use crate::state_wait::STATE_WAIT;
 use hmux_session_protocol::transport::memory::MemoryEndpoint;
 use hmux_session_protocol::transport::{FrameOutcome, PayloadOutcome, TransportError};
 use hmux_session_protocol::{
@@ -1353,15 +1355,13 @@ fn detach_handle_releases_a_blocked_surface_only_after_host_cleanup_close() {
             .unwrap();
     });
 
-    read_started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap();
+    read_started_rx.recv_timeout(STATE_WAIT).unwrap();
     assert!(departure.begin_detach().unwrap());
-    detach_seen_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    detach_seen_rx.recv_timeout(STATE_WAIT).unwrap();
     assert!(result_rx.recv_timeout(Duration::from_millis(50)).is_err());
     cleanup_release_tx.send(()).unwrap();
     let (read_error, detach_result) = result_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(STATE_WAIT)
         .expect("blocked read should finish after Host cleanup close");
     assert_eq!(read_error, "hmux_transport_closed");
     detach_result.expect("clean Host close should confirm detach");
@@ -2535,6 +2535,20 @@ impl<F: Fn() -> Instant> crate::FrameHold for HeldUntil<F> {
     fn due(&self) -> Instant {
         (self.0)()
     }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn delivery_without_frames_returns_the_records_between_them() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_bell(&mut host, 3, 2);
+    write_viewport_revision(&mut host, 4);
+    host.close_write().unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    assert!(surface.read_delivery_record_without_frames().is_err());
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -3832,7 +3846,7 @@ fn agent_prompt_surface_with_capabilities(
 
 #[cfg(feature = "terminal-state-stream")]
 fn read_agent_prompt_payload(host: &mut PeerNotifyingEndpoint) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(payload) = host.try_read_complete_payload(&codec()).unwrap() {
             return payload;
@@ -3854,7 +3868,7 @@ fn read_next_client_payload(
     host: &mut impl hmux_session_protocol::transport::FrameReader,
     what: &str,
 ) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(payload) = host.try_read_complete_payload(&codec()).unwrap() {
             return payload;

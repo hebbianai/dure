@@ -124,6 +124,37 @@ describe("personalInbox", () => {
 		expect(shown()).toBe(time + 300);
 	});
 
+	it("keeps a failed start in memory across a timeout and a broken receipt until a good watch answer", async () => {
+		const failedStart = { stage: "runtime_launch", startFailedAtMs: 45 };
+		const answer = (value?: unknown) => {
+			const result = said("First note");
+			Object.assign(result.result.answer.with.items[0], { failedStart: value, with: [
+				{ principal: "prn-a", kind: "agent", agentId: "a", name: "Notes" },
+			] });
+			return result;
+		};
+		const current = () => recentList(inbox.sources())[0]?.row.failedStart;
+		await listen();
+		query.mockResolvedValue(answer(failedStart));
+		notify("changed");
+		await settle();
+		expect(current()).toEqual(failedStart);
+		expect(JSON.stringify(localStorage)).not.toContain("failedStart");
+		query.mockRejectedValueOnce(new Error("timed out"));
+		await inbox.read(LAPTOP.id);
+		expect(current()).toEqual(failedStart);
+		query.mockResolvedValueOnce(answer(null));
+		await inbox.read(LAPTOP.id);
+		expect(current()).toEqual(failedStart);
+		query.mockResolvedValueOnce(answer());
+		await inbox.read(LAPTOP.id);
+		expect(current()).toBeUndefined();
+		query.mockResolvedValue(said());
+		notify("changed");
+		await settle();
+		expect(texts(inbox)).toEqual([]);
+	});
+
 	it("reads as the watch is taken and whenever something was said", async () => {
 		await listen();
 		expect(query).toHaveBeenCalledWith(LAPTOP.id, { read: "recent", kinds: ["dm"], limit: 50 });

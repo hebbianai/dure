@@ -116,12 +116,9 @@ pub(crate) fn apply_input(
     )?;
     if application.hold_started {
         let admission = held_admission.ok_or("a held prompt lost its admission")?;
-        if crate::held_fresh_prompt::start_writer(state, intent.clone(), input_effect, &admission)
-            .is_err()
-        {
-            application.outcome =
-                InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
-        }
+        application.outcome = InputTransactionOutcome::NotWritten(
+            crate::held_fresh_prompt::start_writer(state, intent.clone(), input_effect, &admission),
+        );
     }
     let baseline = match application.input_baseline_output_sequence {
         None if application.outcome.is_written() => {
