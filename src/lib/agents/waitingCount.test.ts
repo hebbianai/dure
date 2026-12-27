@@ -85,6 +85,7 @@ describe("waitingCount", () => {
 		// One that needs the person too, or whose words wait unread, counts once.
 		useAgentAttention.setState({ displayStates: { a: "blocked" } });
 		expect(waitingCount()).toBe(2);
+		direct.rows = [lost("a"), lost("server", { unread: 1 })];
 		useTeamUnread.setState({ channels: 0, agents: 1, unreadFrom: ["server"] });
 		expect(waitingCount()).toBe(2);
 		// The same conversation through a second entry, an agent that was removed

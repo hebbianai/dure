@@ -113,8 +113,13 @@ export function readWorkUnread(): TeamUnread {
 	}
 	// Nobody knows whether these agents have the person's message (#4301).
 	// Such a row waits in Work's list and can't be hidden, on this computer
-	// or a server; a conversation that names no agent counts by itself.
-	const unconfirmedFrom = [...new Set(rows.filter(readerMessageUnconfirmed).map((row) => partyAgentId(row) ?? row.key))].sort();
+	// or a server; a conversation that names no agent counts by itself. One
+	// whose own words wait unread counts as unread, listed by the app or not.
+	const unconfirmedFrom = [
+		...new Set(
+			rows.filter((row) => row.unread === 0 && readerMessageUnconfirmed(row)).map((row) => partyAgentId(row) ?? row.key),
+		),
+	].sort();
 	const now = { channels: team.channels, agents: unread, unreadFrom, ...(unconfirmedFrom.length > 0 && { unconfirmedFrom }) };
 	// The list changes with every delivery; a count that stays keeps its object.
 	last = { inputs, counted: last && sameTeamUnread(last.counted, now) ? last.counted : now };
