@@ -524,6 +524,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.access.unmanaged": "This key was also added by hand. To stop this phone, remove it on the server.",
 	"settings.mobile.access.remove": "Remove key",
 	"settings.mobile.access.connections": "The key was removed. An existing connection may still be open.",
+	"settings.mobile.access.earlierRights": "The phone's open connection may still have its earlier rights.",
 	"settings.mobile.access.failed": "Couldn't confirm the key change.",
 	"settings.mobile.access.readFailed": "Couldn't read the phone keys on this computer.",
 	"settings.mobile.access.noKey": "This computer has no SSH key for this phone.",

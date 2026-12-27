@@ -518,6 +518,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.unmanaged": "Cette clé a aussi été ajoutée à la main. Pour bloquer ce téléphone, supprimez-la sur le serveur.",
 	"settings.mobile.access.remove": "Supprimer la clé",
 	"settings.mobile.access.connections": "La clé a été supprimée. Une connexion existante peut rester ouverte.",
+	"settings.mobile.access.earlierRights": "La connexion ouverte du téléphone peut encore avoir ses droits précédents.",
 	"settings.mobile.access.failed": "Impossible de confirmer la modification de la clé.",
 	"settings.mobile.access.readFailed": "Impossible de lire les clés des téléphones sur cet ordinateur.",
 	"settings.mobile.access.noKey": "Cet ordinateur n’a pas de clé SSH pour ce téléphone.",

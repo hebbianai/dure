@@ -518,6 +518,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.unmanaged": "このキーはサーバーに手動でも登録されています。このスマホの接続を止めるには、サーバー上で直接削除してください。",
 	"settings.mobile.access.remove": "キーを削除",
 	"settings.mobile.access.connections": "キーを削除しました。既存の接続が残っている可能性があります。",
+	"settings.mobile.access.earlierRights": "スマホの既存の接続には、以前の権限がまだ残っている可能性があります。",
 	"settings.mobile.access.failed": "キーの変更を確認できませんでした。",
 	"settings.mobile.access.readFailed": "このコンピュータでスマホのキーを読み取れませんでした。",
 	"settings.mobile.access.noKey": "このコンピュータには、このスマホの SSH キーがありません。",

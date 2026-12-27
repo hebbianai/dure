@@ -518,6 +518,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.unmanaged": "Esta chave também foi adicionada manualmente. Para impedir a conexão deste telefone, remova-a no servidor.",
 	"settings.mobile.access.remove": "Remover chave",
 	"settings.mobile.access.connections": "A chave foi removida. Uma conexão existente pode continuar aberta.",
+	"settings.mobile.access.earlierRights": "A conexão aberta do telefone ainda pode ter as permissões anteriores.",
 	"settings.mobile.access.failed": "Não foi possível confirmar a alteração da chave.",
 	"settings.mobile.access.readFailed": "Não foi possível ler as chaves dos telefones neste computador.",
 	"settings.mobile.access.noKey": "Este computador não tem a chave SSH deste telefone.",

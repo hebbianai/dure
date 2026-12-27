@@ -521,6 +521,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.unmanaged": "이 키가 서버에 따로 등록돼 있습니다. 이 폰의 연결을 막으려면 서버에서 직접 지우세요.",
 	"settings.mobile.access.remove": "키 삭제",
 	"settings.mobile.access.connections": "키를 삭제했습니다. 기존 연결은 아직 열려 있을 수 있습니다.",
+	"settings.mobile.access.earlierRights": "폰의 기존 연결에는 이전 권한이 아직 남아 있을 수 있습니다.",
 	"settings.mobile.access.failed": "키가 변경됐는지 확인할 수 없습니다.",
 	"settings.mobile.access.readFailed": "이 컴퓨터에서 폰의 키를 읽을 수 없습니다.",
 	"settings.mobile.access.noKey": "이 컴퓨터에 이 폰의 SSH 키가 없습니다.",

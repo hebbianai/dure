@@ -199,6 +199,25 @@ describe("Direct server access for a paired phone", () => {
 		expect(mobilePairingSetAccess).toHaveBeenCalledTimes(2);
 	});
 
+	it.each([
+		[true, "settings.mobile.access.earlierRights"],
+		[false, "settings.mobile.access.connections"],
+	] as const)("says what an open connection keeps after switching to %s", async (enabled, message) => {
+		mobilePairingAccess.mockResolvedValue(listed(enabled ? [] : ["build"]));
+		mobilePairingSetAccess.mockResolvedValue("connectionsPending");
+		open();
+		const toggle = await build();
+		mobilePairingAccess.mockResolvedValue(listed(enabled ? ["build"] : []));
+		fireEvent.click(toggle);
+		await screen.findByText(t(message));
+		expect(toggle.getAttribute("aria-checked")).toBe(String(enabled));
+		// Another window switches it back: the sentence was about this change.
+		mobilePairingAccess.mockResolvedValue(listed(enabled ? [] : ["build"]));
+		await act(async () => onMobilePairingAccess.mock.calls[0][0]());
+		await waitFor(() => expect(screen.queryByText(t(message))).toBeNull());
+		expect(screen.queryByText(t("settings.mobile.access.connections"))).toBeNull();
+	});
+
 	it("names a local runtime that needs updating without guessing any switch", async () => {
 		mobilePairingAccess.mockRejectedValue("hmux_pairing_update_required");
 		open();

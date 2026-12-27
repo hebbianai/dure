@@ -232,7 +232,9 @@ function AccessRow({
 	else if (unconfirmed) message = t("settings.mobile.access.mayRemain");
 	else if (outcome === "unreachable") message = t("settings.mobile.access.unreachable");
 	else if (byHand) message = t("settings.mobile.access.unmanaged");
-	else if (!installed && outcome === "connectionsPending") message = t("settings.mobile.access.connections");
+	else if (outcome === "connectionsPending" && reply?.enabled === installed) message = t(installed
+		? "settings.mobile.access.earlierRights"
+		: "settings.mobile.access.connections");
 	const action = "h-6 px-0";
 
 	return (

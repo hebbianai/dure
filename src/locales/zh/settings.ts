@@ -518,6 +518,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.unmanaged": "此密钥也被手动添加过。要阻止这部手机连接，请在服务器上将其移除。",
 	"settings.mobile.access.remove": "移除密钥",
 	"settings.mobile.access.connections": "密钥已移除。已有的连接可能仍然有效。",
+	"settings.mobile.access.earlierRights": "手机已有的连接可能仍保留之前的权限。",
 	"settings.mobile.access.failed": "无法确认密钥是否已更改。",
 	"settings.mobile.access.readFailed": "无法读取这台电脑上的手机密钥。",
 	"settings.mobile.access.noKey": "这台电脑上没有这部手机的 SSH 密钥。",
