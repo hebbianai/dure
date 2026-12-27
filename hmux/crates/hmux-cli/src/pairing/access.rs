@@ -167,7 +167,8 @@ fn set(
     };
     let request = ApplyRequest {
         version: installer::ACCESS_VERSION,
-        line: installer::KeyLine::Entry(entry.to_owned()),
+        entry: entry.to_owned(),
+        replace_only: false,
         recorded_options: registry.recorded_options(entry),
     };
     let mut may_have_sent = false;

@@ -344,6 +344,25 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
         command
     }
 
+    fn key_request(&self, verb: &str, request: &str) -> std::process::Output {
+        let mut child = self
+            .command()
+            .env("HOME", self.remote_home())
+            .args(["pair", verb])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
     fn with_routes(second: &str) -> Self {
         let f = Self::remote_only();
         std::fs::create_dir_all(f.path("remote-home-b/.ssh")).unwrap();
@@ -1393,6 +1412,21 @@ fn access_spans_pairings_and_removes_only_restricted_copies_by_exact_key() {
 }
 
 #[test]
+fn access_reads_the_unmanaged_sentence_from_a_saved_registry() {
+    let f = Fixture::remote_only();
+    f.pair_phone("phone", &["build"]);
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    registry["devices"][0]["hosts"][0]["failure"] = serde_json::json!(
+        "A separate entry allows this phone to connect. Remove it manually from authorized_keys."
+    );
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+
+    let host = &f.access()["devices"][0]["hosts"][0];
+    assert_eq!(host["installed"], true);
+    assert_eq!(host["unmanaged"], true);
+}
+
+#[test]
 fn access_preserves_a_personal_copy_and_reports_that_the_phone_can_still_connect() {
     let f = Fixture::remote_only();
     f.pair_phone("phone", &["build"]);
@@ -1922,6 +1956,60 @@ fn pairing_and_on_write_a_usable_line_despite_a_broken_or_secondary_copy() {
 }
 
 #[test]
+fn released_v1_requests_can_pair_twice_and_remove_the_second_pairing() {
+    // Keep the released reader and requests independent of the current wire types.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Connections {
+        Ended,
+        Pending,
+        Unchecked,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        version: u32,
+        installed: bool,
+        already_present: bool,
+        authorized_keys_path: String,
+        connections: Option<Connections>,
+    }
+
+    let first = r#"{"version":1,"entry":"command=\"\\\"$HOME/.local/bin/hmux\\\" mobile-gateway\",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJ hmux-pairing:first"}"#;
+    let second = r#"{"version":1,"entry":"command=\"\\\"$HOME/.local/bin/hmux\\\" mobile-gateway --role controller --allow-create\",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJ hmux-pairing:second"}"#;
+    let f = Fixture::remote_only();
+    let path = f.remote_authorized_keys();
+    for (verb, request) in [
+        ("apply-authorized-key", first),
+        ("apply-authorized-key", second),
+        ("remove-authorized-key", second),
+    ] {
+        let output = f.key_request(verb, request);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: Receipt = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt.version, 1);
+        assert!(receipt.installed);
+        assert!(!receipt.already_present);
+        assert_eq!(Path::new(&receipt.authorized_keys_path), path);
+        if verb == "remove-authorized-key" {
+            assert!(receipt.connections.is_some());
+            assert!(read(&path).is_empty());
+        } else {
+            assert!(receipt.connections.is_none());
+            let json: serde_json::Value = serde_json::from_str(request).unwrap();
+            assert_eq!(
+                read(&path),
+                format!("{}\n", json["entry"].as_str().unwrap()).as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
 fn access_v1_uses_the_second_authorized_key_protocol() {
     let f = Fixture::remote_only();
     f.pair_phone("phone", &[]);
@@ -1930,6 +2018,7 @@ fn access_v1_uses_the_second_authorized_key_protocol() {
         let request: serde_json::Value =
             serde_json::from_slice(&read(&f.remote_home().join("request.json"))).unwrap();
         assert_eq!(request["version"], 2);
+        assert!(request.get("replace_only").is_none());
     }
 }
 
@@ -2074,6 +2163,7 @@ fn withdrawing_on_an_older_server_sends_the_original_exact_line() {
         serde_json::from_slice(&read(&f.remote_home().join("legacy-request.json"))).unwrap();
     assert_eq!(request["version"], 1);
     assert_eq!(request["entry"], typing.trim_end());
+    assert!(request.get("replace_only").is_none());
     assert!(
         std::fs::read_to_string(f.path("ssh.log"))
             .unwrap()
@@ -2162,7 +2252,39 @@ fn withdrawing_after_a_lost_reply_retries_without_adding_a_missing_line() {
 }
 
 #[test]
-fn withdrawing_sends_a_checked_replacement_and_no_legacy_entry() {
+fn replace_only_distinguishes_a_missing_managed_line_from_an_unchanged_one() {
+    let f = Fixture::remote_only();
+    let entry = format!(
+        "command=\"hmux mobile-gateway\",restrict {} hmux-pairing:watch",
+        sample_public_key(9)
+    );
+    let request = serde_json::json!({"version": 2, "entry": entry, "replace_only": true});
+    let path = f.remote_authorized_keys();
+    for contents in [None, Some(sample_public_key(9)), Some(entry.clone())] {
+        if let Some(line) = &contents {
+            std::fs::write(&path, line).unwrap();
+        }
+        let output = f.key_request("remove-authorized-key", &request.to_string());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt["version"], 2);
+        assert_eq!(receipt["installed"], false);
+        assert_eq!(
+            receipt["already_present"],
+            contents.as_ref() == Some(&entry)
+        );
+        assert!(receipt.get("connections").is_none());
+        assert_eq!(std::fs::read_to_string(&path).ok(), contents);
+        assert!(!f.remote_home().join(".hmux/key-removal.json").exists());
+    }
+}
+
+#[test]
+fn withdrawing_sends_a_checked_replace_only_flag() {
     let f = Fixture::remote_only();
     f.pair_build("watch", &[]);
     let watch = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
@@ -2177,8 +2299,8 @@ fn withdrawing_sends_a_checked_replacement_and_no_legacy_entry() {
     let request: serde_json::Value =
         serde_json::from_slice(&read(&f.remote_home().join("request.json"))).unwrap();
     assert_eq!(request["version"], 2);
-    assert!(request.get("entry").is_none());
-    assert_eq!(request["replace_only"], watch.trim_end());
+    assert_eq!(request["replace_only"], true);
+    assert_eq!(request["entry"], watch.trim_end());
     assert_eq!(
         request["recorded_options"][0],
         "command=\"invite command\",restrict"
@@ -2186,7 +2308,7 @@ fn withdrawing_sends_a_checked_replacement_and_no_legacy_entry() {
     assert_eq!(read(&f.remote_authorized_keys()), watch.as_bytes());
     for (field, value) in [
         ("version", serde_json::json!(1)),
-        ("entry", serde_json::json!(watch.trim_end())),
+        ("entry", serde_json::json!(sample_public_key(9))),
         ("replace_only", serde_json::json!(sample_public_key(9))),
         (
             "recorded_options",
@@ -2195,21 +2317,8 @@ fn withdrawing_sends_a_checked_replacement_and_no_legacy_entry() {
     ] {
         let mut request = request.clone();
         request[field] = value;
-        let mut cmd = f
-            .command()
-            .env("HOME", f.remote_home())
-            .args(["pair", "remove-authorized-key"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        cmd.stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
-        assert!(!cmd.wait().unwrap().success(), "{field}");
+        let output = f.key_request("remove-authorized-key", &request.to_string());
+        assert!(!output.status.success(), "{field}");
         assert_eq!(read(&f.remote_authorized_keys()), watch.as_bytes());
     }
 }

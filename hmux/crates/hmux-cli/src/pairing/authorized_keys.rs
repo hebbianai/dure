@@ -168,8 +168,9 @@ fn may_contain_key(existing: &[u8], key: Key<'_>) -> bool {
     })
 }
 
-/// Remove all managed copies in one edit. During pairing, put the new
-/// restrictions at the first copy's position, keeping its line ending.
+/// Remove all managed copies in one edit, optionally replacing the first
+/// in place. None means no managed line matched, while an identical
+/// replacement still counts as a match.
 fn remove_entry(existing: &[u8], entry: &str, others: &[String], replace: bool) -> Option<Vec<u8>> {
     let (recorded, key) = fields(entry.as_bytes())?;
     let mut kept = Vec::with_capacity(existing.len());
@@ -188,7 +189,7 @@ fn remove_entry(existing: &[u8], entry: &str, others: &[String], replace: bool) 
             kept.extend_from_slice(line);
         }
     }
-    (removed && kept != existing).then_some(kept)
+    removed.then_some(kept)
 }
 
 /// Splits into lines that still carry their own terminator, so reassembling by
@@ -266,7 +267,7 @@ impl AuthorizedKeysFile {
         let personal = |options: &[u8]| !managed(options, recorded, others);
         let unmanaged = first.is_some_and(personal) || (!pairing && matches.any(personal));
         let edit = if first.is_some() {
-            remove_entry(&existing, entry, others, true)
+            remove_entry(&existing, entry, others, true).filter(|contents| *contents != existing)
         } else {
             match append_entry(&existing, entry) {
                 AppendOutcome::AlreadyPresent => None,
@@ -294,14 +295,18 @@ impl AuthorizedKeysFile {
         replace_only: bool,
         deadline: Instant,
         after: impl FnOnce(bool) -> T,
-    ) -> io::Result<(AppliedChange, T)> {
+    ) -> io::Result<(Option<AppliedChange>, T)> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
         let existing = read_optional(&self.path)?;
         let (_, key) =
             fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
         let secondary = !replace_only && may_contain_key(&read_optional(&self.secondary)?, key);
-        let edit = remove_entry(&existing, entry, others, replace_only);
+        let matched = remove_entry(&existing, entry, others, replace_only);
+        if replace_only && matched.is_none() {
+            return Ok((None, after(false)));
+        }
+        let edit = matched.filter(|contents| *contents != existing);
         if let Some(contents) = &edit {
             self.replace_contents(&directory, contents)?;
         }
@@ -316,7 +321,7 @@ impl AuthorizedKeysFile {
         };
         // A full removal must publish even on retry. A shared withdrawal
         // only needs to end old gateways if it rewrote the forced command.
-        Ok((change, after(edit.is_some())))
+        Ok((Some(change), after(edit.is_some())))
     }
 
     fn ssh_directory(&self) -> io::Result<PathBuf> {

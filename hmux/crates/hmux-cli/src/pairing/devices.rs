@@ -34,6 +34,9 @@ use std::time::Duration;
 pub(crate) const REGISTRY_PATH_ENV: &str = "HMUX_PAIRING_DEVICES";
 
 const REGISTRY_VERSION: u32 = 1;
+
+/// Stored verbatim in PairedHostRecord.failure. The access list compares the
+/// whole English sentence, so changing it requires reading the old value too.
 pub(super) const UNMANAGED: &str =
     "A separate entry allows this phone to connect. Remove it manually from authorized_keys.";
 

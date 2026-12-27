@@ -51,38 +51,21 @@ pub(crate) const DEFAULT_REMOTE_HMUX: &str = "\"$HOME/.local/bin/hmux\"";
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApplyRequest {
     pub(crate) version: u32,
-    #[serde(flatten)]
-    pub(super) line: KeyLine,
+    pub(crate) entry: String,
+    /// Shared withdrawal in v2 restores an existing line, never a missing one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) replace_only: bool,
     /// Exact restricted option fields for this key, including older custom commands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) recorded_options: Vec<String>,
 }
 
-/// A replacement has no ordinary entry field. A runtime that doesn't know
-/// this v2 operation must reject it before it can remove or append anything.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum KeyLine {
-    Entry(String),
-    ReplaceOnly(String),
-}
-
 impl ApplyRequest {
-    pub(super) fn entry(&self) -> &str {
-        match &self.line {
-            KeyLine::Entry(line) | KeyLine::ReplaceOnly(line) => line,
-        }
-    }
-
-    pub(super) fn replace_only(&self) -> bool {
-        matches!(self.line, KeyLine::ReplaceOnly(_))
-    }
-
     /// Validate before either local edit, including entries from a saved
     /// pairing. A comment containing the option names is never sufficient.
     fn validate(&self, remove: bool) -> Result<(), String> {
-        let line = self.entry();
-        if (self.replace_only() && (!remove || self.version != ACCESS_VERSION))
+        let line = &self.entry;
+        if (self.replace_only && (!remove || self.version != ACCESS_VERSION))
             || line.contains(['\n', '\r'])
             || !authorized_keys::is_restricted(line)
             || self.recorded_options.iter().any(|options| {
@@ -97,7 +80,8 @@ impl ApplyRequest {
     pub(super) fn pairing(entry: &str, recorded_options: Vec<String>) -> Self {
         Self {
             version: APPLY_PROTOCOL_VERSION,
-            line: KeyLine::Entry(entry.to_owned()),
+            entry: entry.to_owned(),
+            replace_only: false,
             recorded_options,
         }
     }
@@ -183,7 +167,7 @@ pub(crate) fn apply_locally(
     let file = AuthorizedKeysFile::in_home(home);
     let change = file
         .append(
-            request.entry(),
+            &request.entry,
             &request.recorded_options,
             request.version == APPLY_PROTOCOL_VERSION,
         )
@@ -218,23 +202,23 @@ pub(crate) fn revoke_locally(
     let deadline = Instant::now() + super::REMOVAL_WAIT;
     let (change, connections) = file
         .remove(
-            request.entry(),
+            &request.entry,
             &request.recorded_options,
-            request.replace_only(),
+            request.replace_only,
             deadline,
             |changed| {
-                (changed || !request.replace_only())
+                (changed || !request.replace_only)
                     .then(|| crate::key_removal::raise(home, deadline))
             },
         )
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
         version: request.version,
-        installed: change == AppliedChange::Written,
-        already_present: change == AppliedChange::AlreadyPresent,
+        installed: change == Some(AppliedChange::Written),
+        already_present: change == Some(AppliedChange::AlreadyPresent),
         authorized_keys_path: file.path().display().to_string(),
         connections,
-        unmanaged: Some(change == AppliedChange::Unmanaged),
+        unmanaged: Some(change == Some(AppliedChange::Unmanaged)),
     })
 }
 
@@ -362,10 +346,10 @@ impl SshExecInstaller {
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<Option<ApplyReceipt>, RemoteError> {
         let marker = request
-            .entry()
+            .entry
             .split_whitespace()
             .last()
-            .unwrap_or(request.entry());
+            .unwrap_or(&request.entry);
         let (verb, route, keys, asking) = match mutation {
             Mutation::Add(pin) => {
                 let verb = "apply-authorized-key";
@@ -467,8 +451,9 @@ impl SshExecInstaller {
                         && receipt.unmanaged.is_some()
                 }
                 Mutation::ReleaseShared(..) => {
+                    // Both flags are false when no managed line remains to restore.
                     receipt.unmanaged == Some(false)
-                        && receipt.installed != receipt.already_present
+                        && !(receipt.installed && receipt.already_present)
                         && receipt.connections.is_some() == receipt.installed
                 }
                 Mutation::Remove(_) => {

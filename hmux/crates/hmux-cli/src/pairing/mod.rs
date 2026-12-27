@@ -1088,7 +1088,8 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                 .max_by_key(|other| other.paired_at_unix_ms)
                 .map(|other| ApplyRequest {
                     version: installer::ACCESS_VERSION,
-                    line: installer::KeyLine::ReplaceOnly(other.authorized_keys_entry.clone()),
+                    entry: other.authorized_keys_entry.clone(),
+                    replace_only: true,
                     recorded_options: registry.recorded_options(&other.authorized_keys_entry),
                 })
         });
