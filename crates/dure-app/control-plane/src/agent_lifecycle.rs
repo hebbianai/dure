@@ -5,8 +5,8 @@
 //! them. Ephemeral Agents (`dure run --ephemeral`, or `dure runs lifecycle
 //! <agent> ephemeral`) are swept automatically by the mutation-authority
 //! backend after:
-//! 1. At least one pull request has been observed for the Agent and **every**
-//!    observed PR has merged.
+//! 1. The Agent's Runs list at least one pull request and **every** listed
+//!    pull request has merged.
 //! 2. The Agent's configured grace period after the latest merge (default 30
 //!    minutes) has elapsed.
 //! 3. The Agent has no active goal, no unread messages, and no active managed
@@ -23,7 +23,7 @@ use std::time::Duration;
 use dure_app::{
     AGENT_LIFECYCLE_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentGoalStatusV1,
     AgentGoalStore, AgentIdV1, AgentLifecycleModeV1, AgentLifecycleStore, AgentLifecycleV1,
-    AgentRuntimeCloseStateV1, pull_request_facts, validate_auto_remove_after_merge_ms,
+    AgentRuntimeCloseStateV1, listed_pull_request_facts, validate_auto_remove_after_merge_ms,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
@@ -242,12 +242,12 @@ async fn try_remove_candidate(
         AgentRuntimeObservedV1::Stable { .. } => false,
     };
 
-    // 2. Must have at least one observed PR, ALL observed PRs merged, and the
+    // 2. Must have at least one listed PR, ALL listed PRs merged, and the
     //    grace period elapsed since the latest merge.
     let Ok(events) = state.store.pull_request_events_of_agent(agent_id).await else {
         return Err(CandidateBlock::Skipped("pr_events_unreadable"));
     };
-    let facts = pull_request_facts(events.iter().map(|record| &record.event));
+    let facts = listed_pull_request_facts(&events, |subject| &subject.agent_id == agent_id);
     if facts.is_empty() || facts.iter().any(|fact| fact.merged_at_ms.is_none()) {
         return Err(CandidateBlock::Skipped("pr_missing_or_unmerged"));
     }

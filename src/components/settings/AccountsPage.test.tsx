@@ -2,7 +2,7 @@
 // 시안 2496:59514 레이아웃 잠금 — "계정 추가"가 제공업체 헤더 줄로 올라오고,
 // 그 아래에 있던 "계정 / 새 계정은 여기에 추가됩니다." 안내 줄은 사라진다.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 
@@ -56,8 +56,9 @@ const {
 // 무관한 "No export is defined on the mock"으로 터지므로 원본 위에 얹는다.
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
-	createAccountDir: vi.fn(async () => "/tmp/claude-work"),
+	createAccountDir: vi.fn(async () => ({ dir: "/tmp/claude-work", created: true })),
 	accountLoginIdentity: vi.fn(),
+	codexSignInWarning: vi.fn(async () => null),
 }));
 vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 	preflightAccountProfileCreation: vi.fn(async () => {}),
@@ -109,10 +110,11 @@ import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
-import { type AccountLoginIdentity, accountLoginIdentity, createAccountDir } from "@/lib/ipc";
+import { type AccountLoginIdentity, accountLoginIdentity, codexSignInWarning, createAccountDir } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 const createAccountDirMock = vi.mocked(createAccountDir);
@@ -175,7 +177,7 @@ afterEach(() => {
 	preflightAccountProfileCreationMock.mockReset();
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
-	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
+	createAccountDirMock.mockResolvedValue({ dir: "/tmp/claude-work", created: true });
 	useRegisteredAccountSyncMock.mockReset();
 	useRegisteredAccountSyncMock.mockReturnValue(undefined);
 	useBackendLoginRegistriesMock.mockReset();
@@ -561,9 +563,10 @@ describe("AccountsPage", () => {
 	// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 두 번 통과하면
 	// 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 	it("왕복이 끝나기 전 재제출을 막는다", async () => {
-		let release = (_: string) => {};
+		type Directory = Awaited<ReturnType<typeof createAccountDir>>;
+		let release = (_: Directory) => {};
 		createAccountDirMock.mockReturnValue(
-			new Promise<string>((resolve) => {
+			new Promise<Directory>((resolve) => {
 				release = resolve;
 			}),
 		);
@@ -573,7 +576,7 @@ describe("AccountsPage", () => {
 		fireEvent.click(screen.getByRole("button", { name: "추가" }));
 		await waitFor(() => expect(createAccountDirMock).toHaveBeenCalledTimes(1));
 
-		release("/tmp/claude-work");
+		release({ dir: "/tmp/claude-work", created: true });
 		await waitFor(() => expect(useStore.getState().accounts).toHaveLength(1));
 		expect(createAccountDirMock).toHaveBeenCalledTimes(1);
 	});
@@ -618,6 +621,285 @@ describe("AccountsPage sign-in state", () => {
 	});
 	afterEach(() => clock?.mockRestore());
 
+	it("keeps the warning enabled when adding a removed Codex account with a retained folder", async () => {
+		const dir = "/accounts/codex-kept";
+		createAccountDirMock.mockResolvedValue({ dir, created: false });
+		setInstalled(["codex"]);
+		render(<AccountsPage />);
+		const add = screen.getAllByRole("button", { name: t("settings.accounts.add") });
+		fireEvent.click(add[listedAccountProviders().indexOf("codex")]);
+		fireEvent.change(screen.getByPlaceholderText(/계정 이름/), { target: { value: "kept" } });
+		fireEvent.click(screen.getByRole("button", { name: "추가" }));
+		await waitFor(() => expect(openStartSignIn).toHaveBeenCalled());
+		const { command } = openStartSignIn.mock.calls[0][0] as { command: string };
+		expect(command).toContain(dir);
+		expect(command).not.toContain("DURE_CODEX_FIRST_LOGIN");
+	});
+
+	it("starts a new Codex account without a cancellation warning", async () => {
+		createAccountDirMock.mockResolvedValue({ dir: "/accounts/codex-new", created: true });
+		setInstalled(["codex"]);
+		render(<AccountsPage />);
+		const add = screen.getAllByRole("button", { name: t("settings.accounts.add") });
+		fireEvent.click(add[listedAccountProviders().indexOf("codex")]);
+		fireEvent.change(screen.getByPlaceholderText(/계정 이름/), { target: { value: "new" } });
+		fireEvent.click(screen.getByRole("button", { name: "추가" }));
+		await waitFor(() => expect(openStartSignIn).toHaveBeenCalled());
+		expect(openStartSignIn.mock.calls[0][0]).toMatchObject({ command: expect.stringContaining("DURE_CODEX_FIRST_LOGIN=1") });
+		expect(codexSignInWarning).not.toHaveBeenCalledWith("/accounts/codex-new");
+		expect(screen.queryByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
+		expect(screen.queryByText(t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
+		expect(screen.queryByText(/If you start signing in again and don't finish/)).toBeNull();
+	});
+
+	it.each([
+		["linux", "keyring", "the system keyring"],
+		["macos", "keyring", "Keychain"],
+		["windows", "auto", "Windows Credential Manager"],
+		["linux", null, ""],
+	] as const)("warns before signing in again on %s with %s", async (platform, store, name) => {
+		setDesktopPlatform(platform);
+		setLang("en");
+		const dir = "/accounts/codex-work";
+		try {
+			useStore.setState({ accounts: [{ id: "work", provider: "codex", name: "Work", dir }] });
+			signOut(`codex|${dir}`);
+			vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? store : null);
+			render(<AccountsPage />);
+			const button = await screen.findByRole("button", { name: signInTitle("codex", "Work") });
+			expect(button.textContent).toBe("Sign in");
+			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
+			if (store) {
+				const text = store === "auto"
+					? `Codex may keep this login in ${name}. If you start signing in again and don't finish, the account may be signed out.`
+					: `Codex keeps this login in ${name}. If you start signing in again and don't finish, the account is signed out.`;
+				expect(await screen.findByText(text)).toBeTruthy();
+			} else expect(screen.queryByText(/If you start signing in again and don't finish/)).toBeNull();
+			expect(openStartSignIn).not.toHaveBeenCalled();
+		} finally {
+			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it.each(["keyring", "auto"] as const)("reserves space only for a home that last reported %s", async (mode) => {
+		const dir = `/accounts/codex-reserve-${mode}`;
+		setDesktopPlatform("linux");
+		useStore.setState({ accounts: [
+			{ id: "stored", provider: "codex", name: "Stored", dir },
+			{ id: "file", provider: "codex", name: "File", dir: "/accounts/codex-file" },
+		] });
+		const warning = vi.mocked(codexSignInWarning);
+		warning.mockImplementation(async (home) => home === dir ? mode : null);
+		const space = (name: RegExp) => screen.getByRole("radio", { name }).querySelector("[data-reserve]");
+		const store = t("agents.signIn.systemKeyring");
+		const text = t(mode === "keyring" ? "agents.signIn.codexKeyring" : "agents.signIn.codexAuto", { store });
+		try {
+			const first = render(<AccountsPage />);
+			expect(space(/Stored/)).toBeNull();
+			expect(space(/File/)).toBeNull();
+			expect(await screen.findByText(text)).toBeTruthy();
+			expect(space(/Stored/)).toBeNull();
+			expect(space(/File/)).toBeNull();
+			first.unmount();
+
+			const next = render(<AccountsPage />);
+			expect(space(/File/)).toBeNull();
+			const reserved = space(/Stored/);
+			expect(reserved?.getAttribute("data-reserve")).toBe(text);
+			expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+			expect(screen.queryByText(text)).toBeNull();
+			expect((await screen.findByText(text)).parentElement).toBe(reserved);
+			expect(reserved?.getAttribute("aria-hidden")).toBe("false");
+			expect(space(/Stored/)).toBeNull();
+			expect(space(/File/)).toBeNull();
+			next.unmount();
+
+			warning.mockResolvedValue(null);
+			const changed = render(<AccountsPage />);
+			expect(space(/Stored/)).toBeTruthy();
+			await waitFor(() => expect(space(/Stored/)).toBeNull());
+			changed.unmount();
+			render(<AccountsPage />);
+			expect(space(/Stored/)).toBeNull();
+		} finally {
+			warning.mockResolvedValue(null);
+		}
+	});
+
+	it.each(["identity", "warning"])("keeps the first address slot when the %s arrives first", async (first) => {
+		const dir = `/accounts/codex-cold-${first}`;
+		useStore.setState({ accounts: [{ id: "cold", provider: "codex", name: "Cold", dir }] });
+		let identify!: (identity: AccountLoginIdentity) => void;
+		let warn!: (mode: "keyring") => void;
+		const identity = new Promise<AccountLoginIdentity>((resolve) => { identify = resolve; });
+		const warning = new Promise<"keyring">((resolve) => { warn = resolve; });
+		accountLoginIdentityMock.mockImplementation(async (_, home) => home === dir ? identity : login("authenticated"));
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? warning : null);
+		setDesktopPlatform("linux");
+		try {
+			render(<AccountsPage />);
+			const row = screen.getByRole("radio", { name: /Cold/ });
+			const text = t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") });
+			expect(row.textContent).toContain("\u00a0");
+			const readIdentity = () => identify(login("unknown"));
+			const readWarning = () => warn("keyring");
+			await act(first === "identity" ? readIdentity : readWarning);
+			expect(row.textContent).toContain("\u00a0");
+			expect(within(row).queryByText(text)).toBeNull();
+			await act(first === "identity" ? readWarning : readIdentity);
+			expect(within(row).getByText(text)).toBeTruthy();
+			expect(row.textContent).not.toContain("\u00a0");
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it.each(["Cancel", "Escape"])("returns focus to the account menu after %s", async (dismiss) => {
+		const dir = "/accounts/codex-focus";
+		useStore.setState({ accounts: [
+			{ id: "other", provider: "codex", name: "Other", dir: "/accounts/codex-other" },
+			{ id: "focus", provider: "codex", name: "Studio", dir },
+		] });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "auto" : null);
+		setLang("en");
+		try {
+			render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Studio/ }));
+			await row.findByText(/Codex may keep this login/);
+			const trigger = row.getByTitle(t("settings.accounts.actionsMenu"));
+			fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			const dialog = await screen.findByRole("alertdialog");
+			if (dismiss === "Escape") fireEvent.keyDown(dialog, { key: "Escape" });
+			else fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+			await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+			await waitFor(() => expect(document.activeElement === trigger).toBe(true));
+			expect(openStartSignIn).not.toHaveBeenCalled();
+		} finally {
+			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it("leaves no address placeholder above a warning when the identity lookup fails", async () => {
+		const dir = "/accounts/codex-no-address";
+		useStore.setState({ accounts: [{ id: "studio", provider: "codex", name: "Studio", dir }] });
+		accountLoginIdentityMock.mockRejectedValue(new Error("Identity unavailable"));
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "keyring" : null);
+		setDesktopPlatform("linux");
+		try {
+			render(<AccountsPage />);
+			const row = screen.getByRole("radio", { name: /Studio/ });
+			await within(row).findByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }));
+			expect(row.textContent).not.toContain("\u00a0");
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it.each(["unknown", "authenticated"] as const)("shows the keyring note without prompting an %s login", async (status) => {
+		const dir = "/accounts/codex-kept";
+		setDesktopPlatform("linux");
+		useStore.setState({ accounts: [{ id: "kept", provider: "codex", name: "Kept", dir }] });
+		accountLoginIdentityMock.mockResolvedValue(login(status));
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "keyring" : null);
+		try {
+			render(<AccountsPage />);
+			const account = screen.getByRole("radio", { name: /Kept/ });
+			const row = within(account);
+			const store = t("agents.signIn.systemKeyring");
+			const text = t("agents.signIn.codexKeyring", { store });
+			const line = await row.findByText(text);
+			expect(line.parentElement?.getAttribute("aria-hidden")).toBe("false");
+			expect(row.queryByText(t("agents.status.signedOut"))).toBeNull();
+			expect(row.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
+			expect(row.queryByRole("button", { name: signInTitle("codex", "Kept") })).toBeNull();
+			expect(openStartSignIn).not.toHaveBeenCalled();
+			const chooseAgain = async () => {
+				fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+				const items = within(await screen.findByRole("menu")).getAllByRole("menuitem");
+				expect(items.map((item) => item.textContent)).toEqual([
+					t("settings.storage.revealInFolder"),
+					t("settings.accounts.rename"),
+					t("settings.accounts.openAccountPage"),
+					"다시 로그인",
+					t("settings.accounts.removeFromApp"),
+				]);
+				expect(items[3].querySelector("svg")).toBeTruthy();
+				fireEvent.click(items[3]);
+				return within(await screen.findByRole("alertdialog"));
+			};
+			const question = await chooseAgain();
+			expect(question.getByRole("heading", { name: "‘Kept’에 다시 로그인할까요?" })).toBeTruthy();
+			expect(question.getByText(text)).toBeTruthy();
+			const cancel = question.getByRole("button", { name: t("common.cancel") });
+			expect(document.activeElement).toBe(cancel);
+			fireEvent.click(cancel);
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			expect(openStartSignIn).not.toHaveBeenCalled();
+			const retry = await chooseAgain();
+			fireEvent.click(retry.getByRole("button", { name: "다시 로그인" }));
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+				kind: "command", command: expect.stringContaining(dir),
+			}));
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it("keeps the default Codex login reachable without calling it signed out", async () => {
+		accountLoginIdentityMock.mockResolvedValue(login("unknown"));
+		vi.mocked(codexSignInWarning).mockResolvedValue("auto");
+		setDesktopPlatform("linux");
+		try {
+			render(<AccountsPage />);
+			const text = t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") });
+			expect(await screen.findByText(text)).toBeTruthy();
+			expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
+			fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: "다시 로그인" }));
+			const question = within(await screen.findByRole("alertdialog"));
+			const name = t("common.systemDefault");
+			expect(question.getByRole("heading", { name: `‘${name}’에 다시 로그인할까요?` })).toBeTruthy();
+			expect(question.getByText(text)).toBeTruthy();
+			expect(document.activeElement).toBe(question.getByRole("button", { name: t("common.cancel") }));
+			expect(openStartSignIn).not.toHaveBeenCalled();
+			fireEvent.click(question.getByRole("button", { name: "다시 로그인" }));
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+				kind: "command", command: providerLoginCmd("codex"),
+			}));
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it("starts an unknown file login directly once its setting is known", async () => {
+		const dir = "/accounts/codex-file-only";
+		useStore.setState({ accounts: [{ id: "local", provider: "codex", name: "Local", dir }] });
+		accountLoginIdentityMock.mockResolvedValue(login("unknown"));
+		let finish!: (mode: null) => void;
+		const read = new Promise<null>((resolve) => { finish = resolve; });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? read : null);
+		setLang("en");
+		try {
+			render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Local/ }));
+			fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			await screen.findByRole("menu");
+			expect(screen.queryByRole("menuitem", { name: "Sign in again" })).toBeNull();
+			finish(null);
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+				kind: "command", command: expect.stringContaining(dir),
+			}));
+		} finally {
+			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
 	it("offers a sign-in for an account its provider holds no login for (#1293)", async () => {
 		const lapsed: AccountProfile = {
 			id: "acc-lapsed",
@@ -654,6 +936,34 @@ describe("AccountsPage sign-in state", () => {
 	});
 
 	// #2658: the provider refused a login whose file is still there.
+	it("drops an open sign-in question for good once the account is signed out", async () => {
+		const dir = "/accounts/codex-dropped";
+		useStore.setState({ accounts: [{ id: "dropped", provider: "codex", name: "Dropped", dir }] });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "keyring" : null);
+		const observed = (signedIn: boolean) => useBackendLoginRegistriesMock.mockReturnValue(new Map([["codex", {
+			policy: null,
+			profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "dropped", credentialGeneration: "generation-dropped" }],
+			logins: new Map([["generation-dropped", { signedIn, usage: null }]]),
+		}]]));
+		observed(true);
+		try {
+			const page = render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Dropped/ }));
+			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
+			fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: t("agents.signIn.again") }));
+			expect(await screen.findByRole("alertdialog")).toBeTruthy();
+			observed(false);
+			page.rerender(<AccountsPage />);
+			await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+			observed(true);
+			page.rerender(<AccountsPage />);
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
 	it("reads a login its backend found signed out as signed out, though its file is there", async () => {
 		const refused: AccountProfile = {
 			id: "acc-refused",

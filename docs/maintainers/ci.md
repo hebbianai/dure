@@ -151,10 +151,11 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
-The same job first tests `dure-private-files` with `pnpm private-files:windows`:
-what keeps sign-in files to one account is an access list there. These tests make
-a local account and a small drive, so run them only on a machine that is thrown
-away.
+Its part `private` runs beside that with `pnpm private:windows`: it tests what
+keeps sign-in files (`dure-private-files`) and the backend's pipe
+(`dure-backend-client`, `hmux-local-platform`) to one account there. These tests
+make local accounts and a small drive, so run them only on a machine that is
+thrown away.
 The process sampler, which Hmux, the app core and the desktop app link without
 its tests, is formatted, tested and linted on Linux and Windows with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
@@ -247,7 +248,7 @@ otherwise wait for. For a change to Windows code, set the label before the push 
 the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
 all jobs of the pull request's `Windows desktop installer` run. Without the
-label, a change to the desktop's code still gets the Windows compile check
+label, a change to the desktop's code still gets the Windows checks
 ([above](#the-required-result)); the installer workflow adds the packaging, the
 smoke, and those tests and lint.
 
@@ -257,6 +258,8 @@ release's own commit. The release doesn't wait for it, and it takes no Mac: the
 checkout helpers come from the release's Linux supply, and the terminal core
 proof from the newest nightly Windows build with the same recipe. It publishes
 nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
+A release run that made a draft of a branch, which is never published, gets no
+build.
 If the recipe changed since the last night, the run fails; start it again after
 the next one with `gh workflow run windows-release.yml -f tag=vX.Y.Z`. It also
 fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
