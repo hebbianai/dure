@@ -159,7 +159,7 @@ function failureRow(
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
 ): HTMLElement {
-  const block = element("div", "agent-chat__failure");
+  const block = element("div", `agent-chat__failure${failure.atLimit ? " agent-chat__failure--limit" : ""}`);
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   if (failure.detail) {
     const detail = detailText(failure.detail);

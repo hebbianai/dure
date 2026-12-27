@@ -78,8 +78,10 @@ vi.mock("@/components/plugins/PluginViewHost", () => ({
 	),
 }));
 
-vi.mock("@/components/sidebar/DurePluginsPane", () => ({
-	DurePluginsPane: () => <div>plugin catalog</div>,
+vi.mock("@/components/settings/SettingsDialog", () => ({
+	SettingsDialog: ({ initialPage }: { initialPage?: string }) => (
+		<div data-testid="settings-dialog" data-initial-page={initialPage ?? ""} />
+	),
 }));
 
 vi.mock("@/components/spaces/SpacesPane", () => ({
@@ -191,7 +193,7 @@ afterEach(() => {
 	useWindowSidebarStore.setState({ open: true, tab: "spaces" });
 });
 
-it.each(["basic", "production"])("opens and toggles Plugins without contributed views under %s policy", async (policy) => {
+it.each(["basic", "production"])("does not expose a standalone Plugins rail tab under %s policy (#4620)", (policy) => {
 	if (policy === "production") vi.stubEnv("PROD", true);
 	useStore.setState((state) => ({
 		uiPrefs: { ...state.uiPrefs, interfaceMode: policy === "production" ? "pro" : "basic" },
@@ -199,53 +201,42 @@ it.each(["basic", "production"])("opens and toggles Plugins without contributed 
 	setCatalog("ready", []);
 	useWindowSidebarStore.setState({ open: false, tab: "spaces", pluginSelection: null });
 	render(<Sidebar />);
-	const plugins = screen.getByRole("button", { name: t("common.plugin") });
-	await act(async () => plugins.click());
-	expect(await screen.findByText("plugin catalog")).toBeTruthy();
-	expect(plugins.getAttribute("aria-pressed")).toBe("true");
-	expect(plugins.getAttribute("aria-expanded")).toBe("true");
-	act(() => plugins.click());
-	expect(screen.queryByText("plugin catalog")).toBeNull();
-	expect(plugins.getAttribute("aria-pressed")).toBe("true");
-	expect(plugins.getAttribute("aria-expanded")).toBe("false");
+	expect(screen.queryByRole("button", { name: t("common.plugin") })).toBeNull();
 });
 
-it.each([true, false])(
-	"restores GitHub after a fresh store starts with Beads first in the catalog (enabled=%s)",
-	async (enabled) => {
-		mocks.pluginEnabled = enabled;
-		let saved: string | null = null;
-		const previous = createWindowSidebarStore(
-			MAIN_WINDOW_SIDEBAR_DEFAULT,
-			(snapshot) => {
-				saved = serializeWindowSidebarState(snapshot);
-			},
-		);
-		previous.getState().openPluginView({
-			containerKey: pluginSidebarContainerKey(githubContribution),
-			viewId: null,
-		});
-		const restored = createWindowSidebarStore(
-			initialWindowSidebarState("main", saved, null),
-		);
-		useWindowSidebarStore.setState({
-			open: restored.getState().open,
-			tab: restored.getState().tab,
-			pluginSelection: restored.getState().pluginSelection,
-		});
-		setCatalog("ready", [contribution, githubContribution]);
-		render(<Sidebar />);
+it("restores an exact enabled plugin view after a fresh store starts with another plugin first in the catalog", async () => {
+	mocks.pluginEnabled = true;
+	let saved: string | null = null;
+	const previous = createWindowSidebarStore(
+		MAIN_WINDOW_SIDEBAR_DEFAULT,
+		(snapshot) => {
+			saved = serializeWindowSidebarState(snapshot);
+		},
+	);
+	previous.getState().openPluginView({
+		containerKey: pluginSidebarContainerKey(githubContribution),
+		viewId: null,
+	});
+	const restored = createWindowSidebarStore(
+		initialWindowSidebarState("main", saved, null),
+	);
+	useWindowSidebarStore.setState({
+		open: restored.getState().open,
+		tab: restored.getState().tab,
+		pluginSelection: restored.getState().pluginSelection,
+	});
+	setCatalog("ready", [contribution, githubContribution]);
+	render(<Sidebar />);
 
-		expect((await screen.findByTestId("plugin-host")).textContent).toBe(
-			"plugin host: dure.github.issues",
-		);
-		expect(
-			screen
-				.getByRole("button", { name: "GitHub" })
-				.getAttribute("aria-pressed"),
-		).toBe("true");
-	},
-);
+	expect((await screen.findByTestId("plugin-host")).textContent).toBe(
+		"plugin host: dure.github.issues",
+	);
+	expect(
+		screen
+			.getByRole("button", { name: "GitHub" })
+			.getAttribute("aria-pressed"),
+	).toBe("true");
+});
 
 it("keeps an exact plugin route through loading and error, then retires it on confirmed removal", async () => {
 	const { rerender } = render(<Sidebar />);
@@ -326,10 +317,8 @@ it("returns to Space rather than opening another plugin when the selected contai
 		screen.getByRole("button", { name: "Inbox" }).getAttribute("aria-expanded"),
 	).toBe("false");
 	expect(
-		screen
-			.getByRole("button", { name: "플러그인" })
-			.getAttribute("aria-pressed"),
-	).toBe("false");
+		screen.queryByRole("button", { name: t("common.plugin") }),
+	).toBeNull();
 	expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 
 	setCatalog("ready", [contribution, fallbackContribution]);
@@ -355,7 +344,7 @@ it("selects the exact view contribution when container ids are equal", async () 
 	).toBe("dure.beads.alternate-views");
 });
 
-it("retries an initial error or opens the plugin catalog explicitly", async () => {
+it("retries an initial error or opens Settings on the plugins page (#4620)", async () => {
 	setCatalog("error");
 	render(<Sidebar />);
 
@@ -366,6 +355,7 @@ it("retries an initial error or opens the plugin catalog explicitly", async () =
 	expect(useWindowSidebarStore.getState().tab).toBe("plugin");
 
 	fireEvent.click(screen.getByRole("button", { name: "플러그인 목록 열기" }));
-	expect(useWindowSidebarStore.getState().tab).toBe("extension");
-	expect(await screen.findByText("plugin catalog")).toBeTruthy();
+	expect(useWindowSidebarStore.getState().tab).toBe("plugin");
+	const dialog = await screen.findByTestId("settings-dialog");
+	expect(dialog.getAttribute("data-initial-page")).toBe("plugins");
 });

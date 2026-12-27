@@ -58,6 +58,8 @@ export interface TalkAskApp {
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
 	/** Sends a chat-owned agent's failed message once more (#4290). */
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
+	/** Opens the account switch of an agent a limit stopped (#4493). */
+	readonly switchAccount?: WaitActions["switchAccount"];
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -178,6 +180,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 				...(app.answerChat
 					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 					: {}),
+				...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
 				...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 			},
 			app.chatAnswers?.() ?? {},

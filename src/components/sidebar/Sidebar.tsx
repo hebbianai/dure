@@ -15,6 +15,7 @@ import type { PageId } from "@/components/settings/settingsNav";
 import {
   onCloseSettings,
   onOpenSettings,
+  openSettingsPage,
   type OpenSettingsTarget,
 } from "@/lib/settings/settingsBus";
 import {
@@ -25,24 +26,9 @@ import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
-const LazySessionsPane = lazy(() =>
-  import("@/components/sessions/SessionsPane").then((module) => ({
-    default: module.SessionsPane,
-  })),
-);
-const LazyDurePluginsPane = lazy(() =>
-  import("@/components/sidebar/DurePluginsPane").then((module) => ({
-    default: module.DurePluginsPane,
-  })),
-);
 const LazyPluginSidebarContent = lazy(() =>
   import("@/components/plugins/PluginSidebarContent").then((module) => ({
     default: module.PluginSidebarContent,
-  })),
-);
-const LazySshPane = lazy(() =>
-  import("@/components/ssh/SshPane").then((module) => ({
-    default: module.SshPane,
   })),
 );
 const LazySourceControlPane = lazy(() =>
@@ -81,7 +67,6 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
   // Basic-mode downgrade shared with the rail — chip and panel agree.
   const sidebarTab = useEffectiveSidebarTab();
-  const setSidebarTab = useWindowSidebarStore((state) => state.setTab);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 설정 청크 유휴 프리로드 — fallback 없는 lazy 모달이 첫 클릭에도 즉시 뜬다.
   useEffect(() => {
@@ -218,20 +203,15 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         {sidebarOpen && sidebarTab === "work" && <WorkPane />}
         {sidebarOpen && sidebarTab === "spaces" && <SpacesPane />}
         {sidebarOpen && sidebarTab === "channels" && <TeamChannelsSidebar />}
-        {/* tab id "recovery"는 영속 상태라 유지한다 — 패널만 “세션”으로 승격
-            (복구 가능 + 외부 세션 + 최근 세션, 2026-08-01). */}
-        {sidebarOpen && sidebarTab === "recovery" && <LazySessionsPane />}
         {sidebarOpen && sidebarTab === "files" && <FilesPane />}
-        {sidebarOpen && sidebarTab === "extension" && <LazyDurePluginsPane />}
         {sidebarOpen && sidebarTab === "plugin" && (
           <LazyPluginSidebarContent
             contribution={activePluginView}
             loadState={pluginCatalogLoadState}
-            onOpenCatalog={() => setSidebarTab("extension")}
+            onOpenCatalog={() => openSettingsPage("plugins")}
             onRetry={() => void refreshPluginViewCatalog()}
           />
         )}
-        {sidebarOpen && sidebarTab === "ssh" && <LazySshPane />}
         {sidebarOpen && sidebarTab === "github" && <LazySourceControlPane />}
         {sidebarOpen && sidebarTab === "automations" && <LazyAutomationsPane />}
       </Suspense>

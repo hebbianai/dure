@@ -139,7 +139,7 @@ export const commonEnglishTranslations = {
 	"common.typeIntoPrompt": "Insert into prompt",
 	"common.typedIntoPromptPressEnter": "Inserted into the agent prompt — press Enter to send",
 	"common.unavailable": "Unavailable",
-	"common.unifiedSearch": "Native Search",
+	"common.unifiedSearch": "Command Palette",
 	"common.unknown": "Unknown",
 	"common.unverified": "Could not check",
 	"common.update": "Update",

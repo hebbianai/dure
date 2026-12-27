@@ -287,32 +287,42 @@ fn recovery_cannot_change_inputs_or_borrow_a_replacement_execution_inode() {
         .join("dure-checkout-execution-v1")
         .join(&authority.path_digest);
     let retained = path.with_extension("retained");
-    fs::rename(&path, &retained).unwrap();
-    fs::create_dir(&path).unwrap();
-    assert_eq!(
-        acquire("original").err().unwrap().code,
-        "checkout_use_creation_reconcile_required"
-    );
-    assert_eq!(read_state(&authority).unwrap().unwrap().oid, before);
-    let anchor = original.execution_anchor().unwrap();
-    let mut command = hebbian_bounded_process::CommandSpec::new("git");
-    command.args(["--version"]);
-    assert_eq!(
-        hebbian_bounded_process::run_unix_bound_command(
-            &command,
-            &[anchor],
-            None,
-            std::time::Duration::from_secs(2),
-            1024
-        )
-        .unwrap_err(),
-        hebbian_bounded_process::UnixBoundCommandFailure::DirectoryAnchorChanged
-    );
-    assert_eq!(
-        original.abort_if_absent().unwrap_err().code,
-        "checkout_use_creation_reconcile_required"
-    );
-    assert_eq!(read_state(&authority).unwrap().unwrap().oid, before);
+    // Windows doesn't move the folder of a held lease, so none can take its place.
+    #[cfg(windows)]
+    {
+        assert!(fs::rename(&path, &retained).is_err());
+        assert_eq!(read_state(&authority).unwrap().unwrap().oid, before);
+        original.abort_if_absent().unwrap();
+    }
+    #[cfg(unix)]
+    {
+        fs::rename(&path, &retained).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            acquire("original").err().unwrap().code,
+            "checkout_use_creation_reconcile_required"
+        );
+        assert_eq!(read_state(&authority).unwrap().unwrap().oid, before);
+        let anchor = original.execution_anchor().unwrap();
+        let mut command = hebbian_bounded_process::CommandSpec::new("git");
+        command.args(["--version"]);
+        assert_eq!(
+            hebbian_bounded_process::run_unix_bound_command(
+                &command,
+                &[anchor],
+                None,
+                std::time::Duration::from_secs(2),
+                1024
+            )
+            .unwrap_err(),
+            hebbian_bounded_process::UnixBoundCommandFailure::DirectoryAnchorChanged
+        );
+        assert_eq!(
+            original.abort_if_absent().unwrap_err().code,
+            "checkout_use_creation_reconcile_required"
+        );
+        assert_eq!(read_state(&authority).unwrap().unwrap().oid, before);
+    }
     assert!(!target.exists());
 }
 

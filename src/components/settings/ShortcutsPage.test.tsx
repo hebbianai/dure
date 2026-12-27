@@ -45,9 +45,9 @@ describe("ShortcutsPage", () => {
 			expect(screen.getByRole("button", { name: new RegExp(`^${label}`) })).toBeTruthy();
 		}
 		fireEvent.change(screen.getByPlaceholderText("Search command or key"), {
-			target: { value: "Native" },
+			target: { value: "Command" },
 		});
-		expect(screen.getByText("Native Search")).toBeTruthy();
+		expect(screen.getByText("Command Palette")).toBeTruthy();
 		expect(screen.queryByText("Open Settings")).toBeNull();
 	});
 
@@ -72,7 +72,7 @@ describe("ShortcutsPage", () => {
 	// 키캡이 명령 길이를 따라 움직이면 "어떤 키였더라"를 훑기 어려워진다.
 	it("스코프 칩은 명령 이름과 한 덩어리로 왼쪽에 붙는다", () => {
 		render(<ShortcutsPage />);
-		const command = screen.getByText("통합 검색");
+		const command = screen.getByText("명령 팔레트");
 		const group = command.parentElement;
 		expect(group).toBeTruthy();
 		expect(within(group as HTMLElement).getByText("Dure")).toBeTruthy();
@@ -82,9 +82,9 @@ describe("ShortcutsPage", () => {
 	it("검색이 명령 이름으로 목록을 좁힌다", () => {
 		render(<ShortcutsPage />);
 		fireEvent.change(screen.getByPlaceholderText("명령 또는 키 검색"), {
-			target: { value: "통합" },
+			target: { value: "팔레트" },
 		});
-		expect(screen.getByText("통합 검색")).toBeTruthy();
+		expect(screen.getByText("명령 팔레트")).toBeTruthy();
 		expect(screen.queryByText("설정 열기")).toBeNull();
 	});
 

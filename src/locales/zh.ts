@@ -24,7 +24,6 @@ import { ipc } from "./zh/ipc";
 import { hmux } from "./zh/hmux";
 import { theme } from "./zh/theme";
 import { files } from "./zh/files";
-import { github } from "./zh/github";
 import { feedback } from "./zh/feedback";
 import { platform } from "./zh/platform";
 import { updates } from "./zh/updates";
@@ -58,7 +57,6 @@ export const zh: Record<string, string> = {
 	...hmux,
 	...theme,
 	...files,
-	...github,
 	...feedback,
 	...platform,
 	...updates,

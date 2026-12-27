@@ -36,10 +36,11 @@ export function workSideTabs({
 	);
 }
 
-/** What a person switches between all day has a tab. The others are opened
- * from the menu at the end of the row (#4129). */
+/** Primary tabs shown directly in the right side's tab strip. Personal Shell
+ * stays in the overflow menu so Model, Effort, Account, Stop/Resume, and Branch
+ * remain immediately reachable in Details (#4646). */
 export function isWorkSideRowTab(tab: WorkSideHeaderTab): boolean {
-	return tab !== "terminal" && tab !== "about";
+	return tab !== "terminal";
 }
 
 /** Resolves a remembered tab against what this agent offers, falling back to

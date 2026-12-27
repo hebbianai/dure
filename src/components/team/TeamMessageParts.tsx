@@ -9,7 +9,7 @@ import {
 	SmilePlus,
 	Trash2,
 } from "lucide-react";
-import { type ReactElement, type Ref, useContext, useRef, useState } from "react";
+import { type ReactElement, type Ref, useContext, useEffect, useRef, useState } from "react";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { broughtFiles } from "@/components/files/broughtFiles";
 import { OpenAgentTerminal } from "@/components/team/TeamAgentNow";
@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
+import { readClipboardFiles } from "@/lib/ipc";
 import { canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
@@ -255,6 +256,23 @@ export function EditBody({
 	onCancel(): void;
 }) {
 	const [draft, setDraft] = useState(body);
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
+	const onNativePaste = () => {
+		void readClipboardFiles().then(
+			(payloads) => {
+				if (mounted.current && payloads.length > 0) onFiles();
+			},
+			() => {
+				if (mounted.current) onFiles();
+			},
+		);
+	};
 	const save = () => {
 		if (busy || closed) return;
 		if (draft.trim() && draft !== body) onSave(draft);
@@ -268,7 +286,7 @@ export function EditBody({
 				aria-label={t("team.message.editLabel")}
 				aria-busy={busy || undefined}
 				className="min-h-16 resize-none text-[length:inherit]"
-				{...broughtFiles<HTMLTextAreaElement>(onFiles)}
+				{...broughtFiles<HTMLTextAreaElement>(onFiles, onNativePaste)}
 				onChange={(event) => setDraft(event.target.value)}
 				onKeyDown={(event) => {
 					if (event.key === "Escape") {

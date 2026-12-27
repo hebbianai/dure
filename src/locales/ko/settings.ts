@@ -15,6 +15,8 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.activeAccount": "활성 계정",
 	"settings.nav.keyword.permissionPrompts": "권한 확인 생략",
 	"settings.nav.keyword.otherAgents": "다른 에이전트",
+	"settings.nav.keyword.extensions": "확장",
+	"settings.nav.keyword.pluginCatalog": "플러그인 카탈로그",
 	"settings.agents.new": "새 에이전트",
 	"settings.agents.permissions": "새 에이전트 권한",
 	"settings.agents.byProvider": "제공자별 설정",

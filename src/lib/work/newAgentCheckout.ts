@@ -60,6 +60,46 @@ export function worktreeName({ path, branch }: { path: string; branch: string })
 	return branch && branch !== "(detached)" ? branch : pathBasename(path);
 }
 
+/** What the run line says of a checkout; nothing for the usual one, a new
+ * worktree from the current commit. */
+export function checkoutLine(checkout: NewAgentCheckout): string | undefined {
+	if (checkout.kind === "own") return t("work.new.inOwnCheckout");
+	if (checkout.kind === "existing")
+		return t("work.new.inWorktree", { name: worktreeName(checkout) });
+	return checkout.baseBranch && t("work.new.fromBranch", { branch: checkout.baseBranch });
+}
+
+/** Whether a Git repository selection will launch in a fresh isolated worktree. */
+export function usesIsolatedWorktree(
+	isRepo: boolean,
+	checkout: NewAgentCheckout | undefined,
+	cloud: boolean,
+): boolean {
+	return !cloud && isRepo && checkout?.kind === "new";
+}
+
+/** Returns the worktree path when a started agent works in a separate copy
+ * distinct from its project or launch place; undefined for own-checkout,
+ * no-project, and cloud starts. */
+export function separateStartedWorktreePath({
+	place,
+	worktreePath,
+	agentWorktreePath,
+	cloud,
+}: {
+	place: string;
+	worktreePath?: string;
+	agentWorktreePath?: string;
+	cloud?: boolean;
+}): string | undefined {
+	if (cloud) return undefined;
+	const candidate = worktreePath?.trim() || agentWorktreePath?.trim();
+	if (!candidate) return undefined;
+	return normalizeWorktreePath(candidate) !== normalizeWorktreePath(place)
+		? candidate
+		: undefined;
+}
+
 /** Work's rows of the agents that already work in a folder. One this app
  * can't reach may still be at work there. */
 export function agentsWorkingIn<

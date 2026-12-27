@@ -15,6 +15,8 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.activeAccount": "活动账户",
 	"settings.nav.keyword.permissionPrompts": "跳过权限确认",
 	"settings.nav.keyword.otherAgents": "其他智能体",
+	"settings.nav.keyword.extensions": "扩展",
+	"settings.nav.keyword.pluginCatalog": "插件目录",
 	"settings.agents.new": "新智能体",
 	"settings.agents.permissions": "新智能体的权限",
 	"settings.agents.byProvider": "按提供商设置",

@@ -1,4 +1,4 @@
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, Search } from "lucide-react";
 import { NextUpChip } from "@/components/agents/NextUpChip";
 import { PaneHistoryNav } from "@/components/workspace/PaneHistoryNav";
 import { BackendNoticeChips } from "@/components/workspace/BackendNoticeChips";
@@ -6,6 +6,9 @@ import { PinpointButton } from "@/components/design/PinpointButton";
 import { windowChromeDragHandler } from "@/components/workspace/SecondaryWindowShell";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import { openNativeSearch } from "@/lib/search/nativeSearchBus";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { formatShortcutTooltip } from "@/lib/settings/shortcutBindings";
 import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { useTrafficLightMetrics } from "@/lib/workspace/window/windows";
@@ -36,6 +39,10 @@ export function SidebarTitleBar({ fullscreen = false }: { fullscreen?: boolean }
   const macPlatform = isMacPlatform();
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
   const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
+  const toggleSidebarKeys = useShortcutKeys("toggle-sidebar");
+  const toggleSidebarLabel = sidebarOpen
+    ? t("workspace.titleBar.collapseSidebar")
+    : t("workspace.titleBar.openSidebar");
   // 빈 영역 드래그로 창 이동, 더블클릭으로 최대화 (구 TopBar 동작) — 두
   // chrome 줄이 같은 핸들러를 가져야 창 위쪽 어디를 잡아도 똑같이 끌린다.
   const onMouseDown = windowChromeDragHandler();
@@ -69,7 +76,8 @@ export function SidebarTitleBar({ fullscreen = false }: { fullscreen?: boolean }
         {(sidebarOpen || !collapsedToggleLeavesRail(macPlatform, fullscreen)) && (
           <span className="flex shrink-0 items-center gap-0.5" data-nodrag>
             <IconButton
-              title={sidebarOpen ? t("workspace.titleBar.collapseSidebar") : t("workspace.titleBar.openSidebar")}
+              title={formatShortcutTooltip(toggleSidebarLabel, toggleSidebarKeys)}
+              aria-label={toggleSidebarLabel}
               className="size-6 shrink-0 rounded-md hover:bg-glass-tint-hover [&_svg]:size-4"
               onClick={toggleSidebar}
             >
@@ -101,6 +109,8 @@ export function WorkspaceTitleBar({
   fullscreen?: boolean;
 }) {
   const onMouseDown = windowChromeDragHandler();
+  const paletteKeys = useShortcutKeys("native-search");
+  const paletteLabel = t("common.unifiedSearch");
 
   return (
     <div
@@ -110,6 +120,16 @@ export function WorkspaceTitleBar({
       <CollapsedSidebarToggle fullscreen={fullscreen} />
       {children}
       <div className="ml-auto flex shrink-0 items-center gap-1 pr-3" data-nodrag>
+        {/* App-global Command Palette trigger so newcomers can discover quick
+            open and commands without memorizing ⌘P / Ctrl+P (#4646). */}
+        <IconButton
+          title={formatShortcutTooltip(paletteLabel, paletteKeys)}
+          aria-label={paletteLabel}
+          className="size-6 shrink-0 rounded-md hover:bg-glass-tint-hover [&_svg]:size-3.5"
+          onClick={() => openNativeSearch("")}
+        >
+          <Search />
+        </IconButton>
         {/* Pane balancing is a Space's verb and lives in the Space tab's menu
             (DesktopBar); this cluster is for what spans the app. */}
         {/* Which agent needs you spans every Space, so it lives here too and
@@ -138,6 +158,8 @@ function CollapsedSidebarToggle({ fullscreen }: { fullscreen: boolean }) {
   const macPlatform = isMacPlatform();
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
   const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
+  const toggleSidebarKeys = useShortcutKeys("toggle-sidebar");
+  const openSidebarLabel = t("workspace.titleBar.openSidebar");
   const trafficLightRight = useTrafficLightMetrics((state) => state.right);
 
   if (sidebarOpen || !collapsedToggleLeavesRail(macPlatform, fullscreen)) return null;
@@ -156,7 +178,8 @@ function CollapsedSidebarToggle({ fullscreen }: { fullscreen: boolean }) {
     >
       <span className="flex shrink-0 items-center gap-0.5">
         <IconButton
-          title={t("workspace.titleBar.openSidebar")}
+          title={formatShortcutTooltip(openSidebarLabel, toggleSidebarKeys)}
+          aria-label={openSidebarLabel}
           className="size-6 shrink-0 rounded-md hover:bg-glass-tint-hover [&_svg]:size-4"
           onClick={toggleSidebar}
         >

@@ -1,4 +1,4 @@
-import { ChevronDown, Expand, Info, MoreHorizontal, SquareChevronRight } from "lucide-react";
+import { ChevronDown, Expand, MoreHorizontal, SquareChevronRight } from "lucide-react";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import {
 	DropdownMenu,
@@ -17,8 +17,8 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
-/** What a person opens now and then stands behind one button at the end of
- * the row (#4129). While one of its views is open, the button says which. */
+/** Overflow actions for the Work side panel header (#4129): personal shell
+ * and open-in-large-window. While Shell is active, the button names it. */
 export function WorkSideMore({
 	id,
 	agent,
@@ -40,6 +40,9 @@ export function WorkSideMore({
 	onOpenShell?: () => void;
 }) {
 	const title = useAgentTitle(agent);
+	const canOpenShell = !hasShell && Boolean(onOpenShell);
+	const canOpenLargeWindow = Boolean(agentSessionWindowTarget(agent));
+	if (!hasShell && !canOpenShell && !canOpenLargeWindow) return null;
 	const more = t("work.side.more");
 	return (
 		<DropdownMenu>
@@ -63,26 +66,23 @@ export function WorkSideMore({
 				/>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent aria-labelledby={id} align="end" className="w-max min-w-44">
-				<DropdownMenuRadioGroup
-					value={current ?? ""}
-					onValueChange={(tab) => onSelect(tab as WorkSideHeaderTab)}
-				>
-					<DropdownMenuRadioItem value="about">
-						<Info /> {t("work.side.tab.about")}
-					</DropdownMenuRadioItem>
-					{hasShell && (
+				{hasShell && (
+					<DropdownMenuRadioGroup
+						value={current ?? ""}
+						onValueChange={(tab) => onSelect(tab as WorkSideHeaderTab)}
+					>
 						<DropdownMenuRadioItem value="terminal">
 							<SquareChevronRight /> {t("work.side.tab.terminal")}
 						</DropdownMenuRadioItem>
-					)}
-				</DropdownMenuRadioGroup>
-				{((!hasShell && onOpenShell) || agentSessionWindowTarget(agent)) && <DropdownMenuSeparator />}
-				{!hasShell && onOpenShell && (
+					</DropdownMenuRadioGroup>
+				)}
+				{hasShell && canOpenLargeWindow && <DropdownMenuSeparator />}
+				{canOpenShell && onOpenShell && (
 					<DropdownMenuItem onSelect={onOpenShell}>
 						<SquareChevronRight /> {t("work.side.terminal.open")}
 					</DropdownMenuItem>
 				)}
-				{agentSessionWindowTarget(agent) && (
+				{canOpenLargeWindow && (
 					<DropdownMenuItem
 						onSelect={() => void openAgentSessionWindow(agent.id, title, agentSourcePaneOwnerId(agent.id))}
 					>
