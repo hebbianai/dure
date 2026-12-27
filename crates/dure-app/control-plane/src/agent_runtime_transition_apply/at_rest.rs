@@ -69,7 +69,8 @@ impl AtRest {
             .map_err(store_error)?;
         let now = clock_at_least(0)?;
         let goes_on = match &row {
-            Some(row) => goes_on_with(state, row, body, now).await?,
+            // Boxed, as it reads the Host: every apply holds this frame.
+            Some(row) => Box::pin(goes_on_with(state, row, body, now)).await?,
             None => None,
         };
         Ok(row
@@ -627,7 +628,7 @@ pub(crate) async fn ask(
         .map_err(store_error)?;
     let asked_at = clock_at_least(0)?;
     let goes_on = match &row {
-        Some(row) => goes_on_with(state, row, &body, asked_at).await?,
+        Some(row) => Box::pin(goes_on_with(state, row, &body, asked_at)).await?,
         None => None,
     };
     let kept_wish = row
@@ -653,7 +654,7 @@ pub(crate) async fn ask(
     let shares_conversations = at_rest.shares_conversations(&body);
     // Read before the try, which may stop its source.
     let goes_on_from = if asked.goes_on {
-        limit_stood_at(state, &agent_id).await?
+        Box::pin(limit_stood_at(state, &agent_id)).await?
     } else {
         kept_wish
     };
@@ -994,7 +995,8 @@ async fn look_locked(
         Err(cause) => return end(state, &change, &cause).await,
     };
     let in_terminal = without_the_move(&source, &change, &body);
-    let goes_on = still_stands(state, &source, &authority, change.goes_on_from.as_deref()).await;
+    let from = change.goes_on_from.as_deref();
+    let goes_on = Box::pin(still_stands(state, &source, &authority, from)).await;
     let mut tried = request(state, &change, body, goes_on).await;
     // Prompts scheduled for later hold the move into Chat where a terminal's
     // change goes ahead, also at its account's limit. They hold the move,
