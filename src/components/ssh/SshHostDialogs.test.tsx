@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	invoke: vi.fn(),
-	ensureProjectForPath: vi.fn(),
+	addServerProject: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -23,7 +23,7 @@ vi.mock("./useSshHostDialogsState", () => ({
 			user: "dev",
 			auth: "auto",
 		},
-		ensureProjectForPath: mocks.ensureProjectForPath,
+		addServerProject: mocks.addServerProject,
 	}),
 }));
 
@@ -63,7 +63,7 @@ function result(command: string, path: string, names?: string[]) {
 beforeEach(() => {
 	vi.useFakeTimers();
 	mocks.invoke.mockReset();
-	mocks.ensureProjectForPath.mockReset();
+	mocks.addServerProject.mockReset();
 });
 afterEach(() => {
 	cleanup();
@@ -147,7 +147,7 @@ it("filters Windows paths, enters a folder, and registers the resolved directory
 		),
 	);
 	const project = { id: "chosen", path: "C:/Users/dev/Documents" };
-	mocks.ensureProjectForPath.mockResolvedValue(project);
+	mocks.addServerProject.mockResolvedValue(project);
 	const onResolved = vi.fn();
 	const onClose = vi.fn();
 	render(
@@ -173,9 +173,9 @@ it("filters Windows paths, enters a folder, and registers the resolved directory
 		screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }),
 	);
 	await tick();
-	expect(mocks.ensureProjectForPath).toHaveBeenCalledWith(
-		"C:/Users/dev/Documents",
+	expect(mocks.addServerProject).toHaveBeenCalledWith(
 		"windows",
+		"C:/Users/dev/Documents",
 	);
 	expect(onResolved).toHaveBeenCalledWith(project);
 	expect(onClose).toHaveBeenCalledTimes(1);
@@ -207,7 +207,7 @@ it("invalidates a pending result as soon as a new path is typed", async () => {
 
 it("can retry project registration without reloading a valid listing", async () => {
 	mocks.invoke.mockResolvedValue(listing("/home/dev"));
-	mocks.ensureProjectForPath
+	mocks.addServerProject
 		.mockRejectedValueOnce(new Error("connection lost during registration"))
 		.mockResolvedValue({ id: "chosen" });
 	const onClose = vi.fn();
@@ -222,7 +222,7 @@ it("can retry project registration without reloading a valid listing", async () 
 		screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }),
 	);
 	await tick();
-	expect(mocks.ensureProjectForPath).toHaveBeenCalledTimes(2);
+	expect(mocks.addServerProject).toHaveBeenCalledTimes(2);
 	expect(onClose).toHaveBeenCalledTimes(1);
 });
 

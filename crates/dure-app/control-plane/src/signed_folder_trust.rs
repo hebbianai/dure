@@ -11,13 +11,19 @@
 //! this backend itself asks: the folder, the provider and the account come from
 //! the start that waits. Going on is `folder_questions::SETTLE`, as for an
 //! answer on this computer.
+//!
+//! Adding a project in the app is the person's answer about its folder too
+//! (#4448), and so is their list of projects they added before. That signature
+//! names the projects; which folder each means is judged here.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_app::{AgentSpawnJournalStore, OperationIdV1};
-use dure_phone_hub::signed_answers::{TrustedFolder, folder_take_back_bytes, folder_trust_bytes};
+use dure_phone_hub::signed_answers::{
+    TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
+};
 use dure_provider_profile::{FolderTrustGrant, TrustAnsweredOn};
 use dure_team::identity::{PublicKey, Signature};
 use serde::Deserialize;
@@ -28,10 +34,15 @@ use crate::agent_spawn_support::store_error;
 use crate::folder_questions::{Asked, asked};
 use crate::owner_write_access::{AccountDirectory, SystemAccounts};
 use crate::phone_hub::signed_answers::{GoesBy, goes_by};
+use crate::project_catalog::{only_the_user_writes, valid_project_path};
 use crate::{BackendDispatchError, ServiceState, now_ms, private_record, team};
 
 /// Trusts the folder a start waits for.
 pub(crate) const GIVE: &str = "folder_trust.give";
+/// Trusts the projects the person added.
+pub(crate) const GIVE_PROJECTS: &str = "folder_trust.give_projects";
+/// Which of some projects a provider here would still ask about.
+pub(crate) const UNTRUSTED_PROJECTS: &str = "folder_trust.untrusted_projects";
 /// The answers whose trust still stands, for the person's Settings.
 pub(crate) const GIVEN: &str = "folder_trust.given";
 /// Takes one of them back.
@@ -39,6 +50,8 @@ pub(crate) const TAKE_BACK: &str = "folder_trust.take_back";
 
 /// When each app this server went by last signed an answer it took, by its key.
 const LAST_FILE: &str = "folder-answers-last.json";
+/// As many projects as the catalog holds.
+const MAX_PROJECTS: usize = 128;
 /// How far an answer's time may be from this server's clock.
 const LIFETIME: Duration = Duration::from_secs(5 * 60);
 
@@ -81,6 +94,21 @@ struct GiveBody {
     provider_id: String,
     account: Option<String>,
     signed: Signed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GiveProjectsBody {
+    schema_version: u16,
+    folders: Vec<String>,
+    signed: Signed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UntrustedProjectsBody {
+    schema_version: u16,
+    folders: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +314,120 @@ pub(crate) async fn give_by(
     }
     written.map_err(not_written)?;
     Ok(json!({ "schemaVersion": 1 }))
+}
+
+/// The folders that trusting the project at `chosen` means, by their canonical
+/// paths: the main one first and, where the person chose a worktree of it, that
+/// one, for a provider that asks in each. Only the user this backend runs as can
+/// write to either. The home folder and those above it are no project's.
+fn project_folders(
+    home: &Path,
+    chosen: &str,
+    accounts: &impl AccountDirectory,
+) -> Result<Vec<String>, String> {
+    if !valid_project_path(chosen) {
+        return Err("this is no project's folder".into());
+    }
+    let chosen = Path::new(chosen);
+    let main = dure_git_checkout::project_folder_to_trust(home, chosen)?
+        .ok_or("the home folder and those above it are not trusted")?;
+    let own = chosen.canonicalize().map_err(|error| error.to_string())?;
+    let mut folders = vec![main];
+    if own != folders[0] {
+        folders.push(own);
+    }
+    let named = folders.into_iter().map(|folder| {
+        if !only_the_user_writes(&folder, accounts) {
+            return Err("others can write to the folder".to_string());
+        }
+        let path = folder.into_os_string().into_string();
+        path.map_err(|_| "the folder's path is not valid Unicode".to_string())
+    });
+    named.collect()
+}
+
+fn some_projects(folders: &[String]) -> Result<(), BackendDispatchError> {
+    if (1..=MAX_PROJECTS).contains(&folders.len()) {
+        return Ok(());
+    }
+    Err(INVALID.into())
+}
+
+pub(crate) async fn give_projects(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let GiveProjectsBody {
+        folders, signed, ..
+    } = parse(body, |body: &GiveProjectsBody| body.schema_version)?;
+    some_projects(&folders)?;
+    let bytes = project_trust_bytes(&state.scope_id, &folders, signed.at_ms);
+    let _one = state.folder_questions.signed.lock().await;
+    fresh(state, &signed, &bytes)?.count(&signed)?;
+    let refused = state
+        .credential_profiles
+        .in_trust_homes(move |dure_home, home| {
+            let trust = |chosen: &String| {
+                let judged = || project_folders(home, chosen, &SystemAccounts);
+                let folders = judged()?;
+                // And once more under the locks of each record, right before the write.
+                let unchanged = || {
+                    (judged().as_ref() == Ok(&folders))
+                        .then_some(())
+                        .ok_or_else(|| "the folder changed meanwhile".to_string())
+                };
+                let trust = |folder: &String| {
+                    let at_ms = signed.at_ms;
+                    dure_provider_profile::grant_project_trust(
+                        dure_home, home, folder, at_ms, unchanged,
+                    )
+                };
+                // Once the main folder is trusted, only a provider that asks in
+                // each worktree gets an answer for the other.
+                folders.iter().try_for_each(trust)
+            };
+            let refused = folders.iter().filter_map(|chosen| {
+                let why = trust(chosen).err()?;
+                Some(format!("{chosen}: {why}"))
+            });
+            Ok(refused.collect::<Vec<_>>())
+        })
+        .await
+        .map_err(not_written)?;
+    if refused.is_empty() {
+        return Ok(json!({ "schemaVersion": 1 }));
+    }
+    Err(not_written(refused.join("; ")))
+}
+
+/// Of the projects it is asked about, those a provider here would still ask
+/// about and the person may trust, each with the folder that means.
+pub(crate) async fn untrusted_projects(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let UntrustedProjectsBody { folders, .. } =
+        parse(body, |body: &UntrustedProjectsBody| body.schema_version)?;
+    some_projects(&folders)?;
+    let projects = state
+        .credential_profiles
+        .in_trust_homes(move |dure_home, home| {
+            let asked = folders.into_iter().filter_map(|chosen| {
+                let folders = project_folders(home, &chosen, &SystemAccounts).ok()?;
+                let asks = |folder: &String| {
+                    dure_provider_profile::project_asks(dure_home, home, Path::new(folder))
+                        .is_ok_and(|asks| asks)
+                };
+                folders
+                    .iter()
+                    .any(asks)
+                    .then(|| json!({ "project": chosen, "folder": folders[0] }))
+            });
+            Ok(asked.collect::<Vec<_>>())
+        })
+        .await
+        .map_err(storage_failure)?;
+    Ok(json!({ "schemaVersion": 1, "projects": projects }))
 }
 
 pub(crate) async fn given(

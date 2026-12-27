@@ -582,7 +582,7 @@ export function AddRemoteProjectDialog({
   /** Choose a folder without registering it; New registers only on Send. */
   onChoosePath?: (path: string, isRepo: boolean) => void;
 }) {
-  const { ensureProjectForPath, host } = useAddRemoteProjectDialogState(hostId);
+  const { addServerProject, host } = useAddRemoteProjectDialogState(hostId);
   const [path, setPath] = useState<string>(""); // 현재 로드된 디렉토리
   const [input, setInput] = useState<string>(""); // 입력칸 텍스트 (경로+조각)
   const [dirs, setDirs] = useState<string[]>([]);
@@ -668,7 +668,7 @@ export function AddRemoteProjectDialog({
     try {
       if (onChoosePath) onChoosePath(path, isRepo);
       else {
-        const project = await ensureProjectForPath(path, hostId);
+        const project = await addServerProject(hostId, path);
         onResolved?.(project);
       }
       onClose();
