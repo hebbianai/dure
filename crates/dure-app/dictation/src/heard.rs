@@ -37,7 +37,6 @@ pub(crate) struct Heard {
     failure: Mutex<Option<String>>,
     /// When the level was last read.
     followed: Mutex<Instant>,
-    unfollowed: Duration,
 }
 
 impl Heard {
@@ -49,7 +48,6 @@ impl Heard {
             ended: OnceLock::new(),
             failure: Mutex::new(None),
             followed: Mutex::new(Instant::now()),
-            unfollowed: UNFOLLOWED,
         }
     }
 
@@ -90,7 +88,7 @@ impl Listener for Heard {
             return;
         }
         let followed = *self.followed.lock().unwrap_or_else(|e| e.into_inner());
-        if followed.elapsed() > self.unfollowed {
+        if followed.elapsed() > UNFOLLOWED {
             let _ = self.ended.set(Ended::Gone);
             return;
         }
@@ -148,17 +146,20 @@ mod tests {
             channels: 1,
             sample_rate: 16_000,
         };
-        let heard = Heard {
-            unfollowed: Duration::from_millis(200),
-            ..Heard::new(format)
+        let heard = Heard::new(format);
+        // The last look, set back instead of waited for: a busy machine sleeps
+        // longer than it was asked to.
+        let looked = |ago: Duration| {
+            *heard.followed.lock().unwrap() = Instant::now().checked_sub(ago).unwrap();
         };
-        heard.hear(&[0.5; 4]);
-        std::thread::sleep(Duration::from_millis(120));
-        heard.level();
-        std::thread::sleep(Duration::from_millis(120));
+        looked(UNFOLLOWED / 2);
         heard.hear(&[0.5; 4]);
         assert_eq!(heard.ended(), None);
-        std::thread::sleep(Duration::from_millis(250));
+        looked(UNFOLLOWED * 2);
+        heard.level();
+        heard.hear(&[0.5; 4]);
+        assert_eq!(heard.ended(), None);
+        looked(UNFOLLOWED * 2);
         heard.hear(&[0.5; 4]);
         assert_eq!(heard.ended(), Some(Ended::Gone));
         assert_eq!(heard.take().unwrap().samples.len(), 8);

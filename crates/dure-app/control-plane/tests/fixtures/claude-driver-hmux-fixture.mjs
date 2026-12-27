@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs";
+import { privateDirectory } from "../../provider-drivers/claude/program-launch.mjs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,7 @@ function stateDirectoryFromArguments(arguments_) {
 	}
 	const stateDirectory = path.resolve(arguments_[1]);
 	const metadata = fs.lstatSync(stateDirectory);
-	if (!metadata.isDirectory() || metadata.isSymbolicLink() || metadata.mode & 0o077) {
+	if (!privateDirectory(metadata)) {
 		throw new Error("claude_driver_fixture_unsafe_state_directory");
 	}
 	return stateDirectory;

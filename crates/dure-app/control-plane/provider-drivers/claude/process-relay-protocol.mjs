@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 const MAGIC = Buffer.from("DCR1", "ascii");
 const PREFIX_BYTES = 20;
 
@@ -15,6 +17,15 @@ export const RELAY_SUPPORTED_SIGNALS = Object.freeze([
 	"SIGKILL",
 	"SIGTERM",
 ]);
+
+/** What a relay on Windows sends before its first frame. Its pipe has no owner
+ * the host could look at, so the relay shows that it has the launch's secret,
+ * for this endpoint only, before the host sends that secret and the launch. */
+export function relayProof(launchCapability, endpoint) {
+	return createHmac("sha256", launchCapability)
+		.update(`dure-claude-relay ${endpoint}`)
+		.digest("hex");
+}
 
 export const RelayFrameKind = Object.freeze({
 	hello: 1,

@@ -24,6 +24,7 @@ export async function startProductionSharedClaudeSdkHost(options) {
 		return {
 			createQuery: createClaudeAgentSdkQueryFactory({
 				claudeCodeVersion,
+				createRelaySpawner: options.createRelaySpawner,
 				runtimeArtifact,
 				sdkVersion,
 				startup: runtime.startup,

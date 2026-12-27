@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -5,6 +6,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { Readable, Writable } from "node:stream";
 
+import { isEndpoint, ownedSocket, privateDirectory, privateMode } from "./program-launch.mjs";
 import {
 	MAX_RELAY_STREAM_BYTES,
 	MAX_RELAY_STDERR_BYTES,
@@ -14,6 +16,7 @@ import {
 	RelayFrameKind,
 	encodeRelayFrame,
 	relayIdentityMatches,
+	relayProof,
 	relayProtocolError,
 } from "./process-relay-protocol.mjs";
 
@@ -29,19 +32,14 @@ function relayConfiguration(configuration) {
 	if (!configuration || typeof configuration !== "object" || Array.isArray(configuration)) {
 		throw relayProtocolError("configuration_invalid");
 	}
-	const endpoint = path.resolve(configuration.endpoint ?? "");
-	const parent = fs.lstatSync(path.dirname(endpoint));
-	if (
-		!parent.isDirectory() ||
-		parent.isSymbolicLink() ||
-		parent.mode & 0o077 ||
-		(typeof process.geteuid === "function" && parent.uid !== process.geteuid())
-	) {
-		throw relayProtocolError("endpoint_parent_unsafe");
+	if (!isEndpoint(configuration.endpoint)) throw relayProtocolError("endpoint_invalid");
+	let { endpoint } = configuration;
+	if (process.platform !== "win32") {
+		endpoint = path.resolve(endpoint);
+		if (!privateDirectory(fs.lstatSync(path.dirname(endpoint)))) {
+			throw relayProtocolError("endpoint_parent_unsafe");
+		}
 	}
-	// The endpoint socket itself is validated in validateEndpointSocket right
-	// before each connection attempt: the relay binds it only after its own
-	// session boots, so requiring it at configuration time races that boot.
 	const launchCapability = configuration.launchCapability;
 	if (
 		typeof launchCapability !== "string" ||
@@ -189,30 +187,35 @@ class RelaySpawnedProcess {
 	// flips the state to "ready", so deferring the connection is protocol-neutral.
 	#connectWhenBound(launch, deadline) {
 		if (this.#terminalEventDelivered || this.#state === "failed") return;
-		let socketStat;
-		try {
-			socketStat = fs.lstatSync(this.#configuration.endpoint);
-		} catch {
-			this.#retryConnect(launch, deadline, "endpoint_unavailable");
-			return;
-		}
-		if (
-			!socketStat.isSocket() ||
-			socketStat.isSymbolicLink() ||
-			(typeof process.geteuid === "function" && socketStat.uid !== process.geteuid())
-		) {
-			this.#fail(relayProtocolError("endpoint_invalid"));
-			return;
-		}
-		if (socketStat.mode & 0o077) {
-			this.#retryConnect(launch, deadline, "endpoint_permissions_unavailable");
-			return;
+		// Windows pipes have no socket file. A missing pipe reports ENOENT
+		// on connect and uses the same retry deadline below.
+		if (process.platform !== "win32") {
+			let socketStat;
+			try {
+				socketStat = fs.lstatSync(this.#configuration.endpoint);
+			} catch {
+				this.#retryConnect(launch, deadline, "endpoint_unavailable");
+				return;
+			}
+			if (!ownedSocket(socketStat)) {
+				this.#fail(relayProtocolError("endpoint_invalid"));
+				return;
+			}
+			if (!privateMode(socketStat)) {
+				this.#retryConnect(launch, deadline, "endpoint_permissions_unavailable");
+				return;
+			}
 		}
 		const socket = net.createConnection({ path: this.#configuration.endpoint });
 		this.#socket = socket;
 		let connected = false;
-		socket.on("connect", () => {
-			connected = true;
+		const { endpoint, launchCapability } = this.#configuration;
+		let expected = this.#configuration.relayProves
+			? Buffer.from(relayProof(launchCapability, endpoint), "ascii")
+			: undefined;
+		let proof = Buffer.alloc(0);
+		let proofDeadline;
+		const sayHello = () => {
 			try {
 				this.#helloSequence = this.#send(
 					RelayFrameKind.hello,
@@ -222,8 +225,33 @@ class RelaySpawnedProcess {
 			} catch (error) {
 				this.#fail(error);
 			}
+		};
+		socket.on("connect", () => {
+			connected = true;
+			if (!expected) {
+				sayHello();
+				return;
+			}
+			proofDeadline = setTimeout(
+				() => this.#fail(relayProtocolError("relay_unproven")),
+				this.#configuration.proofWaitMs,
+			);
 		});
+		socket.on("close", () => clearTimeout(proofDeadline));
 		socket.on("data", (chunk) => {
+			if (this.#state === "failed") return;
+			if (expected) {
+				proof = Buffer.concat([proof, chunk]);
+				if (proof.length < expected.length) return;
+				if (!timingSafeEqual(proof.subarray(0, expected.length), expected)) {
+					this.#fail(relayProtocolError("relay_unproven"));
+					return;
+				}
+				chunk = proof.subarray(expected.length);
+				expected = undefined;
+				clearTimeout(proofDeadline);
+				sayHello();
+			}
 			try {
 				for (const frame of this.#decoder.push(chunk)) this.#receive(frame);
 			} catch (error) {
@@ -534,7 +562,12 @@ class RelaySpawnedProcess {
 		// An older relay also sent Claude's stderr tail here. It is checked and
 		// left unread: the relay now leaves it for Hmux's record of the
 		// session's failure instead.
-		const { code, signal, stderrTruncated = false } = frame.metadata;
+		const { code: status, signal, stderrTruncated = false } = frame.metadata;
+		// Rust sends the Windows DWORD as an i32, including crash statuses.
+		const code = this.#configuration.exitPlatform === "win32" &&
+			Number.isInteger(status) && status >= -0x8000_0000 && status < 0
+			? status >>> 0
+			: status;
 		const hasCode = code !== null;
 		const hasSignal = signal !== null;
 		if (
@@ -612,8 +645,20 @@ class RelaySpawnedProcess {
 	}
 }
 
-export function createClaudeRelaySpawner(configuration) {
-	const parsed = relayConfiguration(configuration);
+export function createClaudeRelaySpawner(
+	configuration,
+	{
+		exitPlatform = process.platform,
+		proofWaitMs = RELAY_ENDPOINT_WAIT_MS,
+		relayProves = process.platform === "win32",
+	} = {},
+) {
+	const parsed = {
+		...relayConfiguration(configuration),
+		exitPlatform,
+		proofWaitMs,
+		relayProves,
+	};
 	let consumed = false;
 	return (options) => {
 		if (consumed) throw relayProtocolError("relay_binding_already_consumed");

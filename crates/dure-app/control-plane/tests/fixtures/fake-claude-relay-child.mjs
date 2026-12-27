@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { privateDirectory } from "../../provider-drivers/claude/program-launch.mjs";
+
 function fixtureArguments(arguments_) {
 	if (
 		arguments_.length !== 6 ||
@@ -16,7 +18,7 @@ function fixtureArguments(arguments_) {
 	}
 	const stateDirectory = path.resolve(arguments_[1]);
 	const metadata = fs.lstatSync(stateDirectory);
-	if (!metadata.isDirectory() || metadata.isSymbolicLink() || metadata.mode & 0o077) {
+	if (!privateDirectory(metadata)) {
 		throw new Error("fake_claude_relay_child_unsafe_state_directory");
 	}
 	const exitCode = Number(arguments_[5]);
@@ -49,7 +51,7 @@ if (mode === "wait") {
 } else if (mode === "leave-stderr" || mode === "leave-stdout") {
 	// Ends while a process it started still holds its stderr or stdout open.
 	// Whoever runs this fixture ends that process.
-	const leftover = spawn("sleep", ["600"], {
+	const leftover = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600_000)"], {
 		stdio: [
 			"ignore",
 			mode === "leave-stdout" ? "inherit" : "ignore",

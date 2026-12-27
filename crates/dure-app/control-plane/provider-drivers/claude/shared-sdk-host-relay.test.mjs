@@ -7,6 +7,8 @@ import { once } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { binary, fixtureEndpoint, windows } from "../../tests/fixtures/claude-host-test.mjs";
+import { setPrivateMode } from "./program-launch.mjs";
 import {
 	claudeRuntimeFolder,
 	claudeRuntimeTarget,
@@ -20,6 +22,11 @@ const driverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDirectory = path.resolve(driverDirectory, "../../tests/fixtures");
 const hostFixture = path.join(fixtureDirectory, "claude-shared-sdk-host-fixture.mjs");
 const productionHostEntrypoint = path.join(driverDirectory, "shared-sdk-host-entrypoint.mjs");
+// Only the Windows relay tests need the fixture to give Node its script.
+const hostWithRuntime = {
+	entrypoint: windows ? hostFixture : productionHostEntrypoint,
+	installRuntime: true,
+};
 const fakeClaude = path.join(fixtureDirectory, "fake-claude-relay-child.mjs");
 const fakeAgentSdkClaude = path.join(fixtureDirectory, "fake-claude-agent-sdk-cli");
 const fakeAgentSdkClaudeSource = path.join(
@@ -55,6 +62,15 @@ function readJsonIfPresent(target) {
 }
 
 function processRow(processId) {
+	if (windows) {
+		const program = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+		const result = spawnSync(program, [
+			"-NoProfile", "-NonInteractive", "-Command",
+			`(Get-CimInstance Win32_Process -Filter "ProcessId = ${Number(processId)}").ParentProcessId`,
+		], { encoding: "utf8" });
+		assert.equal(result.status, 0, result.stderr);
+		return result.stdout.trim() ? { parentPid: Number(result.stdout.trim()) } : undefined;
+	}
 	const output = spawnSync("ps", ["-p", String(processId), "-o", "pid=,ppid=,rss=,command="], {
 		encoding: "utf8",
 	});
@@ -70,6 +86,7 @@ function processRow(processId) {
 }
 
 function fileDescriptorSample(processId) {
+	if (windows) return { descriptorCount: null, unixSocketCount: null };
 	const program = fs.existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
 	const output = spawnSync(program, ["-n", "-P", "-p", String(processId)], { encoding: "utf8" });
 	if (output.error || output.status !== 0) return { descriptorCount: null, unixSocketCount: null };
@@ -88,11 +105,17 @@ function identity(index, generation) {
 	});
 }
 
-async function startHost(generation, retiredIdentities = [], entrypoint = hostFixture) {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-shared-host-process-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "host.sock");
-	const capabilityFile = path.join(root, "host-capability");
+async function startHost(generation, {
+	entrypoint = hostFixture,
+	installRuntime = false,
+	retiredIdentities = [],
+} = {}) {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-host-"));
+	setPrivateMode(root, 0o700);
+	const state = path.join(root, "state");
+	fs.mkdirSync(state, { mode: 0o700 });
+	const endpoint = fixtureEndpoint(state, "host.sock");
+	const capabilityFile = path.join(state, "host-capability");
 	const capability = `shared-host-capability-${process.pid}-${Date.now()}-${generation}`;
 	fs.writeFileSync(capabilityFile, capability, { flag: "wx", mode: 0o600 });
 	const arguments_ = [
@@ -104,17 +127,19 @@ async function startHost(generation, retiredIdentities = [], entrypoint = hostFi
 		"--host-generation",
 		generation,
 		"--state-dir",
-		root,
+		state,
 	];
-	if (entrypoint === productionHostEntrypoint) {
+	if (installRuntime) {
 		const runtimeRoot = path.join(root, "claude-runtime");
 		await installClaudeRuntimeArtifact({
 			claudeCodeVersion: CLAUDE_CODE_VERSION,
 			runtimeRoot,
 			sdkVersion: SDK_VERSION,
-			sourceExecutable: fakeAgentSdkClaudeSource,
+			sourceExecutable: windows ? process.execPath : fakeAgentSdkClaudeSource,
 			target: claudeRuntimeTarget(),
-		});
+		}, windows ? {
+			runVersion: (node, args, options) => spawnSync(node, [fakeAgentSdkClaudeSource, ...args], options),
+		} : {});
 		arguments_.push("--runtime-root", runtimeRoot);
 	}
 	if (retiredIdentities.length > 0) {
@@ -126,7 +151,7 @@ async function startHost(generation, retiredIdentities = [], entrypoint = hostFi
 		cwd: process.cwd(),
 		env: process.env,
 		shell: false,
-		stdio: ["ignore", "ignore", "pipe"],
+		stdio: windows ? ["ignore", "ignore", "pipe", "ipc"] : ["ignore", "ignore", "pipe"],
 	});
 	let stderr = "";
 	child.stderr.setEncoding("utf8");
@@ -137,8 +162,8 @@ async function startHost(generation, retiredIdentities = [], entrypoint = hostFi
 		if (child.exitCode !== null || child.signalCode !== null) {
 			throw new Error(`shared_host_exited:${stderr}`);
 		}
-		const marker = readJsonIfPresent(path.join(root, "host.json"));
-		if (!marker || !fs.existsSync(endpoint)) return undefined;
+		const marker = readJsonIfPresent(path.join(state, "host.json"));
+		if (!marker || (!windows && !fs.existsSync(endpoint))) return undefined;
 		return marker;
 	});
 	assert.equal(initialMarker.sdk.sdkVersion, SDK_VERSION);
@@ -152,7 +177,7 @@ async function startHost(generation, retiredIdentities = [], entrypoint = hostFi
 		endpoint,
 		generation,
 		initialMarker,
-		markerPath: path.join(root, "host.json"),
+		markerPath: path.join(state, "host.json"),
 		root,
 		stderr: () => stderr,
 	};
@@ -176,7 +201,8 @@ async function waitForHostReplay(client, queryIdentity, predicate) {
 }
 
 async function sampleHost(host, previousSequence = 0) {
-	if (!host.child.kill("SIGUSR1")) throw new Error("shared_host_sample_signal_failed");
+	if (windows) host.child.send("sample");
+	else if (!host.child.kill("SIGUSR1")) throw new Error("shared_host_sample_signal_failed");
 	const marker = await waitFor("shared_host_sample", () => {
 		const value = readJsonIfPresent(host.markerPath);
 		return value?.sequence > previousSequence ? value : undefined;
@@ -194,8 +220,8 @@ async function startRelay(
 	{ agentSdk = false, claudeCodeVersion = CLAUDE_CODE_VERSION } = {},
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-shared-host-relay-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "relay.sock");
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "relay.sock");
 	const capabilityFile = path.join(root, "relay-capability");
 	const relayCapability = `relay-capability-${process.pid}-${Date.now()}-${index}-${generation}`;
 	fs.writeFileSync(capabilityFile, relayCapability, { flag: "wx", mode: 0o600 });
@@ -225,7 +251,7 @@ async function startRelay(
 		if (child.exitCode !== null || child.signalCode !== null) {
 			throw new Error(`relay_exited:${stderr}`);
 		}
-		return fs.existsSync(endpoint) ? true : undefined;
+		return windows || fs.existsSync(endpoint) ? true : undefined;
 	});
 	return {
 		binding: {
@@ -266,7 +292,7 @@ test(
 		const hosts = [];
 		const relays = [];
 		try {
-			const host = await startHost("host-real-sdk-relay-1", [], productionHostEntrypoint);
+			const host = await startHost("host-real-sdk-relay-1", hostWithRuntime);
 			hosts.push(host);
 			const relay = await startRelay(40, 1, { agentSdk: true });
 			relays.push(relay);
@@ -433,7 +459,7 @@ test(
 		const hosts = [];
 		const relays = [];
 		try {
-			const host = await startHost("host-touched-program-1", [], productionHostEntrypoint);
+			const host = await startHost("host-touched-program-1", hostWithRuntime);
 			hosts.push(host);
 			const { client } = await connectHost(host, "client-touched-program-1");
 			const answers = async (index) => {
@@ -458,7 +484,7 @@ test(
 					sdkVersion: SDK_VERSION,
 					target: claudeRuntimeTarget(),
 				}),
-				"claude",
+				binary,
 			);
 			const { ctimeNs } = fs.statSync(program, { bigint: true });
 			fs.linkSync(program, `${program}.link`);
@@ -479,11 +505,7 @@ test(
 		const hosts = [];
 		const relays = [];
 		try {
-			const host = await startHost(
-				"host-real-sdk-version-mismatch-1",
-				[],
-				productionHostEntrypoint,
-			);
+			const host = await startHost("host-real-sdk-version-mismatch-1", hostWithRuntime);
 			hosts.push(host);
 			const relay = await startRelay(41, 1, {
 				agentSdk: true,
@@ -696,10 +718,9 @@ test(
 				);
 			}
 
-			const recoveryHost = await startHost(
-				"host-rolling-process-recovery",
-				replacementRelays.map(({ identity: value }) => value),
-			);
+			const recoveryHost = await startHost("host-rolling-process-recovery", {
+				retiredIdentities: replacementRelays.map(({ identity: value }) => value),
+			});
 			hosts.push(recoveryHost);
 			const { client: recoveryClient } = await connectHost(
 				recoveryHost,

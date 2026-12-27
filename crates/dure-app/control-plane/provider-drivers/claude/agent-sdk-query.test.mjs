@@ -9,6 +9,8 @@ import { PassThrough, Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { fixtureEndpoint, installFixture, windows } from "../../tests/fixtures/claude-host-test.mjs";
+import { setPrivateMode } from "./program-launch.mjs";
 import { createClaudeQueryInteractionBroker } from "./agent-sdk-interactions.mjs";
 import {
 	createClaudeAgentSdkQueryFactory,
@@ -17,7 +19,6 @@ import {
 import {
 	claudeRuntimeArtifactDescriptor,
 	claudeRuntimeTarget,
-	installClaudeRuntimeArtifact,
 } from "./claude-runtime-artifact.mjs";
 import { loadPinnedClaudeSdkRuntime } from "./sdk-runtime.mjs";
 import { createSharedClaudeSdkHost } from "./shared-sdk-host.mjs";
@@ -30,8 +31,8 @@ const { claudeCodeVersion: CLAUDE_CODE_VERSION, sdkVersion: SDK_VERSION } = (
 	await loadPinnedClaudeSdkRuntime()
 ).metadata;
 const runtimeFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agent-sdk-runtime-"));
-fs.chmodSync(runtimeFixtureRoot, 0o700);
-const runtimeArtifact = await installClaudeRuntimeArtifact({
+setPrivateMode(runtimeFixtureRoot, 0o700);
+const runtimeArtifact = await installFixture({
 	claudeCodeVersion: CLAUDE_CODE_VERSION,
 	runtimeRoot: path.join(runtimeFixtureRoot, "managed"),
 	sdkVersion: SDK_VERSION,
@@ -114,7 +115,7 @@ class FakeSpawnedProcess extends EventEmitter {
 
 function binding(index = 1, providerSessionId = SESSION_ID) {
 	return Object.freeze({
-		cwd: `/workspace/claude-${index}`,
+		cwd: path.resolve(`/workspace/claude-${index}`),
 		env: Object.freeze({
 			CLAUDE_CONFIG_DIR: `/credentials/claude-${index}`,
 			DURE_CREDENTIAL_SENTINEL: `profile-${index}`,
@@ -128,9 +129,9 @@ function binding(index = 1, providerSessionId = SESSION_ID) {
 		}),
 		process: Object.freeze({
 			args: Object.freeze([]),
-			command: `/opt/dure/claude-${index}`,
+			command: path.resolve(`/opt/dure/claude-${index}`),
 			relayCapability: `relay-capability-${index}-0123456789`,
-			relayEndpoint: `/private/tmp/dure-relay-${index}.sock`,
+			relayEndpoint: fixtureEndpoint("/private/tmp", `dure-relay-${index}.sock`),
 		}),
 		providerSessionId,
 	});
@@ -2579,6 +2580,23 @@ test("a close the host asked for ends as closed, whatever status Claude Code exi
 	}
 });
 
+function spawnFakeClaude({ command, args }, options, throughNode = windows) {
+	if (!throughNode) return spawn(command, args, options);
+	// Keep stdin free for the SDK protocol while Node runs the installed script.
+	return spawn(process.execPath, [
+		"--input-type=module", "-e", fs.readFileSync(command, "utf8"), "--", command, ...args,
+	], options);
+}
+
+test("Node can run the installed fixture bytes with a version argument and stdin available", async () => {
+	const child = spawnFakeClaude({ command: runtimeDescriptor.executablePath, args: ["--version"] },
+		{ stdio: ["pipe", "pipe", "inherit"] }, true);
+	const output = [];
+	child.stdout.on("data", (chunk) => output.push(chunk));
+	assert.equal(await new Promise((resolve) => child.once("close", resolve)), 0);
+	assert.equal(Buffer.concat(output).toString().trim(), `${CLAUDE_CODE_VERSION} (Claude Code)`);
+});
+
 // Once without settings, once with the managed memory folder, and once with
 // launch feature settings (such as Code Mode), which go to Claude in the
 // initialize request and must be confirmed there.
@@ -2617,7 +2635,7 @@ for (const [name, extraBinding] of [
 	const factory = createClaudeAgentSdkQueryFactory({
 		claudeCodeVersion: runtime.metadata.claudeCodeVersion,
 		createRelaySpawner: () => (options) => {
-			const child = spawn(options.command, options.args, {
+			const child = spawnFakeClaude(options, {
 				cwd: options.cwd,
 				env: options.env,
 				shell: false,
@@ -2684,7 +2702,7 @@ test("through the pinned SDK, a message the driver cannot follow ends the sessio
 	const factory = createClaudeAgentSdkQueryFactory({
 		claudeCodeVersion: runtime.metadata.claudeCodeVersion,
 		createRelaySpawner: () => (options) => {
-			const child = spawn(options.command, options.args, {
+			const child = spawnFakeClaude(options, {
 				cwd: options.cwd,
 				env: options.env,
 				shell: false,
@@ -2725,7 +2743,7 @@ class RelayShapedChild extends EventEmitter {
 
 	constructor(options) {
 		super();
-		const claude = spawn(options.command, options.args, {
+		const claude = spawnFakeClaude(options, {
 			cwd: options.cwd,
 			env: options.env,
 			shell: false,

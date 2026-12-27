@@ -1,12 +1,16 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
 import { errorDetail, errorReason } from "./error-reason.mjs";
+import { isEndpoint, privateDirectory, privateFile, setPrivateMode } from "./program-launch.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { createSharedClaudeSdkHost, hostContractError } from "./shared-sdk-host.mjs";
 
 const MAX_CAPABILITY_BYTES = 256;
+/** Connections that may wait to prove themselves; the oldest gives way. */
+const MAX_UNPROVEN_CONNECTIONS = 16;
 const MAX_QUEUED_REQUESTS = 128;
 
 function serverError(reason) {
@@ -15,26 +19,8 @@ function serverError(reason) {
 	return error;
 }
 
-function ownedDirectory(target) {
-	const metadata = fs.lstatSync(target);
-	return (
-		metadata.isDirectory() &&
-		!metadata.isSymbolicLink() &&
-		(metadata.mode & 0o077) === 0 &&
-		(typeof process.geteuid !== "function" || metadata.uid === process.geteuid())
-	);
-}
-
 function readCapability(target) {
-	const metadata = fs.lstatSync(target);
-	if (
-		!metadata.isFile() ||
-		metadata.isSymbolicLink() ||
-		(metadata.mode & 0o077) !== 0 ||
-		metadata.size < 16 ||
-		metadata.size > MAX_CAPABILITY_BYTES ||
-		(typeof process.geteuid === "function" && metadata.uid !== process.geteuid())
-	) {
+	if (!privateFile(fs.lstatSync(target), { min: 16, max: MAX_CAPABILITY_BYTES })) {
 		throw serverError("capability_file_unsafe");
 	}
 	const capability = fs.readFileSync(target, "utf8");
@@ -45,21 +31,38 @@ function readCapability(target) {
 	return capability;
 }
 
+const digest = (value) => createHash("sha256").update(value).digest();
+
+function sameCapability(offered, capability) {
+	return typeof offered === "string" && timingSafeEqual(digest(offered), digest(capability));
+}
+
 function serverConfiguration(configuration) {
 	if (!configuration || typeof configuration !== "object" || Array.isArray(configuration)) {
 		throw serverError("configuration_invalid");
 	}
-	if (typeof configuration.endpoint !== "string" || !path.isAbsolute(configuration.endpoint)) {
-		throw serverError("endpoint_invalid");
+	if (!isEndpoint(configuration.endpoint)) throw serverError("endpoint_invalid");
+	let { endpoint } = configuration;
+	let parent;
+	if (process.platform === "win32") {
+		parent = configuration.stateDirectory;
+		if (typeof parent !== "string" || !path.isAbsolute(parent)) {
+			throw serverError("endpoint_parent_unsafe");
+		}
+		parent = path.resolve(parent);
+	} else {
+		endpoint = path.resolve(endpoint);
+		if (Buffer.byteLength(endpoint, "utf8") >= 100) throw serverError("endpoint_path_too_long");
+		parent = path.dirname(endpoint);
 	}
-	const endpoint = path.resolve(configuration.endpoint);
-	if (Buffer.byteLength(endpoint, "utf8") >= 100) throw serverError("endpoint_path_too_long");
-	if (!ownedDirectory(path.dirname(endpoint))) throw serverError("endpoint_parent_unsafe");
-	try {
-		fs.lstatSync(endpoint);
-		throw serverError("endpoint_exists");
-	} catch (error) {
-		if (error?.code !== "ENOENT") throw error;
+	if (!privateDirectory(fs.lstatSync(parent))) throw serverError("endpoint_parent_unsafe");
+	if (process.platform !== "win32") {
+		try {
+			fs.lstatSync(endpoint);
+			throw serverError("endpoint_exists");
+		} catch (error) {
+			if (error?.code !== "ENOENT") throw error;
+		}
 	}
 	if (
 		typeof configuration.capabilityFile !== "string" ||
@@ -68,7 +71,7 @@ function serverConfiguration(configuration) {
 		throw serverError("capability_file_invalid");
 	}
 	const capabilityFile = path.resolve(configuration.capabilityFile);
-	if (path.dirname(capabilityFile) !== path.dirname(endpoint)) {
+	if (path.dirname(capabilityFile) !== parent) {
 		throw serverError("capability_boundary_mismatch");
 	}
 	const host = createSharedClaudeSdkHost(configuration);
@@ -96,6 +99,8 @@ function requestPayload(frame) {
 export async function startSharedClaudeSdkHostServer(configuration) {
 	const { endpoint, capability, host } = serverConfiguration(configuration);
 	const sockets = new Set();
+	// Every program on the computer can find a Windows pipe and connect.
+	const unproven = new Set();
 	let closed = false;
 	let closeResolve;
 	const closedPromise = new Promise((resolve) => {
@@ -104,8 +109,17 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 
 	const server = net.createServer((socket) => {
 		sockets.add(socket);
+		unproven.add(socket);
+		if (unproven.size > MAX_UNPROVEN_CONNECTIONS) unproven.values().next().value.destroy();
 		const decoder = new HostFrameDecoder();
 		let connection;
+		// Keep the deadline fixed, but let the loop read an attach that was
+		// already waiting when a busy host reached the timer.
+		const deadline = setTimeout(() => {
+			setImmediate(() => {
+				if (!connection) socket.destroy();
+			});
+		}, configuration.attachTimeoutMs ?? 10_000);
 		let expectedRequestSequence = 1;
 		let queuedRequestCount = 0;
 		let serverSequence = 0;
@@ -144,20 +158,21 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				frame.requestSequence,
 				expectedRequestSequence++,
 			);
+			// Only an authenticated controller may learn why the host refused it.
+			if (!connection && (frame.kind !== "attach" || !sameCapability(frame.capability, capability))) {
+				socket.destroy();
+				return;
+			}
 			try {
 				if (!connection) {
-					if (
-						frame.kind !== "attach" ||
-						frame.hostGeneration !== host.hostGeneration ||
-						frame.capability !== capability
-					) {
-						throw serverError("attach_denied");
-					}
+					if (frame.hostGeneration !== host.hostGeneration) throw serverError("attach_denied");
 					connection = host.attach({
 						hostGeneration: frame.hostGeneration,
 						clientGeneration: frame.clientGeneration,
 						cursors: frame.cursors,
 					});
+					clearTimeout(deadline);
+					unproven.delete(socket);
 					unsubscribe = connection.onEvent((identity, event) => {
 						send({ kind: "event", identity, event });
 					});
@@ -349,11 +364,14 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 		// lets the controller go, once. Without this listener the error ended
 		// the Host and every Query it ran (#2467).
 		socket.on("error", (error) => {
+			if (!connection) return;
 			process.stderr.write(
 				`${new Date().toISOString()} dure-claude-sdk-host: controller connection ${error?.code ?? "failed"} ${error?.syscall ?? ""}\n`,
 			);
 		});
 		socket.on("close", () => {
+			clearTimeout(deadline);
+			unproven.delete(socket);
 			unsubscribe?.();
 			connection?.detach();
 			sockets.delete(socket);
@@ -363,7 +381,7 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 	server.on("close", () => {
 		closed = true;
 		try {
-			fs.unlinkSync(endpoint);
+			if (process.platform !== "win32") fs.unlinkSync(endpoint);
 		} catch (error) {
 			if (error?.code !== "ENOENT") throw error;
 		}
@@ -385,7 +403,7 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 			`${new Date().toISOString()} dure-claude-sdk-host: accept ${error?.code ?? "failed"}\n`,
 		);
 	});
-	fs.chmodSync(endpoint, 0o600);
+	setPrivateMode(endpoint, 0o600);
 
 	return Object.freeze({
 		closed: closedPromise,

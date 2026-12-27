@@ -21,6 +21,7 @@ const runtimeArtifact = await ensureClaudeRuntimeArtifact({
 });
 const server = await startSharedClaudeSdkHostServer({
 	capabilityFile: options.capabilityFile,
+	stateDirectory: options.stateDirectory,
 	endpoint: options.endpoint,
 	hostGeneration: options.hostGeneration,
 	retiredIdentities: readRetiredSdkHostIdentities(options.retiredIdentitiesFile),

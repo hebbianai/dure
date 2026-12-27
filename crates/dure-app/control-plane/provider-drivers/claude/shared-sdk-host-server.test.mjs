@@ -8,10 +8,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import {
-	claudeRuntimeTarget,
-	installClaudeRuntimeArtifact,
-} from "./claude-runtime-artifact.mjs";
+import { fixtureEndpoint, installFixture, unixMode, windows } from "../../tests/fixtures/claude-host-test.mjs";
+import { isEndpoint, setPrivateMode } from "./program-launch.mjs";
+import { claudeRuntimeTarget } from "./claude-runtime-artifact.mjs";
+import { serveSharedSdkHostProcess, sharedSdkHostProcessArguments } from "./shared-sdk-host-process.mjs";
 import { connectSharedClaudeSdkHost } from "./shared-sdk-host-client.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { loadPinnedClaudeSdk } from "./sdk-runtime.mjs";
@@ -81,11 +81,11 @@ function createQueryFactory() {
 
 function createBoundary() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-sdk-host-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "host.sock");
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "host.sock");
 	const capabilityFile = path.join(root, "host-capability");
 	fs.writeFileSync(capabilityFile, capability, { flag: "wx", mode: 0o600 });
-	return { capabilityFile, endpoint, root };
+	return { capabilityFile, endpoint, root, stateDirectory: root };
 }
 
 function connection(endpoint, clientGeneration, cursors = {}) {
@@ -106,6 +106,202 @@ async function waitForCondition(predicate) {
 	}
 	throw new Error("shared_sdk_host_condition_timeout");
 }
+
+test("only an exact local Dure pipe names a Windows host or relay", () => {
+	const pipe = "\\\\.\\pipe\\dure-0123456789abcdef0123456789abcdef";
+	assert.ok(isEndpoint(pipe, "win32"));
+	for (const invalid of [
+		"/tmp/host.sock", "C:\\host.sock", pipe.toUpperCase(), pipe.slice(1),
+		pipe.replace(".", "remote"), pipe.replace("pipe", "PIPE"), pipe.replace("a", "A"),
+		pipe.slice(0, -1), pipe + "0", pipe + "\n", pipe + "\\child", pipe.replaceAll("\\", "/"),
+	]) assert.equal(isEndpoint(invalid, "win32"), false, invalid);
+	for (const platform of ["darwin", "linux"]) {
+		assert.ok(isEndpoint("/tmp/host.sock", platform));
+		assert.equal(isEndpoint(pipe, platform), false);
+	}
+});
+
+test("an idle peer loses the connection at the attach deadline", async () => {
+	const boundary = createBoundary();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 50,
+	});
+	try {
+		const peer = net.createConnection(boundary.endpoint);
+		peer.resume();
+		await once(peer, "close", { signal: AbortSignal.timeout(2_000) });
+		assert.equal(peer.bytesRead, 0);
+	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("a relative host endpoint is refused before resolving process arguments", () => {
+	const boundary = createBoundary();
+	try {
+		assert.throws(() => sharedSdkHostProcessArguments([
+			"--state-dir", boundary.root, "--endpoint", "host.sock",
+			"--capability-file", boundary.capabilityFile, "--host-generation", hostGeneration,
+		]), /invalid_arguments/u);
+	} finally {
+		fs.rmSync(boundary.root, { recursive: true });
+	}
+});
+
+test("the listener precedes host.json and an empty supervisor probe leaves the host available", async (t) => {
+	const boundary = createBoundary();
+	const marker = path.join(boundary.root, "host.json");
+	const events = [];
+	const create = net.createServer;
+	t.mock.method(net, "createServer", (...args) =>
+		create(...args).once("listening", () => events.push("listening")));
+	const rename = fs.renameSync;
+	t.mock.method(fs, "renameSync", (from, to) => {
+		if (to === marker) events.push("publish");
+		return rename(from, to);
+	});
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration,
+	});
+	const serving = serveSharedSdkHostProcess({
+		options: { hostGeneration, stateDirectory: boundary.root }, server, fixture: true,
+	});
+	try {
+		assert.deepEqual(events, ["listening", "publish"]);
+		assert.equal(JSON.parse(fs.readFileSync(marker)).hostGeneration, hostGeneration);
+		const probe = net.createConnection(boundary.endpoint);
+		probe.resume();
+		await once(probe, "connect");
+		probe.end();
+		await once(probe, "close");
+		assert.equal(probe.bytesRead, 0);
+		const { client, snapshot } = await connection(boundary.endpoint, "after-probe");
+		assert.deepEqual(snapshot.queries, []);
+		await client.detach();
+	} finally {
+		await server.close();
+		await serving;
+	}
+});
+
+test("no bytes go to a peer without an authenticated attach frame", async () => {
+	const boundary = createBoundary();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 600_000,
+	});
+	try {
+		const attach = { kind: "attach", requestSequence: 1, hostGeneration, clientGeneration: "test", capability };
+		const { capability: _, ...without } = attach;
+		const proven = encodeHostFrame({ ...attach, requestSequence: 2 });
+		// The deadline is far away: each of these closes the connection itself.
+		for (const bytes of [
+			encodeHostFrame({ ...attach, capability: "wrong" }),
+			encodeHostFrame({ ...attach, capability: "" }),
+			encodeHostFrame({ ...attach, capability: capability.slice(0, -1) }),
+			encodeHostFrame({ ...attach, capability: `${capability}0` }),
+			encodeHostFrame({ ...attach, capability: [capability] }),
+			encodeHostFrame(without),
+			encodeHostFrame({ ...attach, kind: "request" }),
+			Buffer.concat([encodeHostFrame({ ...attach, capability: "wrong" }), proven]),
+		]) {
+			const peer = net.createConnection(boundary.endpoint);
+			peer.resume();
+			await once(peer, "connect");
+			peer.write(bytes);
+			await once(peer, "close", { signal: AbortSignal.timeout(2_000) });
+			assert.equal(peer.bytesRead, 0);
+		}
+	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("connections that never prove themselves don't keep a controller out", async () => {
+	const boundary = createBoundary();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 600_000,
+	});
+	const strangers = [];
+	try {
+		for (let count = 0; count < 20; count += 1) {
+			const peer = net.createConnection(boundary.endpoint);
+			peer.on("error", () => {});
+			peer.closed = once(peer, "close");
+			peer.resume();
+			strangers.push(peer);
+			await once(peer, "connect");
+		}
+		// The oldest gave way, and the rest still wait.
+		await Promise.all(strangers.slice(0, 4).map((peer) => peer.closed));
+		const { client } = await connection(boundary.endpoint, "attached");
+		assert.deepEqual((await client.snapshot()).queries, []);
+		await client.detach();
+	} finally {
+		for (const peer of strangers) peer.destroy();
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("a controller with the capability hears why the host refused its attach", async () => {
+	const boundary = createBoundary();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration,
+	});
+	try {
+		await assert.rejects(connection(boundary.endpoint, ""), /remote_client_generation_invalid/u);
+		await assert.rejects(connection(boundary.endpoint, "bad-cursor", { query: -1 }), /remote_event_cursor_invalid/u);
+		const { client } = await connection(boundary.endpoint, "attached");
+		await assert.rejects(connection(boundary.endpoint, "second"), /remote_client_already_attached/u);
+		assert.deepEqual((await client.snapshot()).queries, []);
+		await client.detach();
+		await server.host.fail("test_failure");
+		await assert.rejects(connection(boundary.endpoint, "failed"), /remote_failed/u);
+	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("an attach waiting to be read at the deadline survives the next event loop turn", async (t) => {
+	const boundary = createBoundary();
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const create = net.createServer;
+	t.mock.method(net, "createServer", (...args) => create(...args).once("connection", (socket) => {
+		// Simulate the deadline expiring just before the waiting data is dispatched.
+		socket.prependOnceListener("data", () => t.mock.timers.tick(10_000));
+	}));
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration,
+	});
+	try {
+		const { client } = await connection(boundary.endpoint, "attached");
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual((await client.snapshot()).queries, []);
+		await client.detach();
+	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("a capability outside the host boundary is left alone", async () => {
+	const boundary = createBoundary();
+	try {
+		const other = path.join(boundary.root, "other");
+		fs.mkdirSync(other, { mode: 0o700 });
+		const capabilityFile = path.join(other, "capability");
+		fs.writeFileSync(capabilityFile, capability, { mode: 0o600 });
+		await assert.rejects(startSharedClaudeSdkHostServer({
+			...boundary, capabilityFile, createQuery: createQueryFactory(), hostGeneration,
+		}), /capability_boundary_mismatch/u);
+		assert.equal(fs.readFileSync(capabilityFile, "utf8"), capability);
+	} finally {
+		fs.rmSync(boundary.root, { recursive: true });
+	}
+});
 
 test("DCH1 codec reassembles fragmented bounded JSON frames", () => {
 	const source = {
@@ -143,7 +339,7 @@ test("a refused bind tells why in the host's own words, and only then", async ()
 	try {
 		const { client } = await connection(boundary.endpoint, "client-server-refusal");
 		const refusal = () =>
-			client.bind({ identity: queryIdentity, cwd: "/workspace", env: {} }).then(
+			client.bind({ identity: queryIdentity, cwd: path.resolve("/workspace"), env: {} }).then(
 				() => assert.fail("the bind must be refused"),
 				(error) => [error.message, error.detail],
 			);
@@ -165,7 +361,7 @@ test("owner-only host survives detach and reconnects with uncommitted replay", a
 	});
 	try {
 		assert.equal(fs.existsSync(boundary.capabilityFile), false);
-		assert.equal(fs.lstatSync(boundary.endpoint).mode & 0o077, 0);
+		if (!windows) assert.equal(fs.lstatSync(boundary.endpoint).mode & 0o077, 0);
 		const { client: first, snapshot } = await connection(
 			boundary.endpoint,
 			"client-server-test-1",
@@ -178,7 +374,7 @@ test("owner-only host survives detach and reconnects with uncommitted replay", a
 		first.onEvent((value) => pushed.push(value));
 		await first.bind({
 			identity: queryIdentity,
-			cwd: "/workspace/server-test",
+			cwd: path.resolve("/workspace/server-test"),
 			env: { CLAUDE_CONFIG_DIR: "/credentials/server-test" },
 		});
 		await first.startTurn(queryIdentity, {
@@ -245,7 +441,7 @@ test("DCH1 carries a fresh Query replay base without reseeding an existing Query
 		const { client } = await connection(boundary.endpoint, "client-server-replay-base-1");
 		const prepared = {
 			identity: queryIdentity,
-			cwd: "/workspace/server-replay-base",
+			cwd: path.resolve("/workspace/server-replay-base"),
 			env: { CLAUDE_CONFIG_DIR: "/credentials/server-replay-base" },
 		};
 		const receipt = await client.bind(prepared, { replayBase: 41 });
@@ -288,7 +484,7 @@ test("DCH1 carries a pick of a Query's model and effort and lists who takes one"
 		const { client } = await connection(boundary.endpoint, "client-server-turn-settings-1");
 		await client.bind({
 			identity: queryIdentity,
-			cwd: "/workspace/server-turn-settings",
+			cwd: path.resolve("/workspace/server-turn-settings"),
 			env: { CLAUDE_CONFIG_DIR: "/credentials/server-turn-settings" },
 			model: "claude-sonnet-4-6",
 		});
@@ -393,7 +589,7 @@ test("DCH1 routes bounded interaction snapshots, answers, and idempotent interru
 		const { client } = await connection(boundary.endpoint, "client-server-interactions-1");
 		await client.bind({
 			identity: queryIdentity,
-			cwd: "/workspace/server-interactions",
+			cwd: path.resolve("/workspace/server-interactions"),
 			env: { CLAUDE_CONFIG_DIR: "/credentials/server-interactions" },
 		});
 		await client.startTurn(queryIdentity, {
@@ -505,7 +701,7 @@ test("DCH1 reconnect and replay ACK retain a pending interrupt's successor fence
 		);
 		await first.bind({
 			identity: queryIdentity,
-			cwd: "/workspace/interrupt",
+			cwd: path.resolve("/workspace/interrupt"),
 			env: {},
 		});
 		await first.startTurn(queryIdentity, {
@@ -619,12 +815,45 @@ test("a cold production host accepts its controller before a Query needs a runti
 	}
 });
 
+test("the production entrypoint publishes host.json and accepts its first attach", { timeout: 30_000 }, async () => {
+	const boundary = createBoundary();
+	const marker = path.join(boundary.root, "host.json");
+	const host = spawn(process.execPath, [
+		fileURLToPath(new URL("./shared-sdk-host-entrypoint.mjs", import.meta.url)),
+		"--capability-file", boundary.capabilityFile,
+		"--endpoint", boundary.endpoint,
+		"--host-generation", hostGeneration,
+		"--state-dir", boundary.root,
+	], { stdio: ["ignore", "ignore", "pipe"] });
+	let stderr = "";
+	host.stderr.on("data", (chunk) => { stderr += chunk; });
+	const exited = once(host, "exit");
+	try {
+		while (!fs.existsSync(marker)) {
+			assert.equal(host.exitCode, null, stderr);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		const { client, snapshot } = await connection(boundary.endpoint, "client-entrypoint");
+		assert.deepEqual(snapshot.queries, []);
+		const { fixture, hostGeneration: published } = JSON.parse(fs.readFileSync(marker, "utf8"));
+		assert.deepEqual({ fixture, published }, { fixture: false, published: hostGeneration });
+		await client.beginDrain();
+		await client.shutdown();
+		assert.deepEqual(await exited, [0, null], stderr);
+		assert.equal(fs.existsSync(marker), false);
+	} finally {
+		if (host.exitCode === null && host.signalCode === null) host.kill("SIGKILL");
+		await exited;
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
 test("the production host imports the pinned SDK once and stays process-lazy before bind", async () => {
 	const { claudeCodeVersion: CLAUDE_CODE_VERSION, sdkVersion: SDK_VERSION } =
 		await loadPinnedClaudeSdk();
 	const boundary = createBoundary();
 	const runtimeRoot = path.join(boundary.root, "claude-runtime");
-	await installClaudeRuntimeArtifact({
+	await installFixture({
 		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		runtimeRoot,
 		sdkVersion: SDK_VERSION,
@@ -723,7 +952,7 @@ async function productionHostWithClaude(context) {
 	const runtimeRoot = path.join(boundary.root, "claude-runtime");
 	const { claudeCodeVersion, sdkVersion } = await loadPinnedClaudeSdk();
 	const install = () =>
-		installClaudeRuntimeArtifact({
+		installFixture({
 			claudeCodeVersion,
 			runtimeRoot,
 			sdkVersion,
@@ -733,10 +962,10 @@ async function productionHostWithClaude(context) {
 			target: claudeRuntimeTarget(),
 		});
 	const { executablePath } = await install();
-	const relayEndpoint = path.join(boundary.root, "relay.sock");
+	const relayEndpoint = fixtureEndpoint(boundary.root, "relay.sock");
 	const relay = net.createServer((socket) => socket.destroy()).listen(relayEndpoint);
 	await once(relay, "listening");
-	fs.chmodSync(relayEndpoint, 0o600);
+	setPrivateMode(relayEndpoint, 0o600);
 	const production = await startProductionSharedClaudeSdkHost({
 		...boundary,
 		hostGeneration,
@@ -830,10 +1059,10 @@ test("a program with other contents is refused in words until a valid one is the
 	const { atime, mtime, size } = fs.statSync(executablePath);
 	const contents = fs.readFileSync(executablePath);
 	contents[contents.length - 2] ^= 1;
-	fs.chmodSync(executablePath, 0o700);
+	setPrivateMode(executablePath, 0o700);
 	fs.writeFileSync(executablePath, contents);
 	fs.utimesSync(executablePath, atime, mtime);
-	fs.chmodSync(executablePath, 0o500);
+	setPrivateMode(executablePath, 0o500);
 	assert.equal(fs.statSync(executablePath).size, size);
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		const refused = await start();
@@ -854,9 +1083,9 @@ test("a program with other contents is refused in words until a valid one is the
 	assert.equal(await start(), null);
 });
 
-test("host refuses a group-readable endpoint boundary before binding", async () => {
+test("host refuses a group-readable endpoint boundary before binding", { skip: unixMode }, async () => {
 	const boundary = createBoundary();
-	fs.chmodSync(boundary.root, 0o750);
+	setPrivateMode(boundary.root, 0o750);
 	try {
 		await assert.rejects(
 			startSharedClaudeSdkHostServer({
@@ -873,7 +1102,7 @@ test("host refuses a group-readable endpoint boundary before binding", async () 
 	}
 });
 
-test("host rejects an overlong Unix socket path before consuming its capability", async () => {
+test("host rejects an overlong socket path before consuming its capability", async () => {
 	const boundary = createBoundary();
 	boundary.endpoint = path.join(boundary.root, "s".repeat(100));
 	try {
@@ -883,7 +1112,9 @@ test("host rejects an overlong Unix socket path before consuming its capability"
 				createQuery: createQueryFactory(),
 				hostGeneration,
 			}),
-			/dure_claude_sdk_host_server_endpoint_path_too_long/u,
+			windows
+				? /dure_claude_sdk_host_server_endpoint_invalid/u
+				: /dure_claude_sdk_host_server_endpoint_path_too_long/u,
 		);
 		assert.equal(fs.existsSync(boundary.capabilityFile), true);
 	} finally {
@@ -902,7 +1133,7 @@ test("supervisor shutdown invalidates live Queries before closing the endpoint",
 		const { client } = await connection(boundary.endpoint, "client-server-shutdown-1");
 		await client.bind({
 			identity: queryIdentity,
-			cwd: "/workspace/server-shutdown",
+			cwd: path.resolve("/workspace/server-shutdown"),
 			env: { CLAUDE_CONFIG_DIR: "/credentials/server-shutdown" },
 		});
 		assert.equal(server.host.queryCount, 1);
@@ -931,7 +1162,7 @@ function controllerProcess(endpoint) {
 			hostGeneration,
 		})});
 		const identity = ${JSON.stringify(queryIdentity)};
-		await client.bind({ identity, cwd: "/workspace/server-killed", env: {} });
+		await client.bind({ identity, cwd: process.cwd(), env: {} });
 		await client.startTurn(identity, { clientMessageId: "message-server-killed", input: "long" });
 		process.stdout.write("streaming\\n");
 		// Blocks without reading and without spinning.
@@ -1051,7 +1282,7 @@ test("starting one long turn does not serialize another Query's control request"
 		for (const identity of identities) {
 			await client.bind({
 				identity,
-				cwd: "/workspace/server-concurrency",
+				cwd: path.resolve("/workspace/server-concurrency"),
 				env: { CLAUDE_CONFIG_DIR: "/credentials/server-concurrency" },
 			});
 		}
