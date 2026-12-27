@@ -689,6 +689,7 @@ export const ko: Record<string, string> = {
   "agentChat.status.sessionFailed": "에이전트를 실행하지 못했습니다.",
   "agentChat.status.sessionExited": "에이전트가 멈췄습니다.",
   "agentChat.status.unknown": "에이전트 상태가 바뀌었습니다.",
+  "ipc.agentConversation.deliveryUnconfirmed": "메시지 전달 여부를 확인하지 못했습니다. 다시 보내기 전에 대화를 확인하세요.",
   "work.cloud.signIn": "{name}에 접근할 수 있는 ChatGPT 계정으로 {provider}에 로그인하세요.",
   "work.cloud.publish": "환경 ID를 확인하고 {provider}에서 환경을 게시하세요.",
   "agents.chat.cloudContactLost.check": "다시 요청하기 전에 Codex에서 스레드를 확인하세요.",
