@@ -8,6 +8,7 @@ import {
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
+	limitedThisModelOnly,
 	stoppedAtLimit,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
@@ -21,7 +22,7 @@ import {
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
-import { reportsQuotaGroups, shareQuota } from "@/lib/usage/quotaGroup";
+import { shareQuota } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -144,6 +145,7 @@ export function useUsageLimitDecision({
 	const failureItemId = handled ? undefined : credentialFailure?.itemId;
 	const failureReason = credentialFailure?.reason;
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;
+	const ofThisModel = credentialFailure !== undefined && limitedThisModelOnly(credentialFailure);
 	const poolKey = signedIn.map((account) => account.id).join(",");
 	const movePoolKey = movePool.map((account) => account.id).join(",");
 
@@ -165,7 +167,7 @@ export function useUsageLimitDecision({
 			const limited =
 				first?.model !== undefined
 					? first.model
-					: reportsQuotaGroups(provider)
+					: ofThisModel
 						? (model ?? undefined)
 						: null;
 			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
@@ -250,6 +252,7 @@ export function useUsageLimitDecision({
 		failureItemId,
 		failureReason,
 		failureCreatedAtMs,
+		ofThisModel,
 		moveProvider,
 		movePoolKey,
 	]);

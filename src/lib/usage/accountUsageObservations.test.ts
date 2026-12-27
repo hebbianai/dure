@@ -223,4 +223,23 @@ it("reads an Antigravity account by the quota group of the agent's model (#1925)
 	// Room for other models is said only where a reading shows it.
 	expect(full("gemini-4-neon", 100)).toEqual({});
 	expect(full("gemini-4-neon", null)).toEqual({});
+	// A window that reset since the reading fills nothing.
+	const [reset] = accountUsageObservations(
+		"antigravity",
+		{
+			...empty,
+			antigravityLogins: [
+				servedLogin("acc-g", {
+					capturedAt: NOW - 1_200,
+					groupWindows: [{ group: "Gemini Models", window: "5h", usedPercent: 100, resetsAt: NOW - 600 }],
+					quotaGroups: ["Gemini Models"],
+				}),
+			],
+		},
+		pool,
+		NOW,
+		"gemini-4-neon",
+	);
+	expect(reset?.usedPercent).toBeNull();
+	expect(reset?.full).toBeUndefined();
 });

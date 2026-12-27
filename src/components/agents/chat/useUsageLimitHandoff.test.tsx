@@ -777,6 +777,12 @@ it("offers no other provider where an account of its own has room, or for a sign
 	expect(expired.result.current.providerMove).toBeUndefined();
 });
 
+/** agy's own sentence for a used-up quota, which speaks of the model that ran. */
+const modelQuota = (): LatestTurnFailure => ({
+	...input().failure,
+	cause: { error: "model_quota_exhausted", status: null, words: null, requiredRuntimeVersion: null },
+});
+
 it("offers an Antigravity account by the quota group of the agent's model (#1925)", async () => {
 	const at = Date.now();
 	const quota = (group: string, usedPercent: number) => ({
@@ -802,7 +808,7 @@ it("offers an Antigravity account by the quota group of the agent's model (#1925
 	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
 	const pool = [account("agy-old"), account("agy-next")];
 	const decided = async (currentCredentialId: string, model: string) => {
-		const props = { ...input(), provider: "antigravity" as const, currentCredentialId, model, pool };
+		const props = { ...input(), failure: modelQuota(), provider: "antigravity" as const, currentCredentialId, model, pool };
 		const pane = renderHook(() => useUsageLimitHandoff(props));
 		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
 		const { view } = pane.result.current;
@@ -843,7 +849,7 @@ it("offers an unread Antigravity account after a limit of its other group, and t
 	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
 	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
 	const pool = ["agy-a", "agy-b", "agy-c"].map(account);
-	const base = { ...input(), provider: "antigravity" as const, pool };
+	const base = { ...input(), failure: modelQuota(), provider: "antigravity" as const, pool };
 	// The model is learned only after the agent moved on: the limit stays the
 	// first account's.
 	const props: HandoffInput = { ...base, currentCredentialId: "agy-a", model: null };
@@ -855,7 +861,7 @@ it("offers an unread Antigravity account after a limit of its other group, and t
 	);
 	pane.unmount();
 	const next = async (currentCredentialId: string, model: string, from = pool) => {
-		const other = { ...input(), provider: "antigravity" as const, pool: from, currentCredentialId, model };
+		const other = { ...input(), failure: modelQuota(), provider: "antigravity" as const, pool: from, currentCredentialId, model };
 		const shown = renderHook(() => useUsageLimitHandoff(other));
 		await waitFor(() => expect(shown.result.current.view.kind).toBe("decided"));
 		const { view } = shown.result.current;
@@ -867,4 +873,19 @@ it("offers an unread Antigravity account after a limit of its other group, and t
 	expect(await next("agy-c", "gemini-4-neon", [account("agy-c"), ...two])).toMatchObject({ targetCredentialId: "agy-b" });
 	expect(await next("agy-b", "gpt-6", two)).toMatchObject({ kind: "handoff", targetCredentialId: "agy-a" });
 	expect(await next("agy-b", "gemini-3.1-pro", two)).toMatchObject({ kind: "refused" });
+});
+
+it("offers no model a way back to an Antigravity account the provider stopped as a whole (#1925)", async () => {
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-whole", "agy-other"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const at = async (currentCredentialId: string, model: string) => {
+		const props = { ...input(), provider: "antigravity" as const, pool, currentCredentialId, model };
+		const pane = renderHook(() => useUsageLimitHandoff(props));
+		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+		const { view } = pane.result.current;
+		pane.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	expect(await at("agy-whole", "gemini-4-neon")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-other" });
+	expect(await at("agy-other", "claude-sonnet-5")).toMatchObject({ kind: "refused", code: "no_available_account" });
 });

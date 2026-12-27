@@ -57,8 +57,13 @@ function loginReading(
 	if (!usage) return UNREAD;
 	const nowMs = nowSec * 1000;
 	const limit = fullAccountWindow(usage, model, nowMs);
-	const groups = usage.groupWindows ?? [];
-	const quotaGroups = [...new Set([...(usage.quotaGroups ?? []), ...groups.map((window) => window.group)])];
+	const groups = (usage.groupWindows ?? []).filter(
+		// A window that reset since the reading says nothing now.
+		({ resetsAtMs }) => resetsAtMs == null || resetsAtMs > nowMs,
+	);
+	const quotaGroups = [
+		...new Set([...(usage.quotaGroups ?? []), ...(usage.groupWindows ?? []).map((window) => window.group)]),
+	];
 	const group = quotaGroupForModel(model, quotaGroups);
 	// The account's room for this model is its group's fullest window.
 	const groupUsed = groups
