@@ -50,6 +50,8 @@ import zlib
 
 SESSION = 'claude-dialog-answer'
 AGENT = 'release-tools-worker'
+# send-keys takes a name only where a backend can say that it is unique.
+AGENT_ID = f'{SESSION}-agent'
 DURE_CLI = Path(__file__).resolve().parents[2] / 'cli' / 'dure.mjs'
 WORKSPACE = 'claude-dialog-answer-workspace'
 API_KEY = 'qa-no-real-provider-access'
@@ -195,7 +197,7 @@ def main(through_shell):
     dure_home = Path(env['DURE_HOME'])
     dure_home.mkdir(mode=0o700)
     (dure_home / 'agents.json').write_text(json.dumps({'version': 4, 'agents': [{
-        'id': f'{SESSION}-agent', 'name': AGENT, 'project': project.name, 'provider': 'claude',
+        'id': AGENT_ID, 'name': AGENT, 'project': project.name, 'provider': 'claude',
         'sessionId': SESSION, 'runtimeBinding': {
             'schemaVersion': 1, 'runtime': 'hmux_managed_v1', 'source': 'local', 'hostId': 'local',
             'sessionId': SESSION, 'workspaceId': WORKSPACE, 'stopFence': {
@@ -257,9 +259,9 @@ def main(through_shell):
         # A lead's Enter and message wait for the person instead of answering it.
         steps['leadWhileDialogOpen'] = {'enter': dure('enter', AGENT, '--draft-wait', '1'),
                                         'send': dure('send', AGENT, '--draft-wait', '1', 'Status?'),
-                                        'send-keys': dure('send-keys', AGENT, '--draft-wait', '1', 'Enter'),
+                                        'send-keys': dure('send-keys', AGENT_ID, '--draft-wait', '1', 'Enter'),
                                         # A digit chooses its option without Enter.
-                                        'send-keys digit': dure('send-keys', AGENT, '--draft-wait', '1', '1'),
+                                        'send-keys digit': dure('send-keys', AGENT_ID, '--draft-wait', '1', '1'),
                                         'accountMode': account_mode(), **snapshot()}
         # The brief waits out the dialog instead of being typed into it.
         brief = {}
