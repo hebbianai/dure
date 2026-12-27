@@ -1,3 +1,4 @@
+import { wakePaneSpace } from "@/lib/workspace/desktop/wakePaneSpace";
 import { unmountedPaneActionRefusal } from "@/lib/workspace/pane/paneAction";
 import {
 	type PaneActionSnapshot,
@@ -26,6 +27,10 @@ export interface CliPaneActionDependencies {
 
 const DETACHED_GRACE_MS = 450;
 const NOT_MOUNTED_GRACE_MS = 900;
+/** Within what the server waits for each once it is claimed: 2 s for a state,
+ * 45 s for an action. */
+const WAKE_TIMEOUT_MS = { "pane.state": 1_200, "pane.act": 3_000 };
+const WAKE_RECHECK_MS = 50;
 
 /** How long this window leaves the request to a window that can say more. Two
  * windows can hold one Space: the pane may be detached here and attached
@@ -36,6 +41,21 @@ function answerGraceMs(
 ): number | undefined {
 	if (!snapshot) return fallbackWindow ? NOT_MOUNTED_GRACE_MS : undefined;
 	return snapshot.status === "detached" ? DETACHED_GRACE_MS : 0;
+}
+
+/** Waits for the terminal of a pane whose Space rests, for as long as an
+ * attach usually takes. One that takes longer answers as it then stands. */
+async function wakePane(
+	paneId: string,
+	timeoutMs: number,
+	dependencies: CliPaneActionDependencies,
+): Promise<void> {
+	if (!wakePaneSpace(paneId)) return;
+	for (let waitedMs = 0; waitedMs < timeoutMs; waitedMs += WAKE_RECHECK_MS) {
+		const status = paneActionSnapshot(paneId)?.status;
+		if (status !== "detached" && status !== "connecting") return;
+		await dependencies.delay(WAKE_RECHECK_MS);
+	}
 }
 
 function notMountedPayload(paneId: string, mutation = false) {
@@ -101,8 +121,10 @@ export async function dispatchCliPaneActionRequest(
 		return true;
 	}
 
+	const rests = snapshot.status === "detached";
 	if (action === "pane.state") {
 		if (!(await dependencies.claim(reqId))) return true;
+		if (rests) await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
 		const { readCliPaneDiagnostics } = await import("./cliPaneDiagnostics");
 		const current = paneActionSnapshot(paneId);
 		await dependencies.complete(
@@ -118,8 +140,12 @@ export async function dispatchCliPaneActionRequest(
 		return true;
 	}
 	const actionId = String(params.actionId ?? "").trim();
-	const run = preparePaneAction(paneId, actionId, params.arguments);
+	let run = preparePaneAction(paneId, actionId, params.arguments);
 	if (!(await dependencies.claim(reqId))) return true;
+	if (rests) {
+		await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
+		run = preparePaneAction(paneId, actionId, params.arguments);
+	}
 	if (!actionId) {
 		await dependencies.complete(
 			reqId,
