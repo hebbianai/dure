@@ -12,6 +12,7 @@ import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachCon
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
 import {
+	endedTerminalViewport,
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
 	reduceStructuredTerminalViewportRecord,
@@ -135,10 +136,7 @@ export function useStructuredTerminalViewportTransport({
 	);
 	const onWorkingDirectoryRef = useRef(onWorkingDirectory);
 	const onHeldDraftRef = useRef(onHeldDraft);
-	const callbacksRef = useRef({
-		onInputReceipt,
-		onViewportFrameReceived,
-	});
+	const callbacksRef = useRef({ onInputReceipt, onViewportFrameReceived });
 	const onExitRef = useRef(onExit);
 	const onAttachmentStartedRef = useRef(onAttachmentStarted);
 	const onPaneConnectionStateRef = useRef(onPaneConnectionState);
@@ -664,7 +662,7 @@ export function useStructuredTerminalViewportTransport({
 			// paint is the session's last screen: show it before the end.
 			const exited = record.kind === "control" && record.body?.kind === "exit";
 			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
-				commitPresentation(attachment, replicaRef.current);
+				commitPresentation(attachment, exited ? endedTerminalViewport(replicaRef.current) : replicaRef.current);
 			}
 			if (record.kind === "provider_conversation_identity") {
 				const { sessionId, providerId } = record.identity;

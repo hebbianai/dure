@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
     input.mutate(),
   ),
   reportCommandPaneExit: vi.fn(),
+  notifyTerminalEvent: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/components/terminal/TerminalView", () => ({
@@ -95,6 +96,10 @@ vi.mock("@/lib/ipc", () => ({
 
 vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
   resolveRemoteHmuxStandaloneController: mocks.resolveRemoteController,
+}));
+
+vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
+  notifyTerminalEvent: mocks.notifyTerminalEvent,
 }));
 
 vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
@@ -799,6 +804,32 @@ describe("TerminalPanel", () => {
     render(<TerminalPanel {...props} />);
     act(() => mocks.hmuxExitHandler?.({ exitCode: 0, reason: "completed" }));
     expect(props.api.close).not.toHaveBeenCalled();
+  });
+
+  it("tells that a free terminal ended, and not that a managed shell did", () => {
+    render(
+      <TerminalPanel
+        {...panelProps({
+          sessionId: "ended-shell",
+          binding: hmuxStandaloneBinding("ended-shell", "workspace"),
+        })}
+      />,
+    );
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 3 }));
+    expect(mocks.notifyTerminalEvent.mock.calls).toEqual([
+      ["ended-shell", "exited", "This terminal ended", "terminal-ended:ended-shell"],
+    ]);
+    cleanup();
+    render(
+      <TerminalPanel
+        {...panelProps({
+          sessionId: "managed-shell",
+          binding: hmuxManagedBinding("managed-shell", "workspace"),
+        })}
+      />,
+    );
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 3 }));
+    expect(mocks.notifyTerminalEvent).toHaveBeenCalledOnce();
   });
 
   // A remote standalone shell is bound to its SSH host; its title must name

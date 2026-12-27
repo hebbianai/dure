@@ -2324,7 +2324,7 @@ describe("StructuredTerminalView resize transaction", () => {
 	it("delivers the Host exit receipt's code to the session-exit callback", async () => {
 		const onExit = vi.fn();
 		const onRecords = installAttachMock();
-		renderTerminalView({ onHmuxSessionExit: onExit });
+		const view = renderTerminalView({ onHmuxSessionExit: onExit });
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 		await deliverViewportFrame(onRecords[0], { texts: ["before exit"] });
 
@@ -2342,11 +2342,19 @@ describe("StructuredTerminalView resize transaction", () => {
 				},
 			}),
 		);
+		const cursor = () =>
+			terminalViewport(view.container).querySelector<HTMLElement>(
+				"[data-terminal-cursor]",
+			)?.style.display;
+		expect(cursor()).toBe("block");
 		await deliverRecord(onRecords[0], exit);
 		await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
 		expect(onExit).toHaveBeenCalledWith(
 			expect.objectContaining({ exitCode: 3, reason: "complete" }),
 		);
+		// Nothing reads what is typed there any more.
+		expect(cursor()).toBe("none");
+		expect(visibleTerminalText(view.container)).toContain("before exit");
 	});
 
 	it("drops retired attachment callbacks and a pre-resize projection even when canonical state advanced", async () => {

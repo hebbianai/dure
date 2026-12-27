@@ -22,6 +22,7 @@ import {
   type RemoteHmuxManagedReturnV1,
   sameRemoteHmuxBinding,
 } from "@/lib/hmux/remote/remoteHmuxRuntimeTransition";
+import { notifyTerminalEvent } from "@/lib/agents/agentAttentionNotifier";
 import { t } from "@/lib/i18n";
 import type {
   HmuxProviderConversationIdentity,
@@ -233,7 +234,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       current.remoteHmuxTransition,
       current.remoteHmuxManagedReturn,
     );
-    if (!planned) return;
+    if (!planned) return false;
     const {
       remoteHmuxManagedReturn: _managedReturn,
       ...withoutManagedReturn
@@ -244,6 +245,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       ...replacePaneBinding(withoutTransition, planned.binding),
       ...(planned.transition ? { remoteHmuxTransition: planned.transition } : {}),
     });
+    return true;
   }, [commitRemoteParameters]);
 
   const handleHmuxSessionExit = useCallback(
@@ -255,14 +257,15 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
         props.api.close();
         return;
       }
-      const current = paramsRef.current.binding;
-      if (
-        current?.runtime === "hmux_standalone_v1" &&
-        current.source === "local"
-      ) {
-        return;
+      const { binding: current, sessionId: ended } = paramsRef.current;
+      const standalone = current?.runtime === "hmux_standalone_v1";
+      // A remote pane may go back to the shell its agent was started from.
+      if (!(standalone && current.source === "local") && handleRemoteHmuxExit()) return;
+      // A managed shell comes back by itself. Shown again, the pane reports
+      // the same end once more: the event id tells it once.
+      if (standalone) {
+        void notifyTerminalEvent(ended, "exited", t("app.notifications.terminalEnded"), `terminal-ended:${ended}`);
       }
-      handleRemoteHmuxExit();
     },
     [handleRemoteHmuxExit, props.api],
   );

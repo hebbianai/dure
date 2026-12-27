@@ -26,6 +26,7 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 	mountedDockviewEntries: mocks.mountedDockviewEntries,
 }));
 
+import { notifyTerminalEvent } from "@/lib/agents/agentAttentionNotifier";
 import { installTerminalAttentionNotifier } from "@/lib/agents/terminalAttentionNotifier";
 import { setLang } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -147,6 +148,23 @@ describe("a free terminal whose program needs the person", () => {
 		useStore.setState({ agents: [agentFixture({ sessionId: SESSION })] });
 		follow.publish(runtime(1, "input_required", "ask-1"));
 		expect(mocks.systemNotify).not.toHaveBeenCalled();
+	});
+
+	it("tells an end under the switch for ended sessions, by its folder", async () => {
+		useStore.setState({ sessionAgent: {} });
+		const end = () => notifyTerminalEvent(SESSION, "exited", "Ended", "end-a");
+		const prefs = useStore.getState().notifyPrefs;
+		useStore.setState({ notifyPrefs: { ...prefs, agentExited: false } });
+		await end();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+		useStore.setState({ notifyPrefs: { ...prefs, agentExited: true } });
+		await end();
+		expect(mocks.systemNotify).toHaveBeenCalledWith(
+			"api",
+			"Ended",
+			expect.objectContaining({ eventId: "end-a" }),
+		);
+		useStore.setState({ notifyPrefs: prefs });
 	});
 
 	it("tells nothing for a session no pane shows", () => {
