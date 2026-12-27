@@ -453,7 +453,7 @@ fn box_label_for<'a>(server: &ServerEntry, boxes: &'a [HubBox]) -> Option<&'a st
             .account
             .is_reached_as(&server.username, &server.host_key_fingerprint);
         matches
-            .then(|| boxed.box_label.as_deref())
+            .then_some(boxed.box_label.as_deref())
             .flatten()
             .filter(|label| !label.is_empty())
     })

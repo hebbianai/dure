@@ -406,7 +406,7 @@ pub fn apply_box_labels(document: &mut HubDocument) -> bool {
             boxed
                 .account
                 .is_account_of(account)
-                .then(|| boxed.box_label.as_deref())
+                .then_some(boxed.box_label.as_deref())
                 .flatten()
         });
         if let Some(label) = label {
