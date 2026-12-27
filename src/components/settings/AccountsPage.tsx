@@ -32,7 +32,11 @@ import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePref
 import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRemoval";
 import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
-import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
+import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import { CHECKED_PROVIDERS } from "@/lib/usage/accountUsageProfiles";
+import { useOnShown } from "@/components/usage/useOnShown";
+import type { AgentPart } from "@/lib/settings/settingsNavigation";
+import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
@@ -42,10 +46,11 @@ import {
 	accountThroughDureFolderName,
 	providerAccountDirectoryName,
 	supportsAccounts,
+	supportsLimitResetContinuation,
 	supportsStructuredChat,
 	codexSignInHome,
 } from "@/lib/agents/providers";
-import { registryKeeps, directoryName, unlistedLoginAccounts } from "@/lib/agents/registeredLoginAccounts";
+import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
@@ -59,7 +64,7 @@ interface AccountLogin {
 	account?: AccountProfile;
 	/** The row's name, which titles its sign-in pane. */
 	name: string;
-	issue?: string;
+	issue?: ReactNode;
 	onIdentity?: (id: string, out: boolean) => void;
 	usage: ReactNode;
 	/** Why the usage shown is not current, and what renews it. */
@@ -256,58 +261,32 @@ export function AccountsPage({
 	initialAddingProvider,
 }: {
 	embedded?: boolean;
-	target?: { route: string; label?: string; provider?: Provider; server?: string };
+	target?: { route: string; part?: AgentPart; provider?: Provider; server?: string };
 	recovery?: CredentialProfileRecovery;
 	initialAddingProvider?: Provider;
 }) {
-	const {
-		accounts: saved,
-		skip,
-		activeAccounts,
-		addAccount,
-		setActiveAccount,
-		register,
-		forget,
-		agents,
-	} = useAccountsPageState();
+	const { accounts, skip, activeAccounts, addAccount, setActiveAccount, presentations, agents } = useAccountsPageState();
 	const available = useAvailableProviders();
 	const loginProviders = useMemo(accountProviders, []);
-	const [opened, setOpened] = useState<Provider | undefined>(target?.provider);
+	const [opened, setOpened] = useState<Provider | undefined>(target?.provider ?? recovery?.provider ?? initialAddingProvider);
 	const rule = useAccountRecoverySettings({
 		backendId: target?.server ?? "local",
 		provider: opened,
-		paused: !embedded || !opened,
+		providers: loginProviders,
 	});
 	const local = rule.backendId === "local";
-	const { u5 } = useRecentUsage(saved, true);
-	const { root, folders } = useAccountFolders(saved);
-	const observed = useBackendLoginRegistries(rule.backendId ?? "local", local ? loginProviders : rule.supportedProviders, {
-		open: true,
-		observe: true,
-	});
-	const registry = useMemo(
-		() =>
-			(local ? [...observed] : []).map(([providerId, entry]) => ({
-				...entry,
-				providerId,
-				agentRan: entry.agentRan ?? null,
-			})),
-		[observed, local],
-	);
-	const accounts = useMemo(
-		() =>
-			root
-				? [
-						...saved,
-						...registry.flatMap((entry) =>
-							unlistedLoginAccounts({ ...entry, provider: entry.providerId, accounts: saved, accountsRoot: root }).filter(
-								(a) => !forget.some((queued) => queued.id === a.id && queued.provider === a.provider),
-							),
-						),
-					]
-				: saved,
-		[root, saved, registry, forget],
-	);
+	const { u5, checkWhenBehind } = useRecentUsage(accounts, true);
+	useOnShown(local ? () => void checkWhenBehind(CHECKED_PROVIDERS) : undefined, rule.backendId ?? "local");
+	const { root, folders } = useAccountFolders(accounts, local);
+	const synced = useRegisteredAccountSync(local && !!root, root);
+	const observed = rule.registries;
+	const registry = local
+		? loginProviders.flatMap((providerId) => {
+				const entry = observed.get(providerId) ?? synced?.find((item) => item.providerId === providerId);
+				return entry ? [{ ...entry, providerId, agentRan: entry.agentRan ?? null }] : [];
+			})
+		: [];
+	const [tools, setTools] = useState<Provider>();
 	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
 	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])];
 	const cli = useProviderDetails(providers, !!embedded && local);
@@ -348,7 +327,6 @@ export function AccountsPage({
 
 	const add = async (provider: Provider) => {
 		const name = draft.trim();
-		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
 		if (!name || submitting) return;
 		// Two accounts of one provider never share a name (#2659).
 		if (accountNameTaken(provider, name)) {
@@ -383,32 +361,29 @@ export function AccountsPage({
 		}
 	};
 
-	// A CLI login is only added to the app when a person acts on it.
-	function adopt(a: AccountProfile) {
-		const entry = registry.find((item) => item.providerId === a.provider);
-		if (root && entry && !saved.some((item) => item.id === a.id)) register({ ...entry, accountsRoot: root });
-	}
-
-	const statusOf = (p: Provider) => cli.status(p).key;
 	const listed = (p: Provider) =>
 		cli.installed.includes(p) ||
-		statusOf(p) === "installed" ||
-		statusOf(p) === "unusable" ||
+		cli.status(p).key === "installed" ||
+		cli.status(p).key === "unusable" ||
 		accounts.some((a) => a.provider === p);
 	const visible = !local ? rule.supportedProviders : embedded ? providers.filter(listed) : providers;
 	const remaining = providers.filter((p) => !listed(p));
 	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
 	const initial =
 		target?.provider ??
-		providers.find((p) => target?.label === PROVIDERS[p].label) ??
-		(target?.route === "accounts" &&
-		(target.label === t("settings.accounts.rename") || target.label === t("settings.accounts.removeAccount"))
-			? accounts[0]?.provider
-			: undefined) ??
-		(target?.route === "accounts" || target?.route === "providers"
+		(target?.part === "actions" ? accounts[0]?.provider : undefined) ??
+		(target?.part === "reset" ? providers.find(supportsLimitResetContinuation) : undefined) ??
+		((target?.route === "accounts" || target?.route === "providers") && target.part !== "install" && target.part !== "installed"
 			? (visible.find(supportsAccounts) ?? visible[0] ?? remaining[0])
 			: undefined);
-
+	// Apply a new link before the dialog scrolls and focuses its target.
+	// A sibling fold changing route leaves the current provider alone.
+	const [previous, setPrevious] = useState<typeof target>();
+	if (previous !== target) {
+		setPrevious(target);
+		if (initial) setOpened(initial);
+	}
+	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
 	function renderProvider(provider: Provider) {
 		const manageable = supportsAccounts(provider);
 		const activeId = activeAccounts[provider];
@@ -418,32 +393,61 @@ export function AccountsPage({
 		const rows = pool
 			.map((a) => {
 				const reading = readings?.get(a.id);
-				const use = agentAccountUsage(provider, a.id, nowSec, u5, reading);
-				const generation = entry?.profiles.find((p) => p.referenceId === a.id)?.credentialGeneration;
+				const folder = directoryName(a);
+				const ids = loginReferenceIds(a, registry);
+				if (folder && !ids.includes(folder)) ids.push(...loginReferenceIds({ provider, id: folder }, registry));
+				const generation = entry?.profiles.find((p) => ids.includes(p.referenceId))?.credentialGeneration;
 				const missing =
-					folders &&
-					root &&
-					a.dir.replace(/\\/g, "/").startsWith(`${root.replace(/\\/g, "/")}/`) &&
-					!folders.has(directoryName(a) ?? "");
-				const stale =
-					generation &&
-					agents.some(
-						(agent) =>
-							agent.provider === provider &&
-							agentBackendProfileId(agent) === "local" &&
-							agent.executionProfile?.kind === "credential_reference" &&
-							agent.executionProfile.reference_id === a.id &&
-							agent.executionProfile.credential_generation != null &&
-							agent.executionProfile.credential_generation !== generation,
-					);
-				const issue = missing ? t("settings.agents.missing") : stale ? t("settings.agents.readded") : undefined;
-				const blocked = !!issue || signedOut.has(a.id) || reading?.signedIn === false;
-				return { a, reading, use, issue, blocked, group: blocked ? 1 : use?.full ? 2 : 0 };
+					folders && root && a.dir.replace(/\\/g, "/").startsWith(`${root.replace(/\\/g, "/")}/`) && !folders.has(folder ?? "");
+				const old: string[] = [];
+				let model: string | undefined;
+				for (const agent of agents) {
+					const profile = agent.executionProfile;
+					if (
+						agent.provider !== provider ||
+						agentBackendProfileId(agent) !== "local" ||
+						profile?.kind !== "credential_reference" ||
+						!ids.includes(profile.reference_id)
+					)
+						continue;
+					if (generation && profile.credential_generation && profile.credential_generation !== generation) old.push(agent.name);
+					else {
+						const shown = presentations[agent.id];
+						if (shown?.routeAuthority.profileId === "local") model ??= shown.launchSelection.model ?? undefined;
+					}
+				}
+				const use = agentAccountUsage(provider, a.id, nowSec, u5 ?? undefined, reading, model);
+				const remove = PROVIDERS[provider].accountsThroughDure || !registryKeeps(a, registry);
+				const issue = missing && (
+					<>
+						{t("settings.agents.missing")}{" "}
+						<Button
+							size="xs"
+							variant="outline"
+							onClick={(e) => {
+								e.stopPropagation();
+								if (remove) setConfirmingRemoveId(a.id);
+								else signIn(provider, a.name, a);
+							}}
+						>
+							{!remove
+								? t("common.login")
+								: t(
+										PROVIDERS[provider].accountsThroughDure
+											? "settings.accounts.removeAccount"
+											: "settings.accounts.removeFromApp",
+									)}
+						</Button>
+					</>
+				);
+				const blocked = !!missing || signedOut.has(a.id) || reading?.signedIn === false;
+				return { a, reading, use, issue, remove, old, blocked, group: blocked ? 1 : use?.full ? 2 : 0 };
 			})
 			.sort((a, b) => a.group - b.group || (a.use?.used ?? -1) - (b.use?.used ?? -1));
 		const system = t("agents.account.defaultCli");
-		const own = local && manageable ? agentAccountUsage(provider, undefined, nowSec, u5) : undefined;
-		const next = pool.find((a) => a.id === activeId)?.name ?? system;
+		const own = local && manageable ? agentAccountUsage(provider, undefined, nowSec, u5 ?? undefined) : undefined;
+		const active = pool.find((a) => a.id === activeId);
+		const next = active?.name ?? system;
 		const logins =
 			!local && entry
 				? registryLoginChoices(provider, entry).choices.map((choice) => ({
@@ -451,14 +455,11 @@ export function AccountsPage({
 						use: agentAccountUsage(provider, choice.id, nowSec, null, choice.reading),
 					}))
 				: rows;
-		const systemOut = local && !activeId && signedOut.has(`system:${provider}`);
+		const systemOut = local && !active && signedOut.has(`system:${provider}`);
 		const attention = logins.filter((r) => r.blocked).length;
-		const status = cli.status(provider);
-		const shown =
-			!embedded || (provider === initial && target?.label !== t("settings.providers.install.title")) || provider === adding;
-		const isRule = rule.supportedProviders.includes(provider);
-		const selected = isRule && provider === opened && rule.provider === provider;
-		const summary = accountUsageSummary(logins, systemOut ? undefined : own);
+		const shown = !embedded || opened === provider;
+		const selected = rule.supportedProviders.includes(provider) && opened === provider;
+		const summary = accountUsageSummary(logins, systemOut ? undefined : own, local && !active);
 		return (
 			<section
 				key={provider}
@@ -467,10 +468,10 @@ export function AccountsPage({
 				className="@container min-w-0 border-b border-border [&_details:not([open])>summary>svg]:rotate-0"
 			>
 				<Disclosure
-					name={embedded ? "installed-provider" : undefined}
-					defaultOpen={shown}
+					open={shown}
 					onOpenChange={(open) => {
-						if (open && isRule) setOpened(provider);
+						if (!embedded) return;
+						if (open) setOpened(provider);
 						else if (!open) setOpened((current) => (current === provider ? undefined : current));
 					}}
 					summaryClassName="py-3 [&>span]:flex-1 [&>span]:whitespace-normal [&>span]:overflow-visible"
@@ -493,7 +494,15 @@ export function AccountsPage({
 										<span className="text-status-warn">{t("settings.agents.attention", { count: attention })}</span>
 									)}
 									{local && mixed && skip[provider] && <span>{t("agents.chat.permissionSkip")}</span>}
-									{local && status.key === "unusable" && <span className="text-status-warn">{status.label}</span>}
+									{local &&
+										cli.attention(provider).map((text) => (
+											<span key={text} className="text-status-warn">
+												{text}
+											</span>
+										))}
+									{rule.failed.has(provider) && (
+										<span className="text-status-warn">{t("settings.backends.status.unreachable")}</span>
+									)}
 									{summary && <span className="ml-auto text-muted-foreground">{summary}</span>}
 								</>
 							)}
@@ -501,10 +510,10 @@ export function AccountsPage({
 					}
 				>
 					{local && manageable && (
-						<div role="radiogroup" aria-label={t("settings.agents.next")} className="flex flex-col">
+						<div data-part="next" role="radiogroup" aria-label={t("settings.agents.next")} className="flex flex-col">
 							<span className="text-xs text-muted-foreground">{t("settings.agents.next")}</span>
 							<AccountRow
-								active={!activeId}
+								active={!active}
 								login={{
 									provider,
 									name: system,
@@ -515,7 +524,7 @@ export function AccountsPage({
 								}}
 								onSelect={() => setActiveAccount(provider, undefined)}
 							/>
-							{rows.map(({ a, reading, use, issue }) => (
+							{rows.map(({ a, reading, use, issue, remove, old }) => (
 								<Fragment key={a.id}>
 									{confirmingRemoveId === a.id || removing.has(a.id) ? (
 										<InlineConfirmRow
@@ -539,6 +548,7 @@ export function AccountsPage({
 												void removeAccountFromApp(a, registry, terminal.open).then((outcome) => {
 													setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
 													setConfirmingRemoveId((id) => (id === a.id ? null : id));
+													if (outcome === "removed") void refreshBackendLogins("local", provider);
 													if (outcome === "recovery_failed")
 														setError({
 															provider,
@@ -565,11 +575,14 @@ export function AccountsPage({
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),
 											}}
-											onSelect={() => {
-												adopt(a);
-												setActiveAccount(provider, a.id);
-											}}
-											note={withoutAgentRuns.has(a.id) ? t("settings.accounts.noAgentRanYet") : undefined}
+											onSelect={() => setActiveAccount(provider, a.id)}
+											note={
+												old.length
+													? t("settings.agents.readded", { names: old.join(", ") })
+													: withoutAgentRuns.has(a.id)
+														? t("settings.accounts.noAgentRanYet")
+														: undefined
+											}
 											editor={
 												renaming === a.id ? (
 													<AccountNameEditor account={a} onClose={() => setRenaming(null)} setError={setError} />
@@ -593,12 +606,7 @@ export function AccountsPage({
 														{t("settings.storage.revealInFolder")}
 													</DropdownMenuItem>
 													<DropdownMenuSeparator />
-													<DropdownMenuItem
-														onSelect={() => {
-															adopt(a);
-															setRenaming(a.id);
-														}}
-													>
+													<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
 														<PenLine />
 														{t("settings.accounts.rename")}
 													</DropdownMenuItem>
@@ -615,7 +623,7 @@ export function AccountsPage({
 													)}
 													{signIn}
 													{/* A CLI registration would return on the next sync. */}
-													{(PROVIDERS[provider].accountsThroughDure || !registryKeeps(a, registry)) && (
+													{remove && (
 														<>
 															<DropdownMenuSeparator />
 															<DropdownMenuItem variant="destructive" onSelect={() => setConfirmingRemoveId(a.id)}>
@@ -632,7 +640,6 @@ export function AccountsPage({
 											)}
 										/>
 									)}
-									<AccountServersRow account={a} others={pool.filter((other) => other.id !== a.id)} />
 								</Fragment>
 							))}
 						</div>
@@ -646,14 +653,12 @@ export function AccountsPage({
 						</span>
 					)}
 					{embedded && selected && (
-						<RecoveryRule
-							state={rule}
-							expanded={!local || !!target?.server || target?.label === t("settings.recovery.continueAfterReset")}
-						/>
+						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
 					)}
 					{local && manageable && (
 						<>
 							<Button
+								data-part="add"
 								variant="outline"
 								size="sm"
 								className="self-start"
@@ -702,6 +707,18 @@ export function AccountsPage({
 					{embedded && local && (
 						<>
 							{!supportsStructuredChat(provider) && <p className="text-muted-foreground">{t("settings.agents.terminal")}</p>}
+							{pool.length > 0 && (
+								<Disclosure
+									label={t("settings.accounts.toolServers")}
+									open={tools === provider}
+									onOpenChange={(open) => setTools(open ? provider : undefined)}
+								>
+									{tools === provider &&
+										pool.map((a) => (
+											<AccountServersRow key={a.id} account={a} others={pool.filter((other) => other.id !== a.id)} />
+										))}
+								</Disclosure>
+							)}
 							{cli.details(provider)}
 						</>
 					)}
@@ -709,8 +726,6 @@ export function AccountsPage({
 			</section>
 		);
 	}
-	const waiting = remaining.some((p) => statusOf(p) === "checking");
-	const failed = remaining.some((p) => statusOf(p) === "unknown");
 	return (
 		<>
 			{!embedded && <PageTitle title={t("settings.accounts.title")} />}
@@ -746,10 +761,14 @@ export function AccountsPage({
 					</>
 				)}
 				<div data-section="providers" key={rule.backendId}>
-					{visible.map(renderProvider)}
+					{offline ? <Alert>{t("settings.backends.status.unreachable")}</Alert> : visible.map(renderProvider)}
 					{!visible.length && (
 						<p role="status" className="text-xs text-muted-foreground">
-							{waiting ? t("common.checking") : failed ? t("common.unverified") : t("settings.agents.empty")}
+							{cli.scan === "loading"
+								? t("common.checking")
+								: cli.scan === "failed"
+									? t("common.unverified")
+									: t("settings.agents.empty")}
 						</p>
 					)}
 				</div>
@@ -757,7 +776,7 @@ export function AccountsPage({
 					<Disclosure
 						label={t("settings.providers.install.title")}
 						data-install-agents=""
-						defaultOpen={target?.label === t("settings.providers.install.title") || (!!initial && remaining.includes(initial))}
+						defaultOpen={target?.part === "install" || (!!initial && remaining.includes(initial))}
 						summaryClassName="text-sm"
 						bodyClassName="mt-2"
 					>

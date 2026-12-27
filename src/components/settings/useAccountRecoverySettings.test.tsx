@@ -12,8 +12,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
-import { AccountRecoverySettings } from "./AccountRecoverySettings";
+import { RecoveryRule } from "./AccountRecoverySettings";
 import { setLang } from "@/lib/i18n";
+
+function TestRule({initialBackendId}:{initialBackendId?:string}) {
+	const state=useAccountRecoverySettings({backendId:initialBackendId,provider:"codex"});
+	return <RecoveryRule state={state} expanded/>;
+}
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
@@ -124,7 +129,7 @@ it("edits the viewed server's allowed account order without selecting or copying
 		credentialGeneration: `generation-${referenceId}`,
 	}));
 	mocks.get.mockResolvedValue({ ...snapshot("team"), profiles });
-	render(<AccountRecoverySettings />);
+	render(<TestRule />);
 	fireEvent.click(await screen.findByRole("checkbox", { name: "one" }));
 	fireEvent.click(screen.getByRole("checkbox", { name: "two" }));
 	expect(mocks.get).toHaveBeenCalledOnce();
@@ -151,7 +156,7 @@ it("saves continuing after a reset on its own, without allowing any account", as
 		{ id: "local", kind: "local", default: false },
 		{ id: "team", kind: "ssh", default: true },
 	]);
-	render(<AccountRecoverySettings />);
+	render(<TestRule />);
 	// Codex's runtime reports its reset too, so its policy offers the switch.
 	const reset = await screen.findByRole("switch", {
 		name: "Continue when the limit resets",
@@ -172,7 +177,7 @@ it("saves continuing after a reset on its own, without allowing any account", as
 	cleanup();
 	const view = renderHook(useAccountRecoverySettings);
 	await waitFor(() => expect(view.result.current.ready).toBe(true));
-	act(() => view.result.current.setProvider("claude"));
+	view.rerender({provider:"claude"});
 	await waitFor(() => expect(view.result.current.ready).toBe(true));
 	act(() => view.result.current.setContinueAfterReset(true));
 	await act(async () => view.result.current.save());
@@ -405,7 +410,7 @@ it("renders in Basic mode, displays observed usage and running agents, and honor
 		]),
 	});
 	render(
-		<AccountRecoverySettings initialBackendId="team" initialProvider="codex" />,
+		<TestRule initialBackendId="team" />,
 	);
 	expect(await screen.findByText("Primary")).toBeTruthy();
 	expect(screen.getByText("86%")).toBeTruthy();
@@ -434,13 +439,13 @@ it("adds an account and signs one in again on the viewed server, never on this c
 		...snapshot(backend, provider), profiles, logins,
 	}));
 	const again = { name: "Sign in to “one” again…" };
-	const view = render(<AccountRecoverySettings />);
+	const view = render(<TestRule />);
 	await screen.findByRole("checkbox", { name: "one" });
 	expect(screen.queryByRole("button", again)).toBeNull();
 	expect(screen.queryByRole("button", { name: "Add account…" })).toBeNull();
 	view.unmount();
 
-	render(<AccountRecoverySettings initialBackendId="team" />);
+	render(<TestRule initialBackendId="team" />);
 	expect(await screen.findByRole("button", again)).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: "Add account…" }));
 	expect((await screen.findByRole("dialog")).textContent).toContain(
@@ -460,7 +465,7 @@ it("lists a finished sign-in and keeps the edits and policy it was changed from 
 	mocks.get.mockResolvedValue({
 		...snapshot("team"), profiles: [profile("one")], logins: logins(false),
 	});
-	const view = render(<AccountRecoverySettings initialBackendId="team" />);
+	const view = render(<TestRule initialBackendId="team" />);
 	const box = (name: string) =>
 		screen.findByRole("checkbox", { name }) as Promise<HTMLInputElement>;
 	fireEvent.click(await box("one"));
@@ -506,4 +511,55 @@ it("drops a reload that answers after another server is shown (#2298)", async ()
 	});
 	expect(result.current.ready).toBe(true);
 	expect(result.current.remote).toBeUndefined();
+});
+
+it.each(["success", "error"])("isolates a late save %s from the newly viewed provider", async (outcome) => {
+	let finish!: () => void;
+	mocks.put.mockImplementationOnce(
+		() =>
+			new Promise((resolve, reject) => {
+				finish = () =>
+					outcome === "error" ? reject(new Error("codex-only")) : resolve({ revision: 2, accounts: [], enabled: true });
+			}),
+	);
+	const view = renderHook(
+		({ provider }) => useAccountRecoverySettings({ backendId: "local", provider, providers: ["claude", "codex"] }),
+		{
+			initialProps: { provider: "codex" as "codex" | "claude" },
+		},
+	);
+	await waitFor(() => expect(view.result.current.ready).toBe(true));
+	let saved!: Promise<void>;
+	act(() => {
+		saved = view.result.current.save();
+	});
+	view.rerender({ provider: "claude" });
+	await waitFor(() => expect(view.result.current.ready).toBe(true));
+	expect(view.result.current.provider).toBe("claude");
+	await act(async () => {
+		finish();
+		await saved;
+	});
+	expect(view.result.current.error).toBeUndefined();
+	expect(view.result.current.ready).toBe(true);
+	expect(view.result.current.snapshot?.providerId).toBe("claude");
+	view.rerender({ provider: "codex" });
+	await waitFor(() => expect(view.result.current.ready).toBe(true));
+	if (outcome === "error") expect(view.result.current.error).toContain("codex-only");
+	else expect(view.result.current.snapshot?.policy?.revision).toBe(2);
+});
+
+it("counts one chosen account and explains that excluded accounts stay put", async () => {
+	const profiles = ["codex-one", "codex-two"].map((referenceId) => ({
+		providerId: "codex",
+		referenceId,
+		schemaVersion: 1,
+		credentialGeneration: referenceId,
+	}));
+	mocks.get.mockResolvedValue({ ...snapshot("local"), profiles });
+	render(<TestRule />);
+	fireEvent.click(await screen.findByRole("checkbox", { name: "one" }));
+	fireEvent.click(screen.getByRole("switch", { name: /Automatic account recovery/ }));
+	expect(screen.getByText(/1 chosen account$/)).toBeTruthy();
+	expect(screen.getByText(/an account you leave out stays on that account/i)).toBeTruthy();
 });

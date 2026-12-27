@@ -1,7 +1,7 @@
 /** When a new Run is headless, what it runs on then and who answers what it
  * asks, for dure run --help. */
 export const RUN_HEADLESS_HELP = `In a terminal or CI environment without a verified calling pane, the Run executes headlessly.
-A pane follows the connected app's Default agent pane setting. A headless Run uses the provider's
+A pane follows the connected app's “New agents open in” setting. A headless Run uses the provider's
 chat runtime when the host has one (read it with dure transcript AGENT_ID) and a terminal session
 otherwise. A local Run the connected app adopts stays a terminal session, unless --runtime chat asks
 for its chat runtime; the app lists either without a pane. When that default is a

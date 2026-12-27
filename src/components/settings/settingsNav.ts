@@ -1,3 +1,4 @@
+import type { AgentPart, SearchEntry } from "@/lib/settings/settingsNavigation";
 import { Bell, Bot, HardDrive, Keyboard, Lock, Palette, Server, Smartphone, TerminalSquare, Users } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
@@ -24,7 +25,7 @@ function titles(prefix: string, names: string) {
   return names.split(" ").map(name => t(`settings.${prefix}.${name}.title`));
 }
 
-function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Record<PageId, string[]>>) {
+function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Record<PageId, SearchEntry[]>>) {
   return { id, icon, label, sections };
 }
 
@@ -37,20 +38,22 @@ export function betaSetting(label: string) {
 }
 
 export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = []) {
+  const at = (part: AgentPart, ...labels: string[]) => labels.map(label => ({ part, label }));
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
   return [
     { group: t("work.title"), items: [
       page("agents", Bot, t("common.agent"), {
-        agents: [...titles("general", "defaultAgentPane defaultProvider"), t("settings.general.defaultProvider.auto"),
-          t("settings.general.defaultAgentPane.chat"), t("settings.nav.keyword.agentPane"), t("settings.agents.new"), t("settings.agents.permissions"),
-          t("settings.nav.keyword.permissionPrompts"), t("agents.chat.permissionDefault"), t("agents.chat.permissionSkip"), t("settings.providers.capability.skipPermissions"),
-          ...features,
-          ...providers.filter(p => PROVIDERS[p].skipPermFlag)
-            .map(p => t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label }))],
-        accounts: [t("settings.nav.keyword.activeAccount"), t("settings.accounts.title"), t("settings.accounts.add"), t("settings.accounts.removeAccount"), t("common.systemDefault"), t("agents.account.defaultCli"), t("settings.agents.next"), t("common.installed"),
-          t("common.login"), t("settings.accounts.rename"), t("settings.recovery.title"), t("settings.recovery.continueAfterReset"), ...providers.map(p => PROVIDERS[p].label)],
-        providers: [...labels("providers"), t("settings.nav.keyword.otherAgents"), t("common.details"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
-          t("common.provider"), t("common.install"), t("common.update"), "notify", "CLI", "provider"],
+        agents: [...titles("general", "defaultProvider"), t("settings.general.defaultProvider.auto"), t("settings.agents.new"),
+          ...at("pane", t("settings.general.defaultAgentPane.title"), t("settings.general.defaultAgentPane.chat"), t("settings.nav.keyword.agentPane")),
+          ...at("permissions", t("settings.agents.permissions"), t("settings.nav.keyword.permissionPrompts"), t("agents.chat.permissionDefault"), t("agents.chat.permissionSkip"), t("settings.providers.capability.skipPermissions"),
+            ...providers.filter(p => PROVIDERS[p].skipPermFlag).map(p => t("settings.general.providerSkipPermissions",{ label: PROVIDERS[p].label }))),
+          ...at("trusted", t("settings.trustedFolders.title")), ...features],
+        accounts: [...at("installed", t("common.installed")), t("settings.accounts.title"), ...at("add", t("settings.accounts.add")),
+          ...at("actions", t("settings.accounts.rename"), t("settings.accounts.removeAccount")),
+          ...at("next", t("settings.nav.keyword.activeAccount"), t("common.systemDefault"), t("agents.account.defaultCli"), t("settings.agents.next"), t("common.login")),
+          ...at("rule", t("settings.recovery.title")), ...at("reset", t("settings.recovery.continueAfterReset")), ...providers.map(provider => ({ label: PROVIDERS[provider].label, provider }))],
+        providers: [...at("details",...labels("providers"), t("common.details"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
+          t("common.provider"), t("common.update"), "notify", "CLI", "provider"), ...at("install", t("settings.nav.keyword.otherAgents"), t("settings.providers.install.title"), t("common.install"))],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
           t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],
         usage: [...labels("stats"), ...usageProviders(accounts).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),

@@ -11,12 +11,13 @@ import {
 } from "@/lib/usage/accountUsageMeter";
 import {
 	accountLimitLines,
+	withInlineReset,
 	separateLimitView,
 	uncheckedUsageNote,
 	usageDurationLabel,
 	usageWindowLabel,
 } from "@/lib/usage/usageLabels";
-import { fmtAgo, fmtReset, limitReached } from "@/lib/usage/usageMeter";
+import { fmtAgo, fmtReset } from "@/lib/usage/usageMeter";
 import { weekdayResetLabel } from "@/lib/usage/providerUsageView";
 import type { Provider } from "@/types";
 
@@ -28,6 +29,7 @@ export function agentAccountUsage(
 	now: number,
 	report?: UsageRecentReport | null,
 	reading?: RegisteredLoginReading,
+	model: string | null = null,
 ) {
 	if (!isCheckedProvider(provider) || (!id && !readsDefaultLogin(provider))) return;
 	const local = report && accountLoginUsage(SERVED_LOGINS[provider](report), id);
@@ -36,38 +38,38 @@ export function agentAccountUsage(
 	const usage = observed ? remote : (local ?? remote);
 	const meter =
 		report && !observed
-			? providerAccountMeter(provider, report, id, undefined, now, null)
-			: registeredLoginMeter(usage ?? null, now, null);
+			? providerAccountMeter(provider, report, id, undefined, now, model)
+			: registeredLoginMeter(usage ?? null, now, model);
 	const general = usage && loginGeneralLimits(usage, now);
 	const five = general?.usedPercent ?? (meter?.window === "5h" ? meter.pct : null);
 	const week =
 		general?.usedPercentWeekly ??
 		(meter?.window === "weekly" ? meter.pct : report && !observed ? providerAccountWeeklyUse(provider, report, id, now) : null);
-	const windows = [
-		{ id: "5h", pct: five, reset: general?.resetsAt },
-		{ id: "weekly", pct: week, reset: general?.weeklyResetsAt },
-	] as const;
-	const credits = usage?.credits;
-	const full =
-		!credits?.unlimited && !(credits?.balance && credits.balance > 0)
-			? windows.find((w) => (meter?.full ? w.id === meter.full.window : limitReached(w.pct)))
-			: undefined;
+	const full = meter?.full;
 	const lines: { id: string; label: string; pct: number | null; separate?: boolean }[] = [];
 	if (full) {
-		const reset = full.reset ? fmtReset(full.reset, now) : meter?.resetLabel;
-		const when =
-			full.id === "weekly" && full.reset
-				? weekdayResetLabel(full.reset, now, currentLang())
-				: reset && t("usage.reset.inlineShort", { reset: usageDurationLabel(reset) ?? reset });
-		const limit = t(full.id === "weekly" ? "settings.agents.weeklyLimit" : "settings.agents.shortLimit");
-		lines.push({ id: full.id, label: [limit, when].filter(Boolean).join(" · "), pct: null });
+		const reset = full.resetsAtMs / 1000;
+		const weekly = full.window === "weekly";
+		const limit = [full.scope, t(weekly ? "settings.agents.weeklyLimit" : "settings.agents.shortLimit")]
+			.filter(Boolean)
+			.join(" · ");
+		lines.push({
+			id: full.window,
+			label: weekly
+				? [limit, weekdayResetLabel(reset, now, currentLang())].filter(Boolean).join(" · ")
+				: withInlineReset(limit, fmtReset(reset, now)),
+			pct: null,
+		});
 	} else {
-		for (const { id, pct } of windows) {
+		for (const [id, pct] of [
+			["5h", five],
+			["weekly", week],
+		] as const)
 			if (pct != null) lines.push({ id, label: usageWindowLabel(id)!, pct });
-		}
 	}
 	if (meter) {
 		for (const separate of meter.separate) {
+			if (full?.scope && separate.limitName === full.scope && separate.window === full.window) continue;
 			const view = separateLimitView(separate, t("usage.limit.another"));
 			lines.push({ id: view.id, label: view.label, pct: view.pct, separate: true });
 		}
@@ -84,21 +86,46 @@ export function agentAccountUsage(
 		: ago && lines.length
 			? { label: t("settings.agents.readAgo", { ago }), hint: "" }
 			: undefined;
-	const highest = Math.max(five ?? -1, week ?? -1);
+	if (!lines.length && !usage && report === undefined) return;
+	if (
+		!lines.length &&
+		usage &&
+		!usage.fiveHour &&
+		!usage.weekly &&
+		!usage.groupWindows.length &&
+		!usage.modelWeekly.length &&
+		!usage.otherWindows.length
+	)
+		return;
+	// A surviving weekly reading cannot establish room in a window that has reset.
+	if (
+		!full &&
+		usage &&
+		((usage.fiveHour && general?.usedPercent == null) || (usage.weekly && general?.usedPercentWeekly == null))
+	)
+		return { lines: [], note, used: -1, full: false };
+	const highest = full ? 100 : Math.max(five ?? -1, week ?? -1);
 	const used = highest >= 0 ? highest : Math.max(-1, ...lines.map((line) => line.pct ?? -1));
 	return { lines, note, used, full: !!full };
 }
 
 export type AccountUse = ReturnType<typeof agentAccountUsage>;
 
-export function accountUsageSummary(rows: readonly { blocked: boolean; use: AccountUse }[], system: AccountUse) {
+export function accountUsageSummary(
+	rows: readonly { blocked: boolean; use: AccountUse }[],
+	system: AccountUse,
+	systemNext = false,
+) {
 	if (rows.length > 1) {
 		const known = rows.filter((row) => row.use && row.use.used >= 0);
-		if (!known.length) return;
+		const unread = rows.filter((row) => !row.blocked && row.use && row.use.used < 0).length;
+		if (!known.length && !unread) return;
 		const count = known.filter((row) => !row.blocked && !row.use?.full).length;
+		if (unread) return t("settings.agents.roomUnread", { count, unread });
 		return t("settings.agents.room", { count, total: rows.length });
 	}
-	const single = rows.length ? rows[0].use : system;
-	if (rows[0]?.blocked || !single || single.used < 0) return;
+	const row = systemNext ? undefined : rows[0];
+	const single = row ? row.use : system;
+	if (row?.blocked || !single || single.used < 0) return;
 	return single.lines.map((line) => (line.pct === null ? line.label : `${line.label} ${Math.round(line.pct)}%`)).join(" · ");
 }

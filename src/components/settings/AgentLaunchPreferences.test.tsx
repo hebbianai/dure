@@ -236,3 +236,14 @@ it("applies one confirmed choice to all offered providers with a permission swit
 	expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(["codex","claude"]),true);
 	await waitFor(() => expect(bypass.hasAttribute("disabled")).toBe(false));
 });
+
+it("turns off saved bypasses for hidden or uninstalled providers too", async () => {
+	useStore.setState({ installedAgents: [], providerLaunchDefaults: document, skipPermissions: { gemini: true } });
+	mocks.update.mockResolvedValue(undefined);
+	render(<AgentLaunchPreferences />);
+	const rules = screen.getByRole("radio", { name: t("agents.chat.permissionDefault") });
+	expect(rules.getAttribute("aria-checked")).toBe("false");
+	fireEvent.click(rules);
+	expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(["gemini", "claude", "codex"]), false);
+	await waitFor(() => expect(rules.hasAttribute("disabled")).toBe(false));
+});

@@ -1,5 +1,6 @@
+import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { useStore } from "@/store";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -324,11 +325,6 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
       },
     });
 
-  const providerKey = providers.join(",");
-  const probeTargets = useMemo(
-    () => (providerKey === "" ? [] : (providerKey.split(",") as Provider[])),
-    [providerKey],
-  );
   const wiringState: ProbeState = wiringFailed
     ? "failed"
     : wiring === null
@@ -358,10 +354,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
       );
   };
 
-  // Re-probes only this one provider after ProviderCliUpdateRow's sole write
-  // path (a successful update) — unlike probe(), it never resets the whole
-  // page to loading, so the other provider sections do not flicker while the
-  // user is just watching this one badge advance.
+  // Opening Details or updating a CLI checks only that provider.
   const refreshPreflight = useCallback(async (provider: Provider) => {
     try {
       const preflight = await providerPreflight({
@@ -375,37 +368,42 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
     }
   }, []);
 
-  const probe = useCallback(async () => {
+  const updates = useUpdateNoticeSnapshot().notices.flatMap(notice => notice.providerUpdates ?? []);
+  const [scan, setScan] = useState<ProbeState>("loading");
+  const [expanded, setExpanded] = useState<Provider>();
+  function scanInstalled() {
+    setScan("loading");
     setWiring(null);
     setWiringFailed(false);
-    setPreflights({});
-    // Opening the page re-checks which CLIs are installed too, so one installed
-    // elsewhere, or by an installer whose pane was closed first, joins the list.
-    void refreshInstalledProviders();
-    const codexDir = activeAccount("codex")?.dir;
-    void providerWiringStatus(codexDir)
-      .then(setWiring)
-      .catch(() => {
-        setWiring(null);
-        setWiringFailed(true);
-      });
-    const queue = [...probeTargets];
-    const runOne = async (): Promise<void> => {
-      const provider = queue.shift();
-      if (!provider) return;
-      await refreshPreflight(provider);
-      await runOne();
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(PREFLIGHT_CONCURRENCY, queue.length) }, runOne),
-    );
-  }, [probeTargets, refreshPreflight]);
-
+    void refreshInstalledProviders().then(ok => setScan(ok ? "ready" : "failed"));
+    void providerWiringStatus(activeAccount("codex")?.dir).then(setWiring, () => setWiringFailed(true));
+  }
   useEffect(() => {
-    if (enabled) void probe();
-  }, [probe, enabled]);
+    if (enabled) scanInstalled();
+  }, [enabled]);
+
+  // Only an explicit recheck runs every CLI. Bound simultaneous processes.
+  function recheck() {
+    scanInstalled();
+    setPreflights({});
+    const queue = [...providers];
+    async function run() {
+      for (let next = queue.shift(); next; next = queue.shift()) await refreshPreflight(next);
+    }
+    for (let i = 0; i < PREFLIGHT_CONCURRENCY; i++) void run();
+  }
 
   const status = (provider: Provider) => preflightDisplay(preflights[provider]);
+  function attention(provider: Provider) {
+    const messages = [];
+    if (updates.includes(provider)) messages.push(t("settings.agentTooling.status.updateAvailable"));
+    const result = preflights[provider];
+    if (status(provider).key === "unusable" || result?.status === "version_timeout" || result?.status === "version_failed")
+      messages.push(t("settings.providers.cli.unusable"));
+    if (wiring && providerWiringRows(provider, wiring).some(row => row.key === "trustRekeyed" && row.value === false))
+      messages.push(t("settings.agents.hookTrust"));
+    return messages;
+  }
   function details(provider: Provider) {
     const spec = PROVIDERS[provider];
     const preflight = preflights[provider];
@@ -419,8 +417,13 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
     const installCommand =
       display.key === "missing" ? providerInstallCommand(provider) : undefined;
     return (
-      <Disclosure label={t("common.details")} data-provider-details={provider}
+      <Disclosure label={t("common.details")} data-provider-details={provider} open={expanded === provider}
+        onOpenChange={open => {
+          if (open && preflight === undefined) void refreshPreflight(provider);
+          setExpanded(current => open ? provider : current === provider ? undefined : current);
+        }}
         bodyClassName="mt-3 flex flex-col gap-4">
+        {expanded === provider && <>
           <SettingRow
             title="CLI"
             desc={
@@ -493,9 +496,6 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
                     variant={open ? "outline" : "ghost"}
                     className="h-8 gap-2 rounded-md px-2 text-xs"
                     aria-expanded={open}
-                    // aria-expanded만 두면 "펼쳐짐"이라고 읽히는데 펼쳐진
-
-
                     aria-controls={`raw-file-${provider}-${kind}`}
                     onClick={() => toggleRawFile(provider, kind)}
                   >
@@ -532,14 +532,15 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
             )}
           </div>
         )}
+        </>}
       </Disclosure>
     );
   }
   const others = missingProviderInstallCommands(visibleProviders, [...providers]);
   return {
-    installed, status, details, dialog: terminal.dialog,
+    installed, status, scan, attention, details, dialog: terminal.dialog,
     installers: others.length > 0 && <ProviderInstallList entries={others} onInstall={install} />,
-    recheck: <Button type="button" variant="ghost" size="icon-sm" onClick={() => void probe()}
+    recheck: <Button type="button" variant="ghost" size="icon-sm" onClick={recheck}
       aria-label={t("common.recheck")} title={t("common.recheck")}><RefreshCw /></Button>,
   };
 }

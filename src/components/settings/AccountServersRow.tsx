@@ -44,7 +44,6 @@ export function AccountServersRow({
 	}>();
 	const [copies, setCopies] = useState(0);
 	// Read again after a copy: one that had changed is shown as it is now.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `copies` is when
 	useEffect(() => {
 		let current = true;
 		// A backend that predates this, or can't read the file, offers nothing.
@@ -79,7 +78,8 @@ export function AccountServersRow({
 			className="pl-2.5"
 			summaryClassName="text-muted-foreground"
 			label={
-				<span className="flex min-w-0 gap-1.5">
+				<span className="flex min-w-0 flex-wrap gap-1.5">
+					<span className="whitespace-normal [overflow-wrap:anywhere]">{account.name}</span>
 					<span className="shrink-0">
 						{servers.length === 1
 							? t("settings.accounts.serversHereOne")

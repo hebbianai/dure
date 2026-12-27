@@ -5,7 +5,7 @@ import { Disclosure } from "@/components/ui/disclosure";
 import { AccountUsageSummary } from "./AccountUse";
 import { agentAccountUsage } from "@/lib/settings/agentAccountUsage";
 import { SettingRow } from "@/components/settings/SettingsSection";
-import { type AccountRecoveryInitialTarget, useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
+import type { useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -13,7 +13,7 @@ import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { type Agent, PROVIDERS, type Provider } from "@/types";
+import { type Agent, PROVIDERS } from "@/types";
 
 const MAX_NAMED_AGENTS = 3;
 
@@ -24,19 +24,6 @@ function formatRunningAgentNames(agents: readonly Agent[]): string {
 		.join(", ");
 	const remaining = agents.length - MAX_NAMED_AGENTS;
 	return remaining > 0 ? `${shown} +${remaining}` : shown;
-}
-
-export function AccountRecoverySettings({
-	initialBackendId,
-	initialProvider,
-}: {
-	initialBackendId?: string;
-	initialProvider?: Provider;
-} = {}) {
-	const initial: AccountRecoveryInitialTarget | undefined =
-		initialBackendId || initialProvider ? { backendId: initialBackendId, provider: initialProvider } : undefined;
-	const state = useAccountRecoverySettings(initial);
-	return <RecoveryRule state={state} expanded />;
 }
 
 export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof useAccountRecoverySettings>; expanded?: boolean }) {
@@ -59,7 +46,9 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 	const allowed =
 		state.selected.length && state.selected.length === state.options.length
 			? t("settings.agents.any")
-			: t("settings.agents.chosen", { count: state.selected.length });
+			: state.selected.length === 1
+				? t("settings.agents.chosenOne")
+				: t("settings.agents.chosen", { count: state.selected.length });
 	const now = Date.now() / 1000;
 	const observations = state.observations
 		.map((item) => ({
@@ -109,6 +98,7 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 				{supportsLimitResetContinuation(state.provider) && (
 					<SettingRow
 						title={t("settings.recovery.continueAfterReset")}
+						shownTitle={<span data-part="reset">{t("settings.recovery.continueAfterReset")}</span>}
 						desc={t("settings.recovery.continueAfterResetDescription")}
 					>
 						<Switch

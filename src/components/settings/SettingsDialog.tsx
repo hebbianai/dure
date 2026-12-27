@@ -1,3 +1,4 @@
+import type { AgentPart } from "@/lib/settings/settingsNavigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Button } from "@/components/ui/button";
@@ -51,6 +52,7 @@ export type { PageId };
 
 type Destination = {
   route: PageId;
+  part?: AgentPart;
   label?: string;
   server?: string;
   provider?: Provider;
@@ -78,6 +80,7 @@ export function SettingsDialog({
     personalSpace.look();
   }, []);
 
+  const [trusted, setTrusted] = useState(false);
   const [query, setQuery] = useState("");
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [destination, show] = useState<Destination>({
@@ -120,13 +123,7 @@ export function SettingsDialog({
 
   // Only a committed result opens a panel. Typing must not trigger scans or pairing.
   function choose(item: typeof items[number]) {
-    const aliases = new Map([
-      [t("settings.nav.keyword.activeAccount"), t("settings.agents.next")],
-      [t("settings.nav.keyword.permissionPrompts"), t("settings.agents.permissions")],
-      [t("settings.nav.keyword.agentPane"), t("settings.general.defaultAgentPane.title")],
-      [t("settings.nav.keyword.otherAgents"), t("settings.providers.install.title")],
-    ]);
-    show({ route: item.target ?? item.id, label: searching ? aliases.get(item.label) ?? item.label : undefined });
+    show({ route: item.target ?? item.id, part: item.part, provider: item.provider, label: searching ? item.label : undefined });
     setQuery("");
     setNarrowNavOpen(false);
   }
@@ -145,25 +142,21 @@ export function SettingsDialog({
   useEffect(() => {
     if (!root) return;
     const section = root.querySelector<HTMLElement>(`[data-section="${route}"]`);
+    const { part } = destination;
     const installed = root.querySelector<HTMLElement>("[data-provider][data-destination] > details");
-    const install = label === t("settings.providers.install.title");
-    const detail = route === "providers" && (install ? root.querySelector<HTMLElement>("[data-install-agents]")
-      : installed?.querySelector<HTMLElement>("[data-provider-details]"));
-    const account = route === "accounts" && label !== t("common.installed") && installed;
-    const scope = detail || account || (page === "agents" && section) || root;
-    const menu = account && (label === t("settings.accounts.rename") || label === t("settings.accounts.removeAccount"))
-      && Array.from(account.querySelectorAll("button")).find(button => button.title === t("settings.accounts.actionsMenu"));
-    const selector = page === "agents" ? "[data-setting], [aria-label], summary, h3, span, button" : "[data-setting], [aria-label]";
-    const row = label && Array.from(scope.querySelectorAll<HTMLElement>(selector))
-      .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label ||
-        (page === "agents" && (el.childElementCount === 0 || el.tagName === "BUTTON") && el.textContent === label));
-    const target = menu || row || detail || account ||
-      section?.querySelector<HTMLElement>(":scope > summary") || section;
+    const scope = installed ?? section ?? root;
+    const agent = part === "install" ? root.querySelector<HTMLElement>("[data-install-agents]")
+      : route === "providers" ? installed?.querySelector<HTMLElement>("[data-provider-details]")
+      : part === "rule" ? scope.querySelector<HTMLElement>('[data-slot="account-recovery-settings"]')
+      : part ? scope.querySelector<HTMLElement>(`[data-part="${part}"]`) : null;
+    const row = label && !agent && Array.from(scope.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
+      .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
+    const target = agent || row || installed || section?.querySelector<HTMLElement>(":scope > summary") || section;
     for (let ancestor = target; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
       if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
     }
     root.scrollTop = 0;
-    target?.scrollIntoView?.({ block: row || menu ? "center" : page === "agents" ? "start" : "nearest" });
+    target?.scrollIntoView?.({ block: row || agent ? "center" : page === "agents" ? "start" : "nearest" });
     if (label) {
       const focus = target ?? root;
       if (focus.tabIndex < 0) focus.tabIndex = -1;
@@ -340,7 +333,8 @@ export function SettingsDialog({
                   <PageTitle title={t("common.agent")} />
                   <AgentSettings />
                   <AccountsPage embedded target={destination} />
-                  <TrustedFolders />
+                  <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
+                    summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
                   <CloudPushes />
                   {([
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],

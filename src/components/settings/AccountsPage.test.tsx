@@ -94,7 +94,7 @@ vi.mock("@/lib/agents/accountRename", async (importOriginal) => ({
 }));
 vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
-	useBackendLoginRegistries: useBackendLoginRegistriesMock,
+	useBackendLoginRegistries: (...args:Parameters<typeof useBackendLoginRegistriesMock>)=>({registries:useBackendLoginRegistriesMock(...args),failed:new Set(),loading:new Set()}),
 }));
 vi.mock("@/lib/ipc/dureBackendProfiles", async importOriginal => ({
 	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
@@ -116,7 +116,7 @@ import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
+import { accountProviders, providerLoginCmd,recoveryMovesAccounts } from "@/lib/agents/providers";
 import { setLang, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
 import { type AccountLoginIdentity, accountLoginIdentity, codexSignInWarning, createAccountDir } from "@/lib/ipc";
@@ -179,11 +179,11 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
-	useStore.setState({ accounts: [], activeAccounts: {}, installedAgents: [] });
+	useStore.setState({ accounts: [], accountsToForget: [], activeAccounts: {}, installedAgents: [] });
 	openStartSignIn.mockClear();
 	showErrorToast.mockClear();
 	forgetAccountNameMock.mockClear();
-	recoveryGet.mockReset();
+	recoveryGet.mockReset().mockImplementation(async providerId=>({providerId,profiles:[],policy:null,routeAuthority:{profileId:"local"}}));
 	recoveryPut.mockReset();
 	preflightAccountProfileCreationMock.mockReset();
 	preflightAccountProfileCreationMock.mockResolvedValue();
@@ -209,9 +209,12 @@ const listedAccountProviders = () =>
 	accountProviders().filter((provider) => availableProviders().includes(provider));
 
 describe("AccountsPage", () => {
-	it("only reads usage on open without triggering an account refresh", () => {
+	it("syncs CLI logins and checks overdue readings on opening without changing launch choices", () => {
 		render(<AccountsPage />);
-		expect(checkWhenBehindMock).not.toHaveBeenCalled();
+		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity"]]]);
+		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
+		expect(openStartSignIn).not.toHaveBeenCalled();
+		expect(recoveryPut).not.toHaveBeenCalled();
 	});
 
 	it("signs a new account in over the page, which reads it anew once that worked", async () => {
@@ -1245,7 +1248,7 @@ describe("AccountsPage account rows", () => {
 		});
 		render(<AccountsPage />);
 		expect(useBackendLoginRegistriesMock).toHaveBeenCalled();
-		expect(useRegisteredAccountSyncMock).not.toHaveBeenCalled();
+		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
 		const menus = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		expect(menus).toHaveLength(2);
 		const removable = async (menu: HTMLElement) => {
@@ -1341,11 +1344,19 @@ it("flags a replacement login used by a running agent without hiding its repair 
 		providerId:"claude",referenceId:"desk",credentialGeneration:"new",schemaVersion:1,
 	}]}]);
 	useStore.setState({accounts:[account], agentActivity: {"agent-a":"working"}, agents:[{
-		id:"agent-a",provider:"claude",executionProfile:{kind:"credential_reference",reference_id:"desk",credential_generation:"old"},
+		name:"Atlas",id:"agent-a",provider:"claude",executionProfile:{kind:"credential_reference",reference_id:"desk",credential_generation:"old"},
 	} as typeof agents[number]]});
 	try {
+		useRecentUsageMock.mockReturnValue({
+			u5: {claude:emptyUsage(),codex:emptyUsage(),codexAccounts:[],claudeLogins:[servedLogin("desk",{
+				capturedAt:Math.floor(Date.now()/1000),fiveHour:{usedPercent:28,resetsAt:null},
+			})]}, u24:null,collector:null,setCollector:vi.fn(),
+		});
 		render(<AccountsPage embedded />);
-		expect(screen.getByRole("radio",{name:"Desk"}).textContent).toContain(t("settings.agents.readded"));
+		const row = screen.getByRole("radio",{name:"Desk"});
+		expect(row.textContent).toContain("Atlas");
+		expect(row.textContent).toContain(t("settings.agents.readded",{names:"Atlas"}));
+		expect(row.textContent).toContain("28%");
 	} finally {
 		useStore.setState({agents,agentActivity});
 	}
@@ -1391,7 +1402,7 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		expect(goose.textContent).not.toContain(t("settings.agents.unread"));
 		expect(useStore.getState().activeAccounts).toEqual({claude:"slot-2"});
 		expect(recoveryPut).not.toHaveBeenCalled();
-		expect(useRegisteredAccountSyncMock).not.toHaveBeenCalled();
+		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
 	} finally {
 		setLang("ko");
 	}
@@ -1405,6 +1416,7 @@ it("shows a missing folder in place of usage and keeps keyboard selection availa
 	render(<AccountsPage embedded />);
 	const missing = await screen.findByText(t("settings.agents.missing"));
 	expect(missing.closest('[role=radio]')?.textContent).not.toContain(t("settings.agents.unread"));
+	expect(within(missing.closest<HTMLElement>('[role=radio]')!).getByRole("button",{name:t("settings.accounts.removeFromApp")})).toBeTruthy();
 	const row = screen.getByRole("radio", {name:"Birch"});
 	row.focus();
 	fireEvent.keyDown(row, {key:"Enter"});
@@ -1412,50 +1424,176 @@ it("shows a missing folder in place of usage and keeps keyboard selection availa
 });
 
 it("changes only the computer's accounts and rule and reveals Save when the rule changes", async () => {
-	const saved = [{id:"birch",name:"Birch",dir:"/tmp/birch",provider:"claude" as const}];
-	useStore.setState({accounts:saved,activeAccounts:{claude:"birch"}});
-	recoveryGet.mockImplementation(async providerId => ({
-		providerId, routeAuthority: {profileId:"studio"}, profiles:[], logins:[], policy:null,
+	const saved = [{ id: "birch", name: "Birch", dir: "/tmp/birch", provider: "claude" as const }];
+	useStore.setState({ accounts: saved, activeAccounts: { claude: "birch" } });
+	recoveryGet.mockImplementation(async (providerId) => ({
+		providerId,
+		routeAuthority: { profileId: "studio" },
+		profiles: [],
+		logins: [],
+		policy: null,
 	}));
-	const view = render(<AccountsPage embedded target={{route:"accounts",provider:"claude"}} />);
-	useBackendLoginRegistriesMock.mockImplementation((profile) => profile === "studio" ? new Map([["codex", {
-		profiles:[{providerId:"codex",referenceId:"north",credentialGeneration:"a"},
-			{providerId:"codex",referenceId:"south",credentialGeneration:"b"}],
-		logins:new Map([["a",{signedIn:true,usage:servedLogin("north",{
-			capturedAt:Date.now()/1000,fiveHour:{usedPercent:10,resetsAt:Date.now()/1000+60},
-		}).usage}], ["b",{signedIn:false,usage:null}]]),policy:null,
-	}]]) : new Map());
-	expect(screen.getByText("Birch")).toBeTruthy();
-	view.rerender(<AccountsPage embedded target={{route:"accounts",provider:"claude",server:"studio"}} />);
+	const here = new Map([
+		["claude", { providerId: "claude", routeAuthority: { profileId: "local" }, profiles: [], policy: null }],
+	]);
+	useBackendLoginRegistriesMock.mockReturnValue(here);
+	render(<AccountsPage embedded target={{ route: "accounts", provider: "claude" }} />);
+	const abroad = new Map([
+		[
+			"codex",
+			{
+				profiles: [
+					{ providerId: "codex", referenceId: "north", credentialGeneration: "a" },
+					{ providerId: "codex", referenceId: "south", credentialGeneration: "b" },
+				],
+				logins: new Map([
+					[
+						"a",
+						{
+							signedIn: true,
+							usage: servedLogin("north", {
+								capturedAt: Date.now() / 1000,
+								fiveHour: { usedPercent: 10, resetsAt: Date.now() / 1000 + 60 },
+							}).usage,
+						},
+					],
+					["b", { signedIn: false, usage: null }],
+				]),
+				policy: null,
+			},
+		],
+	]);
+	useBackendLoginRegistriesMock.mockImplementation((profile) => (profile === "studio" ? abroad : here));
+	HTMLElement.prototype.scrollIntoView = vi.fn();
+	const select = await screen.findByRole("combobox", { name: t("settings.recovery.server") });
+	const choose = async (name: string) => {
+		fireEvent.keyDown(select, { key: "ArrowDown" });
+		fireEvent.click(await screen.findByRole("option", { name }));
+	};
+	expect(screen.getByRole("radio", { name: "Birch" })).toBeTruthy();
+	await choose("studio");
 	await waitFor(() => expect(screen.queryByText("Birch")).toBeNull());
 	expect(screen.queryByText(t("settings.agents.permissions"))).toBeNull();
-	expect(screen.getByText(t("settings.agents.room",{count:1,total:2})).closest("summary")?.textContent).toContain(PROVIDERS.codex.label);
-	expect(useStore.getState().activeAccounts).toEqual({claude:"birch"});
-	recoveryGet.mockImplementation(async providerId => ({
-		providerId, routeAuthority:{profileId:"local"},profiles:[], logins:[], policy:null,
+	expect(screen.getByText(t("settings.agents.room", { count: 1, total: 2 })).closest("summary")?.textContent).toContain(
+		PROVIDERS.codex.label,
+	);
+	expect(useStore.getState().activeAccounts).toEqual({ claude: "birch" });
+	recoveryGet.mockImplementation(async (providerId) => ({
+		providerId,
+		routeAuthority: { profileId: "local" },
+		profiles: [],
+		logins: [],
+		policy: null,
 	}));
-	view.rerender(<AccountsPage embedded target={{route:"accounts",provider:"claude"}} />);
-	await screen.findByText("Birch");
-	const rule = await screen.findByRole("switch",{name:t("settings.recovery.title")});
+	await choose(t("common.backend.thisComputer"));
+	Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+	await screen.findByRole("radio", { name: "Birch" });
+	const rule = await screen.findByRole("switch", { name: t("settings.recovery.title") });
 	await waitFor(() => expect(rule.hasAttribute("disabled")).toBe(false));
 	fireEvent.click(rule);
-	expect(screen.getByRole("button",{name:t("common.save")}).closest("details")?.open).toBe(true);
+	expect(screen.getByRole("button", { name: t("common.save") }).closest("details")?.open).toBe(true);
 	expect(recoveryPut).not.toHaveBeenCalled();
 });
 
 it("names the single login's window and flags an unusable system login before expanding", async () => {
-	const now = Math.floor(Date.now()/1000);
-	const login = {id:"desk",provider:"claude" as const,dir:"/tmp/desk",name:"Desk"};
-	useStore.setState({accounts:[login],activeAccounts:{claude:"desk"},installedAgents:["claude","codex"]});
+	const now = Math.floor(Date.now() / 1000);
+	const login = { id: "desk", provider: "claude" as const, dir: "/tmp/desk", name: "Desk" };
+	useStore.setState({ accounts: [login], activeAccounts: { claude: "desk" }, installedAgents: ["claude", "codex"] });
 	signOut("codex|");
 	rereadLoginIdentity("codex", undefined);
 	useRecentUsageMock.mockReturnValue({
-		u5:{claude:emptyUsage(),codex:emptyUsage(),codexAccounts:[],claudeLogins:[servedLogin("desk",{
-			capturedAt:now,weekly:{usedPercent:37,resetsAt:now+3600},
-		})]},u24:null,collector:null,setCollector:vi.fn(),
+		u5: {
+			claude: emptyUsage(),
+			codex: emptyUsage(),
+			codexAccounts: [],
+			claudeLogins: [
+				servedLogin("desk", {
+					capturedAt: now,
+					weekly: { usedPercent: 37, resetsAt: now + 3600 },
+				}),
+			],
+		},
+		u24: null,
+		collector: null,
+		setCollector: vi.fn(),
 	});
 	render(<AccountsPage embedded />);
 	expect(screen.getByText(PROVIDERS.claude.label).closest("summary")?.textContent).toContain("37%");
-	await waitFor(() => expect(screen.getByText(PROVIDERS.codex.label).closest("summary")?.textContent)
-		.toContain(t("agents.status.signedOut")));
+	await waitFor(() =>
+		expect(screen.getByText(PROVIDERS.codex.label).closest("summary")?.textContent).toContain(t("agents.status.signedOut")),
+	);
 });
+
+it.each(["cancel", "finish"])("keeps the provider open after Add account · %s", async (mode) => {
+	setInstalled(["claude"]);
+	const view = render(<AccountsPage embedded />);
+	const provider = view.container.querySelector<HTMLDetailsElement>("section[data-provider=claude] > details")!;
+	fireEvent.click(provider.querySelector("summary")!);
+	await waitFor(() => expect(provider.open).toBe(true));
+	fireEvent.click(within(provider).getByText(t("settings.accounts.add")));
+	const field = screen.getByPlaceholderText(t("settings.accounts.namePlaceholder"));
+	if (mode === "finish") fireEvent.change(field, { target: { value: "New" } });
+	fireEvent.keyDown(field, { key: mode === "cancel" ? "Escape" : "Enter" });
+	await waitFor(() => expect(field.isConnected).toBe(false));
+	expect(provider.open).toBe(true);
+});
+
+it("does not show the one managed login's use as the system login's", () => {
+	const now = Math.floor(Date.now() / 1000);
+	useStore.setState({ accounts: [{ id: "desk", provider: "claude", dir: "/tmp/desk", name: "Desk" }], activeAccounts: {} });
+	useRecentUsageMock.mockReturnValue({
+		u5: {
+			claude: emptyUsage(),
+			codex: emptyUsage(),
+			codexAccounts: [],
+			claudeLogins: [
+				servedLogin("desk", { capturedAt: now, fiveHour: { usedPercent: 87, resetsAt: null } }),
+				servedLogin(null, { capturedAt: now, fiveHour: { usedPercent: 12, resetsAt: null } }),
+			],
+		},
+		u24: null,
+		collector: null,
+		setCollector: vi.fn(),
+	});
+	render(<AccountsPage embedded />);
+	const row = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
+	expect(row.textContent).toContain("12%");
+	expect(row.textContent).not.toContain("87%");
+});
+
+it.each(["claude", "codex", "antigravity"] as const)(
+	"keeps a removed %s login out under all its IDs until the registry catches up",
+	async (provider) => {
+		const id = "acc-work";
+		const dir = `${provider}-work`;
+		const profiles = (PROVIDERS[provider].accountsThroughDure ? [dir] : [dir, id]).map((referenceId) => ({
+			providerId: provider,
+			referenceId,
+			credentialGeneration: "same",
+			schemaVersion: 1,
+		}));
+		seedRegistry([{ providerId: provider, agentRan: null, profiles }]);
+		useStore.setState({ installedAgents: [provider], accounts: [{ id, provider, name: "Office", dir: `/tmp/${dir}` }] });
+		recoveryGet.mockResolvedValue({ providerId: provider, policy: null, profiles });
+		useBackendLoginRegistriesMock.mockReturnValue(
+			new Map([[provider, { providerId: provider, routeAuthority: { profileId: "local" }, policy: null, profiles }]]),
+		);
+		const view = render(<AccountsPage embedded target={{ route: "accounts", provider }} />);
+		const area = within(view.container.querySelector<HTMLElement>(`section[data-provider=${provider}]`)!);
+		if (recoveryMovesAccounts(provider)) await area.findByRole("checkbox", { name: "Office", hidden: true });
+		else expect(area.queryByRole("checkbox", { hidden: true })).toBeNull();
+		fireEvent.pointerDown(area.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t(
+					PROVIDERS[provider].accountsThroughDure ? "settings.accounts.removeAccount" : "settings.accounts.removeFromApp",
+				),
+			}),
+		);
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }));
+		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(area.queryByRole("radio", { name: "work" })).toBeNull();
+		expect(area.queryAllByRole("checkbox", { hidden: true })).toHaveLength(0);
+		expect(recoveryGet.mock.calls.filter(([id]) => id === provider).length).toBeGreaterThanOrEqual(2);
+	},
+);

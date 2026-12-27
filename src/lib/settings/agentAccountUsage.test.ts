@@ -1,0 +1,43 @@
+import { it, expect } from "vitest";
+import { accountUsageSummary, agentAccountUsage } from "./agentAccountUsage";
+import { servedLogin } from "@/test/loginUsageFixture";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
+import { setLang } from "@/lib/i18n";
+const now = 1_800_000_000;
+const reading = (data: Parameters<typeof servedLogin>[1]) => ({
+	signedIn: true,
+	usage: parseLoginUsage(servedLogin("desk", data).usage),
+});
+it("separates missing and reset readings from known room", () => {
+	setLang("en");
+	const use = (resetsAt: number) =>
+		agentAccountUsage("claude", "desk", now, null, reading({ capturedAt: now - 60, fiveHour: { usedPercent: 32, resetsAt } }));
+	const rows = [...Array(7).fill(use(now + 60)), use(now - 1), use(now - 1), agentAccountUsage("claude", "desk", now, null)].map(
+		(use) => ({ blocked: false, use }),
+	);
+	expect(accountUsageSummary(rows, undefined)).toBe("7 have room, 3 not read yet");
+});
+it("does not label loading or windowless observations as unread", () => {
+	expect(agentAccountUsage("claude", "desk", now)).toBeUndefined();
+	expect(agentAccountUsage("claude", "desk", now, null, reading({ capturedAt: now - 5 }))).toBeUndefined();
+});
+it("uses the selected model's quota group to decide whether an account is full", () => {
+	const seen = reading({
+		capturedAt: now - 60,
+		groupWindows: [
+			{ group: "Gemini", window: "5h", usedPercent: 100, resetsAt: now + 300 },
+			{ group: "Claude", window: "5h", usedPercent: 10, resetsAt: now + 300 },
+		],
+	});
+	expect(agentAccountUsage("antigravity", "desk", now, null, seen, "gemini-pro")?.full).toBe(true);
+	expect(agentAccountUsage("antigravity", "desk", now, null, seen, "claude-opus")?.full).toBe(false);
+});
+
+it("does not infer remaining room from a weekly reading after its short window reset", () => {
+	const mixed = reading({
+		capturedAt: now - 60,
+		fiveHour: { usedPercent: 100, resetsAt: now - 5 },
+		weekly: { usedPercent: 10, resetsAt: now + 600 },
+	});
+	expect(agentAccountUsage("claude", "desk", now, null, mixed)?.used).toBeLessThan(0);
+});

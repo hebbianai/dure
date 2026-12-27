@@ -1,87 +1,76 @@
+import { refreshBackendLogins, useBackendLoginRegistries, publishRecoverySettings } from "@/lib/agents/backendLoginRegistry";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	backendProfileDisplayName,
 	liveAgentsByLogin,
 	observeRecoveryChoices,
-	type RecoveryChoiceObservation,
 	recoveryProviders,
 } from "@/lib/agents/accountRecoveryOverview";
 import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import {
-	accountChoices,
-	loginDirectoryAmong,
-} from "@/lib/agents/registeredLoginAccounts";
+import { accountChoices, loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import {
-	createAccountRecoveryClient,
-	type RecoverySettingsSnapshot,
-} from "@/lib/ipc/dureAccountRecovery";
+import { createAccountRecoveryClient, type RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import {
 	type DureBackendProfileChoice,
 	type DureBackendProfileSummary,
 	listDureBackendProfiles,
 } from "@/lib/ipc/dureBackendProfiles";
 import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
+import { pendingLoginIds } from "@/lib/agents/accountProfilesStoreSlice";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
-export interface AccountRecoveryInitialTarget {
+interface AccountRecoveryInitialTarget {
 	readonly backendId?: string;
 	readonly provider?: Provider;
-	readonly paused?: boolean;
+	readonly providers?: readonly Provider[];
 }
 
-export function useAccountRecoverySettings(
-	initial?: AccountRecoveryInitialTarget,
-) {
+export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarget) {
+	const queued = useStore((state) => state.accountsToForget);
 	const accounts = useStore((state) => state.accounts);
 	const agents = useStore((state) => state.agents) ?? [];
 	const agentActivity = useStore((state) => state.agentActivity) ?? {};
 	const sshHosts = useStore((state) => state.sshHosts) ?? [];
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const supportedProviders = useMemo(() => recoveryProviders(), []);
-	const initialProvider =
-		initial?.provider && supportedProviders.includes(initial.provider)
-			? initial.provider
-			: "codex";
+	const provider = initial?.provider ?? "codex";
 
 	const [profiles, setProfiles] = useState<DureBackendProfileSummary[]>([]);
-	const [backendId, setBackendId] = useState<string | undefined>(
-		initial?.backendId,
-	);
-	const [provider, setProvider] = useState<Provider>(initialProvider);
+	const [backendId, setBackendId] = useState<string | undefined>(initial?.backendId);
+	const list = !backendId
+		? []
+		: !initial?.providers
+			? [provider]
+			: backendId === "local"
+				? initial.providers
+				: supportedProviders;
+	const {
+		registries,
+		failed,
+		loading: pending,
+	} = useBackendLoginRegistries(backendId ?? "local", list, { open: true, observe: true });
+	const entry = registries.get(provider);
+	const loading = pending.has(provider);
+	const key = JSON.stringify([backendId, provider]);
+	const [errors, setErrors] = useState<Record<string, string | undefined>>({});
+	const setError = (message?: string) => setErrors((current) => ({ ...current, [key]: message }));
 	const [observed, setSnapshot] = useState<RecoverySettingsSnapshot>();
 	const [enabled, setEnabled] = useState(false);
 	const [continueAfterReset, setContinueAfterReset] = useState(false);
 	const [selected, setSelected] = useState<string[]>([]);
-	const [error, setError] = useState<string>();
-	const [loading, setLoading] = useState(false);
-	const [saving, setSaving] = useState(false);
-	const [revision, setRevision] = useState(0);
+	const [savingFor, setSaving] = useState<Record<string, boolean>>({});
+	const [profileError, setProfileError] = useState<string>();
 
 	useEffect(() => {
 		if (initial?.backendId) setBackendId(initial.backendId);
 	}, [initial?.backendId]);
 
-	useEffect(() => {
-		if (initial?.provider && supportedProviders.includes(initial.provider)) {
-			setProvider(initial.provider);
-		}
-	}, [initial?.provider, supportedProviders]);
-
-	const snapshot =
-		observed?.providerId === provider &&
-		observed.routeAuthority.profileId === backendId
-			? observed
-			: undefined;
-	const client = useMemo(
-		() => (backendId ? createAccountRecoveryClient(backendId) : undefined),
-		[backendId],
-	);
-	const viewed = useRef({ client, provider });
-	viewed.current = { client, provider };
+	const snapshot = observed?.providerId === provider && observed.routeAuthority?.profileId === backendId ? observed : undefined;
+	const client = useMemo(() => (backendId ? createAccountRecoveryClient(backendId) : undefined), [backendId]);
+	const reloading = useRef<string | undefined>(undefined);
 	useEffect(() => {
 		let current = true;
 		void listDureBackendProfiles()
@@ -94,14 +83,13 @@ export function useAccountRecoverySettings(
 				});
 			})
 			.catch((reason: unknown) => {
-				if (current) setError(String(reason));
+				if (current) setProfileError(String(reason));
 			});
 		return () => {
 			current = false;
 		};
 	}, []);
-	const local =
-		profiles.find((profile) => profile.id === backendId)?.kind === "local";
+	const local = profiles.find((profile) => profile.id === backendId)?.kind === "local";
 	// App accounts are offered only on this computer's backend, where the app
 	// registers them.
 	const choicesOf = (next: RecoverySettingsSnapshot | undefined) =>
@@ -114,125 +102,59 @@ export function useAccountRecoverySettings(
 			names: next?.names,
 		});
 	useEffect(() => {
-		setSnapshot(undefined);
-		if (!client || initial?.paused || (initial?.provider && initialProvider !== provider)) return;
-		let current = true;
-		setLoading(true);
-		setError(undefined);
-		void client
-			.get(provider, undefined, { observeLogins: true })
-			.then((next) => {
-				if (!current) return;
-				setSnapshot(next);
-				setEnabled(next.policy?.enabled ?? false);
-				setContinueAfterReset(next.policy?.continueAfterReset ?? false);
-				// One login stays one choice whichever of its IDs the policy names.
-				const { choiceOf } = choicesOf(next);
-				setSelected([
-					...new Set(
-						next.policy?.accounts.map((account) =>
-							choiceOf(account.profile.referenceId),
-						) ?? [],
-					),
-				]);
-			})
-			.catch((reason: unknown) => {
-				if (current) setError(String(reason));
-			})
-			.finally(() => {
-				if (current) setLoading(false);
-			});
-		return () => {
-			current = false;
-		};
-	}, [client, provider, revision, initial?.paused, initial?.provider, initialProvider]);
-	const { choices, choiceOf } = choicesOf(snapshot);
+		// A sign-in updates the shared login list but must leave the draft
+		// and its original policy revision in place for conflict detection.
+		if (reloading.current === key) {
+			if (loading) return;
+			reloading.current = undefined;
+			if (entry) setSnapshot((held) => held && { ...entry, policy: held.policy });
+			return;
+		}
+		reloading.current = undefined;
+		const next = loading || failed.has(provider) ? undefined : entry;
+		setSnapshot(next);
+		setEnabled(next?.policy?.enabled ?? false);
+		setContinueAfterReset(next?.policy?.continueAfterReset ?? false);
+		const { choiceOf } = choicesOf(next);
+		setSelected([...new Set(next?.policy?.accounts.map((a) => choiceOf(a.profile.referenceId)) ?? [])]);
+	}, [entry, provider, backendId, loading, failed.has(provider)]);
+	const { choices: all, choiceOf } = choicesOf(snapshot);
+	const hidden = local && queued?.length ? pendingLoginIds(queued, provider, snapshot?.profiles ?? []) : undefined;
+	if (hidden) for (const a of accounts) if (a.provider === provider) hidden.delete(choiceOf(a.id));
+	const choices = hidden ? all.filter((choice) => !hidden.has(choice.id)) : all;
 	const options = new Map(choices.map(({ id, name }) => [id, name]));
 	const nowSec = Date.now() / 1000;
-	const running = useMemo(
-		() =>
-			backendId
-				? liveAgentsByLogin({
-						agents,
-						displayStates,
-						agentActivity,
-						backendProfileId: backendId,
-						provider,
-						choiceOf,
-					})
-				: {
-						byLogin: new Map(),
-						defaultLoginAgents: [],
-						totalLive: 0,
-					},
-		[agents, displayStates, agentActivity, backendId, provider, choiceOf],
-	);
-	const observations: readonly RecoveryChoiceObservation[] = useMemo(
-		() =>
-			observeRecoveryChoices({
-				choices,
-				runningByLogin: running.byLogin,
-				nowSec,
-			}),
-		[choices, running.byLogin, nowSec],
-	);
+	const running = backendId
+		? liveAgentsByLogin({ agents, displayStates, agentActivity, backendProfileId: backendId, provider, choiceOf })
+		: { byLogin: new Map(), defaultLoginAgents: [] };
+	const observations = observeRecoveryChoices({ choices, runningByLogin: running.byLogin, nowSec });
 
 	function profileLabel(profile: DureBackendProfileChoice): string {
-		const full =
-			profiles.find((candidate) => candidate.id === profile.id) ?? profile;
-		return backendProfileDisplayName(
-			full,
-			sshHosts,
-			t("common.backend.thisComputer"),
-		);
+		const full = profiles.find((candidate) => candidate.id === profile.id) ?? profile;
+		return backendProfileDisplayName(full, sshHosts, t("common.backend.thisComputer"));
 	}
 
 	function allowAll() {
-		setSelected((current) => {
-			const next = [...current];
-			for (const choice of choices) {
-				if (!next.includes(choice.id)) next.push(choice.id);
-			}
-			return next;
-		});
+		setSelected((current) => [...new Set([...current, ...choices.map((choice) => choice.id)])]);
 	}
 
-	/** Reads the accounts again and keeps what was changed but not saved, with
-	 * the policy it was changed from: a save still conflicts with a newer one. */
-	async function reloadAccounts() {
-		const view = client;
-		if (!view) return;
-		const shown = () =>
-			viewed.current.client === view && viewed.current.provider === provider;
-		try {
-			const next = await view.get(provider, undefined, { observeLogins: true });
-			if (shown())
-				setSnapshot((held) => (held ? { ...next, policy: held.policy } : held));
-		} catch (reason) {
-			if (shown()) setError(String(reason));
-		}
+	function reloadAccounts() {
+		reloading.current = key;
+		if (backendId) return refreshBackendLogins(backendId, provider);
 	}
 
 	async function save() {
-		if (!client || !snapshot) return;
-		setSaving(true);
+		if (!client || !snapshot || loading) return;
+		setSaving((keys) => ({ ...keys, [key]: true }));
 		setError(undefined);
 		try {
 			const permitted: RecoveryAccount[] = [];
 			for (const referenceId of selected) {
+				if (hidden?.has(referenceId)) continue;
 				let profile =
-					snapshot.profiles.find(
-						(entry) => entry.referenceId === referenceId,
-					) ??
-					snapshot.policy?.accounts.find(
-						(entry) => entry.profile.referenceId === referenceId,
-					)?.profile;
-				const account = local
-					? accounts.find(
-							(entry) =>
-								entry.provider === provider && entry.id === referenceId,
-						)
-					: undefined;
+					snapshot.profiles.find((entry) => entry.referenceId === referenceId) ??
+					snapshot.policy?.accounts.find((entry) => entry.profile.referenceId === referenceId)?.profile;
+				const account = local ? accounts.find((entry) => entry.provider === provider && entry.id === referenceId) : undefined;
 				if (!profile && account) {
 					// Registration is an explicit local offer; remote selection never copies credentials.
 					const registered = await registerDureProviderCredentialProfile(
@@ -250,8 +172,7 @@ export function useAccountRecoverySettings(
 						credentialGeneration: registered.credential_generation!,
 					};
 				}
-				if (!profile)
-					throw new Error("provider_credential_profile_unavailable");
+				if (!profile) throw new Error("provider_credential_profile_unavailable");
 				permitted.push({
 					profile,
 					name: options.get(referenceId) ?? referenceId,
@@ -269,25 +190,21 @@ export function useAccountRecoverySettings(
 				},
 				snapshot.routeAuthority,
 			);
-			setSnapshot({
+			const next = {
 				...snapshot,
 				policy,
 				profiles: [
 					...snapshot.profiles,
 					...permitted
 						.map((account) => account.profile)
-						.filter(
-							(profile) =>
-								!snapshot.profiles.some(
-									(old) => old.referenceId === profile.referenceId,
-								),
-						),
+						.filter((profile) => !snapshot.profiles.some((old) => old.referenceId === profile.referenceId)),
 				],
-			});
+			};
+			if (entry) publishRecoverySettings(provider, entry, next);
 		} catch (reason) {
 			setError(String(reason));
 		} finally {
-			setSaving(false);
+			setSaving((keys) => ({ ...keys, [key]: false }));
 		}
 	}
 	const profile = profiles.find((candidate) => candidate.id === backendId);
@@ -299,8 +216,7 @@ export function useAccountRecoverySettings(
 				? {
 						profileId: profile.id,
 						name: profileLabel(profile),
-						loginDirectory: (id: string) =>
-							loginDirectoryAmong(provider, id, snapshot.profiles),
+						loginDirectory: (id: string) => loginDirectoryAmong(provider, id, snapshot.profiles),
 					}
 				: undefined,
 		snapshot,
@@ -310,7 +226,8 @@ export function useAccountRecoverySettings(
 		backendId,
 		setBackendId,
 		provider,
-		setProvider,
+		registries,
+		failed,
 		supportedProviders,
 		enabled,
 		setEnabled,
@@ -322,11 +239,14 @@ export function useAccountRecoverySettings(
 		options: choices,
 		observations,
 		defaultLoginAgents: running.defaultLoginAgents,
-		error,
+		error: errors[key] ?? profileError,
 		loading,
-		saving,
+		saving: !!savingFor[key],
 		ready: snapshot !== undefined,
 		save,
-		refresh: () => setRevision((value) => value + 1),
+		refresh: () => {
+			setError();
+			if (backendId) void refreshBackendLogins(backendId, provider);
+		},
 	};
 }

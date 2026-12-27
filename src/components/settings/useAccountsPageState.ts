@@ -17,11 +17,10 @@ export function useAccountsPageState() {
   const activity = useStore(s => s.agentActivity);
   const display = useAgentAttention(s => s.displayStates);
   const skip = useStore(s => s.skipPermissions);
-  const forget = useStore(s => s.accountsToForget);
-  const register = useStore(s => s.addRegisteredLogins);
+  const presentations = useStore(s => s.agentRuntimeLaunchPresentation);
   return {
     agents: agents.filter(agent => presentedAgentDisplayState(display[agent.id], activity[agent.id]) !== "exited"),
-    skip, register, forget,
+    skip, presentations,
     accounts,
     activeAccounts,
     addAccount,
@@ -30,19 +29,19 @@ export function useAccountsPageState() {
 }
 
 // Only a successful listing is evidence that an account folder is missing.
-export function useAccountFolders(accounts: ReturnType<typeof useAccountsPageState>["accounts"]) {
+export function useAccountFolders(accounts: ReturnType<typeof useAccountsPageState>["accounts"], local: boolean) {
   const [root, setRoot] = useState<string>();
   const [folders, setFolders] = useState<Set<string>>();
   useEffect(() => {
+    if (local && !root) void appHomeInfo().then(home => setRoot(`${home.appRoot}/accounts`)).catch(() => {});
+  }, [local, root]);
+  useEffect(() => {
+    if (!root || !local) return;
     let current = true;
-    void appHomeInfo().then(home => {
-      const path = `${home.appRoot}/accounts`;
-      if (current) setRoot(path);
-      return listDir(path, true);
-    }).then(entries => {
+    void listDir(root, true).then(entries => {
       if (current) setFolders(new Set(entries.filter(entry => entry.isDir).map(entry => entry.name)));
     }).catch(() => { if (current) setFolders(undefined); });
     return () => { current = false; };
-  }, [accounts]);
+  }, [accounts, local, root]);
   return {root, folders};
 }

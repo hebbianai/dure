@@ -1078,7 +1078,7 @@ Runs that come due meanwhile are recorded as skipped, and Don't trust pauses the
 schedule. Only the person can answer: never try to, and never enable a schedule
 that they paused so.
 Where no app can ask, a Claude run without a trust decision in its account fails
-with `schedule_claude_project_trust_required`; bypass approvals does not grant
+with `schedule_claude_project_trust_required`; choosing “Don't ask” does not grant
 folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.

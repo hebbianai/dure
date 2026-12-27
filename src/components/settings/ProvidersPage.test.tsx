@@ -36,11 +36,13 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	}),
 }));
 
+import { projectProviderCliUpdateNotice } from "@/lib/updates/providerCliUpdateSource";
+import { resetUpdateNotices } from "@/lib/updates/updateNotice";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
-import { providerPreflight } from "@/lib/ipc";
+import { providerPreflight, providerWiringStatus } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS, type Provider } from "@/types";
@@ -50,6 +52,7 @@ const setInstalled = (providers: Provider[]) => {
 };
 
 beforeEach(() => {
+	mocks.refreshInstalledProviders.mockReset().mockResolvedValue(true);
 	useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" } });
 	setInstalled([]);
 });
@@ -86,20 +89,24 @@ describe("ProvidersPage 열거", () => {
 });
 
 describe("ProvidersPage 능력 표", () => {
-	it("provider마다 능력 점수를 낸다", async () => {
+	it("shows one capability score when each provider’s details are opened", async () => {
 		setInstalled([]);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getAllByText("이 앱이 쓸 수 있는 것").length).toBeGreaterThan(0));
-		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(availableProviders().length);
+		for(const provider of availableProviders()){
+			const row=within(screen.getByText(PROVIDERS[provider].label).closest("section")!);
+			fireEvent.click(row.getByText(t("common.details")));
+			expect(await row.findAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(1);
+		}
 	});
 
-	it("지원하는 능력은 그것을 수행하는 명령을 함께 보여준다", async () => {
+	it("shows the command for each supported capability in Details", async () => {
 		setInstalled([]);
 		render(<AccountsPage embedded />);
 		const claude = await waitFor(
 			() => screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement,
 		);
-		expect(within(claude).getByText("이어서 하기")).toBeTruthy();
+		fireEvent.click(within(claude).getByText(t("common.details")));
+		expect(await within(claude).findByText("이어서 하기")).toBeTruthy();
 		// "지원함"만 쓰면 그게 무엇으로 되는지 알 수 없다.
 		expect(within(claude).getByText(PROVIDERS.claude.resumeCmd as string)).toBeTruthy();
 	});
@@ -121,7 +128,6 @@ describe("ProvidersPage install", () => {
 	beforeEach(() => {
 		setDesktopPlatform("macos");
 		mocks.openStartSignIn.mockClear();
-		mocks.refreshInstalledProviders.mockReset().mockResolvedValue(undefined);
 		vi.mocked(providerPreflight).mockImplementation(async () => {
 			throw new Error("no backend in test");
 		});
@@ -135,6 +141,7 @@ describe("ProvidersPage install", () => {
 		});
 		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		fireEvent.click(within(kimi).getByText(t("common.details")));
 		const install = await waitFor(() =>
 			within(kimi).getByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) }),
 		);
@@ -175,6 +182,7 @@ describe("ProvidersPage install", () => {
 		});
 		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		fireEvent.click(within(kimi).getByText(t("common.details")));
 		await waitFor(() =>
 			expect(within(kimi).getByText(t("settings.providers.cli.versionFailed", { command: "kimi" }))).toBeTruthy(),
 		);
@@ -189,6 +197,7 @@ describe("ProvidersPage install", () => {
 		vi.mocked(providerPreflight).mockImplementation(() => new Promise(() => {}));
 		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		fireEvent.click(within(kimi).getByText(t("common.details")));
 		await waitFor(() => expect(within(kimi).getByText(t("common.checking"))).toBeTruthy());
 		const title = within(kimi).getByText("CLI");
 		expect(title.parentElement?.querySelector("p")).toBeNull();
@@ -197,6 +206,7 @@ describe("ProvidersPage install", () => {
 	it("does not call an unchecked CLI missing", async () => {
 		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		fireEvent.click(within(kimi).getByText(t("common.details")));
 		await waitFor(() => expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy());
 		expect(within(kimi).queryByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) })).toBeNull();
 	});
@@ -228,6 +238,7 @@ describe("ProvidersPage install", () => {
 });
 
 it("distinguishes a pending or failed probe from a computer with no installed agents", async () => {
+	mocks.refreshInstalledProviders.mockResolvedValueOnce(false).mockResolvedValue(true);
 	vi.mocked(providerPreflight).mockRejectedValue(new Error("offline"));
 	const view = render(<AccountsPage embedded />);
 	const status = () => view.container.querySelector('[data-section=providers] > [role=status]')?.textContent;
@@ -238,4 +249,32 @@ it("distinguishes a pending or failed probe from a computer with no installed ag
 	fireEvent.click(screen.getByRole("button",{name:t("common.recheck")}));
 	await waitFor(() => expect(status()).toBe(t("settings.agents.empty")));
 	expect(screen.getByText(t("settings.providers.install.title")).closest("details")?.open).toBe(false);
+});
+
+it("shows known CLI problems and updates on closed rows without starting per-provider probes", async () => {
+	setInstalled(["claude", "codex"]);
+	projectProviderCliUpdateNotice({
+		updates: [{ provider: "claude", installedVersion: "1", latestVersion: "2", plan: null, resolvedPath: null, docsUrl: "" }],
+		indeterminate: [],
+	});
+	vi.mocked(providerPreflight).mockClear();
+	vi.mocked(providerWiringStatus).mockResolvedValue({
+		claude: { managedHooksPublished: true },
+		codex: { overlay: { trustRekeyed: false } },
+	} as never);
+	try {
+		render(<AccountsPage embedded />);
+		const summary = (p: Provider) => screen.getByText(PROVIDERS[p].label).closest("summary")!;
+		await waitFor(() => expect(summary("claude").textContent).toContain(t("settings.agentTooling.status.updateAvailable")));
+		expect(summary("codex").textContent).toContain(t("settings.agents.hookTrust"));
+		expect(providerPreflight).not.toHaveBeenCalled();
+		expect(screen.queryByText("이 앱이 쓸 수 있는 것")).toBeNull();
+		vi.mocked(providerPreflight).mockImplementation(
+			async ({ provider }) => ({ provider, ready: false, status: "version_failed", message: "blocked" }) as never,
+		);
+		fireEvent.click(screen.getByRole("button", { name: t("common.recheck") }));
+		await waitFor(() => expect(summary("codex").textContent).toContain(t("settings.providers.cli.unusable")));
+	} finally {
+		resetUpdateNotices();
+	}
 });

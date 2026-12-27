@@ -1,26 +1,37 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
 import type { TeamFlowsActions, TeamFlowsSnapshot } from "@/lib/team/flows/flowsModel";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
-vi.mock("@/components/settings/AccountsPage", () => ({
-  AccountsPage: ({target}: {target: {server?: string; provider?: string}}) => (
-    <div data-section="accounts">
-      <div data-section="providers">Accounts</div>
-      <div data-testid="account-recovery">{target.server ?? ""}:{target.provider ?? ""}</div>
-    </div>
-  ),
+const reads = vi.hoisted(()=>({get:vi.fn(),servers:vi.fn(),trust:vi.fn(),home:vi.fn(async()=>({appRoot:"/demo"}))}));
+vi.mock("@/lib/ipc/hmux",async original=>({...await original<typeof import("@/lib/ipc/hmux")>(),appHomeInfo:reads.home}));
+vi.mock("@/lib/ipc/dureBackendProfiles",async original=>({
+  ...await original<typeof import("@/lib/ipc/dureBackendProfiles")>(),
+  listDureBackendProfiles: async()=>[{id:"local",kind:"local",default:true},{id:"work-server",kind:"ssh"}],
 }));
-
-vi.mock("@/components/settings/GeneralPage", async (load) => ({
-  ...await load<typeof import("./GeneralPage")>(),
-  AgentSettings: () => <div>Agent settings</div>,
+vi.mock("@/lib/ipc/dureAccountRecovery",async original=>({
+  ...await original<typeof import("@/lib/ipc/dureAccountRecovery")>(),
+  createAccountRecoveryClient:(profile:string)=>({get:(provider:string,...args:unknown[])=>reads.get(profile,provider,...args)}),
 }));
+vi.mock("@/lib/ipc/dureAccountServers",()=>({listAccountServers:reads.servers}));
+vi.mock("./useTrustedFolders",()=>({useTrustedFolders:()=>{reads.trust();return {places:[]}}}));
+beforeEach(()=>{
+  reads.get.mockReset().mockImplementation(async (profileId,providerId)=>({
+    providerId,profiles:[],policy:null,routeAuthority:{profileId},agentRan:null,
+  }));
+  reads.servers.mockReset().mockResolvedValue([]);
+  reads.trust.mockReset();
+  reads.home.mockClear();
+  useStore.setState({installedAgents:["claude","codex"],accounts:[]});
+});
+const installed = ()=>document.querySelector('[data-section="accounts"]');
+const rule = ()=>document.querySelector<HTMLElement>('[data-slot="account-recovery-settings"]');
+const providerRow = (p:string)=>document.querySelector<HTMLDetailsElement>(`section[data-provider="${p}"] > details`)!;
 
 vi.mock("@/components/settings/MobileConnectivityPage", () => ({
   MobileConnectivityPage: () => <div>Mobile page body</div>,
@@ -53,7 +64,7 @@ describe("SettingsDialog", () => {
     render(<SettingsDialog onClose={vi.fn()} />);
 
     expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
-    expect(screen.queryByText("Accounts")).toBeNull();
+    expect(installed()).toBeNull();
   });
 
   it("keeps a single page title above the theme section", () => {
@@ -66,15 +77,15 @@ describe("SettingsDialog", () => {
   it("still honors an explicit initialPage", () => {
     render(<SettingsDialog onClose={vi.fn()} initialPage="accounts" />);
 
-    expect(screen.getByText("Accounts")).toBeTruthy();
+    expect(installed()).toBeTruthy();
   });
 
   it("keeps its page when Settings is asked for again without one, as by ⌘,", () => {
     const { rerender } = render(<SettingsDialog onClose={vi.fn()} initialPage="accounts" />);
     rerender(<SettingsDialog onClose={vi.fn()} />);
-    expect(screen.getByText("Accounts")).toBeTruthy();
+    expect(installed()).toBeTruthy();
     rerender(<SettingsDialog onClose={vi.fn()} initialPage="appearance" />);
-    expect(screen.queryByText("Accounts")).toBeNull();
+    expect(installed()).toBeNull();
   });
 
   it("finds folded settings from Basic and opens the matching section only on Enter", () => {
@@ -82,9 +93,9 @@ describe("SettingsDialog", () => {
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
     expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
     fireEvent.change(input, { target: { value: t("settings.accounts.rename") } });
-    expect(screen.queryByText("Accounts")).toBeNull();
+    expect(installed()).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByText("Accounts").closest('[data-section="accounts"]')).toBeTruthy();
+    expect(installed()).toBeTruthy();
     expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
   });
 
@@ -245,7 +256,7 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("Mobile page body")).toBeTruthy();
   });
 
-  it("opens Automatic account recovery inside Accounts in Basic mode and forwards server/provider deep links", () => {
+  it("opens Automatic account recovery inside Accounts in Basic mode and forwards server/provider deep links", async () => {
     const held = useStore.getState().uiPrefs;
     try {
       useStore.setState((state) => ({
@@ -259,9 +270,8 @@ describe("SettingsDialog", () => {
           initialProvider="codex"
         />,
       );
-      expect(screen.getByTestId("account-recovery").textContent).toBe(
-        "work-server:codex",
-      );
+      await waitFor(()=>expect(rule()?.textContent).toContain("work-server"));
+      expect(providerRow("codex").contains(rule())).toBe(true);
       cleanup();
 
       render(<SettingsDialog onClose={vi.fn()} />);
@@ -272,7 +282,7 @@ describe("SettingsDialog", () => {
         target: { value: t("settings.recovery.title") },
       });
       fireEvent.keyDown(input, { key: "Enter" });
-      expect(screen.getByTestId("account-recovery")).toBeTruthy();
+      await waitFor(()=>expect(rule()?.contains(document.activeElement)).toBe(true));
       expect(
         screen.queryByText(
           t("settings.nav.beta", { label: t("settings.recovery.title") }),
@@ -297,4 +307,74 @@ it.each(["accounts","providers","agentTooling","usage"] as const)("opens and scr
   } finally {
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   }
+});
+
+it("keeps the linked provider when another section opens and loads account tools only on demand", async () => {
+  useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
+  render(<SettingsDialog initialPage="accounts" initialProvider="claude" onClose={vi.fn()} />);
+  await waitFor(() => expect(rule()).toBeTruthy());
+  expect(reads.servers).not.toHaveBeenCalled();
+  expect(reads.trust).not.toHaveBeenCalled();
+  expect(reads.home).toHaveBeenCalledOnce();
+  const linked = "claude";
+  const observed = () =>
+    reads.get.mock.calls.filter(([, provider, , options]) => provider === linked && options?.observeLogins);
+  expect(observed()).toHaveLength(1);
+  fireEvent.click(screen.getByText(t("settings.stats.title")));
+  await waitFor(() => expect(document.querySelector("[data-section=usage]")?.hasAttribute("open")).toBe(true));
+  expect(providerRow("claude").open).toBe(true);
+  fireEvent.click(screen.getByText(t("settings.accounts.toolServers")));
+  await waitFor(() => expect(reads.servers).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByText(t("settings.trustedFolders.title")));
+  await waitFor(() => expect(reads.trust).toHaveBeenCalled());
+  expect(observed()).toHaveLength(1);
+});
+it("opens Details for the provider named in a CLI link", async () => {
+  render(<SettingsDialog initialPage="providers" initialProvider="codex" onClose={vi.fn()} />);
+  await waitFor(() =>
+    expect(providerRow("codex").querySelector("details[data-provider-details]")?.hasAttribute("open")).toBe(true),
+  );
+  expect(providerRow("claude").open).toBe(false);
+});
+it("selects a server, reports failed registries and ignores late local answers", async () => {
+  let resolve!: (value: unknown) => void;
+  const held = new Promise((r) => {
+    resolve = r;
+  });
+  reads.get.mockImplementation((profileId) => (profileId === "local" ? held : Promise.reject(new Error("offline"))));
+  render(<SettingsDialog initialPage="agents" onClose={vi.fn()} />);
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const select = await screen.findByRole("combobox", { name: t("settings.recovery.server") });
+  fireEvent.keyDown(select, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "work-server" }));
+  await screen.findByText(t("settings.backends.status.unreachable"));
+  resolve({ profiles: [], providerId: "claude", policy: null, routeAuthority: { profileId: "local" } });
+  await waitFor(() => expect(installationHasNoRows()).toBe(true));
+  expect(screen.getByText(t("settings.general.defaultAgentPane.title"))).toBeTruthy();
+  expect(screen.getByText(t("settings.backends.status.unreachable"))).toBeTruthy();
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  function installationHasNoRows() {
+    return document.querySelector("section[data-provider]") === null;
+  }
+});
+
+it.each([
+  ["settings.nav.keyword.agentPane", "[data-part=pane]"],
+  ["settings.nav.keyword.permissionPrompts", "[data-part=permissions]"],
+  ["settings.nav.keyword.activeAccount", "[data-part=next]"],
+  ["settings.accounts.add", "[data-part=add]"],
+  ["settings.recovery.continueAfterReset", "[data-part=reset]"],
+  ["settings.accounts.rename", "[data-part=actions]"],
+  ["settings.nav.keyword.otherAgents", "[data-install-agents]"],
+  ["settings.providers.rawFiles.title", "[data-provider-details]"],
+  ["settings.agentTooling.title", "[data-section=agentTooling]"],
+  ["settings.stats.title", "[data-section=usage]"],
+])("takes the %s search hit to its real control", async (key, selector) => {
+  useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
+  render(<SettingsDialog onClose={vi.fn()} />);
+  const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+  fireEvent.change(input, { target: { value: t(key) } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(document.activeElement?.closest(selector)).toBeTruthy());
+  expect(document.activeElement?.closest("details:not([open])")).toBeNull();
 });

@@ -60,8 +60,8 @@ export function LaunchPermissions() {
 	} = useAgentLaunchPreferences();
 	const providers = availableProviders.filter((p) => PROVIDERS[p].skipPermFlag);
 	const [confirm, setConfirm] = useState<Provider | readonly Provider[]>();
-	const bypassed = providers.filter((p) => skipPermissions[p]);
-	const disabled = updating || !permissionsReady || !providers.length;
+	const bypassed = (Object.keys(skipPermissions) as Provider[]).filter((p) => skipPermissions[p]);
+	const disabled = updating || !permissionsReady || (!providers.length && !bypassed.length);
 	const label = t("settings.agents.permissions");
 	const question = confirm && (
 		<InlineConfirmRow
@@ -77,7 +77,7 @@ export function LaunchPermissions() {
 		/>
 	);
 	return (
-		<div className="flex flex-col gap-2" data-setting={label}>
+		<div className="flex flex-col gap-2" data-part="permissions" data-setting={label}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<span className="text-sm font-medium">{label}</span>
 				<div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>
@@ -87,13 +87,16 @@ export function LaunchPermissions() {
 							role="radio"
 							type="button"
 							size="sm"
-							aria-checked={permissionsReady && (bypass ? bypassed.length === providers.length : !bypassed.length)}
+							aria-checked={
+								permissionsReady &&
+								(bypass ? providers.length > 0 && providers.every((p) => skipPermissions[p]) : !bypassed.length)
+							}
 							variant="outline"
 							className="aria-checked:bg-glass-tint-selected"
 							disabled={disabled}
 							onClick={() => {
 								setConfirm(bypass ? providers : undefined);
-								if (!bypass) updatePermissions(providers, false);
+								if (!bypass) updatePermissions([...new Set([...providers, ...bypassed])], false);
 							}}
 							onKeyDown={(event) => {
 								if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) return;
