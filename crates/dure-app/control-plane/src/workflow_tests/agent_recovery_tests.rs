@@ -4152,7 +4152,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         // The short window is the fuller one, and the line is about the week.
         let reading = |id: &str, weekly: f64, hours: i64| {
             json!({"credentialId":id, "capturedAt":now-60, "attemptedAt":now-60, "error":null,
-                "rateLimits":[{"limitId":"codex", "usedPercent":60.0, "resetsAt":now+600,
+                "rateLimits":[{"limitId":"codex", "usedPercent":30.0, "resetsAt":now+600,
                     "usedPercentWeekly":weekly, "weeklyResetsAt":now+hours*3600}]})
         };
         fs::write(
