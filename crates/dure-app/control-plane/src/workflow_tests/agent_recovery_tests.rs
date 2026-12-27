@@ -4224,6 +4224,41 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
             (login(id), Value::Null)
         );
     }
+    // A start from the phone that names no account has none to weigh against
+    // the list, and one that names the system login keeps it.
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let system = json!({"kind":"provider_default"});
+    let from_phone = async |key: &str, named: Option<&Value>| {
+        let mut body = json!({"schemaVersion":1, "idempotencyKey":key, "providerId":"codex",
+            "note":"Describe the changes", "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "place":{"kind":"project", "projectId":"child-result-project"}});
+        if let Some(named) = named {
+            body["executionProfile"] = named.clone();
+        }
+        let phone = crate::agent_start::Source::Phone;
+        let result = crate::agent_start::start(&state, &authority, phone, &body)
+            .await
+            .unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"]["reason"].clone(),
+        )
+    };
+    assert_eq!(
+        from_phone("phone", None).await,
+        (login("home"), json!("first"))
+    );
+    assert_eq!(
+        from_phone("phone", None).await,
+        (login("home"), json!("planned"))
+    );
+    assert_eq!(
+        from_phone("phone-system", Some(&system)).await,
+        (system.clone(), Value::Null)
+    );
     // An account taken off the list is never used, nor left by itself.
     state
         .store

@@ -60,6 +60,7 @@ pub(crate) struct Launch<'a> {
 pub(super) async fn choose(
     state: &ServiceState,
     request: &mut AgentSpawnPreviewIntentV1,
+    names_account: bool,
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     root: &std::path::Path,
@@ -98,7 +99,10 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let Some(limit) = login.launch_limit(model, now) else {
-        if choice != Choice::Automatic || existing.is_some() {
+        // The system login can't be listed, so it isn't weighed. A start that
+        // names it keeps it, and one that names no account takes a listed one.
+        let system = matches!(source, AgentExecutionProfileV1::ProviderDefault);
+        if choice != Choice::Automatic || existing.is_some() || (system && names_account) {
             return None;
         }
         let (profile, notice) = first(state, request, model, now, root).await?;
@@ -129,8 +133,8 @@ pub(super) async fn choose(
     })
 }
 
-/// The account to take first while the one the request names has room, when
-/// that is another one. The agent stays as selected without a week to say why.
+/// The account to take first while the request's own has room, when that is
+/// another one. The agent stays as selected without a week to say why.
 async fn first(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
@@ -138,11 +142,11 @@ async fn first(
     now: i64,
     root: &std::path::Path,
 ) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let source = &request.execution_profile;
-    if matches!(source, AgentExecutionProfileV1::ProviderDefault) {
-        return None;
-    }
-    let choice = chosen(state, request, model, now, root, true);
+    let system = matches!(
+        request.execution_profile,
+        AgentExecutionProfileV1::ProviderDefault
+    );
+    let choice = chosen(state, request, model, now, root, !system);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
     let login = state

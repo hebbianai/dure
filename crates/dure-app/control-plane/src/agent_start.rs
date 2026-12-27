@@ -338,6 +338,11 @@ pub(crate) async fn start(
         "includePresentationProject".into(),
         json!(project.projection().id != agent_id.as_str()),
     );
+    // The phone knows only this computer's accounts, not which one the app has
+    // selected. A person who picks none there leaves the choice to Dure.
+    if matches!(source, Source::Phone) && !cloud && !preview.contains_key("executionProfile") {
+        preview.insert("accountChoice".into(), json!("automatic"));
+    }
     let preview = Value::Object(preview);
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
@@ -459,8 +464,10 @@ pub(crate) async fn start(
     let mut result = applied;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = note_projection(note);
-    if let Some(project) = planned.get("presentationProject") {
-        result["presentationProject"] = project.clone();
+    for field in ["presentationProject", "accountNotice"] {
+        if let Some(value) = planned.get(field) {
+            result[field] = value.clone();
+        }
     }
     Ok(result)
 }
