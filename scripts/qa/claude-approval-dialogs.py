@@ -7,20 +7,26 @@ terminal until the adapter knows it, and shows a question only while the
 program names the dialog as the adapter does. This records the dialogs of the Claude Code on PATH, and
 what it draws while one does not have the keys, and replays them through the
 Host's terminal and the adapter (hmux-runtime, tests/claude_approval_dialogs.rs).
+It also checks, in default and in bypass mode, that Claude takes a person's
+answer to its questions from a waiting hook (`ANSWERED`), which needs no Rust.
 
     python3 scripts/qa/claude-approval-dialogs.py            record and check
     python3 scripts/qa/claude-approval-dialogs.py --update   keep the recordings
                                                              as the test's own
+    python3 scripts/qa/claude-approval-dialogs.py CASE...    only these; answer
+                                                             cases alone run no
+                                                             Rust test
 
 Claude runs in a disposable HOME against a local stand-in for the Messages API,
 so no credential is used. --record-only DIR writes the recordings and runs no
-test. Update them on Linux, where the disposable paths are short, or on macOS
+test and no answer case. Update them on Linux, where the disposable paths are short, or on macOS
 with TMPDIR=/tmp: a Bash dialog shows no path, so only the header and the
 event's `cwd` show the longer /private/tmp.
 """
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -143,15 +149,85 @@ CASES = {
     'questions': (ask(CHECKS, DATABASE), 60, {'takes': False, 'after': [b'\x1b[C']}),
 }
 
+LABELS = ['Fast, cheap', 'Say "hi"', '1,000 rows', 'C:\\가, D:\\나']
+SEVERAL = {'question': 'Which of these fit?', 'header': 'Several', 'multiSelect': True,
+           'options': [{'label': label, 'description': 'As it says'} for label in LABELS]}
+ONE = {**SEVERAL, 'question': 'Which one fits best?', 'header': 'One', 'multiSelect': False}
+RIGHT, ENTER = b'\x1b[C', b'\r'
+
+# Questions Claude asks twice while its hook waits: the person answers the
+# first time, the hook the second, and both tool results must be the same.
+# name: (the questions, the keys that answer them, the answers those keys give,
+# what Claude does, what else). An answer is the one label chosen or the
+# person's own words, or a list where several can be chosen. With anything
+# else, no hook answers in time, and the person answers the second time too:
+# `late` is another answer, given by the first hook, which still waits; the
+# second one ends `silent`, or with a `bare` allow without answers, or at the
+# `timeout`, in seconds, that Claude gives it.
+ANSWERED = {
+    'one-choice': (ask(DATABASE), [b'2'], ['SQLite'], "takes a hook's answer to one question", {}),
+    'several-questions': (ask(DATABASE, CHECKS, ONE), [b'2', b'1', b'3', RIGHT, b'1', b'1'],
+                          ['SQLite', ['Lint', 'End to end'], 'Fast, cheap'],
+                          "takes a hook's answers to several questions", {}),
+    # Ticked out of their order, which the answer keeps.
+    'labels': (ask(SEVERAL), [b'4', b'2', b'1', b'3', RIGHT, ENTER], [[LABELS[3], LABELS[1], LABELS[0], LABELS[2]]],
+               "takes a hook's several choices whose labels have a comma or a quote", {}),
+    'own-words': (ask(DATABASE, CHECKS),
+                  [b'3', b'None, use "DuckDB"', ENTER, b'1', b'4', b'Smoke, "both"', ENTER, ENTER, b'1'],
+                  ['None, use "DuckDB"', ['Lint', 'Smoke, "both"']], "takes the person's own words from a hook", {}),
+    'late-answer': (ask(DATABASE), [b'1'], ['PostgreSQL'],
+                    "ignores a hook's answer to a question the person already answered", {'late': ['SQLite']}),
+    'hook-without-answer': (ask(DATABASE), [b'2'], ['SQLite'],
+                            'lets the person answer after its hook ended without an answer', {'silent': True}),
+    'hook-timeout': (ask(DATABASE), [b'2'], ['SQLite'],
+                     'lets the person answer after its hook ran out of time', {'timeout': 5}),
+    'allow-without-answers': (ask(DATABASE), [b'2'], ['SQLite'],
+                              'keeps a question open that its hook allowed without answers', {'bare': True}),
+}
+
+
+def spelled(answer):
+    """An answer as Claude's own dialog writes it into `answers`.
+
+    One choice, and own words alone, stand as they are, whatever is in them.
+    Several choices are one string: joined with ", " in the order the person
+    ticked them, their own words last. In it a label, or the own words, that
+    has a double quote or a comma with a space after it is written as a JSON
+    string, with characters outside ASCII as they are. A comma without a space
+    after it, a backslash or an apostrophe alone needs no quotes. The label is
+    the one Claude asked with: its dialog draws white space as one space, and
+    then no longer knows such a label as its own.
+    """
+    if isinstance(answer, str):
+        return answer
+    return ', '.join(json.dumps(label, ensure_ascii=False) if '"' in label or ', ' in label else label
+                     for label in answer)
+
+
+def allowed(tool_input, answers=None):
+    """What a PermissionRequest hook prints to allow a question, with `answers` or without.
+
+    Answers go into Claude's own input. That input without answers is no bare
+    allow: Claude then closes the question as one the person did not answer.
+    """
+    decision = {'behavior': 'allow'}
+    if answers is not None:
+        texts = [question['question'] for question in tool_input['questions']]
+        given = dict(zip(texts, map(spelled, answers), strict=True))
+        decision['updatedInput'] = {**tool_input, 'answers': given}
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': decision}})
+
 
 class StandIn(ThreadingHTTPServer):
-    """Answers the main turn with the case's tool call, or with a background
-    agent that makes it once `agent_may_ask`."""
+    """Answers the main turn with the case's tool call, `times` over, or with
+    a background agent that makes it once `agent_may_ask`."""
     daemon_threads = True
 
-    def __init__(self, call, reads, agents, project):
+    def __init__(self, call, reads, agents, project, times=1):
         super().__init__(('127.0.0.1', 0), Reply)
-        self.call, self.reads, self.agents, self.project = call, reads, agents, project
+        self.call, self.reads, self.agents, self.project, self.times = call, reads, agents, project, times
+        # What the tools gave in the main turn.
+        self.results = []
         self.agent_may_ask = threading.Event()
         self.count = 0
 
@@ -179,7 +255,10 @@ class StandIn(ThreadingHTTPServer):
                 return []
             self.agent_may_ask.wait(60)
             return [next(call for number, call in enumerate(self.agents) if f'{AGENT_PROMPT} {number}' in said)]
-        if PROMPT not in said or results > self.reads:
+        if PROMPT not in said:
+            return []
+        self.results = [json.loads(answer) for answer in answers]
+        if results >= self.reads + self.times:
             return []
         if self.agents:
             return [('Agent', {'description': 'Check it', 'prompt': f'{AGENT_PROMPT} {number}',
@@ -245,8 +324,9 @@ class Reply(BaseHTTPRequestHandler):
 class Claude:
     """The installed Claude Code in a terminal of its own."""
 
-    def __init__(self, executable, root, project, columns, api, mode='default', ask=('Bash',)):
+    def __init__(self, executable, root, project, columns, api, mode='default', ask=('Bash',), hook_timeout=None):
         home = root / 'home'
+        self.root = root
         (home / '.claude').mkdir(parents=True)
         self.hooks = root / 'hooks.jsonl'
         self.hooks.touch()
@@ -261,10 +341,17 @@ class Claude:
         (home / '.claude' / '.claude.json').write_text(state)
         # One write each, as two agents can ask at once.
         keep = f"""printf '%s\\n' "$(cat)" >> '{self.hooks}'"""
+        if hook_timeout:
+            # The hook of the nth question then waits for the file `answer-n`,
+            # and prints it. It also ends when the case and its files are gone.
+            keep += f"""; n=$(($(wc -l < '{self.hooks}'))); echo $$ > '{root}/hook-'$n
+                while [ -e '{self.hooks}' ] && [ ! -e '{root}/answer-'$n ]; do sleep .05; done
+                cat '{root}/answer-'$n"""
         (home / '.claude' / 'settings.json').write_text(json.dumps({
             'permissions': {'defaultMode': mode, **({'ask': list(ask)} if ask else {})},
             'skipDangerousModePermissionPrompt': True,
-            'hooks': {'PermissionRequest': [{'hooks': [{'type': 'command', 'command': keep, 'timeout': 5}]}]}}))
+            'hooks': {'PermissionRequest': [{'hooks': [{'type': 'command', 'command': keep,
+                                                         'timeout': hook_timeout or 5}]}]}}))
         environment = {
             'PATH': os.environ.get('PATH', os.defpath), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
             'HOME': str(home), 'TMPDIR': str(root), 'ANTHROPIC_API_KEY': API_KEY,
@@ -305,6 +392,20 @@ class Claude:
         """The requests its hook reported."""
         return [json.loads(line) for line in self.hooks.read_text().splitlines(True) if line.endswith('\n')]
 
+    def hook_waits(self, number):
+        """Whether the hook of the question with this number still runs."""
+        try:
+            os.kill(int((self.root / f'hook-{number}').read_text()), 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def hook_says(self, number, text):
+        """Has that hook print `text` and end."""
+        whole = self.root / 'whole'
+        whole.write_text(text)
+        whole.rename(self.root / f'answer-{number}')
+
     def press(self, keys):
         for key in keys:
             os.write(self.terminal, key)
@@ -319,28 +420,85 @@ class Claude:
         os.close(self.terminal)
 
 
-def record(case, executable, version):
+@contextmanager
+def prompted(case, executable, call, columns, rest, times=1, hook_timeout=None):
+    """Claude in a disposable home, given the prompt that makes it call `call`."""
     root = Path(tempfile.mkdtemp(prefix='dure-qa-')).resolve()
     try:
-        return record_in(root, case, executable, version)
+        project = root / 'project'
+        project.mkdir()
+        (project / 'README.md').write_text('one\n')
+        tool, tool_input = call
+        call = (tool, tool_input(project) if callable(tool_input) else tool_input)
+        agents = [call, *([rest['beside']] if 'beside' in rest else [])] if 'before' in rest else []
+        api = StandIn(call, int(rest.get('reads', False)), agents, project, times)
+        threading.Thread(target=api.serve_forever, daemon=True).start()
+        claude = Claude(executable, root, project, columns, api, rest.get('mode', 'default'), rest.get('ask', ['Bash']),
+                        hook_timeout)
+        try:
+            claude.wait(lambda: '❯'.encode() in claude.output, f'{case}: Claude did not come to its prompt')
+            claude.read(1.5)
+            claude.press([PROMPT.encode(), b'\r'])
+            yield claude, api
+        finally:
+            claude.close()
+            api.shutdown()
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def record_in(root, case, executable, version):
-    (tool, tool_input), columns, rest = CASES[case]
-    project = root / 'project'
-    project.mkdir()
-    (project / 'README.md').write_text('one\n')
-    call = (tool, tool_input(project) if callable(tool_input) else tool_input)
-    agents = [call, *([rest['beside']] if 'beside' in rest else [])] if 'before' in rest else []
-    api = StandIn(call, int(rest.get('reads', False)), agents, project)
-    threading.Thread(target=api.serve_forever, daemon=True).start()
-    claude = Claude(executable, root, project, columns, api, rest.get('mode', 'default'), rest.get('ask', ['Bash']))
+def answered(case, mode, executable):
+    """Runs one case of `ANSWERED`; says what Claude no longer does, or None."""
+    questions, keys, answers, does, hook = ANSWERED[case]
+    rest = BYPASS if mode == BYPASS['mode'] else {'mode': mode}
+    broken = f'{case} ({mode}): Claude no longer {does}'
+    by_hand = f'{case} ({mode}): Claude no longer lets the person answer while its hook waits'
+
+    def opened(number, what):
+        claude.wait(lambda: len(claude.asked_for()) == number and (claude.root / f'hook-{number}').exists()
+                    and len(api.results) == number - 1 and b'kind=question' in claude.status(), what)
+        claude.read(1)
+
+    def result(number, what):
+        claude.wait(lambda: len(api.results) >= number, what)
+        return api.results[number - 1]
+
     try:
-        claude.wait(lambda: '❯'.encode() in claude.output, f'{case}: Claude did not come to its prompt')
-        claude.read(1.5)
-        claude.press([PROMPT.encode(), b'\r'])
+        with prompted(case, executable, questions, 100, rest, times=2,
+                      hook_timeout=hook.get('timeout', 600)) as (claude, api):
+            opened(1, f'{case} ({mode}): Claude no longer shows its question while its hook waits')
+            event = claude.asked_for()[0]
+            assert event['permission_mode'] == mode, f'{case}: Claude runs in {event["permission_mode"]} mode, not {mode}'
+            claude.press(keys)
+            person = result(1, by_hand)
+            for question, answer in zip(questions[1]['questions'], answers, strict=True):
+                text = f'"{question["question"]}"="{spelled(answer)}"'
+                assert text in person, (f"{case} ({mode}): Claude's own dialog no longer writes these answers as "
+                                        f'`spelled` does; it has no {text} in {person!r}')
+            opened(2, f'{case} ({mode}): Claude no longer asks again after an answer')
+            if hook:
+                ends = 1 if 'late' in hook else 2
+                if 'timeout' not in hook:
+                    says = '' if 'silent' in hook else allowed(event['tool_input'], hook.get('late'))
+                    claude.hook_says(ends, says)
+                claude.wait(lambda: not claude.hook_waits(ends), f'{case} ({mode}): Claude did not end its hook')
+                # Nothing tells that Claude read the hook's end and left the
+                # question open, so give it time to do otherwise.
+                claude.read(1)
+                assert len(api.results) == 1, f'{broken}; without the person it took {api.results[1]!r}'
+                claude.press(keys)
+            else:
+                claude.hook_says(2, allowed(event['tool_input'], answers))
+            second = result(2, broken)
+            assert second == person, f'{broken}: it took {second!r}, and from the person before {person!r}'
+    except AssertionError as failure:
+        return str(failure)
+
+
+def record(case, executable, version):
+    call, columns, rest = CASES[case]
+    with prompted(case, executable, call, columns, rest) as (claude, api):
+        agents = api.agents
         if agents:
             claude.wait(lambda: api.count > 1 + len(agents), f'{case}: the turn did not end')
             claude.read(1)
@@ -359,14 +517,11 @@ def record_in(root, case, executable, version):
             # pressed.
             claude.press([b'2'])
             claude.read(1.5)
-            settings = project / '.claude' / 'settings.local.json'
+            settings = api.project / '.claude' / 'settings.local.json'
             saved = json.loads(settings.read_text()).get('permissions', {}).get('allow', []) if settings.exists() else []
-    finally:
-        claude.close()
-        api.shutdown()
+        events = claude.asked_for()
     # The one whose dialog is open, when there are more.
     name = base64.b64decode(re.search(rb'msg=([^:]*)', status).group(1)).decode()
-    events = claude.asked_for()
     event = next((event for event in events if str(event['tool_input'].get('command')) in name), events[0])
     kept = lambda event: {field: event[field] for field in (
         'hook_event_name', 'session_id', 'agent_id', 'agent_type', 'cwd', 'tool_name', 'tool_input') if field in event}
@@ -387,9 +542,18 @@ def main():
     executable = shutil.which('claude')
     assert executable, 'no claude on PATH'
     version = subprocess.run([executable, '--version'], capture_output=True, text=True, check=True).stdout.split()[0]
-    cases = options.cases or list(CASES)
+    chosen = options.cases or [*CASES, *([] if options.record_only else ANSWERED)]
+    cases = [case for case in chosen if case not in ANSWERED]
+    answers = [(case, mode) for case in chosen if case in ANSWERED for mode in ('default', BYPASS['mode'])]
     with ThreadPoolExecutor(4) as pool:
-        recordings = list(pool.map(lambda case: record(case, executable, version), cases))
+        recording = pool.map(lambda case: record(case, executable, version), cases)
+        failures = [failure for failure in pool.map(lambda case: answered(*case, executable), answers) if failure]
+        if answers:
+            print(*failures, f'Claude Code {version} passed {len(answers) - len(failures)} of {len(answers)} answer cases',
+                  sep='\n', flush=True)
+        recordings = list(recording)
+    if not cases:
+        return int(bool(failures))
     with tempfile.TemporaryDirectory(prefix='dure-claude-dialogs-') as fresh:
         directory = KEPT if options.update else options.record_only or Path(fresh)
         directory.mkdir(parents=True, exist_ok=True)
@@ -402,11 +566,12 @@ def main():
         host, target = hmux_core_target()
         # Name the target only where it is not the host's, so a Mac shares its usual build.
         named = [] if target == host else ['--target', target]
-        return subprocess.run(
+        dialogs = subprocess.run(
             ['sh', str(REPOSITORY / 'scripts/build-hmux-product-runtime.sh'), target, '--',
              'cargo', 'test', *named, '-p', 'hmux-runtime', '--test', 'claude_approval_dialogs'],
             cwd=REPOSITORY / 'hmux',
             env={**os.environ, 'DURE_CLAUDE_DIALOG_RECORDINGS': str(directory.resolve())}).returncode
+        return dialogs or int(bool(failures))
 
 
 def hmux_core_target():
