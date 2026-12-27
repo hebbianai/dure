@@ -15,7 +15,7 @@
 // scripts/skill-install.test.mjs uses for the library layer underneath this.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -68,9 +68,9 @@ function bundledSkillNames() {
  *  process's working directory — used only by the legacy cwd-scoped
  *  `install` path, which must never run against this test file's own cwd
  *  (the shared worktree checkout). */
-function runCli(args, home, cwd, script = cliPath) {
+function runCli(args, home, cwd) {
 	try {
-		const stdout = execFileSync(process.execPath, [script, ...args], {
+		const stdout = execFileSync(process.execPath, [cliPath, ...args], {
 			encoding: "utf8",
 			env: { ...process.env, HOME: home, DURE_HOME: join(home, "dure-home") },
 			...(cwd ? { cwd } : {}),
@@ -411,16 +411,18 @@ describe("dure doctor — dure-skills dependency", () => {
 });
 
 describe("dure skills refresh", () => {
-	/** What `dure doctor` says of the skills, as the CLI in `cli`. */
-	function doctorSkills(home, cli) {
-		const module = pathToFileURL(join(cli, "lib", "skills-dependency.mjs")).href;
-		const script = `import { skillsDependency } from ${JSON.stringify(module)};
-			console.log(JSON.stringify(skillsDependency({ home: ${JSON.stringify(home)} })));`;
+	/** The answer of `call` with the skill modules of the CLI in `cli`. */
+	function inCli(cli, home, call) {
+		const module = (name) => JSON.stringify(pathToFileURL(join(cli, "lib", name)).href);
+		const script = `import { refreshSkills } from ${module("skill-install.mjs")};
+			import { skillsDependency } from ${module("skills-dependency.mjs")};
+			console.log(JSON.stringify(${call}));`;
 		const env = { ...process.env, HOME: home, DURE_HOME: join(home, "dure-home") };
 		return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env }));
 	}
+	const doctorSkills = (home, cli) => inCli(cli, home, `skillsDependency({ home: ${JSON.stringify(home)} })`);
 
-	it("updates what an older release installed, as the command dure doctor names", () => {
+	it("updates what an older release installed, when dure doctor names the command", () => {
 		const home = makeTempHome();
 		markProviderPresent(home, "claude");
 		expect(runCli(["skills", "install", "--global"], home).status).toBe(0);
@@ -433,17 +435,16 @@ describe("dure skills refresh", () => {
 		writeFileSync(target, "older\n");
 		writeFileSync(receiptFile, JSON.stringify({ ...receipt, digest, cliVersion: "0.0.1" }));
 		// This CLI as the stable release 9.9.9, where an install puts it.
-		const id = writeInstalledRelease(join(home, "cli"), "9.9.9", { cli: join(repoRoot, "cli") });
-		const bin = join(home, "cli", "versions", id, "bin");
-		const release = join(bin, "dure.mjs");
+		const bin = join(home, "cli", "versions", writeInstalledRelease(join(home, "cli"), "9.9.9"), "bin");
+		cpSync(join(repoRoot, "cli"), bin, { recursive: true });
 
 		// A source checkout has no order to a release, so it leaves the skill.
 		expect(doctorSkills(home, join(repoRoot, "cli"))).toMatchObject({ ok: false, refreshCommand: null });
 		expect(doctorSkills(home, bin)).toMatchObject({ ok: false, refreshCommand: "dure skills refresh --global" });
-		const refresh = runCli(["skills", "refresh", "--global"], home, undefined, release);
+		expect(runCli(["skills", "refresh", "--global"], home)).toEqual({ status: 0, stdout: "", stderr: "" });
+		expect(readFileSync(target, "utf8")).toBe("older\n");
 
-		expect(refresh.stderr).toBe("");
-		expect(refresh.stdout).toContain("dure (claude): refreshed");
+		expect(inCli(bin, home, "refreshSkills()")).toEqual([{ name: "dure", provider: "claude", state: "refreshed" }]);
 		expect(readFileSync(target, "utf8")).toBe(shipped);
 		expect(doctorSkills(home, bin)).toMatchObject({ ok: true, refreshCommand: null });
 	});
