@@ -160,7 +160,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendRelease.lacksFeatures": "Faltam a {backend} recursos que este aplicativo usa.",
 	"workspace.backendRelease.lacksFix": "O Dure {minimum} tem uma correção que falta a {backend}.",
 	"workspace.backendRelease.replaced": "{backend} foi substituído no host dele. Fixe-o de novo para usá-lo aqui.",
-	"workspace.backendRelease.action": "Clique para ver seus backends.",
+	"workspace.backendRelease.action": "Clique para abrir a página {page}.",
 	"workspace.previousBackend.label": "Backend anterior em execução",
 	"workspace.previousBackend.detail": "Um backend anterior do Dure ainda está em execução neste computador, então o deste aplicativo não pode assumir.",
 	"workspace.paneDrop.insertRow": "Inserir como linha",

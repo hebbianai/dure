@@ -12,12 +12,19 @@ const MAX_PREVIEW_BYTES: usize = 12 * 1024;
 const MAX_WORD_BYTES: usize = 2048;
 pub(super) const UNAVAILABLE: &str = "provider_wake_person_message_unavailable";
 
+pub(super) struct WorkMessage {
+    pub sent_at_ms: i64,
+    pub conversation: ResourceId,
+    pub seq: u64,
+}
+
 pub(super) async fn include(
     state: &ServiceState,
     handoff: String,
     reference: &str,
     through: Option<u64>,
-) -> Result<String, BackendDispatchError> {
+    queued_input: bool,
+) -> Result<(String, Option<WorkMessage>), BackendDispatchError> {
     let messages = match through {
         Some(through) => {
             state
@@ -29,10 +36,11 @@ pub(super) async fn include(
     }
     .map_err(orchestration_store_error)?;
     if !messages.iter().any(|message| origin(message).is_some()) {
-        return Ok(handoff);
+        return Ok((handoff, None));
     }
     let (opened, _) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let mut preview = String::new();
+    let mut work_message = None;
     let mut seen = std::collections::BTreeSet::new();
     'previews: for message in &messages {
         let Some(origin) = origin(message) else {
@@ -46,7 +54,15 @@ pub(super) async fn include(
         let Ok(conversation) = ResourceId::new(&origin.conversation) else {
             continue;
         };
-        let people = if message
+        let work = queued_input && dure_app_sqlite::owner_work_message(&message.interaction);
+        // A post can advance the reply position past a message still held
+        // by a draft. Only the provider record decides whether to replay it.
+        let people = if work {
+            opened
+                .authored_message(conversation, origin.seq)
+                .await
+                .map(|person| person.into_iter().collect())
+        } else if message
             .interaction
             .common()
             .id
@@ -98,14 +114,23 @@ pub(super) async fn include(
                 preview.push_str("[More messages are in the inbox.]\n");
                 break 'previews;
             }
+            if work {
+                work_message = Some(WorkMessage {
+                    sent_at_ms: message.recorded_at_ms,
+                    conversation: person.conversation.clone(),
+                    seq: person.seq,
+                });
+            }
             preview.push_str(&part);
         }
     }
-    Ok(if preview.is_empty() {
-        handoff
-    } else {
-        InboxWake::with_person_messages(&handoff, &preview)
-    })
+    if !preview.is_empty() {
+        return Ok((
+            InboxWake::with_person_messages(&handoff, &preview),
+            work_message,
+        ));
+    }
+    Ok((handoff, None))
 }
 
 fn origin(message: &WokenInteractionV1) -> Option<&agent_orchestration::domain::ChannelOrigin> {

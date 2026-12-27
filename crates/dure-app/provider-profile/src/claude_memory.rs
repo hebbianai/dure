@@ -15,9 +15,8 @@ use super::{
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
@@ -36,12 +35,7 @@ fn project_paths(cwd: &Path) -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn create_note(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+    let mut file = dure_private_files::create_private_file(path)
         .map_err(|_| error("cannot create migrated memory note"))?;
     file.write_all(contents)
         .and_then(|_| file.sync_all())
@@ -277,6 +271,7 @@ pub fn prepare_directory(
             }
         }
         fs::rename(&stage, &destination).map_err(|_| error("cannot publish memory directory"))?;
+        #[cfg(unix)]
         super::sync_parent_directory(&destination)?;
         publish_private_file(&marker, b"1\n")?;
         Ok(Some(destination))
@@ -359,11 +354,9 @@ fn legacy_memory(
         let metadata =
             fs::symlink_metadata(&projects).map_err(|_| error("cannot inspect projects"))?;
         if metadata.file_type().is_symlink() {
-            let canonical = home
-                .join(".claude/projects")
-                .canonicalize()
+            let canonical = dunce::canonicalize(home.join(".claude/projects"))
                 .map_err(|_| error("canonical Claude projects are unavailable"))?;
-            if projects.canonicalize().ok().as_ref() != Some(&canonical) {
+            if dunce::canonicalize(&projects).ok().as_ref() != Some(&canonical) {
                 return Err(error("profile projects link is not the reviewed target"));
             }
         } else {
@@ -513,6 +506,7 @@ pub(crate) fn update(
 mod tests {
     use super::*;
     use crate::claude_account_settings::prepare_arguments;
+    #[cfg(unix)]
     use crate::prepare_managed_provider_profile;
 
     #[test]
@@ -523,6 +517,10 @@ mod tests {
         let cwd = home.join("project");
         std::fs::create_dir_all(&account).unwrap();
         std::fs::create_dir(&cwd).unwrap();
+        #[cfg(windows)]
+        let environment =
+            crate::provider_state_environment("claude", home.to_str().unwrap(), account).unwrap();
+        #[cfg(unix)]
         let environment = prepare_managed_provider_profile(
             "claude",
             home.to_str().unwrap(),
@@ -564,6 +562,7 @@ mod migration_tests {
     use super::*;
     use crate::claude_account_settings::{prepare_arguments, read_argument as settings};
     use hmux_runtime_contract::ProviderStateEnvironment;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     struct Fixture {
@@ -575,11 +574,12 @@ mod migration_tests {
     impl Fixture {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let home = root.path().canonicalize().unwrap();
+            let home = dunce::canonicalize(root.path()).unwrap();
             let account = home.join(".dure/accounts/claude-work");
             let cwd = home.join("project one");
             fs::create_dir_all(&account).unwrap();
             fs::create_dir(&cwd).unwrap();
+            #[cfg(unix)]
             crate::prepare_managed_provider_profile(
                 "claude",
                 home.to_str().unwrap(),
@@ -618,7 +618,7 @@ mod migration_tests {
                 .join(self.key());
             for (name, contents) in notes {
                 let path = folder.join(name);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                crate::platform::private_folders(path.parent().unwrap()).unwrap();
                 fs::write(path, contents).unwrap();
             }
             folder
@@ -664,7 +664,8 @@ mod migration_tests {
         );
         let third = f.account_memory("claude-third", &[("only-third.md", "third")]);
         // A removed account's folder still contributes; unrelated entries do not.
-        fs::create_dir_all(f.home.join(".dure/memories/claude/not-an-account")).unwrap();
+        crate::platform::private_folders(&f.home.join(".dure/memories/claude/not-an-account"))
+            .unwrap();
         // Legacy notes were already imported into the launching account's folder.
         fs::create_dir_all(f.legacy()).unwrap();
         fs::write(f.legacy().join("legacy.md"), "legacy").unwrap();
@@ -684,7 +685,7 @@ mod migration_tests {
             )
         );
         let note = &merged[Path::new(MERGE_NOTE)];
-        let canonical = |path: &Path| path.canonicalize().unwrap().display().to_string();
+        let canonical = |path: &Path| dunce::canonicalize(path).unwrap().display().to_string();
         assert!(note.contains(&format!("1. `{}`\n", canonical(&work))));
         assert!(note.contains(&format!(
             "2. `{}` — differs: `MEMORY.md`, `own.md`\n",
@@ -757,6 +758,7 @@ mod migration_tests {
         fs::write(source.join("topics/topic.md"), "old topic").unwrap();
         let credentials = f.account.join(".credentials.json");
         fs::write(&credentials, "private credential").unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600)).unwrap();
         let destination = f.prepare().unwrap();
         assert_eq!(
@@ -767,7 +769,10 @@ mod migration_tests {
             fs::read_to_string(destination.join("topics/topic.md")).unwrap(),
             "old topic"
         );
+        dure_private_files::assert_owner_directory(&destination).unwrap();
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&destination).unwrap().mode() & 0o777, 0o700);
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(destination.join("MEMORY.md")).unwrap().mode() & 0o777,
             0o600
@@ -796,6 +801,7 @@ mod migration_tests {
             fs::read_to_string(&credentials).unwrap(),
             "private credential"
         );
+        #[cfg(unix)]
         assert_eq!(fs::metadata(credentials).unwrap().mode() & 0o777, 0o600);
     }
 
@@ -844,6 +850,8 @@ mod migration_tests {
         assert!(!arguments.join(" ").contains("private-settings-value"));
         let path = Path::new(&arguments[1]);
         assert!(path.starts_with(&f.account));
+        dure_private_files::assert_owner_regular_file(path).unwrap();
+        #[cfg(unix)]
         assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o600);
         let composed: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(composed["env"]["TOKEN"], "private-settings-value");
@@ -966,6 +974,7 @@ mod migration_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn memory_destination_symlinks_cannot_grant_access_to_credentials() {
         let f = Fixture::new();
@@ -978,6 +987,7 @@ mod migration_tests {
         assert!(f.prepare().is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn unsafe_legacy_notes_refuse_migration_without_copying_credentials() {
         for hardlink in [false, true] {

@@ -25,6 +25,7 @@ use super::{
     FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
     lock_profile, lock_profile_until, require_owned_real_directory, typed_error,
 };
+use dure_private_files::{Entry, open_without_following};
 use records::{
     LEFT_OUT_FILE, LeftOut, MANIFEST_FILE, left_out_value, manifest_value, read_left_out,
     read_manifest,
@@ -33,7 +34,6 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,7 @@ pub(crate) const TRUST_WAIT: Duration = Duration::from_secs(15);
 /// of that repository's trust.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let source = read_source("unattended-launch".into(), config.to_path_buf())?;
-    let workspace = workspace.canonicalize().map_err(|_| {
+    let workspace = dunce::canonicalize(workspace).map_err(|_| {
         error(
             "credential_shared_state_source_invalid",
             "workspace is unavailable",
@@ -75,7 +75,7 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
     let accepted = |folder: &Path| {
         folder.to_str().is_some_and(|folder| {
             source.state.get(&SharedKey::ProjectField(
-                folder.into(),
+                project_key(folder),
                 "hasTrustDialogAccepted".into(),
             )) == Some(&Value::Bool(true))
         })
@@ -87,6 +87,17 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
         || checkout
             .and_then(dure_git_checkout::linked_worktree_repository)
             .is_some_and(|repository| accepted(&repository)))
+}
+
+/// The name Claude keeps `folder` under. On Windows it writes, and only finds,
+/// `C:/Users/me/project`: an entry with backslashes changes nothing there.
+pub(crate) fn project_key(folder: &str) -> String {
+    let folder = crate::trust_file::folder_key(folder);
+    if cfg!(windows) {
+        folder.replace('\\', "/")
+    } else {
+        folder.into()
+    }
 }
 
 /// Records `folder`, which the person chose as a project, as trusted, and says
@@ -101,6 +112,7 @@ pub(crate) fn trust_folder_until(
     folder: &str,
     deadline: Instant,
 ) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     if workspace_trusted(state, Path::new(folder))? {
         return Ok(false);
     }
@@ -110,7 +122,7 @@ pub(crate) fn trust_folder_until(
             .ok_or("Claude settings are not an object")?;
         // Refuses a document whose projects are of another shape.
         extract(document)?;
-        object_at(object_at(document, "projects"), folder)
+        object_at(object_at(document, "projects"), &project_key(folder))
             .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         Ok(true)
     })
@@ -128,7 +140,12 @@ fn edit(
         return Ok(false);
     }
     let file = settings_file(state);
+    #[cfg(unix)]
     let _folder = file.lock(deadline.saturating_duration_since(Instant::now()))?;
+    // On Windows the directory lock below already serializes every writer
+    // of this file. Check the parent without leaving a lock file in the home.
+    #[cfg(windows)]
+    file.owned_folder()?;
     let _claude = ClaudeFileLock::take(state, deadline)?;
     file.edit_locked(|| {}, change)
 }
@@ -145,13 +162,14 @@ pub(crate) fn settings_file(path: &Path) -> crate::trust_file::TrustFile<'_> {
 /// Whether `state` holds an answer that trusts exactly `folder`.
 pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
     let source = read_source("folder-answer".into(), state.to_path_buf())?;
-    let answer = SharedKey::ProjectField(folder.into(), "hasTrustDialogAccepted".into());
+    let answer = SharedKey::ProjectField(project_key(folder), "hasTrustDialogAccepted".into());
     Ok(source.state.get(&answer) == Some(&Value::Bool(true)))
 }
 
 /// Takes out the answer for exactly `folder` and leaves everything else Claude
 /// keeps about it. The other accounts drop it when their state next converges.
 pub(crate) fn untrust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    let folder = &project_key(folder);
     edit(state, Instant::now() + TRUST_WAIT, |document| {
         Ok(document
             .get_mut("projects")
@@ -368,22 +386,19 @@ fn apply_delta(
     }
 }
 
-fn trusted_version(metadata: &std::fs::Metadata, code: &str) -> Result<FileGeneration, String> {
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-    {
+fn trusted_version(entry: &Entry, code: &str) -> Result<FileGeneration, String> {
+    let metadata = entry.metadata();
+    if !metadata.is_file() || entry.is_link() || !entry.is_this_accounts() || entry.links() != 1 {
         return Err(error(code, "storage is not a single-link owned file"));
     }
     if metadata.len() > MAX_BYTES {
         return Err(error(code, "storage exceeds the reviewed size limit"));
     }
-    Ok(FileGeneration::from(metadata))
+    Ok(FileGeneration::of(entry))
 }
 
 fn read_file(path: &Path, code: &str) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
-    match std::fs::symlink_metadata(path) {
+    match Entry::at(path) {
         Ok(metadata) => {
             trusted_version(&metadata, code)?;
         }
@@ -395,18 +410,14 @@ fn read_file(path: &Path, code: &str) -> Result<Option<(Vec<u8>, FileGeneration)
             ));
         }
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|source| {
-            error(
-                "credential_shared_state_io",
-                &format!("open failed: {source}"),
-            )
-        })?;
+    let file = open_without_following(path, OpenOptions::new().read(true)).map_err(|source| {
+        error(
+            "credential_shared_state_io",
+            &format!("open failed: {source}"),
+        )
+    })?;
     let version = trusted_version(
-        &file.metadata().map_err(|source| {
+        &Entry::of(&file).map_err(|source| {
             error(
                 "credential_shared_state_io",
                 &format!("opened-file inspection failed: {source}"),
@@ -554,7 +565,7 @@ fn read_sources<T>(
 }
 
 fn version(path: &Path, code: &str) -> Result<Option<FileGeneration>, String> {
-    match std::fs::symlink_metadata(path) {
+    match Entry::at(path) {
         Ok(metadata) => trusted_version(&metadata, code).map(Some),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(error(

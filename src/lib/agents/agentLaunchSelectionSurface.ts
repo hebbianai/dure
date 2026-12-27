@@ -157,6 +157,14 @@ export interface AgentLaunchSelectionSurface {
 
 type AgentRuntimeSettings = ReturnType<typeof agentRuntimeSettingActions>;
 
+/** The model the Agent runs: the one picked for it, else the one its session
+ * reported for the provider's default; null while neither is known. */
+export function presentedModel(
+	launch: Pick<AgentLaunchSelectionPresentationV1, "loaded" | "model" | "observedModel"> | undefined,
+): string | null {
+	return (launch?.loaded ? launch.model : null) ?? launch?.observedModel ?? null;
+}
+
 /** The presentation of the launch selection this surface owns. */
 export function agentLaunchSelectionPresentation({
 	launch,
