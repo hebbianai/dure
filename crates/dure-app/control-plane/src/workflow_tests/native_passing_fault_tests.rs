@@ -238,12 +238,12 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     assert_eq!(claude.prompts.requests().len(), 1);
 }
 
-/// A busy computer: the Host's answer is late just when recovery looks.
+/// A busy computer: the Host answers too late just when recovery looks.
 #[tokio::test]
-async fn a_host_that_gives_no_answer_ends_no_wait_unless_it_is_gone() {
+async fn a_host_that_answers_too_late_ends_no_wait_and_one_that_is_gone_does() {
     let mut claude = cut_off().await;
     // The Host pass reports an error once, so a first look looks again.
-    claude.hosts.silence("g");
+    claude.hosts.inspect_unanswered("g", "unprobed");
     let hold = claude.advance().await;
     assert!(
         matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
@@ -255,39 +255,26 @@ async fn a_host_that_gives_no_answer_ends_no_wait_unless_it_is_gone() {
     let Ok(AgentRecoveryHoldV1::WaitsUntil(at)) = claude.advance().await else {
         panic!("the attempt waits");
     };
-    claude.hosts.silence("g");
-    assert_eq!(
-        claude.advance().await,
-        Ok(AgentRecoveryHoldV1::WaitsUntil(at))
-    );
+    let late = Err("agent_recovery_host_unavailable");
+    claude.hosts.inspect_unanswered("g", "unprobed");
+    assert_eq!(claude.advance().await, late);
+    let listed = claude.waits().await;
+    assert_eq!(listed["waits"][0]["resumeAtMs"], at);
     claude.wait_is_over().await;
-    let now = now_ms().unwrap();
-    let hold = claude.advance().await;
-    assert!(
-        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(at)) if at >= now + 15_000),
-        "{hold:?}"
-    );
+    assert_eq!(claude.advance().await, late);
     assert!(claude.prompts.requests().is_empty());
 
     claude.show(provider_error("cut-1"));
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
     assert_eq!(claude.prompts.requests().len(), 1);
 
-    // The Host pass read the next one's Host gone.
     claude.show(provider_error("cut-2"));
-    assert!(matches!(
-        claude.advance().await,
-        Ok(AgentRecoveryHoldV1::WaitsUntil(_))
-    ));
-    claude.hosts.silence("g");
-    let authority = claude
-        .state()
-        .store
-        .agent_checkpoint_binding_authority(&claude.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    claude.state().host_absences.record(&authority);
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    claude.hosts.inspect_unanswered("g", "stale_transport");
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert_eq!(
         claude.attempts().await.last().unwrap().stopped,

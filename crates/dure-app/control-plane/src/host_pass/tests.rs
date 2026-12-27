@@ -228,12 +228,12 @@ impl FakeHosts {
         .unwrap();
     }
 
-    /// `hmux session show` gets no healthy answer from the Host of `name`, as
-    /// on a busy computer.
-    pub(crate) fn silence(&self, name: &str) {
+    /// `hmux session show` reads the Host of `name` as `health`: `unprobed`
+    /// when it answers too late, `stale_transport` when nobody is there.
+    pub(crate) fn inspect_unanswered(&self, name: &str, health: &str) {
         let shown = self._root.path().join(format!("show-{name}-session"));
         let mut inspection: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
-        inspection["health"] = "unresponsive".into();
+        inspection["health"] = health.into();
         fs::write(shown, inspection.to_string()).unwrap();
     }
 
