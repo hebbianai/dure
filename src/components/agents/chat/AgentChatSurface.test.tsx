@@ -9,14 +9,14 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	AgentTimelineLiveTextV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import {
 	NO_PREVIOUS_BACKEND,
 	usePreviousBackendStore,
@@ -1264,6 +1264,27 @@ describe("AgentChatSurface", () => {
 		expect(text).not.toContain(t("agents.chat.lifecycle.session_exited"));
 		expect(text).not.toContain(t("agents.chat.lifecycle.turn_interrupted"));
 		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it.each([
+		["Dure restarted while the turn was running.", "restarted", "작업 중에 Dure가 다시 시작되었습니다."],
+		["Codex CLI ended with exit status: 1.", undefined, "Codex CLI ended with exit status: 1."],
+		["A cause of a newer Dure.", "later", "A cause of a newer Dure."],
+	])("says a cause of Dure's own in the person's language: %s", async (cause, code, shown) => {
+		await ensureLangLoaded("ko");
+		const before = currentLang();
+		onTestFinished(() => setLang(before));
+		setLang("ko");
+		const value = session();
+		const page = value.page!;
+		page.binding.providerId = "codex";
+		page.rows = [{ ...page.rows[0], item: { ...page.rows[0].item, body: {
+			type: "lifecycle", state: "session_exited",
+			detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason: "Lost", cause, cause_code: code, resumable: true }),
+		} } }];
+		page.activeTurn = null;
+		render(<AgentChatSurface session={value} />);
+		expect(screen.getByText(shown)).toBeTruthy();
 	});
 
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {

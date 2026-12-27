@@ -3653,7 +3653,7 @@ async fn complete_turn_effect_on(
                 }
             } else if dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref()) {
                 let lost = dure_app::CodexCloudContactLostV1::new(
-                    "Codex Cloud did not confirm the turn.",
+                    dure_app::CodexCloudContactLostV1::UNCONFIRMED,
                     true,
                 );
                 rows = vec![
