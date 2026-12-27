@@ -62,6 +62,9 @@ dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 # The system's presence prompt before a management command is signed
 # (`src/team/presence.rs`), on every platform the team module builds on.
 dure-presence = { path = "../crates/dure-app/presence" }
+# Dictation in the composer (`src/dictation.rs`), with whisper.cpp, which is
+# built with CMake. Each platform adds how it opens the microphone below.
+dure-dictation = { path = "../crates/dure-app/dictation", features = ["whisper"] }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-hooks = { path = "../crates/dure-app/provider-hooks" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
@@ -128,6 +131,9 @@ tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 # plugin's own commands.
 tauri-plugin-global-shortcut = "2"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+dure-dictation = { path = "../crates/dure-app/dictation", features = ["microphone"] }
+
 [target.'cfg(unix)'.dependencies]
 # The phone hub this app hosts (`src/hub`), and the transcript reads and
 # follows its conversation views and the hub share (`src/conv`). The app
@@ -183,6 +189,7 @@ png = "0.18"
 webview2-com = "0.39"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dure-dictation = { path = "../crates/dure-app/dictation", features = ["helper"] }
 block2 = "0.6"
 # A team key is added to the keychain and never updated, and the build's own
 # signature decides its keystore class (`src/team/keystore.rs`).
