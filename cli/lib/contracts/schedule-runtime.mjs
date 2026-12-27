@@ -78,6 +78,7 @@ export function scheduleRuntimeStatus(runtime) {
  * a sign-in, or on anything else (#4001). */
 export function schedulePromptWait(runtime) {
   if (runtime?.state === "unavailable") {
+    if (runtime.errorCode === "antigravity_first_setup_open") return "antigravitySetup";
     if (runtime.errorCode === "schedule_runtime_sleeping" && Number.isSafeInteger(runtime.limitResetsAtMs)) return "loginAtLimit";
     if (runtime.errorCode === "schedule_runtime_repair_required") return runtime.signedOut === true ? "signedOut" : "couldNotStart";
   }
