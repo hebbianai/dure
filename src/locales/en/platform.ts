@@ -25,4 +25,5 @@ export const platformEnglishTranslations: Record<string, string> = {
 	"platform.updater.prepareFailed": "Could not save the workspace for restart. Dure has not restarted. Try again. {error}",
 	"platform.updater.installFailed": "Installation failed: {error}. Try again.",
 	"platform.updater.restartFailed": "The update is installed, but Dure could not restart: {error}. Try restarting again.",
+	"platform.updater.reminder": "Dure {version} is ready",
 };

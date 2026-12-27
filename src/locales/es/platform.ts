@@ -1,4 +1,5 @@
 export const platform: Record<string, string> = {
+	"platform.updater.reminder": "Dure {version} está listo",
 	"platform.updater.versionReady": "Dure {version} está listo.",
 	"platform.externalOpen.failed": "No se pudo abrir el enlace: {error}",
 	"platform.updater.updateAvailable": "Actualización disponible",

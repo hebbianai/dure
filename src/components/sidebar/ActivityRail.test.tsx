@@ -20,7 +20,9 @@ import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { conversationKey } from "@/lib/team/teamModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
+import { AppUpdate } from "@/lib/ipc/appUpdateFeed";
+import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
@@ -387,6 +389,28 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: "검색" })).toBeNull();
 		expect(screen.getByRole("button", { name: "스페이스" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "결정함" })).toBeNull();
+	});
+
+	it("names Dure alone and counts one tool or several updates", () => {
+		setLang("en");
+		try {
+			const app = new AppUpdateSession("dure.app", new AppUpdate({
+				rid: 1, currentVersion: "0.3.77", version: "0.3.78",
+			}), async () => {});
+			app.publish();
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const mark = screen.getByRole("button", { name: "Dure 0.3.78 is ready" });
+			const tool = () => upsertUpdateNotice({
+				sourceRef: "tool", revision: "1", title: "Tool", description: "", impact: "",
+				primaryAction: { label: "Update", progressLabel: "Updating", completion: "resolve", run: vi.fn() },
+			});
+			act(tool);
+			expect(mark.getAttribute("aria-label")).toBe("2 updates need action");
+			act(() => { resetUpdateNotices(); tool(); });
+			expect(screen.getByRole("button", { name: "1 update needs action" })).toBeTruthy();
+		} finally {
+			setLang("ko");
+		}
 	});
 
 	it("marks a waiting update and opens and closes its card", () => {

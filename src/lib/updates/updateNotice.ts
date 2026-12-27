@@ -20,6 +20,8 @@ export interface UpdateNotice {
 	details?: DeferredText;
 	/** Application releases surface ahead of optional tool maintenance. */
 	importance?: "application" | "maintenance";
+	/** The rail and reminder need the release without parsing card copy or revision. */
+	appRelease?: { version: string; readyToRestart: boolean };
 	progress?: { label: DeferredText; percent?: number };
 	primaryAction: UpdateNoticeAction;
 	/** Stops the running action, while it still can be. */

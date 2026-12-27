@@ -12,6 +12,7 @@ import { FilePath } from "@/components/common/FilePath";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import { TelemetryNotice } from "@/components/common/TelemetryNotice";
+import { useDocumentVisible } from "@/components/common/useDocumentVisible";
 import {
   LowDiskSpaceNotice,
   useLowDiskOffer,
@@ -40,6 +41,7 @@ import {
 import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secretEnds";
 import { clearOfComposers } from "@/lib/ui/composerClearance";
 import { useModalOpen } from "@/lib/ui/modalPresence";
+import { useAppUpdateReminder } from "@/lib/updates/useAppUpdateReminder";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -203,6 +205,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // question; an update outranks both.
   const lowDiskOffer = useLowDiskOffer();
   const lowDisk = mainWindow && lowDiskOffer !== null;
+  // Disk pressure and older agents can affect work in progress. The optional
+  // telemetry question can wait until the person puts the reminder away.
+  const held = modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk;
+  const visible = useDocumentVisible();
+  const reminder = useAppUpdateReminder(mainWindow, updates, held || !visible);
   return (
     <>
       <RestartPreparationNotice />
@@ -256,21 +263,29 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           }
         />
       ) : null}
-      {mainWindow ? (
-        // The same corner and the same hold-while-modal rule as the update
-        // card; an update outranks the question, which waits its turn. Kept
-        // mounted so the window asks the native side once, not per toggle.
-        <TelemetryNotice
-          hidden={
-            modalOpen ||
-            updateCard ||
-            onboarding ||
-            agentUpdate ||
-            personAsked ||
-            lowDisk
-          }
-        />
-      ) : null}
+      {mainWindow && (
+        <div aria-live={reminder?.silent ? "off" : "polite"} aria-relevant="additions">
+          {reminder && (
+            <CornerNotice className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
+              <Alert
+                ref={reminder.observe}
+                surface="toast"
+                tone="neutral"
+                className="gap-2"
+                dismiss={{ label: t("common.close"), onClick: reminder.dismiss }}
+                action={
+                  <Button size="xs" variant="ghost" onClick={reminder.install}>
+                    {reminder.label}
+                  </Button>
+                }
+              >
+                {reminder.message}
+              </Alert>
+            </CornerNotice>
+          )}
+        </div>
+      )}
+      {mainWindow && <TelemetryNotice hidden={held || !!reminder} />}
       {brief ? <BriefToasts className="fixed inset-x-0 bottom-4" /> : null}
     </>
   );

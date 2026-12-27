@@ -238,13 +238,14 @@ export function ActivityRail({
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
 	const updateCount = updateNotices.unresolvedCount;
-	// The mark is the only thing a new update shows (#4105); it opens the card
-	// and closes it again. Closing does not resolve: the count stays until the
-	// update is acted on.
+	// Closing the card leaves the mark and its count in place.
 	const toggleUpdateCard = updateNotices.open ? closeUpdateCard : openUpdateCard;
-	const updateLabel = t("sidebar.rail.updatesNeedAction", {
-		count: updateCount,
-	});
+	const release = updateNotices.notices[0]?.appRelease;
+	const updateLabel = updateCount !== 1
+		? t("sidebar.rail.updatesNeedAction", { count: updateCount })
+		: release
+			? t("platform.updater.reminder", { version: release.version })
+			: t("sidebar.rail.updatesNeedAction.one");
 
 	/** Opens a view; on the one already open, folds or unfolds the sidebar. */
 	const openView = (id: RailViewId) => {
