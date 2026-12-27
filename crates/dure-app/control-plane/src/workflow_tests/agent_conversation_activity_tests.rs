@@ -83,12 +83,14 @@ fn reading(
         attention,
         attention_id: attention_id.map(str::to_owned),
         attention_since_ms: attention_id.filter(|_| attention != "error").map(|_| 10),
+        compacting_since_ms: None,
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
         reason_code: None,
         reason_check: None,
         wait_kind: None,
+        cloud_turn_unconfirmed: false,
     }
 }
 
@@ -386,7 +388,7 @@ pub(super) fn relay_of(binding: &AgentInteractionBindingV1) -> WorkflowSessionGe
 }
 
 /// A `sessions.list` / `sessions.show` row of `session` as Hmux observed it.
-fn session_row(session: &WorkflowSessionGenerationV1, health: &str) -> Value {
+pub(super) fn session_row(session: &WorkflowSessionGenerationV1, health: &str) -> Value {
     json!({
         "session_id": session.session_id,
         "workspace_id": session.workspace_id,

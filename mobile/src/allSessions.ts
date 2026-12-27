@@ -309,6 +309,8 @@ export interface HubSessions extends ListedBoxes {
   readonly personalAnswers?: true;
   readonly secretV1?: true;
   readonly secretUntilV1?: true;
+  /** It says which message is a newer version of which. */
+  readonly messagesReplaceV1?: true;
   /** For a full Host's own hub, the account it runs as (#2247). */
   readonly account?: HostAccount | null;
 }

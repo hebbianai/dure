@@ -50,7 +50,7 @@ pub(super) type RowsSink = (Arc<WatchedRows>, Writer);
 #[derive(Debug)]
 pub(super) enum ChatNews {
     /// The newest state of one chat agent.
-    Shows(AgentActivityV1),
+    Shows(Box<AgentActivityV1>),
     /// It is on the chat runtime no more.
     Left(AgentIdV1),
     /// Every agent of a list went by since.
@@ -167,7 +167,11 @@ impl Waiting {
 
     fn take(&mut self) -> Option<ChatNews> {
         if let Some((agent_id, shows)) = self.agents.pop_first() {
-            return Some(shows.map_or(ChatNews::Left(agent_id), ChatNews::Shows));
+            return Some(
+                shows
+                    .map(Box::new)
+                    .map_or(ChatNews::Left(agent_id), ChatNews::Shows),
+            );
         }
         self.listed.take().map(ChatNews::Listed)
     }
@@ -180,7 +184,8 @@ async fn read(
     latest: Arc<Latest>,
     rows: Option<RowsSink>,
 ) {
-    let opened = ActivityFeed::open_with(&store, runtimes, notifications, COALESCE).await;
+    let opened =
+        ActivityFeed::open_with_cloud_turns(&store, runtimes, notifications, COALESCE).await;
     let Ok((mut feed, snapshot)) = opened else {
         return;
     };
@@ -301,7 +306,9 @@ pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
         attention: activity.attention.to_owned(),
         attention_id: activity.attention_id.clone(),
         attention_since_ms: activity.attention_since_ms,
+        compacting_since_ms: activity.compacting_since_ms,
         turn_completed_sequence: activity.turn_completed_sequence.clone(),
+        cloud_turn_unconfirmed: activity.cloud_turn_unconfirmed,
     }
 }
 

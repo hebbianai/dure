@@ -139,10 +139,11 @@ impl AuthorizedKeyInstaller for ScriptedInstaller {
     fn install(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         _deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String> {
+    ) -> Result<installer::Installation, String> {
+        let entry = request.entry.as_str();
         if let Some(path) = &self.registry_path {
             let recorded: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(path).unwrap_or_default())
@@ -188,7 +189,7 @@ impl AuthorizedKeyInstaller for ScriptedInstaller {
             std::fs::remove_file(path).unwrap();
             std::fs::create_dir(path).unwrap();
         }
-        Ok(true)
+        Ok(installer::Installation::Managed)
     }
 }
 
@@ -246,9 +247,12 @@ fn an_unrecordable_endpoint_identity_prevents_the_mutation() {
     let installer = ScriptedInstaller::default();
     let host = remote_host("build", "build box");
     let error = installer
-        .install(&host, "pairing-entry", None, &mut |_| {
-            Err("registry became unwritable".into())
-        })
+        .install(
+            &host,
+            &ApplyRequest::pairing("pairing-entry", vec![]),
+            None,
+            &mut |_| Err("registry became unwritable".into()),
+        )
         .unwrap_err();
 
     assert!(error.contains("registry became unwritable"), "{error}");

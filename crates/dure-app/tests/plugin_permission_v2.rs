@@ -16,10 +16,71 @@ use dure_app::{
     diff_plugin_permission_review_projections,
 };
 
+const FIXTURE_MANIFEST_JSON: &str = r#"{
+    "schema_version": 2,
+    "id": "dure.beads",
+    "publisher": "dure",
+    "version": "0.2.1",
+    "display_name": "Beads",
+    "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+    "activation": [{ "kind": "workspace_contains", "pattern": ".beads" }],
+    "contributions": [
+        {
+            "id": "dure.beads.issue-tracker",
+            "family": "dure.issue-tracker",
+            "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+            "required": true,
+            "placement": "workspace",
+            "resource": "./contributions/issue-tracker.json"
+        },
+        {
+            "id": "dure.beads.settings",
+            "family": "dure.settings",
+            "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+            "required": true,
+            "placement": "ui",
+            "resource": "./contributions/settings.json"
+        },
+        {
+            "id": "dure.beads.views",
+            "family": "dure.views",
+            "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+            "required": true,
+            "placement": "ui",
+            "resource": "./contributions/views.json"
+        }
+    ],
+    "agent_integrations": [
+        {
+            "id": "dure.beads.codex",
+            "adapter": "codex",
+            "required": false,
+            "resource": "./agents/codex",
+            "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+        },
+        {
+            "id": "dure.beads.claude",
+            "adapter": "claude",
+            "required": false,
+            "resource": "./agents/claude",
+            "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+        }
+    ],
+    "permissions": [
+        {
+            "kind": "dure.issue-tracker.read",
+            "parameters": { "operations": ["activate", "human", "list", "ready", "show", "watch"] }
+        },
+        {
+            "kind": "dure.ui.contribute",
+            "parameters": { "surfaces": ["primary_sidebar", "agent_pane_claim_status"] }
+        }
+    ]
+}"#;
+
 fn manifest() -> dure_app::PluginManifestV2 {
     let mut manifest: dure_app::PluginManifestV2 =
-        serde_json::from_str(include_str!("../../../plugins/beads/dure-plugin.json"))
-            .expect("bundled Beads manifest must deserialize");
+        serde_json::from_str(FIXTURE_MANIFEST_JSON).expect("fixture manifest must deserialize");
     manifest.activation.push(PluginActivationEventV2::Explicit);
     manifest
 }

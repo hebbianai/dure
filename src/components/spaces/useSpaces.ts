@@ -56,6 +56,7 @@ import {
 	observedTitle,
 	resolveAgentPaneTitle,
 } from "@/lib/workspace/pane/paneTitle";
+import { usePaneTitleOverrides } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { excludeHiddenAgentPanes } from "@/lib/workspace/pane/paneVisibility";
 import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
@@ -96,6 +97,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 	);
 
 	const hiddenPanes = useHiddenPanes((state) => state.hidden);
+	const paneTitleOverrides = usePaneTitleOverrides((state) => state.overrides);
 	const projectPanes = useMemo(() => createSpacesPaneProjection(identity), [identity]);
 	const activeSpaceId = useStore((state) => state.activeSpaceId);
 	const readPanes = useCallback(() => {
@@ -259,16 +261,19 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 				? (conversationTitle(agent.id) ??
 					observedTitle(sessionTitle[sessionId], agent.conversationId))
 				: undefined;
-			// Where a chosen title stands, the provider's moves to the info line.
+			// Where a person set a pane title or chosen Agent title, the provider's moves to the info line.
+			const paneTitleOverride = paneTitleOverrides[space.key]?.title;
 			const explicitAgentTitle = agent ? chosenAgentTitle(agent) : undefined;
-			const title = agent
-				? resolveAgentPaneTitle({
-						agent,
-						runtimeTitle,
-						opaqueConversationId: agent.conversationId,
-						directoryCandidates: [cwd, agent.worktreePath],
-					})
-				: shellPaneTitle(shell ?? { cwd, provider });
+			const title =
+				paneTitleOverride ??
+				(agent
+					? resolveAgentPaneTitle({
+							agent,
+							runtimeTitle,
+							opaqueConversationId: agent.conversationId,
+							directoryCandidates: [cwd, agent.worktreePath],
+						})
+					: shellPaneTitle(shell ?? { cwd, provider }));
 			// PaneChrome과 같은 제목 권위를 쓴다. 사용자가 지정한 이름이
 			// 있으면 그 이름을, 없으면 provider conversation title을 첫 줄에
 			// 둔다. 최근 prompt와 경로는 정보 줄에만 남는다.
@@ -291,7 +296,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 				// The provider-reported thread name when a chat session has observed
 				// one; otherwise the OSC 0/2 title the CLI set, which the Host
 				// projects into sessionTitle — the same source the pane header reads.
-				conversationTitle: explicitAgentTitle ? runtimeTitle : undefined,
+				conversationTitle: paneTitleOverride || explicitAgentTitle ? runtimeTitle : undefined,
 			});
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
 			const agentState =
@@ -431,7 +436,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 									),
 								),
 								switchingAccount: switchingAccount[agent.id],
-								limitResetsAtMs: recoveryLimits[agent.id],
+								limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
 								restingSinceMs: restingSince[agent.id],
 							},
 							agentState,
@@ -441,6 +446,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 				unread: agent
 					? isAgentUnread({ turns, readMarks, watchedFinishes }, agent.id)
 					: false,
+				...(paneTitleOverride ? { titleGiven: true as const } : {}),
 				...(space.hidden ? { hidden: true as const } : {}),
 				...(agent && agentNotificationsMuted(agent)
 					? { notificationsMuted: true as const }
@@ -451,6 +457,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 		interfaceMode,
 		spaces,
 		hiddenPanes,
+		paneTitleOverrides,
 		openPanes,
 		desktopOrder,
 		titleRevision,

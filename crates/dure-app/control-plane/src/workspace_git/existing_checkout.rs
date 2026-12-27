@@ -76,7 +76,7 @@ pub(crate) fn frozen_checkout_reference(
 pub(crate) fn frozen_checkout_root_is(policy: &AgentSpawnWorktreePolicyV1, path: &str) -> bool {
     frozen_checkout_reference(policy).is_some_and(|reference| {
         reference.canonical_path == path
-            || std::fs::canonicalize(path)
+            || dunce::canonicalize(path)
                 .is_ok_and(|canonical| canonical == Path::new(&reference.canonical_path))
     })
 }
