@@ -16,6 +16,7 @@ import {
   TeamFlowsDialogsHost,
 } from "@/components/team/flows/TeamFlowsEntry";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { WorkImportSessionDialogHost } from "@/components/work/WorkImportSessionDialog";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
@@ -512,6 +513,7 @@ export default function App() {
       <AgentRemovalDialogHost />
       <AgentProjectMoveDialogHost />
       <TeamFlowsDialogsHost />
+      <WorkImportSessionDialogHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyFeedbackDialog />

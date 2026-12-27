@@ -51,9 +51,11 @@ export function Segmented<T extends string>({
   variant = "outline",
   size = "default",
   iconOnly = false,
+  disabled = false,
   "aria-label": ariaLabel,
 }: {
-  value: T;
+  /** Mixed values leave the group unselected. */
+  value: T | undefined;
   onChange: (v: T) => void;
   /** `icon` renders before chip labels and replaces pill labels in icon-only mode. */
   options: SegmentedOption<T>[];
@@ -68,9 +70,11 @@ export function Segmented<T extends string>({
   /** Collapse icon-bearing pill options to square buttons while preserving
    * their labels for assistive technology. */
   iconOnly?: boolean;
+  disabled?: boolean;
   /** Names the radiogroup itself for assistive technology. */
   "aria-label"?: string;
 }) {
+  const tabStop = value ?? options[0]?.value;
   if (variant === "chips") {
     return (
       // flex-wrap, not inline-grid: each chip hugs its own icon+label and the
@@ -82,9 +86,10 @@ export function Segmented<T extends string>({
             type="button"
             key={o.value}
             role="radio"
+            disabled={disabled}
             aria-checked={value === o.value}
             aria-label={o.ariaLabel}
-            tabIndex={value === o.value ? 0 : -1}
+            tabIndex={tabStop === o.value ? 0 : -1}
             onClick={() => onChange(o.value)}
             onKeyDown={(e) => handleArrowKey(e, options, i, onChange)}
             // The app's own selection language, not a row of raised buttons
@@ -146,10 +151,10 @@ export function Segmented<T extends string>({
             <button
               type="button"
               role="radio"
+              disabled={disabled}
               aria-checked={value === o.value}
               aria-label={o.ariaLabel}
-              // Roving tabindex: only the selected option sits in the tab order.
-              tabIndex={value === o.value ? 0 : -1}
+              tabIndex={tabStop === o.value ? 0 : -1}
               onClick={() => onChange(o.value)}
               onKeyDown={(e) => handleArrowKey(e, options, i, onChange)}
               className={cn(
@@ -216,10 +221,10 @@ export function Segmented<T extends string>({
         <button type="button"
           key={o.value}
           role="radio"
+          disabled={disabled}
           aria-checked={value === o.value}
           aria-label={o.ariaLabel}
-          // Roving tabindex: only the selected option sits in the tab order.
-          tabIndex={value === o.value ? 0 : -1}
+          tabIndex={tabStop === o.value ? 0 : -1}
           onClick={() => onChange(o.value)}
           onKeyDown={(e) => handleArrowKey(e, options, i, onChange)}
           className={cn(

@@ -233,7 +233,7 @@ the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 First register the account on that backend. In the desktop app, use
-Settings → Agents → AI provider accounts. Busy work is retained, never interrupted or silently resent.
+Settings → Agents. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 A session the backend could not stop safely is kept as it was, and the refusal
@@ -242,8 +242,9 @@ changes nothing either.
 For Claude it also lists the background work still running in the session.
 --when-idle waits instead: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, for up to --timeout SECONDS (default 86400), and the
-command waits for that. Nothing changes while it waits, and the app shows the
-switch as waiting. The backend decides when the session is idle, as for any switch,
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. Nothing else
+changes while it waits, and the app shows the switch as waiting. The backend decides when the session is idle, as for any switch,
 so it waits only for work the session reports. Stderr names what it waits on (JSON
 lines with --json), and again when that differs ten minutes later. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends

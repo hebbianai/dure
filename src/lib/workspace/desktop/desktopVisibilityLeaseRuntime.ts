@@ -5,6 +5,7 @@ import {
 	removeDesktopVisibilityLease,
 	writeDesktopVisibilityLease,
 } from "@/lib/workspace/desktop/desktopVisibilityLease";
+import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 import { useStore } from "@/store";
 
@@ -45,6 +46,7 @@ export function installDesktopVisibilityLeasePublisher(
 			windowLabel,
 			desktopId,
 			visible,
+			mountedDesktopIds: mountedDockviewEntries().map(([id]) => id),
 			updatedAtMs: Date.now(),
 		});
 	};

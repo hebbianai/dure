@@ -593,9 +593,35 @@ fn claudes_limit_message_stands_until_something_runs_since() {
         message(&[turn(1), limit(4, "Fable")], Some(3)),
         stands("limit-4", Some("Fable"))
     );
+    // Any API error's message stands so too, with what Claude names of it.
+    let api_error = |lines: &[serde_json::Value]| {
+        message(lines, None).unwrap();
+        read_api_error_roots(&transcripts, "claude", id, None).unwrap()
+    };
+    let mut lost = limit(2, "Fable");
+    lost["error"] = "server_error".into();
+    let named = |error: &str, status| ApiError {
+        error: Some(error.into()),
+        status,
+        written_at_ms: unix_ms(&at(2)),
+    };
+    assert_eq!(
+        api_error(&[turn(1), lost.clone()]),
+        Some(named("server_error", None))
+    );
+    lost["apiErrorStatus"] = 529.into();
+    assert_eq!(
+        api_error(&[turn(1), lost.clone()]),
+        Some(named("server_error", Some(529)))
+    );
+    for since in [prompt(3), turn(5)] {
+        assert_eq!(api_error(&[turn(1), lost.clone(), since]), None);
+    }
+    lost["isSidechain"] = true.into();
+    assert_eq!(api_error(&[turn(1), lost]), None);
     // Only Claude writes one.
-    assert!(writes_limit_messages("claude"));
-    assert!(!writes_limit_messages("codex"));
+    assert!(writes_api_errors("claude"));
+    assert!(!writes_api_errors("codex"));
     assert_eq!(
         read_limit_message_roots(&transcripts, "codex", id, None),
         Ok(None)

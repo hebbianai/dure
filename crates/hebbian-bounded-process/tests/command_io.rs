@@ -1,6 +1,6 @@
-use hebbian_bounded_process::{
-    CommandFailure, CommandSpec, TimeoutStage, run, run_watching_stderr,
-};
+#[cfg(unix)]
+use hebbian_bounded_process::run_watching_stderr;
+use hebbian_bounded_process::{CommandFailure, CommandSpec, TimeoutStage, run};
 use std::time::Duration;
 
 fn fixture(mode: &str) -> CommandSpec {

@@ -13,7 +13,7 @@ import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { PluginCatalogResourceSnapshot } from "@/lib/plugins/pluginCatalogResource";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { t } from "@/lib/i18n";
-import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
+import { RAIL_VIEWS } from "@/lib/sidebar/railViews";
 import {
 	createWindowSidebarStore,
 	useWindowSidebarStore,
@@ -137,12 +137,20 @@ function setCatalog(
 
 beforeEach(() => {
 	// Shared plugin flows run in Pro; Basic and production are covered below.
-	// The install keeps every icon (#2847), GitHub's view included.
+	// Pin every view, including GitHub and Beads, for the rail button assertions.
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
 			interfaceMode: "pro" as const,
-			railViews: normalizeRailViewMarks(undefined, true),
+			railViews: Object.fromEntries(
+				[
+					...RAIL_VIEWS.map((view) => view.id),
+					pluginSidebarContainerKey(contribution),
+					pluginSidebarContainerKey(fallbackContribution),
+					pluginSidebarContainerKey(duplicateContainerContribution),
+					pluginSidebarContainerKey(githubContribution),
+				].map((id) => [id, "shown"]),
+			),
 		},
 	}));
 	setCatalog("idle");

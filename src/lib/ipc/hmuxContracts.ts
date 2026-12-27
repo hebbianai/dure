@@ -670,7 +670,7 @@ export interface ProviderPreflight {
 	ready: boolean;
 	status: ProviderPreflightStatus;
 	/** The native side's English diagnostic, its credentials redacted and its
-	 *  length bounded where it is serialized. Settings › Agent CLI and desktop
+	 *  length bounded where it is serialized. Settings › Agents and desktop
 	 *  launch refusals lead with `status` in the app's language and show this
 	 *  beneath it (preflightDisplay). */
 	message: string;
