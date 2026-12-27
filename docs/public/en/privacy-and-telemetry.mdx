@@ -66,6 +66,12 @@ Phone alerts go through the official Dure push service, `https://push.dureai.dev
 - The service you name receives what the official one would: the Apple push tokens of every phone paired with this computer, the events described above and this computer's certificate.
 - Apple delivers an alert only with a key from the team that signed the app, so your service also needs your own iPhone build of Dure, with your own APNs key and app identifier. The service's source is in `mobile/push-service` in the repository.
 
+## Cloud agents
+
+If you start an agent in **Codex Cloud** or **Claude cloud**, that repository's code runs in that provider's cloud rather than on your computer. This happens only when you choose a cloud run yourself or delegate it to an agent; local and SSH agents never move to a provider's cloud on their own.
+
+For Claude cloud sessions, disconnecting GitHub at [claude.ai/customize/connectors](https://claude.ai/customize/connectors) deletes the GitHub credentials those cloud sessions use, so cloud sessions lose GitHub access until you connect again (see [Claude Code cloud setup](https://code.claude.com/docs/en/web-quickstart#remove-the-web-setup-token)).
+
 ## The documentation site
 
 `docs.dureai.dev` sends page views to the same PostHog project so we can see which pages help. That is Mintlify's standard analytics integration; the project discards the request's IP address, and nothing on the docs site is tied to the app's install id.

@@ -27,21 +27,25 @@ export function PaneRehostBoundary({
 	pane,
 	contentSpeaks = false,
 	replacement,
+	replacementAction,
 	children,
 }: {
 	pane: PaneContentFocusHandle & { readonly id: string };
 	/** What moving the pane's agent to a newer Dure is doing, while it runs:
 	 * Update agents' restart, or the pane's own request. */
 	replacement?: string;
+	replacementAction?: ReactNode;
 	/** The content says it is being replaced, as a status card does, and stays
-	 * in view; it only takes no input meanwhile. */
+	 * in view. It takes input only when it offers its own action. */
 	contentSpeaks?: boolean;
 	children: ReactNode;
 }) {
 	const rehosting = usePaneActionPending(pane.id, "rehost");
 	const pending = rehosting || replacement !== undefined;
 	const covered = pending && !contentSpeaks;
-	const content = useCoverFocus(pending, pane);
+	const content = useCoverFocus(pending && !(contentSpeaks && replacementAction), pane);
+	const retainFocus = () =>
+		beginPaneContentFocus(pane, currentPaneContentFocus(pane)?.selection);
 	return (
 		<div className="relative h-full min-h-0 min-w-0">
 			<div
@@ -57,12 +61,8 @@ export function PaneRehostBoundary({
 				// once it can, and the browser doesn't move it onto the dock meanwhile.
 				<div
 					className="absolute inset-0 z-30 flex overflow-y-auto"
-					onPointerDown={() =>
-						beginPaneContentFocus(
-							pane,
-							currentPaneContentFocus(pane)?.selection,
-						)
-					}
+					onFocus={retainFocus}
+					onPointerDown={retainFocus}
 					onMouseDown={(event) => event.preventDefault()}
 				>
 					<PanelStatus
@@ -70,15 +70,18 @@ export function PaneRehostBoundary({
 						size="xs"
 						className="m-auto h-auto w-full max-w-xs gap-3 px-6 py-5 text-center"
 					>
-						<DureLoader decorative size={20} />
+						{!replacementAction && <DureLoader decorative size={20} />}
 						<div className="space-y-1">
 							<p className="text-sm font-medium text-foreground">
 								{replacement ?? t("workspace.rehost.progress")}
 							</p>
-							<p className="text-xs leading-5">
-								{t("workspace.rehost.progressDescription")}
-							</p>
+							{!replacementAction && (
+								<p className="text-xs leading-5">
+									{t("workspace.rehost.progressDescription")}
+								</p>
+							)}
 						</div>
+						{replacementAction}
 					</PanelStatus>
 				</div>
 			)}

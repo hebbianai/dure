@@ -19,6 +19,7 @@ import {
 	ChatToolBurstViewportState,
 	type ToolBurstViewportMemory,
 } from "@/components/agents/chat/ChatToolBurst";
+import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
 import { ScrollToLatestButton } from "@/components/common/ScrollToLatestButton";
 import { t } from "@/lib/i18n";
 import { createGestureScrollDeviation } from "@/lib/ui/gestureScrollDeviation";
@@ -306,6 +307,8 @@ export function AgentChatVirtualTimeline({
 	// frame draws from. Measuring during render lays out the whole window once
 	// more, for rows that are about to be replaced.
 	const [atEnd, setAtEnd] = useState(true);
+	// Claim the stationary wrapper, so notices never follow the button's animation.
+	const latestPlace = useComposerPlace(!atEnd);
 	const [startShown, setStartShown] = useState<string>();
 	useLayoutEffect(() => {
 		const scroller = scrollRef.current;
@@ -388,7 +391,7 @@ export function AgentChatVirtualTimeline({
 				</div>
 			</div>
 			<div className={`pointer-events-none flex h-0 items-end ${COLUMN[layout].latest}`}>
-				<div className="-translate-y-2">
+				<div ref={latestPlace} className="-translate-y-2">
 					<ScrollToLatestButton
 						visible={!atEnd}
 						label={t("agents.chat.scrollToLatest")}

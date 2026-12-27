@@ -48,6 +48,7 @@
 //!
 //! A gate such as the sign-in is never left this way: only the provider's
 //! report that it moved past it ends it.
+mod question_answers;
 use super::agent_runtime::ControllerDraftEdit;
 use super::approval_dialog;
 use super::line_reading::RowCell;
@@ -61,6 +62,8 @@ use crate::local_protocol::{
     AgentQuestionDialogDrawing, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
 };
+pub(super) use question_answers::QuestionAnswering;
+pub use question_answers::{QuestionAnswers, QuestionWait};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -158,6 +161,9 @@ pub(super) struct ProviderPrompt {
     /// Reported prompts the program does not show, oldest first.
     waiting: Vec<WaitingPrompt>,
     forgotten: ForgottenRequests,
+    /// The event that described the prompt that opened with no program status
+    /// to show it.
+    unshown_sequence: Option<u64>,
 }
 
 /// Requests of this turn that the Host no longer waits for, though the
@@ -252,7 +258,13 @@ impl ProviderPrompt {
             }
         }
         if asks(report.attention) {
-            self.forgotten.add(&ReportedPrompt::of(report));
+            let asked = ReportedPrompt::of(report);
+            self.forgotten.add(&asked);
+            // A report without content is the provider's own notice of the
+            // prompt it already described (`AskedRequest::Continued`).
+            if asked.request.is_some() {
+                self.unshown_sequence = asked.source_sequence;
+            }
             self.episode = PromptEpisode::Open {
                 prompt: None,
                 over_background_work: false,
@@ -520,7 +532,7 @@ impl TerminalReplay {
     /// again when it comes (`attention_response_admitted`).
     pub(super) fn answerable(&self) -> Option<Answerable<'_>> {
         let state = self.reported_prompt()?;
-        if self.keys_since_raised.any() || !self.program_status.dialog_unanswered() {
+        if self.raised_attention_answered() || !self.program_status.dialog_unanswered() {
             return None;
         }
         let status = self
@@ -546,9 +558,8 @@ impl TerminalReplay {
             }
             PromptRequest::Question(request) if state.question_request.is_some() => {
                 let drawing = request.drawing.as_deref()?;
-                let [question] = &request.questions[..] else {
-                    return None;
-                };
+                // A drawing describes the dialog of one question (`is_valid`).
+                let question = request.questions.first()?;
                 approval_dialog::question::shown(
                     question,
                     drawing,
@@ -569,10 +580,7 @@ impl TerminalReplay {
     /// The attention and the dialog that would take an answer now.
     fn answerable_attention(&self) -> Option<(&str, &str)> {
         let answerable = self.answerable()?;
-        Some((
-            self.raised_attention_id()?,
-            answerable.dialog().name.as_str(),
-        ))
+        Some((self.raised_attention_id()?, &answerable.dialog().name))
     }
 
     /// Follows, at `now`, since when the raised prompt's dialog takes an
@@ -690,18 +698,13 @@ impl TerminalReplay {
             return None;
         }
         let mut prompt = self.provider_prompt.clone();
-        if let PromptEpisode::Open {
-            over_background_work,
-            ..
-        } = &mut prompt.episode
-        {
-            *over_background_work = match report.activity {
-                // A background agent's tool call never grants the prompt that
-                // the end of the turn does.
-                AgentRuntimeActivity::Working => *over_background_work && report.background_work,
-                _ => *over_background_work || report.background_work,
-            };
-        }
+        let over_background_work = self.asked_over_background_work();
+        prompt.lets_go_on(match report.activity {
+            // A background agent's tool call never grants the prompt that
+            // the end of the turn does.
+            AgentRuntimeActivity::Working => over_background_work && report.background_work,
+            _ => over_background_work || report.background_work,
+        });
         let seen = AgentStateReportObservation {
             activity: AgentRuntimeActivity::Waiting,
             background_work: false,
@@ -868,7 +871,7 @@ impl TerminalReplay {
     /// completion alone shows neither: its reporter may leave out that the
     /// prompt still stands.
     pub(super) fn attention_may_be_answered(&self) -> bool {
-        self.keys_since_raised.any()
+        self.raised_attention_answered()
             || (self.reported_prompt().is_some()
                 && self.agent_startup_gate().is_none()
                 && self
@@ -908,7 +911,7 @@ impl TerminalReplay {
                     .or(published);
             }
         } else if dialog_closed
-            && self.keys_since_raised.any()
+            && self.raised_attention_answered()
             && self.has_open_provider_prompt()
             && self.agent_startup_gate().is_none()
         {
@@ -965,8 +968,14 @@ impl TerminalReplay {
         let mut published = None;
         if !stands && self.has_open_provider_prompt() {
             self.provider_prompt.episode = PromptEpisode::Left;
-            published =
-                self.fold_asking_nothing(AgentRuntimeActivity::Working, over_background_work, now)?;
+            // The question about to be raised is not over in between.
+            let hook = shown
+                .as_ref()
+                .and_then(|prompt| self.question_answering.set_aside(prompt));
+            let past =
+                self.fold_asking_nothing(AgentRuntimeActivity::Working, over_background_work, now);
+            self.question_answering.take_back(hook);
+            published = past?;
         }
         // A dialog no waiting prompt is shown by needs the person as well.
         let Some(raised) = shown.clone().or_else(|| {
