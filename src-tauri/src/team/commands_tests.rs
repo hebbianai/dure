@@ -34,6 +34,7 @@ fn post(thread: Option<u64>, mentions: Vec<PrincipalId>) -> Command {
         client_id: client_id(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

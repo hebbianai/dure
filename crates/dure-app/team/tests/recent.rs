@@ -98,6 +98,7 @@ fn say(
         client_id: client(&format!("c-{}", caller.context.now_ms)),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     match host.run(policy, caller, &post) {

@@ -34,6 +34,20 @@ function msg(
 }
 
 describe("extractWorkSideFiles", () => {
+	it("lists the newest version of a file sent again, and the links of every version", () => {
+		const plan = (id: string) => [{ id, name: "plan.png", mediaType: "image/png", bytes: 9, sha256: "" }];
+		const { files, links } = extractWorkSideFiles(
+			[
+				msg({ seq: 1, author: "prn-agent", body: "See https://github.com/acme/app/pull/7", attachments: plan("a"), replacedBy: 2 }),
+				msg({ seq: 2, author: "prn-agent", body: "Wider.", attachments: plan("b"), replaces: { first: 1 } }),
+			],
+			directory,
+			"prn-me",
+		);
+		expect(files.map(({ key }) => key)).toEqual(["2:b"]);
+		expect(links).toHaveLength(1);
+	});
+
 	it("collects agent attachments and GitHub PR/issue links newest first, ignoring person messages and deleted messages", () => {
 		const messages: TeamMessage[] = [
 			msg({

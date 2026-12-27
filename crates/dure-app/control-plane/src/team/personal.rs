@@ -28,8 +28,7 @@ use dure_team::home::{
 };
 use dure_team::host::{
     Acting, Answer, Caller, Change, Command, CursorFor, Deliver, Host, HostFacts, IdSource,
-    PERSONAL_FEATURES, Query, Refusal, Reply, Route, Served, found_personal, serve_command,
-    serve_query,
+    PERSONAL_FEATURES, Query, Refusal, Reply, Route, Served, found_personal, serve_query,
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{Attested, Context};
@@ -45,7 +44,7 @@ mod route;
 mod secret;
 mod stretch;
 
-pub(crate) use direct::{Due, Said};
+pub(crate) use direct::{Due, Said, Versions};
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use replies::{EndedTurn, TurnSaid};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading, UNCONFIRMED};
@@ -530,7 +529,7 @@ impl Opened {
         let mut keep = Some(keep);
         for (index, command) in commands.into_iter().enumerate() {
             let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
-                serve_command(host, ids, caller, &command)
+                direct::serve_sent(host, ids, caller, &command, false)
             };
             let kept = if index == last {
                 keep.take().unwrap_or_default()
