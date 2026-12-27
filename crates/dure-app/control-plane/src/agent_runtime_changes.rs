@@ -8,8 +8,8 @@ use std::io;
 use std::sync::Arc;
 
 use dure_app::AgentIdV1;
+use dure_backend_client::local_stream::LocalStream;
 use tokio::io::BufReader;
-use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::{BackendRequest, ServiceState};
@@ -38,7 +38,7 @@ pub(crate) async fn announce(state: &ServiceState, agent_id: &AgentIdV1) {
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     agent_change_feed::handle_subscription(state, reader, request, |state| {

@@ -1,0 +1,249 @@
+//! The host's pipe, Claude's output pipes and its end on Windows.
+
+use std::io::{self, Read, Write};
+use std::os::windows::io::{AsHandle as _, BorrowedHandle, OwnedHandle};
+use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdout, ExitStatus};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use dure_backend_client::local_stream::{
+    LocalListener, LocalReadHalf, LocalStream, LocalWriteHalf,
+};
+use hebbian_bounded_process::windows_job::WindowsJob;
+use hmux_local_platform::transport::windows_named_pipe::unread_bytes;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::runtime::Runtime;
+use tokio::sync::watch;
+
+use super::RelayError;
+
+// The names the host uses, by their usual numbers. Windows has none of its own:
+// each of them ends Claude, as Node does it there.
+pub(super) const SIGHUP: i32 = 1;
+pub(super) const SIGINT: i32 = 2;
+pub(super) const SIGKILL: i32 = 9;
+pub(super) const SIGTERM: i32 = 15;
+
+/// How often a silent output is looked at. A read that waits can't be woken
+/// when Claude ends while another process holds its output open.
+const OUTPUT_POLL: Duration = Duration::from_millis(10);
+
+pub(super) struct HostReader {
+    runtime: Arc<Runtime>,
+    half: LocalReadHalf,
+    hung_up: watch::Receiver<bool>,
+}
+
+pub(super) struct HostWriter {
+    runtime: Arc<Runtime>,
+    half: Option<LocalWriteHalf>,
+    hangs_up: watch::Sender<bool>,
+}
+
+/// Waits for the host at `path`, which nobody else can reach afterwards.
+pub(super) fn accept_host(path: &Path) -> Result<(HostReader, HostWriter), RelayError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let stream = runtime.block_on(async {
+        let listener = LocalListener::bind(path)
+            .map_err(|_| RelayError::contract("endpoint_bind_failed"))?;
+        loop {
+            let client = listener
+                .accept()
+                .await
+                .map_err(|_| RelayError::contract("endpoint_accept_failed"))?;
+            // Another account's program, or one that left, is not the host.
+            if let Ok(stream) = client.check().await {
+                return Ok::<LocalStream, RelayError>(stream);
+            }
+        }
+    })?;
+    let runtime = Arc::new(runtime);
+    let (read, write) = stream.into_split();
+    let (hangs_up, hung_up) = watch::channel(false);
+    Ok((
+        HostReader {
+            runtime: Arc::clone(&runtime),
+            half: read,
+            hung_up,
+        },
+        HostWriter {
+            runtime,
+            half: Some(write),
+            hangs_up,
+        },
+    ))
+}
+
+impl Read for HostReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let (half, hung_up) = (&mut self.half, &mut self.hung_up);
+        self.runtime.block_on(async {
+            tokio::select! {
+                read = half.read(buffer) => read,
+                _ = hung_up.wait_for(|hung_up| *hung_up) => Ok(0),
+            }
+        })
+    }
+}
+
+impl Write for HostWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let half = self
+            .half
+            .as_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        self.runtime.block_on(half.write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How long the host has to take the last of what was written.
+const LAST_WRITE: Duration = Duration::from_secs(5);
+
+/// The host has all it needs, and sees the end once it read it.
+pub(super) fn hang_up(writer: &mut HostWriter) {
+    if let Some(mut half) = writer.half.take() {
+        let _ = writer
+            .runtime
+            .block_on(async { tokio::time::timeout(LAST_WRITE, half.shutdown()).await });
+    }
+    // The pipe closes once the reader has let go of its half too.
+    let _ = writer.hangs_up.send(true);
+}
+
+/// Claude and what it starts, which end together: with this process at the
+/// latest.
+pub(super) type ClaudeProcess = Arc<WindowsJob>;
+
+pub(super) fn claude_process(child: &Child) -> Result<ClaudeProcess, RelayError> {
+    let job = WindowsJob::create(None)?;
+    job.assign(child.as_handle())?;
+    Ok(Arc::new(job))
+}
+
+pub(super) fn send_signal(claude: &ClaudeProcess, _signal: i32) -> Result<(), RelayError> {
+    claude
+        .terminate(1)
+        .map_err(|_| RelayError::contract("child_signal_failed"))
+}
+
+pub(super) fn ended_by(_status: ExitStatus) -> Option<i32> {
+    None
+}
+
+pub(super) fn signal_name(signal: i32) -> Option<&'static str> {
+    Some(match signal {
+        SIGHUP => "SIGHUP",
+        SIGINT => "SIGINT",
+        SIGKILL => "SIGKILL",
+        SIGTERM => "SIGTERM",
+        _ => return None,
+    })
+}
+
+struct OutputPipe {
+    file: std::fs::File,
+    /// How many of Claude's bytes the pipe still holds, known once it ended.
+    claude_left: Option<usize>,
+}
+
+type SharedOutputPipe = Arc<Mutex<OutputPipe>>;
+
+fn lock_output(pipe: &SharedOutputPipe) -> MutexGuard<'_, OutputPipe> {
+    pipe.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What `pipe` holds unread, or nothing any more once everyone closed it.
+fn held(pipe: BorrowedHandle<'_>) -> io::Result<Option<usize>> {
+    match unread_bytes(pipe) {
+        Ok(held) => Ok(Some(held)),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Claude's stdout or stderr. It reads as ended after the last byte Claude
+/// wrote, also while a process Claude started still holds the pipe open.
+pub(super) struct ClaudeOutput {
+    pipe: SharedOutputPipe,
+}
+
+impl ClaudeOutput {
+    /// Reads and drops what other processes write after Claude's own output,
+    /// until the last of them closes it. Closing it on them would end them at
+    /// their next write, and leaving it unread would block them.
+    pub(super) fn discard_the_rest(self) {
+        let mut pipe = lock_output(&self.pipe);
+        if pipe.claude_left.is_some() {
+            let _ = io::copy(&mut pipe.file, &mut io::sink());
+        }
+    }
+}
+
+impl Read for ClaudeOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let mut pipe = lock_output(&self.pipe);
+            let most = pipe
+                .claude_left
+                .map_or(buffer.len(), |left| left.min(buffer.len()));
+            let Some(held) = held(pipe.file.as_handle())? else {
+                return Ok(0);
+            };
+            if most == 0 {
+                return Ok(0);
+            }
+            if held > 0 {
+                let read = pipe.file.read(&mut buffer[..most.min(held)])?;
+                if let Some(left) = &mut pipe.claude_left {
+                    *left -= read;
+                }
+                return Ok(read);
+            }
+            drop(pipe);
+            std::thread::sleep(OUTPUT_POLL);
+        }
+    }
+}
+
+/// The one owner of where Claude's output ends. All Claude wrote is in its
+/// pipes by the time it ended, so what they hold then is the bound. What
+/// another process wrote before that moment cannot be told from Claude's bytes
+/// and goes with them.
+pub(super) struct ClaudeEnd {
+    pipes: [SharedOutputPipe; 2],
+}
+
+impl ClaudeEnd {
+    pub(super) fn watch(
+        stdout: ChildStdout,
+        stderr: ChildStderr,
+    ) -> io::Result<(ClaudeOutput, ClaudeOutput, Self)> {
+        let pipes = [OwnedHandle::from(stdout), stderr.into()].map(|pipe| {
+            Arc::new(Mutex::new(OutputPipe {
+                file: pipe.into(),
+                claude_left: None,
+            }))
+        });
+        let output = |pipe: &SharedOutputPipe| ClaudeOutput {
+            pipe: Arc::clone(pipe),
+        };
+        Ok((output(&pipes[0]), output(&pipes[1]), Self { pipes }))
+    }
+
+    /// Called as soon as Claude ended.
+    pub(super) fn note(self) -> io::Result<()> {
+        for pipe in &self.pipes {
+            let mut pipe = lock_output(pipe);
+            pipe.claude_left = Some(held(pipe.file.as_handle())?.unwrap_or(0));
+        }
+        Ok(())
+    }
+}

@@ -69,6 +69,10 @@ mod agent_spawn_support;
 mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
+#[cfg(unix)]
+mod backend_runtime_root;
+#[cfg(windows)]
+#[path = "backend_runtime_root_windows.rs"]
 mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
@@ -91,6 +95,11 @@ mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
+#[cfg(unix)]
+mod gateway;
+#[cfg(windows)]
+#[path = "gateway_windows.rs"]
+mod gateway;
 mod generation_lock;
 mod hmux_build_info;
 mod hmux_session_inspection;
@@ -194,8 +203,8 @@ mod workspace_git;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -243,9 +252,13 @@ use dure_app_sqlite::{
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
     SqliteDomainStore, orchestration_session_identity,
 };
+use dure_backend_client::FileState;
+use dure_backend_client::local_stream::{UncheckedStream, first_line};
+#[cfg(unix)]
+use dure_private_files::owner_only;
 use dure_private_files::{
-    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
-    owner_only,
+    Entry, NotOwnerOnly, assert_owner_directory, assert_owner_regular_file,
+    ensure_owner_subdirectory, open_without_following,
 };
 use hmux_client::{
     ManagedRehostResolution, PermissionMode as HmuxPermissionMode,
@@ -255,7 +268,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
@@ -272,6 +284,7 @@ use control_plane_build_identity::{
     identity_api_version as control_plane_identity_api_version,
     identity_kind as control_plane_identity_kind, release_version as control_plane_release_version,
 };
+pub use gateway::gateway;
 pub use generation_lock::{AwaitGenerationStoppedOptions, await_generation_stopped};
 use hmux_session_inspection::{
     ExpectedHmuxSession, HmuxSessionInspection, HmuxSessionInspectionFailure,
@@ -1363,18 +1376,21 @@ fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
 /// Opens or creates the owner-only regular file at `path` with `options`,
 /// never through a link.
 fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
+    #[cfg(unix)]
     let file = options
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    #[cfg(windows)]
+    let file = made_or_opened(options, path)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(ControlPlaneError::Invalid(
             "backend file must be a regular file",
         ));
     }
-    if !owner_only(&metadata) {
+    if !entry.owner_only() {
         return Err(ControlPlaneError::Invalid(
             "backend file must be owner-only",
         ));
@@ -1382,11 +1398,32 @@ fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, Co
     Ok(file)
 }
 
+/// Opens the file at `path` with `options`, never through a link, and makes it
+/// first, private, when nothing is there.
+#[cfg(windows)]
+fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    use dure_private_files::{create_private_file, open_without_following};
+    match create_private_file(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Entry::kept_at(path)?;
+        }
+        Err(error) => return Err(error),
+    }
+    open_without_following(path, options)
+}
+
 /// Opens or creates the store file at `path`, in the backend's private folder,
 /// and leaves it owner-only. The app's helper made it with the umask's mode
 /// where it started an agent before this backend was installed (#4085). A link,
 /// another kind of file and one of another account are refused as they are.
 fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
+    let unopened = |error: io::Error| {
+        ControlPlaneError::Message(format!(
+            "backend/application-state.sqlite3 can't be opened: {error}"
+        ))
+    };
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -1399,24 +1436,29 @@ fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
             Some(libc::ELOOP) => ControlPlaneError::Invalid(
                 "backend/application-state.sqlite3 is a link, not the backend's own file",
             ),
-            _ => ControlPlaneError::Message(format!(
-                "backend/application-state.sqlite3 can't be opened: {error}"
-            )),
+            _ => unopened(error),
         })?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    #[cfg(windows)]
+    let file = made_or_opened(OpenOptions::new().read(true).write(true), path).map_err(unopened)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(ControlPlaneError::Invalid(
             "backend/application-state.sqlite3 is not a regular file",
         ));
     }
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if !entry.is_this_accounts() {
         return Err(ControlPlaneError::Invalid(
             "backend/application-state.sqlite3 belongs to another account",
         ));
     }
-    if !owner_only(&metadata) {
+    if !entry.owner_only() {
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // Nothing before this backend made one on Windows.
+        #[cfg(windows)]
+        return Err(ControlPlaneError::Invalid(
+            "others may open backend/application-state.sqlite3",
+        ));
     }
     Ok(file)
 }
@@ -1469,6 +1511,19 @@ pub struct HmuxToolchainIdentity {
     pub discovery_inode: String,
 }
 
+/// Whether the system runs a file like this as a program. Windows goes by the
+/// name it is started with.
+pub(crate) fn may_run(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return metadata.mode() & 0o111 != 0;
+    #[cfg(windows)]
+    metadata.is_file()
+}
+
+fn modified(state: &FileState) -> String {
+    format!("{}:{}", state.modified_seconds, state.modified_nanoseconds)
+}
+
 struct ExecutableIdentity {
     path: PathBuf,
     device: String,
@@ -1485,8 +1540,9 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
         ));
     }
     let path = fs::canonicalize(executable)?;
-    let metadata = fs::metadata(&path)?;
-    if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() == 0 {
+    let entry = Entry::behind(&path)?;
+    let metadata = entry.metadata();
+    if !metadata.is_file() || !may_run(metadata) || metadata.len() == 0 {
         return Err(ControlPlaneError::Invalid(
             "executable identities must reference executable regular files",
         ));
@@ -1499,12 +1555,13 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
     let mut file = File::open(&path)?;
     let mut hasher = Sha256::new();
     std::io::copy(&mut file, &mut hasher)?;
+    let state = FileState::of(&entry);
     Ok(ExecutableIdentity {
         path,
-        device: metadata.dev().to_string(),
-        inode: metadata.ino().to_string(),
-        size: metadata.size().to_string(),
-        modified: format!("{}:{}", metadata.mtime(), metadata.mtime_nsec()),
+        device: state.device.to_string(),
+        inode: state.inode.to_string(),
+        size: state.size.to_string(),
+        modified: modified(&state),
         sha256: format!("{:x}", hasher.finalize()),
     })
 }
@@ -1536,12 +1593,13 @@ fn resolve_hmux_toolchain_identity(
     let executable = resolve_executable_identity(executable)?;
     let runtime_executable = resolve_executable_identity(runtime_executable)?;
     let discovery_root = fs::canonicalize(discovery_root)?;
-    let discovery_metadata = fs::metadata(&discovery_root)?;
-    if !discovery_metadata.is_dir() {
+    let discovery = Entry::behind(&discovery_root)?;
+    if !discovery.metadata().is_dir() {
         return Err(ControlPlaneError::Invalid(
             "Hmux discovery root must be a directory",
         ));
     }
+    let discovery = FileState::of(&discovery);
     Ok(HmuxToolchainIdentity {
         executable_path: executable.path,
         executable_device: executable.device,
@@ -1556,8 +1614,8 @@ fn resolve_hmux_toolchain_identity(
         runtime_executable_modified: runtime_executable.modified,
         runtime_executable_sha256: runtime_executable.sha256,
         discovery_root,
-        discovery_device: discovery_metadata.dev().to_string(),
-        discovery_inode: discovery_metadata.ino().to_string(),
+        discovery_device: discovery.device.to_string(),
+        discovery_inode: discovery.inode.to_string(),
     })
 }
 
@@ -1565,34 +1623,45 @@ fn hmux_toolchain_metadata_matches(
     identity: &HmuxToolchainIdentity,
 ) -> Result<bool, ControlPlaneError> {
     let executable_path = fs::canonicalize(&identity.executable_path)?;
-    let executable = fs::metadata(&executable_path)?;
+    let executable = Entry::behind(&executable_path)?;
     let runtime_executable_path = fs::canonicalize(&identity.runtime_executable_path)?;
-    let runtime_executable = fs::metadata(&runtime_executable_path)?;
+    let runtime_executable = Entry::behind(&runtime_executable_path)?;
     let discovery_root = fs::canonicalize(&identity.discovery_root)?;
-    let discovery = fs::metadata(&discovery_root)?;
+    let discovery = Entry::behind(&discovery_root)?;
+    let runs = |program: &Entry, [device, inode, size, changed]: [&String; 4]| {
+        let state = FileState::of(program);
+        program.metadata().is_file()
+            && may_run(program.metadata())
+            && state.device.to_string() == *device
+            && state.inode.to_string() == *inode
+            && state.size.to_string() == *size
+            && modified(&state) == *changed
+    };
+    let folder = FileState::of(&discovery);
     Ok(executable_path == identity.executable_path
-        && executable.is_file()
-        && executable.mode() & 0o111 != 0
-        && executable.dev().to_string() == identity.executable_device
-        && executable.ino().to_string() == identity.executable_inode
-        && executable.size().to_string() == identity.executable_size
-        && format!("{}:{}", executable.mtime(), executable.mtime_nsec())
-            == identity.executable_modified
+        && runs(
+            &executable,
+            [
+                &identity.executable_device,
+                &identity.executable_inode,
+                &identity.executable_size,
+                &identity.executable_modified,
+            ],
+        )
         && runtime_executable_path == identity.runtime_executable_path
-        && runtime_executable.is_file()
-        && runtime_executable.mode() & 0o111 != 0
-        && runtime_executable.dev().to_string() == identity.runtime_executable_device
-        && runtime_executable.ino().to_string() == identity.runtime_executable_inode
-        && runtime_executable.size().to_string() == identity.runtime_executable_size
-        && format!(
-            "{}:{}",
-            runtime_executable.mtime(),
-            runtime_executable.mtime_nsec()
-        ) == identity.runtime_executable_modified
+        && runs(
+            &runtime_executable,
+            [
+                &identity.runtime_executable_device,
+                &identity.runtime_executable_inode,
+                &identity.runtime_executable_size,
+                &identity.runtime_executable_modified,
+            ],
+        )
         && discovery_root == identity.discovery_root
-        && discovery.is_dir()
-        && discovery.dev().to_string() == identity.discovery_device
-        && discovery.ino().to_string() == identity.discovery_inode)
+        && discovery.metadata().is_dir()
+        && folder.device.to_string() == identity.discovery_device
+        && folder.inode.to_string() == identity.discovery_inode)
 }
 
 fn read_descriptor(path: &Path) -> Result<Option<ServiceDescriptor>, ControlPlaneError> {
@@ -1724,37 +1793,30 @@ fn read_replacement_intent(
 ) -> Result<PersistedReplacementIntent, BackendDispatchError> {
     let intent_directory = root.join("replacement-intents");
     let path = intent_directory.join(format!("{source_generation}.json"));
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)
+    let file = open_without_following(&path, OpenOptions::new().read(true))
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
     assert_owner_directory(root)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
     assert_owner_directory(&intent_directory)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
-    let before = file
-        .metadata()
-        .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if !before.is_file() || !owner_only(&before) || before.len() == 0 || before.len() > 16 * 1024 {
+    let read = || {
+        Entry::of(&file)
+            .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))
+    };
+    let entry = read()?;
+    let before = FileState::of(&entry);
+    if !entry.metadata().is_file()
+        || !entry.owner_only()
+        || before.size == 0
+        || before.size > 16 * 1024
+    {
         return Err("backend_shutdown_intent_invalid".into());
     }
-    let mut source = Vec::with_capacity(before.len() as usize);
-    let mut bounded = std::io::Read::take(&mut file, 16 * 1024 + 1);
+    let mut source = Vec::with_capacity(before.size as usize);
+    let mut bounded = std::io::Read::take(&file, 16 * 1024 + 1);
     std::io::Read::read_to_end(&mut bounded, &mut source)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    let after = file
-        .metadata()
-        .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if source.len() as u64 != before.len()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.len() != before.len()
-        || after.mtime() != before.mtime()
-        || after.mtime_nsec() != before.mtime_nsec()
-        || after.ctime() != before.ctime()
-        || after.ctime_nsec() != before.ctime_nsec()
-    {
+    if source.len() as u64 != before.size || FileState::of(&read()?) != before {
         return Err("backend_shutdown_intent_changed".into());
     }
     let intent: PersistedReplacementIntent = serde_json::from_slice(&source)
@@ -1790,226 +1852,8 @@ fn read_shutdown_replacement_intent(
     Ok(intent)
 }
 
-fn assert_owner_socket(path: &Path) -> Result<(), ControlPlaneError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_socket() {
-        return Err(ControlPlaneError::Invalid(
-            "gateway endpoint must be a Unix socket",
-        ));
-    }
-    if !owner_only(&metadata) {
-        return Err(ControlPlaneError::Invalid(
-            "gateway endpoint must be owner-only",
-        ));
-    }
-    Ok(())
-}
-
-const GATEWAY_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-fn is_pipe_or_socket(fd: std::os::fd::RawFd) -> bool {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
-        return false;
-    }
-    let mode = unsafe { stat.assume_init().st_mode } & libc::S_IFMT;
-    mode == libc::S_IFIFO || mode == libc::S_IFSOCK
-}
-
-fn output_reader_gone(fd: std::os::fd::RawFd) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    let polled = unsafe { libc::poll(&mut pfd, 1, 0) };
-    polled > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
-}
-
-/// Resolves once `fd` (a pipe or Unix socket whose reader is the gateway's
-/// caller, such as `sshd`) has no reader left. Never resolves for other file
-/// descriptors such as regular files or `/dev/null`.
-async fn output_peer_closed(fd: std::os::fd::RawFd) {
-    if !is_pipe_or_socket(fd) {
-        std::future::pending::<()>().await;
-        return;
-    }
-    let mut interval = tokio::time::interval(GATEWAY_OUTPUT_POLL_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        interval.tick().await;
-        if output_reader_gone(fd) {
-            return;
-        }
-    }
-}
-
-#[cfg(test)]
-async fn relay_gateway<R, W>(
-    stream: UnixStream,
-    input: R,
-    output: W,
-) -> Result<(), ControlPlaneError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    relay_gateway_watching(stream, input, output, std::future::pending()).await
-}
-
-async fn relay_gateway_watching<R, W, F>(
-    stream: UnixStream,
-    mut input: R,
-    mut output: W,
-    output_closed: F,
-) -> Result<(), ControlPlaneError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    F: std::future::Future<Output = ()>,
-{
-    let (mut backend_read, mut backend_write) = stream.into_split();
-    let upload = async {
-        tokio::io::copy(&mut input, &mut backend_write).await?;
-        backend_write.shutdown().await
-    };
-    let download = async {
-        tokio::io::copy(&mut backend_read, &mut output).await?;
-        output.flush().await
-    };
-    tokio::pin!(upload);
-    tokio::pin!(download);
-    tokio::pin!(output_closed);
-    // The gateway relays bytes without reading the operation, so after the
-    // request is sent it waits as long as any operation's response may take.
-    let response_deadline =
-        request_execution::longest_response_deadline(REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
-            + REQUEST_IO_TIMEOUT;
-    let broken_pipe = || ControlPlaneError::Io(io::Error::from(io::ErrorKind::BrokenPipe));
-    tokio::select! {
-        biased;
-        downloaded = &mut download => downloaded?,
-        uploaded = &mut upload => {
-            uploaded?;
-            tokio::select! {
-                biased;
-                downloaded = timeout(response_deadline, &mut download) => {
-                    downloaded
-                        .map_err(|_| ControlPlaneError::Invalid("gateway response timed out"))??;
-                }
-                () = &mut output_closed => return Err(broken_pipe()),
-            }
-        }
-        () = &mut output_closed => return Err(broken_pipe()),
-    }
-    Ok(())
-}
-
-async fn gateway_with_io<R, W, F>(
-    options: GatewayOptions,
-    input: R,
-    output: W,
-    output_closed: F,
-) -> Result<(), ControlPlaneError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    F: std::future::Future<Output = ()>,
-{
-    if !valid_generation(&options.expected_generation) {
-        return Err(ControlPlaneError::Invalid(
-            "gateway endpoint identity is invalid",
-        ));
-    }
-    let socket_parent = options
-        .socket_path
-        .parent()
-        .ok_or(ControlPlaneError::Invalid(
-            "gateway endpoint identity is invalid",
-        ))?;
-    let backend_root = backend_runtime_root::resolve_socket_parent(socket_parent)?;
-    let descriptor_path = backend_root.durable().join("control-plane.json");
-    let descriptor = read_descriptor(&descriptor_path)?
-        .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    // Another generation running at this root replaced the one the caller
-    // pinned, so the caller can pin the new one. Its own status says so.
-    if descriptor.generation != options.expected_generation {
-        return Err(ControlPlaneError::BackendReplaced);
-    }
-    if descriptor.socket_path != options.socket_path {
-        return Err(ControlPlaneError::Invalid(
-            "gateway backend socket does not match",
-        ));
-    }
-    assert_owner_socket(&options.socket_path)?;
-    let stream = UnixStream::connect(&options.socket_path).await?;
-    if peer_uid(&stream)? != unsafe { libc::geteuid() } {
-        return Err(ControlPlaneError::Invalid(
-            "gateway backend peer is not the current owner",
-        ));
-    }
-    let observed = read_descriptor(&descriptor_path)?
-        .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    // Replaced while the gateway connected: the same answer as before it did.
-    if observed.generation != options.expected_generation {
-        return Err(ControlPlaneError::BackendReplaced);
-    }
-    if observed != descriptor {
-        return Err(ControlPlaneError::Invalid(
-            "control-plane descriptor changed before gateway relay",
-        ));
-    }
-    relay_gateway_watching(stream, input, output, output_closed).await
-}
-
-pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
-    gateway_with_io(
-        options,
-        tokio::io::stdin(),
-        tokio::io::stdout(),
-        output_peer_closed(libc::STDOUT_FILENO),
-    )
-    .await
-}
-
 fn write_descriptor(path: &Path, descriptor: &ServiceDescriptor) -> Result<(), ControlPlaneError> {
     private_record::write(path, descriptor)
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut uid = 0;
-    let mut gid = 0;
-    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-    if result == 0 {
-        Ok(uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::addr_of_mut!(credentials).cast(),
-            &mut length,
-        )
-    };
-    if result == 0 {
-        Ok(credentials.uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 struct BackendRequestAuthority {
@@ -5186,100 +5030,44 @@ fn backend_request_response(
     response
 }
 
-/// Only the first request may carry a value. Read it into the guarded
-/// allocation without leaving a copy in the persistent reader. Keep any
-/// following requests on the socket for that reader.
-async fn first_line(stream: &mut UnixStream, line: &mut Vec<u8>) -> io::Result<usize> {
-    let mut peek = dure_backend_client::WipedBytes(vec![0; 8192]);
-    let limit = MAX_REQUEST_BYTES as usize + 1;
-    while line.len() < limit {
-        let size = peek.0.len().min(limit - line.len());
-        let n = stream
-            .async_io(tokio::io::Interest::READABLE, || {
-                // SAFETY: the stream holds the descriptor open, and size fits
-                // the writable slice for the duration of the nonblocking peek.
-                let got = unsafe {
-                    libc::recv(
-                        stream.as_raw_fd(),
-                        peek.0.as_mut_ptr().cast(),
-                        size,
-                        libc::MSG_PEEK | libc::MSG_DONTWAIT,
-                    )
-                };
-                usize::try_from(got).map_err(|_| io::Error::last_os_error())
-            })
-            .await?;
-        if n == 0 {
-            break;
-        }
-        let used = peek.0[..n]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(n, |i| i + 1);
-        let start = line.len();
-        line.resize(start + used, 0);
-        stream.read_exact(&mut line[start..]).await?;
-        if line.ends_with(b"\n") {
-            break;
-        }
-    }
-    Ok(line.len())
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn the_first_line_leaves_the_following_request_on_the_stream() {
-    let (mut writer, mut reader) = UnixStream::pair().unwrap();
-    // The first line alone can exceed the socket's send buffer on macOS.
-    let send = async {
-        let line = "x".repeat(8192);
-        writer
-            .write_all(format!("{line}\nnext\n").as_bytes())
-            .await
-            .unwrap();
-        writer.shutdown().await.unwrap();
-    };
-    let mut first = Vec::with_capacity(MAX_REQUEST_BYTES as usize + 1);
-    let ((), received) = tokio::join!(send, first_line(&mut reader, &mut first));
-    assert_eq!(received.unwrap(), 8193);
-    let mut next = String::new();
-    BufReader::new(reader).read_line(&mut next).await.unwrap();
-    assert_eq!(next, "next\n");
-}
-
-async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
-    if peer_uid(&stream)? != unsafe { libc::geteuid() } {
-        return Ok(());
-    }
-    // Which process connected, and when it started: an agent's secret goes
-    // only to its own session (#2843).
-    let peer = phone_hub::personal_secret::peer_of(&stream);
+/// Answers one client. This is the only place where an accepted client becomes
+/// a stream, so nobody else's request is ever acted on.
+async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) -> io::Result<()> {
     use dure_backend_client::{Wiped, WipedBytes};
+    // Only the first request may carry a value: it is read into the guarded
+    // allocation, without a copy left in the reader of the ones after it.
+    let limit = MAX_REQUEST_BYTES as usize + 1;
+    let mut first = WipedBytes(Vec::with_capacity(limit));
+    let request = async {
+        let mut stream = stream.check().await?;
+        // Which process connected, and when it started: an agent's secret goes
+        // only to its own session (#2843).
+        let peer = phone_hub::personal_secret::peer_of(&stream);
+        first_line(&mut stream, &mut first.0, limit).await?;
+        io::Result::Ok((stream, peer))
+    };
+    let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
+        return Ok(());
+    };
+    let (stream, peer) = request?;
     let mut reader = BufReader::new(stream);
+    let mut first = Some(first);
     let mut persistent = false;
     loop {
-        let mut received = WipedBytes(Vec::with_capacity(if persistent {
-            0
-        } else {
-            MAX_REQUEST_BYTES as usize + 1
-        }));
+        let mut received = match first.take() {
+            Some(first) => first,
+            None => {
+                let mut next = WipedBytes(Vec::new());
+                let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
+                let read = bounded.read_until(b'\n', &mut next.0);
+                match timeout(PERSISTENT_IDLE_TIMEOUT, read).await {
+                    Err(_) => return Ok(()),
+                    Ok(read) => read?,
+                };
+                next
+            }
+        };
         let source = &mut received.0;
-        let read_timeout = if persistent {
-            PERSISTENT_IDLE_TIMEOUT
-        } else {
-            REQUEST_IO_TIMEOUT
-        };
-        let read = if persistent {
-            let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
-            timeout(read_timeout, bounded.read_until(b'\n', source)).await
-        } else {
-            timeout(read_timeout, first_line(reader.get_mut(), source)).await
-        };
-        match read {
-            Err(_) | Ok(Ok(0)) => return Ok(()),
-            Ok(Err(error)) => return Err(error),
-            Ok(Ok(_)) => {}
-        }
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }

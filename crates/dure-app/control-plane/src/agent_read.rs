@@ -22,10 +22,10 @@ use dure_app::{
     AGENT_READ_MARK_SCHEMA_VERSION_V1, AgentIdV1, AgentReadMarkV1, AgentReadMarkWriteV1,
     AgentRuntimeBindingAuthorityV1, DomainStore as _, DomainStoreErrorV1,
 };
+use dure_backend_client::local_stream::LocalStream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
-use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::agent_conversation_outcome::latest_turn_completed;
@@ -51,7 +51,7 @@ pub(crate) fn changes_topic() -> AgentChangeTopic {
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     agent_change_feed::handle_subscription(state, reader, request, |state| {

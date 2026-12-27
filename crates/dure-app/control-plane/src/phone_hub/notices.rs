@@ -48,6 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
+use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
     HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
     check_notice_text, check_server_name, is_notice_id,
@@ -65,7 +66,6 @@ use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
@@ -2165,7 +2165,7 @@ async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
 /// Serve one app's subscription to the notices.
 pub(crate) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     serve_subscription(
@@ -2207,7 +2207,7 @@ impl Drop for Subscribed {
 
 async fn stream(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     (subscriber, mut events): (String, mpsc::Receiver<FeedEvent>),
     _subscription_permit: OwnedSemaphorePermit,

@@ -961,6 +961,7 @@ dependencies = [
  "dure-team",
  "dure-team-qa",
  "dure-team-sqlite",
+ "fs2",
  "futures-util",
  "getrandom 0.4.3",
  "hebbian-bounded-process",

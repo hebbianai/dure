@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use dure_app::{AgentInteractionBindingV1, AgentSpawnModelSelectionV1};
+use dure_private_files::{Entry, open_without_following};
 use dure_provider_profile::transcript::bounded_suffix_records;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -213,11 +213,10 @@ impl PiSessionClient {
     /// The session's own transcript, once Pi has written it, and where its
     /// entries start after the session header.
     fn transcript(&self, state: &SessionState) -> Result<Option<(std::fs::File, u64)>, Error> {
-        let mut file = match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&state.session_file)
-        {
+        let mut file = match open_without_following(
+            &state.session_file,
+            std::fs::OpenOptions::new().read(true),
+        ) {
             Ok(file) => file,
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
@@ -227,8 +226,8 @@ impl PiSessionClient {
             }
             Err(error) => return Err(store_error(error)),
         };
-        let metadata = file.metadata().map_err(store_error)?;
-        if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+        let entry = Entry::of(&file).map_err(store_error)?;
+        if !entry.metadata().is_file() || !entry.is_this_accounts() {
             return Err(protocol_error("Pi transcript ownership is invalid"));
         }
         let mut header = Vec::new();

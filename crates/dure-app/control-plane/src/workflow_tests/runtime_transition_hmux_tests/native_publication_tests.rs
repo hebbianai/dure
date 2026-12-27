@@ -1262,7 +1262,7 @@ impl PublicationServer {
                     accepted = listener.accept() => {
                         let (stream, _) = accepted.unwrap();
                         let state = Arc::clone(&state);
-                        requests.spawn(async move { handle_connection(state, stream).await.unwrap() });
+                        requests.spawn(async move { handle_connection(state, stream.into()).await.unwrap() });
                     }
                     Some(result) = requests.join_next(), if !requests.is_empty() => { result.unwrap(); }
                 }

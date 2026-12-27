@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use dure_private_files::open_without_following;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -276,10 +276,7 @@ fn read_file(root: &Path, relative: &str) -> Result<String, &'static str> {
     if !path.starts_with(root) {
         return Err("environment_script_outside_project");
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
+    let file = open_without_following(&path, fs::OpenOptions::new().read(true))
         .map_err(|_| "environment_script_unavailable")?;
     if !file
         .metadata()

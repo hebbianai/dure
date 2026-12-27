@@ -14,8 +14,9 @@ use hebbian_bounded_process::person_launch;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 
+use crate::owned_process_group::OwnedProcessGroup;
 use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 use crate::{BackendDispatchError, resolve_provider_executable};
 
@@ -99,17 +100,6 @@ struct CredentialProfile {
     profile_directory_name: String,
 }
 
-struct CatalogProcess(Child);
-
-impl Drop for CatalogProcess {
-    fn drop(&mut self) {
-        if let Some(id) = self.0.id() {
-            // This group was created by this request, never looked up by name.
-            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
-        }
-    }
-}
-
 pub(crate) async fn read(
     body: Value,
     chat_runtimes: &StructuredProviderRuntimeRegistry,
@@ -164,8 +154,8 @@ pub(crate) async fn read(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    OwnedProcessGroup::lead(&mut command);
     crate::provider_executable::apply_provider_environment(&mut command, &environment);
     // A listing for a Dure account reads that account's models.
     crate::provider_account_process::apply_account_invocation(
@@ -175,18 +165,15 @@ pub(crate) async fn read(
     );
     command.args(source.arguments());
     person_launch::restore(command.as_std_mut());
-    let mut process = CatalogProcess(
-        command
-            .spawn()
-            .map_err(|_| "provider_catalog_spawn_failed")?,
-    );
+    let mut process = command
+        .spawn()
+        .map_err(|_| "provider_catalog_spawn_failed")?;
+    let group = OwnedProcessGroup::of(&process);
     let stdin = process
-        .0
         .stdin
         .take()
         .ok_or("provider_catalog_pipe_unavailable")?;
     let stdout = process
-        .0
         .stdout
         .take()
         .ok_or("provider_catalog_pipe_unavailable")?;
@@ -194,7 +181,6 @@ pub(crate) async fn read(
         let models = discover(source, stdin, stdout).await?;
         if matches!(source, CatalogSource::Listing { .. })
             && !process
-                .0
                 .wait()
                 .await
                 .map_err(|_| "provider_catalog_process_failed")?
@@ -208,10 +194,8 @@ pub(crate) async fn read(
     .map_err(|_| "provider_catalog_timeout")
     .and_then(|result| result);
     // Close the exact owned process group on success, failure, and cancellation.
-    if let Some(id) = process.0.id() {
-        unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
-    }
-    let _ = process.0.wait().await;
+    drop(group);
+    let _ = process.wait().await;
     Ok(catalog_response(
         result?,
         chat_runtimes.runtime_version(&provider),

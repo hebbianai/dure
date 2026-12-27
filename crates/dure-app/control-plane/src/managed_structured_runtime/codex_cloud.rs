@@ -428,7 +428,15 @@ impl CodexCloud {
                 .ok_or_else(|| protocol_error("Codex CLI has exited."))?;
             // SAFETY: the slot owns this unreaped child and excludes wait until
             // the signal is sent. Never signal a process discovered by name.
-            if unsafe { libc::kill(pid, libc::SIGINT) } != 0 {
+            #[cfg(unix)]
+            let interrupted = unsafe { libc::kill(pid, libc::SIGINT) } == 0;
+            // Windows can only end it, which would lose the turn's answer.
+            #[cfg(windows)]
+            let interrupted = {
+                let _ = pid;
+                false
+            };
+            if !interrupted {
                 return Err(protocol_error("Codex CLI did not receive the interrupt."));
             }
             running.interrupted = true;

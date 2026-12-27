@@ -3704,7 +3704,7 @@ async fn subscribe_over_test_connection(
         "connection": { "mode": "persistent_v1" }
     });
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(state, server));
+    let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut client = BufReader::new(client);
     let mut source = serde_json::to_vec(&request).unwrap();
     source.push(b'\n');

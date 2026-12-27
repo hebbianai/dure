@@ -1274,7 +1274,7 @@ async fn subscribe_activity(
         "connection": { "mode": "persistent_v1" }
     });
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
-    let served = tokio::spawn(handle_connection(Arc::clone(state), server));
+    let served = tokio::spawn(handle_connection(Arc::clone(state), server.into()));
     let mut client = tokio::io::BufReader::new(client);
     client
         .get_mut()

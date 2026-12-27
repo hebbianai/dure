@@ -18,11 +18,11 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use dure_backend_client::local_stream::LocalStream;
 use hmux_client::{HeldLocalProcess, LocalFileIdentity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 use crate::{
     ControlPlaneError, PERSISTENT_IDLE_TIMEOUT, ServiceDescriptor, ensure_backend_root,
@@ -299,7 +299,7 @@ impl Previous {
         let listens = || process.map(|process| process.listens_at(&descriptor.socket_path));
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let (listening, full) = match UnixStream::connect(&descriptor.socket_path).await {
+            let (listening, full) = match LocalStream::connect(&descriptor.socket_path).await {
                 Ok(mut stream) => {
                     let asked = async {
                         stream.write_all(request.as_bytes()).await?;

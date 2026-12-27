@@ -20,10 +20,10 @@ use dure_app::{
     AgentTimelineStore,
 };
 use dure_app_sqlite::SqliteDomainStore;
+use dure_backend_client::local_stream::LocalStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, broadcast};
 use tokio::time::{Duration, Instant};
 
@@ -508,7 +508,7 @@ impl Form {
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     let form = Form::asked(&request.expected.required_capabilities);
@@ -540,7 +540,7 @@ pub(super) async fn handle_subscription(
 
 async fn stream(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     mut feed: ActivityFeed,
     form: Form,

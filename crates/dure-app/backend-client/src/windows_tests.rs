@@ -5,11 +5,11 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::time::{Duration, Instant};
 
 use super::*;
-use crate::local_stream::{LocalListener, comes_from_this_account};
+use crate::local_stream::{LocalListener, first_line};
 use crate::test_support::{
     local_profile, ssh_selected, write_catalog, write_ssh_reference_fixture,
 };
@@ -50,13 +50,12 @@ async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
 
     let listener = LocalListener::bind(&address).unwrap();
     let backend = async {
-        let (stream, ()) = listener.accept().await.unwrap();
-        let mut stream = BufReader::new(stream);
-        let mut request = String::new();
-        stream.read_line(&mut request).await.unwrap();
-        comes_from_this_account(stream.get_ref()).unwrap();
-        stream.get_mut().write_all(b"answer\n").await.unwrap();
-        request
+        let accepted = listener.accept().await.unwrap();
+        let mut stream = accepted.check().await.unwrap();
+        let mut request = Vec::new();
+        first_line(&mut stream, &mut request, 100).await.unwrap();
+        stream.write_all(b"answer\n").await.unwrap();
+        String::from_utf8(request).unwrap()
     };
     let client = async {
         let connected = PersistentConnection::connect(&selected, &config, deadline).await;

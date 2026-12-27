@@ -16,7 +16,7 @@ use crate::windows_security::PrivateSecurityDescriptor;
 use hmux_session_protocol::{DecodedFrame, FrameCodec};
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -35,7 +35,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, SetNamedPipeHandleState, WaitNamedPipeW,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
+    WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
@@ -829,6 +830,49 @@ pub fn open_client_end(address: &Path) -> io::Result<OwnedHandle> {
 #[must_use]
 pub fn is_pipe_busy(error: &io::Error) -> bool {
     error.raw_os_error() == Some(i32::try_from(ERROR_PIPE_BUSY).expect("Win32 error fits i32"))
+}
+
+/// Whether the other end of the pipe behind `end` was closed. One whose last
+/// bytes wait to be read is still there.
+#[must_use]
+pub fn other_end_left(end: BorrowedHandle<'_>) -> bool {
+    unread_bytes(end).is_err()
+}
+
+/// How many bytes wait to be read from the pipe behind `end`, named or not.
+///
+/// # Errors
+/// `BrokenPipe` once the other end was closed and nothing waits any more.
+pub fn unread_bytes(end: BorrowedHandle<'_>) -> io::Result<usize> {
+    let mut unread = 0_u32;
+    // SAFETY: the handle is borrowed for the call, `unread` is writable, and
+    // the other results may be null when they are not asked for.
+    let peeked = unsafe {
+        PeekNamedPipe(
+            end.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &raw mut unread,
+            null_mut(),
+        )
+    };
+    if peeked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unread as usize)
+}
+
+/// Whether something serves the pipe at `address`. No end of it is taken.
+#[must_use]
+pub fn is_served(address: &Path) -> bool {
+    let Ok(encoded) = encode_local_pipe_address(address) else {
+        return false;
+    };
+    // SAFETY: the address ends with NUL and outlives the call.
+    unsafe { WaitNamedPipeW(encoded.as_ptr(), 1) != 0 }
+        || io::Error::last_os_error().raw_os_error()
+            == Some(i32::try_from(ERROR_SEM_TIMEOUT).expect("Win32 error fits i32"))
 }
 
 fn into_io(error: TransportError) -> io::Error {

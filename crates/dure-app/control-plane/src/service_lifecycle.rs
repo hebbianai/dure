@@ -1,6 +1,6 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::SqliteDomainStore;
+use dure_backend_client::local_stream::LocalListener;
+use fs2::FileExt as _;
 use hebbian_bounded_process::launch_umask;
-use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
 
@@ -71,14 +72,17 @@ pub struct ActivateStagedOptions {
     pub require_source_stopped: bool,
 }
 
+fn sync_directory(path: &Path) -> Result<(), ControlPlaneError> {
+    hmux_host::local_discovery::private_storage::sync_directory(path)
+        .map_err(|error| ControlPlaneError::Message(error.to_string()))
+}
+
 pub(crate) fn with_descriptor_transition<T>(
     root: &Path,
     transition: impl FnOnce(&Path) -> Result<T, ControlPlaneError>,
 ) -> Result<T, ControlPlaneError> {
     let lock = owner_file(&root.join("descriptor.transition.lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    lock.lock_exclusive()?;
     under_descriptor_transition(root, lock, transition)
 }
 
@@ -93,9 +97,8 @@ pub(crate) fn with_descriptor_transition_within<T>(
 ) -> Result<T, ControlPlaneError> {
     let lock = owner_file(&root.join("descriptor.transition.lock"))?;
     let deadline = Instant::now() + timeout;
-    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock {
+    while let Err(error) = lock.try_lock_exclusive() {
+        if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() {
             return Err(error.into());
         }
         if Instant::now() >= deadline {
@@ -143,7 +146,7 @@ pub fn activate_staged(
                     "control-plane descriptor generation conflicts",
                 ));
             }
-            File::open(&root)?.sync_all()?;
+            sync_directory(&root)?;
             return Ok(ControlPlaneEndpoint::from(&current));
         }
         if current.generation != options.source_generation {
@@ -190,7 +193,7 @@ pub fn activate_staged(
             &current,
         )?;
         fs::rename(&candidate_path, canonical_path)?;
-        File::open(&root)?.sync_all()?;
+        sync_directory(&root)?;
         Ok(ControlPlaneEndpoint::from(&candidate))
     });
     match switched {
@@ -209,28 +212,31 @@ pub fn activate_staged(
 const SHUTDOWN_DETACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 struct BoundSocket {
-    listener: Option<UnixListener>,
+    listener: Option<LocalListener>,
     path: Option<PathBuf>,
 }
 
 impl BoundSocket {
     fn bind(path: PathBuf) -> Result<Self, ControlPlaneError> {
+        // A pipe leaves nothing behind, and one that is there is served.
+        #[cfg(unix)]
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(&path)?,
             Ok(_) => return Err(ControlPlaneError::Invalid("socket path is not a socket")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let listener = UnixListener::bind(&path)?;
+        let listener = LocalListener::bind(&path)?;
         let socket = Self {
             listener: Some(listener),
             path: Some(path),
         };
+        #[cfg(unix)]
         fs::set_permissions(socket.path(), fs::Permissions::from_mode(0o600))?;
         Ok(socket)
     }
 
-    fn listener(&self) -> &UnixListener {
+    fn listener(&self) -> &LocalListener {
         self.listener
             .as_ref()
             .expect("bound control-plane socket listens while serving")
@@ -254,6 +260,10 @@ impl BoundSocket {
         let Some(path) = self.path.take() else {
             return Ok(());
         };
+        // A pipe is gone with its listener.
+        if cfg!(windows) {
+            return Ok(());
+        }
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -463,7 +473,7 @@ impl PreparedControlPlane {
             };
             tokio::select! {
                 accepted = runtime.socket.listener().accept() => {
-                    let (stream, _) = match accepted {
+                    let stream = match accepted {
                         Ok(accepted) => accepted,
                         Err(error) => {
                             listener_error = Some(error);
@@ -527,6 +537,7 @@ impl PreparedControlPlane {
 /// a file it has already unlinked (`local-backend-service-wait.mjs`). Nobody
 /// reads that file once the backend is published, so nothing more may go there.
 /// Any other stderr stays.
+#[cfg(unix)]
 fn let_go_of_start_report() {
     use std::os::fd::{AsFd, AsRawFd};
     let stderr = std::io::stderr();
@@ -538,11 +549,15 @@ fn let_go_of_start_report() {
     if !unlinked {
         return;
     }
-    if let Ok(nowhere) = OpenOptions::new().write(true).open("/dev/null") {
+    if let Ok(nowhere) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
         // SAFETY: both descriptors are open; `dup2` replaces stderr's alone.
         unsafe { libc::dup2(nowhere.as_raw_fd(), stderr.as_raw_fd()) };
     }
 }
+
+/// Nothing starts a backend on Windows from the CLI yet.
+#[cfg(windows)]
+fn let_go_of_start_report() {}
 
 /// Serves this process as the hub and keeps its durable run record.
 pub fn serve(options: ServeOptions, launch: HubLaunch) -> ServiceFuture<()> {

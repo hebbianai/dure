@@ -91,7 +91,7 @@ impl OpenCodeSessionClient {
     pub(crate) async fn connect(endpoint: &Path, directory: &Path) -> Result<Self, Error> {
         use tokio::io::AsyncReadExt;
         let receipt = tokio::time::timeout(Duration::from_secs(5), async {
-            let socket = tokio::net::UnixStream::connect(endpoint)
+            let socket = dure_backend_client::local_stream::LocalStream::connect(endpoint)
                 .await
                 .map_err(|_| Error::Unavailable)?;
             let mut bytes = Vec::new();

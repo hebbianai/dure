@@ -115,8 +115,8 @@ async fn a_delegated_worker_waits_only_for_an_app_that_takes_its_question() {
             "body": { "schemaVersion": 1 },
             "connection": { "mode": "persistent_v1" }
         });
-        let (client, server) = UnixStream::pair().unwrap();
-        let served = tokio::spawn(handle_connection(Arc::clone(&state), server));
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let served = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
         let mut client = BufReader::new(client);
         let source = format!("{request}\n");
         client.get_mut().write_all(source.as_bytes()).await.unwrap();

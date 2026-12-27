@@ -7,7 +7,6 @@ use dure_app::{
     AgentSpawnBranchModeV1, AgentSpawnStageDispositionV1, AgentSpawnWorkspaceLeaseV1,
     AgentSpawnWorktreePolicyV1, GitCheckoutRegistrationV1, OperationIdV1, WorkspaceIdV1,
 };
-use hebbian_bounded_process::UnixDirectoryAnchor;
 use sha2::{Digest, Sha256};
 
 mod checkout;
@@ -30,7 +29,7 @@ pub(crate) use existing_checkout::{
 use process::checkout_limit;
 #[cfg(test)]
 pub(crate) use process::slow_reads;
-use process::{GitRead, git_output, git_output_bound, git_read};
+use process::{Anchor, GitRead, git_output, git_output_bound, git_read};
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorkspaceAcquireRequest {
@@ -373,7 +372,7 @@ async fn create_ownership_refs(
     branch_ref: &str,
     base_commit_sha: &str,
     branch_mode: AgentSpawnBranchModeV1,
-    anchors: &[UnixDirectoryAnchor<'_>],
+    anchors: &[Anchor<'_>],
 ) -> Result<(), WorkspaceFailure> {
     let branch_action = match branch_mode {
         AgentSpawnBranchModeV1::Create => "create",

@@ -14,10 +14,10 @@ use std::io;
 use std::sync::Arc;
 
 use dure_app::AgentIdV1;
+use dure_backend_client::local_stream::LocalStream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, broadcast};
 use tokio::time::Duration;
 
@@ -165,7 +165,7 @@ struct SubscribeBodyV1 {
 /// Serves one subscription to the topic `topic_of` selects from the state.
 pub(crate) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
     topic_of: fn(&ServiceState) -> &AgentChangeTopic,
 ) -> io::Result<()> {
@@ -188,7 +188,7 @@ pub(crate) async fn handle_subscription(
 
 async fn stream(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     (topic, mut feed): (&'static str, AgentChangeFeed),
     _subscription_permit: OwnedSemaphorePermit,

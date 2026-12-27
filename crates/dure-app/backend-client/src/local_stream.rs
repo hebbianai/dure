@@ -2,13 +2,52 @@
 //! Unix socket, and on Windows a named pipe that only this account and the
 //! system may open.
 
+use std::io;
+
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(unix)]
-pub use tokio::net::{UnixListener as LocalListener, UnixStream as LocalStream};
+use unix as platform;
 #[cfg(windows)]
-pub use windows::{LocalListener, LocalStream};
+use windows as platform;
+
+pub use platform::{LocalListener, LocalReadHalf, LocalStream, LocalWriteHalf};
+
+/// A client that a listener accepted, before its account is known. The check
+/// is all it can do, so nobody else's request is ever read, or acted on.
+#[derive(Debug)]
+pub struct UncheckedStream(LocalStream);
+
+impl From<LocalStream> for UncheckedStream {
+    fn from(stream: LocalStream) -> Self {
+        Self(stream)
+    }
+}
+
+impl UncheckedStream {
+    /// The stream of a client that belongs to this account. Windows names a
+    /// client only once something was read from it, so there this waits for
+    /// its first byte, which the stream then still gives: the caller sets the
+    /// limit.
+    ///
+    /// # Errors
+    /// `PermissionDenied` with the [`PeerRefused`] for another client, and
+    /// `UnexpectedEof` when it left without a word.
+    pub async fn check(self) -> io::Result<LocalStream> {
+        #[cfg(unix)]
+        let stream = self.0;
+        #[cfg(windows)]
+        let mut stream = self.0;
+        #[cfg(windows)]
+        stream.wait_for_first_byte().await?;
+        comes_from_this_account(&stream)
+            .map_err(|refused| io::Error::new(io::ErrorKind::PermissionDenied, refused))?;
+        Ok(stream)
+    }
+}
 
 /// Why the other end of a connection is not taken.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,13 +86,9 @@ pub fn serves_this_account(stream: &LocalStream) -> Result<(), PeerRefused> {
     stream.verify_server()
 }
 
-/// The client a listener accepted belongs to this account. Asked once its
-/// first request was read, and before that is acted on: Windows promises an
-/// answer only then.
-///
-/// # Errors
-/// As [`serves_this_account`].
-pub fn comes_from_this_account(stream: &LocalStream) -> Result<(), PeerRefused> {
+/// The client a listener accepted belongs to this account. Windows promises an
+/// answer only once something was read from it.
+pub(crate) fn comes_from_this_account(stream: &LocalStream) -> Result<(), PeerRefused> {
     #[cfg(unix)]
     return same_user(stream);
     #[cfg(windows)]
@@ -77,10 +112,21 @@ fn of_this_account(uid: u32) -> Result<(), PeerRefused> {
     }
 }
 
-#[cfg(all(test, unix))]
+/// Reads the first line into `line`, `limit` bytes at most, and leaves what
+/// follows on the stream. No copy of it stays behind: a first request can carry
+/// a secret. A line that ends early was cut at the limit, or its client left.
+pub use platform::first_line;
+/// Whether the other end closed `stream`. One that only finished sending is
+/// still there, and so is one whose last bytes wait to be read.
+pub use platform::other_end_left;
+
+#[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn only_this_accounts_other_end_is_taken() {
         // SAFETY: `geteuid` cannot fail.
@@ -90,5 +136,57 @@ mod tests {
             of_this_account(us.wrapping_add(1)),
             Err(PeerRefused::OtherAccount)
         );
+    }
+
+    #[cfg(unix)]
+    async fn ends() -> (LocalStream, UncheckedStream) {
+        let (client, server) = LocalStream::pair().unwrap();
+        (client, server.into())
+    }
+
+    #[cfg(windows)]
+    async fn ends() -> (LocalStream, UncheckedStream) {
+        let mut name = [0_u8; 16];
+        getrandom::fill(&mut name).unwrap();
+        let address = format!(r"\\.\pipe\dure-test-{:x}", u128::from_ne_bytes(name));
+        let listener = LocalListener::bind(&address).unwrap();
+        let client = LocalStream::connect(&address).await.unwrap();
+        (client, listener.accept().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_first_line_leaves_the_following_request_on_the_stream() {
+        let (mut client, server) = ends().await;
+        // The first line alone can exceed the socket's send buffer on macOS.
+        let send = async {
+            let line = "x".repeat(8192);
+            client
+                .write_all(format!("{line}\nnext\n").as_bytes())
+                .await
+                .unwrap();
+            client
+        };
+        let receive = async {
+            let mut stream = server.check().await.unwrap();
+            let mut first = Vec::with_capacity(10_000);
+            first_line(&mut stream, &mut first, 10_000).await.unwrap();
+            (stream, first.len())
+        };
+        let (client, (stream, first)) = tokio::join!(send, receive);
+        assert_eq!(first, 8193);
+        let mut next = String::new();
+        BufReader::new(stream).read_line(&mut next).await.unwrap();
+        assert_eq!(next, "next\n");
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn the_first_line_is_cut_at_its_limit() {
+        let (mut client, server) = ends().await;
+        client.write_all(b"longer than that\n").await.unwrap();
+        let mut stream = server.check().await.unwrap();
+        let mut first = Vec::new();
+        first_line(&mut stream, &mut first, 6).await.unwrap();
+        assert_eq!(first, b"longer");
     }
 }

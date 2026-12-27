@@ -37,6 +37,7 @@ dure-team = { path = "../team" }
 dure-team-sqlite = { path = "../team-sqlite" }
 getrandom = "0.4"
 futures-util = "0.3"
+fs2 = "0.4"
 hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
 # Seals each consent to a remote backend with a key only this backend keeps

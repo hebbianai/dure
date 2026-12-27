@@ -1081,8 +1081,8 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
     std::fs::write(&path, serde_json::to_vec(&intent).unwrap()).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let state = Arc::new(state);
-    let (mut client, server) = UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(Arc::clone(&state), server));
+    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let handled = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
     let body = json!({ "schemaVersion": 2, "mode": "replace", "target": target });
     let line = crate::replacement::request_line(
         &state.descriptor.generation,

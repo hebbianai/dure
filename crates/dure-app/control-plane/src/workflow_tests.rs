@@ -3912,8 +3912,8 @@ fn test_request(
 /// What the backend answers `request` with on a connection of its own:
 /// nothing for a line it can't read.
 async fn exchange_over_test_connection(state: Arc<ServiceState>, request: &Value) -> Vec<u8> {
-    let (mut client, server) = UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(state, server));
+    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
     client.write_all(&source).await.unwrap();

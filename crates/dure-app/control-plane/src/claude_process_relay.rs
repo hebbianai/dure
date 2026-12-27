@@ -1,25 +1,32 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
-use std::net::Shutdown;
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dure_backend_client::FileState;
+use dure_private_files::Entry;
 use dure_team::redact::redact;
 use hmux_runtime_contract::leave_provider_exit_diagnostic;
 use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use hmux_session_protocol::provider_exit_diagnostic::PROVIDER_EXIT_STDERR_MAX_BYTES;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+
+#[cfg(unix)]
+#[path = "claude_process_relay/unix.rs"]
+mod system;
+#[cfg(windows)]
+#[path = "claude_process_relay/windows.rs"]
+mod system;
+use system::{
+    ClaudeEnd, ClaudeOutput, ClaudeProcess, HostReader, HostWriter, SIGHUP, SIGINT, SIGKILL,
+    SIGTERM, accept_host, claude_process, ended_by, hang_up, send_signal,
+};
 
 const MAGIC: &[u8; 4] = b"DCR1";
 const PREFIX_BYTES: usize = 20;
@@ -75,7 +82,7 @@ impl From<io::Error> for RelayError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StopRequest {
     InputClosed,
-    Signal(libc::c_int),
+    Signal(i32),
     Abort,
 }
 
@@ -115,7 +122,7 @@ impl RelayCompletion {
             Some(_) => return 0,
             None => {}
         }
-        match (self.status.code(), self.status.signal()) {
+        match (self.status.code(), ended_by(self.status)) {
             (Some(code), _) if code != 0 => code,
             (_, Some(signal)) => 128 + signal,
             _ => UNREQUESTED_CLEAN_EXIT_STATUS,
@@ -129,7 +136,7 @@ impl RelayCompletion {
     pub fn exit_diagnostic(&self) -> ProviderExitDiagnostic {
         ProviderExitDiagnostic::from_stderr_tail(
             self.status.code(),
-            signal_name(self.status.signal()).ok().flatten(),
+            signal_name(ended_by(self.status)).ok().flatten(),
             &String::from_utf8_lossy(&self.stderr.bytes),
             self.stderr.truncated,
             |text| redact(text).text,
@@ -139,7 +146,7 @@ impl RelayCompletion {
 
 impl std::fmt::Display for RelayCompletion {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (self.status.code(), self.status.signal()) {
+        match (self.status.code(), ended_by(self.status)) {
             (Some(code), _) => write!(formatter, "Claude exited with code {code}")?,
             (None, Some(signal)) => {
                 write!(formatter, "Claude was ended by {}", signal_label(signal))?
@@ -163,7 +170,7 @@ impl std::fmt::Display for RelayCompletion {
     }
 }
 
-fn signal_label(signal: libc::c_int) -> String {
+fn signal_label(signal: i32) -> String {
     match signal_name(Some(signal)) {
         Ok(Some(name)) => name.to_owned(),
         _ => format!("signal {signal}"),
@@ -321,7 +328,7 @@ enum ReadFrame {
     Closed,
 }
 
-fn read_frame(stream: &mut UnixStream) -> Result<ReadFrame, RelayError> {
+fn read_frame(stream: &mut impl Read) -> Result<ReadFrame, RelayError> {
     let mut prefix = [0_u8; PREFIX_BYTES];
     let read = stream.read(&mut prefix[..1])?;
     if read == 0 {
@@ -378,7 +385,7 @@ fn read_frame(stream: &mut UnixStream) -> Result<ReadFrame, RelayError> {
 }
 
 fn write_frame(
-    stream: &mut UnixStream,
+    stream: &mut impl Write,
     kind: FrameKind,
     sequence: u64,
     identity: &RelayIdentity,
@@ -473,31 +480,43 @@ impl ExecutableIdentity {
         {
             return Err(RelayError::contract("launch_command_identity_invalid"));
         }
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|_| RelayError::contract("launch_command_invalid"))?;
-        let changed_seconds = u64::try_from(metadata.ctime())
-            .map_err(|_| RelayError::contract("launch_command_identity_invalid"))?;
-        let changed_nanoseconds = u64::try_from(metadata.ctime_nsec())
-            .map_err(|_| RelayError::contract("launch_command_identity_invalid"))?;
-        let modified_seconds = u64::try_from(metadata.mtime())
-            .map_err(|_| RelayError::contract("launch_command_identity_invalid"))?;
-        let modified_nanoseconds = u64::try_from(metadata.mtime_nsec())
-            .map_err(|_| RelayError::contract("launch_command_identity_invalid"))?;
-        // SAFETY: geteuid is a side-effect-free query of the current process identity.
-        let effective_user_id = unsafe { libc::geteuid() };
-        if !metadata.is_file()
-            || metadata.file_type().is_symlink()
-            || metadata.permissions().mode() & 0o111 == 0
-            || metadata.permissions().mode() & 0o022 != 0
-            || metadata.uid() != 0 && metadata.uid() != effective_user_id
-            || metadata.nlink() != 1
-            || changed_seconds != Self::decimal(&self.changed_seconds)?
-            || changed_nanoseconds != Self::decimal(&self.changed_nanoseconds)?
-            || metadata.dev() != Self::decimal(&self.device)?
-            || metadata.ino() != Self::decimal(&self.inode)?
-            || metadata.len() != Self::decimal(&self.size)?
-            || modified_seconds != Self::decimal(&self.modified_seconds)?
-            || modified_nanoseconds != Self::decimal(&self.modified_nanoseconds)?
+        let entry =
+            Entry::at(path).map_err(|_| RelayError::contract("launch_command_invalid"))?;
+        let state = FileState::of(&entry);
+        let counted = |value: i64| {
+            u64::try_from(value)
+                .map_err(|_| RelayError::contract("launch_command_identity_invalid"))
+        };
+        let (device, changed) = (
+            Self::decimal(&self.device)?,
+            [
+                Self::decimal(&self.changed_seconds)?,
+                Self::decimal(&self.changed_nanoseconds)?,
+            ],
+        );
+        // Node, which wrote the identity down, tells the drive by the lower
+        // half of its number on Windows, and when a file changed by a time
+        // that isn't at hand here.
+        let same_drive =
+            device == state.device || cfg!(windows) && device == state.device & 0xffff_ffff;
+        let unchanged = cfg!(windows)
+            || changed
+                == [
+                    counted(state.changed_seconds)?,
+                    counted(state.changed_nanoseconds)?,
+                ];
+        if !entry.metadata().is_file()
+            || entry.is_link()
+            || !crate::may_run(entry.metadata())
+            || entry.others_may_write()
+            || !entry.is_the_systems() && !entry.is_this_accounts()
+            || entry.links() != 1
+            || !unchanged
+            || !same_drive
+            || state.inode != Self::decimal(&self.inode)?
+            || state.size != Self::decimal(&self.size)?
+            || counted(state.modified_seconds)? != Self::decimal(&self.modified_seconds)?
+            || counted(state.modified_nanoseconds)? != Self::decimal(&self.modified_nanoseconds)?
         {
             return Err(RelayError::contract("launch_command_replaced"));
         }
@@ -543,13 +562,9 @@ impl LaunchSpecification {
         specification
             .command_identity
             .validate(&specification.command)?;
-        specification.command = specification
-            .command
-            .canonicalize()
+        specification.command = dunce::canonicalize(&specification.command)
             .map_err(|_| RelayError::contract("launch_command_invalid"))?;
-        specification.cwd = specification
-            .cwd
-            .canonicalize()
+        specification.cwd = dunce::canonicalize(&specification.cwd)
             .map_err(|_| RelayError::contract("launch_cwd_invalid"))?;
         if !specification.command.is_file() || !specification.cwd.is_dir() {
             return Err(RelayError::contract("launch_path_invalid"));
@@ -606,159 +621,35 @@ struct StderrTail {
     truncated: bool,
 }
 
-struct OutputPipe {
-    file: File,
-    /// How many of Claude's bytes the pipe still holds, known once it ended.
-    claude_left: Option<usize>,
-}
-
-type SharedOutputPipe = Arc<Mutex<OutputPipe>>;
-
-fn lock_output(pipe: &SharedOutputPipe) -> MutexGuard<'_, OutputPipe> {
-    pipe.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Claude's stdout or stderr. It reads as ended after the last byte Claude
-/// wrote, also while a process Claude started still holds the pipe open.
-struct ClaudeOutput {
-    pipe: SharedOutputPipe,
-    /// Hangs up once Claude's end is noted, which wakes a waiting read.
-    claude_ended: UnixStream,
-}
-
-impl ClaudeOutput {
-    fn wait_until_readable(&self) -> io::Result<()> {
-        let watch = |fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let mut watched = [
-            watch(lock_output(&self.pipe).file.as_raw_fd()),
-            watch(self.claude_ended.as_raw_fd()),
-        ];
-        loop {
-            // SAFETY: `watched` holds two descriptors that `self` keeps open.
-            if unsafe { libc::poll(watched.as_mut_ptr(), 2, -1) } >= 0 {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-    }
-
-    /// Reads and drops what other processes write after Claude's own output,
-    /// until the last of them closes it. Closing it on them would end them at
-    /// their next write, and leaving it unread would block them.
-    fn discard_the_rest(self) {
-        let mut pipe = lock_output(&self.pipe);
-        // Before Claude's end is noted, only a pipe everyone closed gets here.
-        if pipe.claude_left.is_some() {
-            let _ = io::copy(&mut pipe.file, &mut io::sink());
-        }
-    }
-}
-
-impl Read for ClaudeOutput {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.wait_until_readable()?;
-        let mut pipe = lock_output(&self.pipe);
-        let length = pipe
-            .claude_left
-            .map_or(buffer.len(), |left| left.min(buffer.len()));
-        if length == 0 {
-            return Ok(0);
-        }
-        let read = pipe.file.read(&mut buffer[..length])?;
-        if let Some(left) = &mut pipe.claude_left {
-            *left -= read;
-        }
-        Ok(read)
-    }
-}
-
-/// The one owner of where Claude's output ends. All Claude wrote is in its
-/// pipes by the time it is reaped, so what they hold then is the bound: at
-/// most one pipe's capacity each, however long another process keeps them
-/// open or writes to them. What such a process wrote before that moment
-/// cannot be told from Claude's bytes and goes with them.
-struct ClaudeEnd {
-    pipes: [SharedOutputPipe; 2],
-    _hangs_up: UnixStream,
-}
-
-impl ClaudeEnd {
-    fn watch(stdout: OwnedFd, stderr: OwnedFd) -> io::Result<(ClaudeOutput, ClaudeOutput, Self)> {
-        let (hangs_up, claude_ended) = UnixStream::pair()?;
-        let pipes = [stdout, stderr].map(|pipe| {
-            Arc::new(Mutex::new(OutputPipe {
-                file: File::from(pipe),
-                claude_left: None,
-            }))
-        });
-        let stdout = ClaudeOutput {
-            pipe: Arc::clone(&pipes[0]),
-            claude_ended: claude_ended.try_clone()?,
-        };
-        let stderr = ClaudeOutput {
-            pipe: Arc::clone(&pipes[1]),
-            claude_ended,
-        };
-        Ok((
-            stdout,
-            stderr,
-            Self {
-                pipes,
-                _hangs_up: hangs_up,
-            },
-        ))
-    }
-
-    /// Called as soon as Claude is reaped.
-    fn note(self) -> io::Result<()> {
-        for pipe in &self.pipes {
-            let mut pipe = lock_output(pipe);
-            let mut held: libc::c_int = 0;
-            // SAFETY: FIONREAD writes one c_int for a descriptor `pipe` owns.
-            if unsafe { libc::ioctl(pipe.file.as_raw_fd(), libc::FIONREAD, &mut held) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            pipe.claude_left = Some(usize::try_from(held).unwrap_or(0));
-        }
-        Ok(())
-    }
-}
-
 struct ChildGuard {
     child: Child,
-    process_id: u32,
+    process: ClaudeProcess,
 }
 
 impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let process_id = child.id();
-        Self { child, process_id }
+    fn new(mut child: Child) -> Result<Self, RelayError> {
+        match claude_process(&child) {
+            Ok(process) => Ok(Self { child, process }),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        terminate_child(&mut self.child, self.process_id);
+        terminate_child(&mut self.child, &self.process);
     }
 }
 
 fn read_capability(path: &Path) -> Result<String, RelayError> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|_| RelayError::contract("capability_file_invalid"))?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.mode() & 0o077 != 0
-        // SAFETY: geteuid is a side-effect-free query of the current process identity.
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.len() > 512
-    {
+    let entry =
+        Entry::at(path).map_err(|_| RelayError::contract("capability_file_invalid"))?;
+    let metadata = entry.metadata();
+    if !metadata.is_file() || !entry.owner_only() || metadata.len() > 512 {
         return Err(RelayError::contract("capability_file_unsafe"));
     }
     let capability =
@@ -773,31 +664,7 @@ fn consume_capability(path: &Path) -> Result<(), RelayError> {
     fs::remove_file(path).map_err(|_| RelayError::contract("capability_consume_failed"))
 }
 
-fn bind_endpoint(path: &Path) -> Result<UnixListener, RelayError> {
-    if !path.is_absolute() || fs::symlink_metadata(path).is_ok() {
-        return Err(RelayError::contract("endpoint_invalid"));
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| RelayError::contract("endpoint_parent_invalid"))?;
-    let metadata = fs::symlink_metadata(parent)
-        .map_err(|_| RelayError::contract("endpoint_parent_invalid"))?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.mode() & 0o077 != 0
-        // SAFETY: geteuid is a side-effect-free query of the current process identity.
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
-        return Err(RelayError::contract("endpoint_parent_unsafe"));
-    }
-    let listener =
-        UnixListener::bind(path).map_err(|_| RelayError::contract("endpoint_bind_failed"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|_| RelayError::contract("endpoint_permissions_failed"))?;
-    Ok(listener)
-}
-
-fn spawn_host_reader(mut stream: UnixStream) -> Receiver<HostEvent> {
+fn spawn_host_reader(mut stream: HostReader) -> Receiver<HostEvent> {
     let (sender, receiver) = sync_channel(HOST_EVENT_CAPACITY);
     thread::spawn(move || {
         loop {
@@ -939,68 +806,30 @@ fn next_sequence(sequence: &mut u64) -> Result<u64, RelayError> {
     Ok(*sequence)
 }
 
-fn unix_signal(name: &str) -> Option<libc::c_int> {
+fn unix_signal(name: &str) -> Option<i32> {
     match name {
-        "SIGHUP" => Some(libc::SIGHUP),
-        "SIGINT" => Some(libc::SIGINT),
-        "SIGKILL" => Some(libc::SIGKILL),
-        "SIGTERM" => Some(libc::SIGTERM),
+        "SIGHUP" => Some(SIGHUP),
+        "SIGINT" => Some(SIGINT),
+        "SIGKILL" => Some(SIGKILL),
+        "SIGTERM" => Some(SIGTERM),
         _ => None,
     }
 }
 
+/// The name the host reads, which knows no other.
 fn signal_name(signal: Option<i32>) -> Result<Option<&'static str>, RelayError> {
-    match signal {
-        Some(value) if value == libc::SIGABRT => Ok(Some("SIGABRT")),
-        Some(value) if value == libc::SIGALRM => Ok(Some("SIGALRM")),
-        Some(value) if value == libc::SIGBUS => Ok(Some("SIGBUS")),
-        Some(value) if value == libc::SIGCHLD => Ok(Some("SIGCHLD")),
-        Some(value) if value == libc::SIGCONT => Ok(Some("SIGCONT")),
-        Some(value) if value == libc::SIGFPE => Ok(Some("SIGFPE")),
-        Some(value) if value == libc::SIGHUP => Ok(Some("SIGHUP")),
-        Some(value) if value == libc::SIGILL => Ok(Some("SIGILL")),
-        Some(value) if value == libc::SIGINT => Ok(Some("SIGINT")),
-        Some(value) if value == libc::SIGIO => Ok(Some("SIGIO")),
-        Some(value) if value == libc::SIGKILL => Ok(Some("SIGKILL")),
-        Some(value) if value == libc::SIGPIPE => Ok(Some("SIGPIPE")),
-        Some(value) if value == libc::SIGPROF => Ok(Some("SIGPROF")),
-        Some(value) if value == libc::SIGQUIT => Ok(Some("SIGQUIT")),
-        Some(value) if value == libc::SIGSEGV => Ok(Some("SIGSEGV")),
-        Some(value) if value == libc::SIGSTOP => Ok(Some("SIGSTOP")),
-        Some(value) if value == libc::SIGSYS => Ok(Some("SIGSYS")),
-        Some(value) if value == libc::SIGTERM => Ok(Some("SIGTERM")),
-        Some(value) if value == libc::SIGTRAP => Ok(Some("SIGTRAP")),
-        Some(value) if value == libc::SIGTSTP => Ok(Some("SIGTSTP")),
-        Some(value) if value == libc::SIGTTIN => Ok(Some("SIGTTIN")),
-        Some(value) if value == libc::SIGTTOU => Ok(Some("SIGTTOU")),
-        Some(value) if value == libc::SIGURG => Ok(Some("SIGURG")),
-        Some(value) if value == libc::SIGUSR1 => Ok(Some("SIGUSR1")),
-        Some(value) if value == libc::SIGUSR2 => Ok(Some("SIGUSR2")),
-        Some(value) if value == libc::SIGVTALRM => Ok(Some("SIGVTALRM")),
-        Some(value) if value == libc::SIGWINCH => Ok(Some("SIGWINCH")),
-        Some(value) if value == libc::SIGXCPU => Ok(Some("SIGXCPU")),
-        Some(value) if value == libc::SIGXFSZ => Ok(Some("SIGXFSZ")),
-        Some(_) => Err(RelayError::contract("child_signal_unknown")),
-        None => Ok(None),
-    }
+    signal
+        .map(|signal| {
+            system::signal_name(signal).ok_or_else(|| RelayError::contract("child_signal_unknown"))
+        })
+        .transpose()
 }
 
-fn send_signal(process_id: u32, signal: libc::c_int) -> Result<(), RelayError> {
-    // SAFETY: process_id is the exact direct child retained by this relay and
-    // signal is selected from the bounded v1 signal vocabulary.
-    let result = unsafe { libc::kill(process_id as libc::pid_t, signal) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(RelayError::contract("child_signal_failed"))
-    }
-}
-
-fn terminate_child(child: &mut Child, process_id: u32) {
+fn terminate_child(child: &mut Child, process: &ClaudeProcess) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    let _ = send_signal(process_id, libc::SIGTERM);
+    let _ = send_signal(process, SIGTERM);
     let deadline = Instant::now() + CHILD_EXIT_GRACE;
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1008,11 +837,11 @@ fn terminate_child(child: &mut Child, process_id: u32) {
         }
         thread::sleep(POLL_INTERVAL);
     }
-    let _ = send_signal(process_id, libc::SIGKILL);
+    let _ = send_signal(process, SIGKILL);
     let _ = child.wait();
 }
 
-fn send_error(stream: &mut UnixStream, sequence: &mut u64, identity: &RelayIdentity, reason: &str) {
+fn send_error(stream: &mut impl Write, sequence: &mut u64, identity: &RelayIdentity, reason: &str) {
     let Ok(sequence) = next_sequence(sequence) else {
         return;
     };
@@ -1057,8 +886,8 @@ fn process_host_frame(
     frame: Frame,
     state: &mut RelaySessionState,
     identity: &RelayIdentity,
-    writer: &mut UnixStream,
-    process_id: u32,
+    writer: &mut impl Write,
+    process: &ClaudeProcess,
 ) -> Result<(), RelayError> {
     if frame.identity != *identity
         || frame.sequence != state.expected_host_sequence.saturating_add(1)
@@ -1121,7 +950,7 @@ fn process_host_frame(
                 unix_signal(signal_name).ok_or_else(|| RelayError::contract("signal_invalid"))?;
             let failure = metadata_host_failure(&frame.metadata)?;
             if !state.child_exited {
-                send_signal(process_id, signal)?;
+                send_signal(process, signal)?;
                 state.record_stop_request(StopRequest::Signal(signal), failure);
             }
             write_frame(
@@ -1139,7 +968,7 @@ fn process_host_frame(
             }
             let failure = metadata_host_failure(&frame.metadata)?;
             if !state.child_exited {
-                send_signal(process_id, libc::SIGTERM)?;
+                send_signal(process, SIGTERM)?;
                 state.record_stop_request(StopRequest::Abort, failure);
             }
             write_frame(
@@ -1157,12 +986,13 @@ fn process_host_frame(
 }
 
 fn run_session(
-    mut stream: UnixStream,
+    mut reader: HostReader,
+    mut stream: HostWriter,
     identity: &RelayIdentity,
     capability: &str,
     capability_file: &Path,
 ) -> Result<RelayCompletion, RelayError> {
-    let hello = match read_frame(&mut stream)? {
+    let hello = match read_frame(&mut reader)? {
         ReadFrame::Frame(frame) => frame,
         ReadFrame::Closed => return Err(RelayError::contract("hello_missing")),
     };
@@ -1184,8 +1014,9 @@ fn run_session(
             return Err(error);
         }
     };
-    let mut child = ChildGuard::new(launch.spawn()?);
-    let process_id = child.process_id;
+    let mut child = ChildGuard::new(launch.spawn()?)?;
+    let process = child.process.clone();
+    let process_id = child.child.id();
     let child_stdin = child.child.stdin.take();
     let stdout = child
         .child
@@ -1197,11 +1028,10 @@ fn run_session(
         .stderr
         .take()
         .ok_or_else(|| RelayError::contract("child_stderr_missing"))?;
-    let (stdout, stderr, claude_end) = ClaudeEnd::watch(stdout.into(), stderr.into())?;
+    let (stdout, stderr, claude_end) = ClaudeEnd::watch(stdout, stderr)?;
     let mut claude_end = Some(claude_end);
     let stdout_events = spawn_stdout_reader(stdout);
     let stderr_events = spawn_stderr_reader(stderr);
-    let reader = stream.try_clone()?;
     let host_events = spawn_host_reader(reader);
     let mut state = RelaySessionState {
         expected_host_sequence: hello.sequence,
@@ -1262,7 +1092,7 @@ fn run_session(
                     stdout_eof = true;
                 }
                 Ok(StdoutEvent::Failed) => {
-                    terminate_child(&mut child.child, process_id);
+                    terminate_child(&mut child.child, &process);
                     return Err(RelayError::contract("child_stdout_failed"));
                 }
                 Err(TryRecvError::Empty) => {}
@@ -1288,7 +1118,7 @@ fn run_session(
             stderr_tail.as_ref(),
             state.pending_stdout.as_ref(),
         ) {
-            let signal = signal_name(status.signal())?;
+            let signal = signal_name(ended_by(status))?;
             write_frame(
                 &mut stream,
                 FrameKind::Exit,
@@ -1300,7 +1130,7 @@ fn run_session(
             // The host has all it needs. The relay itself stays until no
             // process holds Claude's output open: Hmux ends every process
             // left in the relay's session once the relay ends.
-            let _ = stream.shutdown(Shutdown::Both);
+            hang_up(&mut stream);
             let _ = stdout_events.recv();
             let _ = stderr_events.recv();
             return Ok(RelayCompletion {
@@ -1313,7 +1143,7 @@ fn run_session(
         match host_events.recv_timeout(POLL_INTERVAL) {
             Ok(HostEvent::Frame(frame)) => {
                 if let Err(error) =
-                    process_host_frame(frame, &mut state, identity, &mut stream, process_id)
+                    process_host_frame(frame, &mut state, identity, &mut stream, &process)
                 {
                     send_error(
                         &mut stream,
@@ -1321,21 +1151,21 @@ fn run_session(
                         identity,
                         "protocol_violation",
                     );
-                    terminate_child(&mut child.child, process_id);
+                    terminate_child(&mut child.child, &process);
                     return Err(error);
                 }
             }
             Ok(HostEvent::Closed) => {
-                terminate_child(&mut child.child, process_id);
+                terminate_child(&mut child.child, &process);
                 return Err(RelayError::contract("host_disconnected"));
             }
             Ok(HostEvent::Failed(error)) => {
-                terminate_child(&mut child.child, process_id);
+                terminate_child(&mut child.child, &process);
                 return Err(error);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                terminate_child(&mut child.child, process_id);
+                terminate_child(&mut child.child, &process);
                 return Err(RelayError::contract("host_reader_lost"));
             }
         }
@@ -1347,14 +1177,10 @@ pub fn run_from_arguments(
 ) -> Result<RelayCompletion, RelayError> {
     let options = RelayOptions::parse(arguments)?;
     let capability = read_capability(&options.capability_file)?;
-    let listener = bind_endpoint(&options.endpoint)?;
-    let result = listener
-        .accept()
-        .map_err(|_| RelayError::contract("endpoint_accept_failed"));
-    let _ = fs::remove_file(&options.endpoint);
-    let (stream, _) = result?;
+    let (reader, writer) = accept_host(&options.endpoint)?;
     let completion = run_session(
-        stream,
+        reader,
+        writer,
         &options.identity,
         &capability,
         &options.capability_file,
@@ -1364,8 +1190,12 @@ pub fn run_from_arguments(
     Ok(completion)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::process::ExitStatusExt as _;
+
     use super::*;
     use crate::fixture_executable::write_fixture_executable;
 
@@ -1471,7 +1301,7 @@ mod tests {
             payload: Vec::new(),
         };
 
-        process_host_frame(frame, &mut state, &identity, &mut writer, 1_000_000_000).unwrap();
+        process_host_frame(frame, &mut state, &identity, &mut writer, &1_000_000_000).unwrap();
 
         let ReadFrame::Frame(ack) = read_frame(&mut reader).unwrap() else {
             panic!("signal acknowledgement unexpectedly closed");
@@ -1542,7 +1372,7 @@ mod tests {
                 payload: Vec::new(),
             };
             let error =
-                process_host_frame(frame, &mut state, &identity, &mut writer, 1_000_000_000)
+                process_host_frame(frame, &mut state, &identity, &mut writer, &1_000_000_000)
                     .unwrap_err();
             assert_eq!(
                 error.to_string(),
@@ -1713,7 +1543,13 @@ mod tests {
             fs::write(&capability_file, capability).unwrap();
             let (relay_stream, mut host) = UnixStream::pair().unwrap();
             let relay = thread::spawn(move || {
-                run_session(relay_stream, &identity(), capability, &capability_file)
+                run_session(
+                    relay_stream.try_clone().unwrap(),
+                    relay_stream,
+                    &identity(),
+                    capability,
+                    &capability_file,
+                )
             });
             host.write_all(
                 &Frame::encode(

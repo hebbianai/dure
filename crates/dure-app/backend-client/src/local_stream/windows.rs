@@ -8,7 +8,7 @@
 //! so it belongs under the caller's limit, and it fails when that one has left.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle as _, IntoRawHandle as _};
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, IntoRawHandle as _};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -19,13 +19,13 @@ use hmux_local_platform::local_peer_identity::{
     verify_named_pipe_server_same_user,
 };
 use hmux_local_platform::transport::windows_named_pipe::{
-    create_server_end, is_pipe_busy, open_client_end,
+    create_server_end, is_pipe_busy, open_client_end, other_end_left as left,
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 use tokio::sync::Mutex;
 
-use super::PeerRefused;
+use super::{PeerRefused, UncheckedStream};
 
 /// How long a client waits before it asks again for a pipe whose ends are all
 /// taken. The listener makes the next end as it accepts one.
@@ -33,7 +33,11 @@ const BUSY_WAIT: Duration = Duration::from_millis(5);
 
 /// One end of a connection.
 #[derive(Debug)]
-pub struct LocalStream(End);
+pub struct LocalStream {
+    end: End,
+    /// Read to learn who the client is, and not given out yet.
+    first: Option<u8>,
+}
 
 #[derive(Debug)]
 enum End {
@@ -60,18 +64,36 @@ impl LocalStream {
         // SAFETY: the handle is an owned, overlapped client end of a pipe, and
         // tokio takes it over.
         unsafe { NamedPipeClient::from_raw_handle(handle.into_raw_handle()) }
-            .map(|end| Self(End::Client(end)))
+            .map(|end| Self::of(End::Client(end)))
+    }
+
+    fn of(end: End) -> Self {
+        Self { end, first: None }
+    }
+
+    pub(super) async fn wait_for_first_byte(&mut self) -> io::Result<()> {
+        if self.first.is_none() {
+            self.first = Some(self.read_u8().await?);
+        }
+        Ok(())
+    }
+
+    /// The two directions, each for a task of its own. The stream closes once
+    /// both are dropped.
+    #[must_use]
+    pub fn into_split(self) -> (LocalReadHalf, LocalWriteHalf) {
+        tokio::io::split(self)
     }
 
     pub(super) fn verify_server(&self) -> Result<(), PeerRefused> {
-        match &self.0 {
+        match &self.end {
             End::Client(end) => taken(verify_named_pipe_server_same_user(end.as_raw_handle())),
             End::Server(_) => Err(PeerRefused::OtherAccount),
         }
     }
 
     pub(super) fn verify_client(&self) -> Result<(), PeerRefused> {
-        match &self.0 {
+        match &self.end {
             End::Server(end) => taken(verify_named_pipe_same_user(end.as_raw_handle())),
             End::Client(_) => Err(PeerRefused::OtherAccount),
         }
@@ -93,7 +115,14 @@ impl AsyncRead for LocalStream {
         context: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        match &mut self.get_mut().0 {
+        let stream = self.get_mut();
+        if buffer.remaining() > 0
+            && let Some(first) = stream.first.take()
+        {
+            buffer.put_slice(&[first]);
+            return Poll::Ready(Ok(()));
+        }
+        match &mut stream.end {
             End::Client(end) => Pin::new(end).poll_read(context, buffer),
             End::Server(end) => Pin::new(end).poll_read(context, buffer),
         }
@@ -106,14 +135,14 @@ impl AsyncWrite for LocalStream {
         context: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match &mut self.get_mut().0 {
+        match &mut self.get_mut().end {
             End::Client(end) => Pin::new(end).poll_write(context, bytes),
             End::Server(end) => Pin::new(end).poll_write(context, bytes),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match &mut self.get_mut().0 {
+        match &mut self.get_mut().end {
             End::Client(end) => Pin::new(end).poll_flush(context),
             End::Server(end) => Pin::new(end).poll_flush(context),
         }
@@ -124,6 +153,33 @@ impl AsyncWrite for LocalStream {
         // it. The next write does, also one of nothing.
         self.poll_write(context, &[]).map_ok(|_| ())
     }
+}
+
+pub type LocalReadHalf = ReadHalf<LocalStream>;
+pub type LocalWriteHalf = WriteHalf<LocalStream>;
+
+// A pipe can't be looked into without a copy, so the bytes come one by one,
+// from what tokio has read already.
+pub async fn first_line(
+    stream: &mut LocalStream,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<()> {
+    let mut byte = [0_u8];
+    while line.len() < limit && stream.read(&mut byte).await? == 1 {
+        line.push(byte[0]);
+        if byte == *b"\n" {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub async fn other_end_left(stream: &LocalStream) -> bool {
+    left(match &stream.end {
+        End::Client(end) => end.as_handle(),
+        End::Server(end) => end.as_handle(),
+    })
 }
 
 /// Serves an address, and holds its name as long as it lives. The end for the
@@ -148,19 +204,18 @@ impl LocalListener {
         })
     }
 
-    /// The next client. The second value stands where a Unix socket has the
-    /// client's address.
+    /// The next client.
     ///
     /// # Errors
     /// When no further end can be made. The client keeps waiting, and the next
     /// call takes it. One that left before it was accepted is handed out too,
     /// and reads as ended.
-    pub async fn accept(&self) -> io::Result<(LocalStream, ())> {
+    pub async fn accept(&self) -> io::Result<UncheckedStream> {
         let mut next = self.next.lock().await;
         next.connect().await?;
         let further = server_end(&self.address, false)?;
         let accepted = std::mem::replace(&mut *next, further);
-        Ok((LocalStream(End::Server(accepted)), ()))
+        Ok(LocalStream::of(End::Server(accepted)).into())
     }
 }
 
@@ -186,6 +241,31 @@ mod tests {
         format!(r"\\.\pipe\dure-test-{}-{next}", std::process::id()).into()
     }
 
+    async fn accepted(listener: &LocalListener) -> LocalStream {
+        listener.accept().await.unwrap().0
+    }
+
+    #[tokio::test]
+    async fn the_other_end_is_there_until_it_closes() {
+        let address = address();
+        let listener = LocalListener::bind(&address).unwrap();
+        let mut client = LocalStream::connect(&address).await.unwrap();
+        let mut server = accepted(&listener).await;
+        client.write_all(&[1]).await.unwrap();
+        assert!(!other_end_left(&server).await);
+        assert_eq!(server.read_u8().await.unwrap(), 1);
+        assert!(!other_end_left(&server).await);
+        drop(client);
+        let left = async {
+            while !other_end_left(&server).await {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), left)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn both_ends_know_each_other_and_read_to_the_end() {
         let address = address();
@@ -200,7 +280,7 @@ mod tests {
             received
         };
         let server = async {
-            let (mut stream, ()) = listener.accept().await.unwrap();
+            let mut stream = accepted(&listener).await;
             let mut request = [0_u8; 8];
             stream.read_exact(&mut request).await.unwrap();
             assert_eq!(&request, b"request\n");
@@ -218,7 +298,7 @@ mod tests {
         let listener = LocalListener::bind(&address).unwrap();
         let sent = vec![7_u8; 1 << 20];
         let mut client = LocalStream::connect(&address).await.unwrap();
-        let (mut server, ()) = listener.accept().await.unwrap();
+        let mut server = accepted(&listener).await;
         // More than the pipe holds, in one write that is still under way.
         let mut taken = 0;
         while let Ok(Ok(more)) =
@@ -250,7 +330,7 @@ mod tests {
         });
         let clients: Vec<_> = clients.collect();
         for _ in 0..20 {
-            let (mut stream, ()) = listener.accept().await.unwrap();
+            let mut stream = accepted(&listener).await;
             tokio::spawn(async move {
                 let number = stream.read_u8().await.unwrap();
                 stream.write_all(&[number]).await.unwrap();
@@ -275,7 +355,7 @@ mod tests {
         };
         let server = async {
             loop {
-                let (mut stream, ()) = listener.accept().await.unwrap();
+                let mut stream = accepted(&listener).await;
                 if stream.read_u8().await.is_ok_and(|byte| byte == 1) {
                     return;
                 }

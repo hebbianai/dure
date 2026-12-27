@@ -10,10 +10,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dure_backend_client::local_stream::LocalStream;
 use dure_backend_client::peer::{BackendProgram, Exact, bound_at, exact_peer};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 use crate::ServiceDescriptor;
 use crate::workflow_launch::started_hosts::Carried;
@@ -52,7 +52,7 @@ pub(crate) async fn prove(
 }
 
 async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend) -> Option<Exact> {
-    let stream = tokio::time::timeout(PROOF_TIMEOUT, UnixStream::connect(socket))
+    let stream = tokio::time::timeout(PROOF_TIMEOUT, LocalStream::connect(socket))
         .await
         .ok()?
         .ok()?;
@@ -76,7 +76,7 @@ pub(crate) async fn exchange(
     proven: Option<&Proven>,
     most: u64,
 ) -> io::Result<(Vec<u8>, bool)> {
-    let mut stream = UnixStream::connect(socket).await?;
+    let mut stream = LocalStream::connect(socket).await?;
     let proven = proven.filter(|proven| proven.socket == socket);
     let before = proven.is_some_and(|proven| {
         bound_at(&stream, socket) && exact_peer(&stream).as_ref() == Some(&proven.process)
@@ -577,7 +577,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, json!({}));
-        let stream = UnixStream::connect(&socket).await.unwrap();
+        let stream = LocalStream::connect(&socket).await.unwrap();
         assert!(BackendProgram::ThisBuild.prove(&stream, &socket).is_some());
         assert!(BackendProgram::Release.prove(&stream, &socket).is_none());
         served.abort();

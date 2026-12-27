@@ -7,11 +7,13 @@
 use super::alerts::AlertOwner;
 use super::kept_boxes::KeptBoxes;
 use super::kept_layout::KeptLayout;
+use crate::ControlPlaneError;
 use crate::backend_log;
 use crate::backend_log::event::{Reason, SystemRefusal as _, screen_socket_failed};
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
-use crate::{ControlPlaneError, peer_uid};
+#[cfg(unix)]
+use dure_backend_client::local_stream::LocalListener;
 use dure_hub_protocol::folder_question::HubFolderQuestion;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
@@ -28,7 +30,6 @@ use sha2::{Digest as _, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
 /// How long the listener rests after a connection it could not take, such as
@@ -143,7 +144,13 @@ impl ScreenHost {
         self.runtime_root.address_for(&self.path)
     }
 
+    /// The phones' screen has no link on Windows yet, so there is nowhere to
+    /// dial.
+    #[cfg(windows)]
+    pub(super) fn listen(&mut self) {}
+
     /// Listen for the screen, if this does not yet.
+    #[cfg(unix)]
     pub(super) fn listen(&mut self) {
         if self
             .listening
@@ -197,16 +204,16 @@ impl Drop for ScreenHost {
     }
 }
 
-async fn accept(listener: UnixListener, link: Arc<HubLink>) {
+#[cfg(unix)]
+async fn accept(listener: LocalListener, link: Arc<HubLink>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
+        let Ok(stream) = listener.accept().await else {
             tokio::time::sleep(ACCEPT_REST).await;
             continue;
         };
-        // SAFETY: geteuid has no preconditions.
-        if !peer_uid(&stream).is_ok_and(|uid| uid == unsafe { libc::geteuid() }) {
+        let Ok(stream) = stream.check().await else {
             continue;
-        }
+        };
         let Ok(stream) = stream.into_std() else {
             continue;
         };

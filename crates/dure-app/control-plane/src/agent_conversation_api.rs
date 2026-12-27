@@ -12,11 +12,10 @@ use dure_app::{
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
     DomainStoreErrorV1, OperationIdV1,
 };
+use dure_backend_client::local_stream::{LocalStream, LocalWriteHalf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Notify, OwnedSemaphorePermit, broadcast};
 use tokio::time::timeout;
 
@@ -1360,7 +1359,7 @@ where
     }
 }
 
-async fn write_persistent_frame(stream: &mut UnixStream, value: &Value) -> io::Result<()> {
+async fn write_persistent_frame(stream: &mut LocalStream, value: &Value) -> io::Result<()> {
     let mut source = serde_json::to_vec(value)?;
     if source.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(io::Error::new(
@@ -1379,7 +1378,7 @@ async fn write_persistent_frame(stream: &mut UnixStream, value: &Value) -> io::R
 
 /// Writes one subscription event in the backend's event envelope.
 pub(crate) async fn write_subscription_event(
-    writer: &mut OwnedWriteHalf,
+    writer: &mut LocalWriteHalf,
     state: &ServiceState,
     event: Value,
 ) -> io::Result<()> {
@@ -1408,7 +1407,7 @@ pub(crate) async fn write_subscription_event(
 
 async fn stream_subscription(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     mut subscription: AgentConversationSubscriptionV1,
     _subscription_permit: OwnedSemaphorePermit,
@@ -1471,7 +1470,7 @@ pub(crate) async fn project_hints(
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     let form = ReadForm::of(&request.expected.required_capabilities);
@@ -1503,7 +1502,7 @@ pub(super) async fn handle_subscription(
 /// its result and the state `stream` serves events from.
 pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
     state: Arc<ServiceState>,
-    mut reader: BufReader<UnixStream>,
+    mut reader: BufReader<LocalStream>,
     request: BackendRequest,
     open: Open,
     stream: Stream,
@@ -1511,7 +1510,7 @@ pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
 where
     Open: FnOnce(Arc<ServiceState>, Value) -> Opened,
     Opened: Future<Output = Result<(Value, T), BackendDispatchError>>,
-    Stream: FnOnce(Arc<ServiceState>, UnixStream, String, T, OwnedSemaphorePermit) -> Streamed,
+    Stream: FnOnce(Arc<ServiceState>, LocalStream, String, T, OwnedSemaphorePermit) -> Streamed,
     Streamed: Future<Output = io::Result<()>>,
 {
     let request_id = request.request_id.clone();
@@ -1607,7 +1606,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_initial_snapshot_can_exceed_the_request_frame_limit() {
-        let (writer, reader) = UnixStream::pair().unwrap();
+        let (writer, reader) = LocalStream::pair().unwrap();
         let response = json!({
             "schemaVersion": 1,
             "kind": BACKEND_RESPONSE_KIND,

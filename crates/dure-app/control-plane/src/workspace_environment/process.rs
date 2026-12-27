@@ -1,10 +1,8 @@
 use std::fs::File;
-use std::os::fd::AsFd;
+use std::path::Path;
 use std::time::Duration;
 
-use hebbian_bounded_process::{
-    CommandSpec, OutputLimitAction, UnixDirectoryAnchor, run_unix_bound_command_async,
-};
+use hebbian_bounded_process::{CommandOutput, CommandSpec, OutputLimitAction};
 use serde_json::json;
 
 use super::recipe::label;
@@ -134,18 +132,9 @@ async fn command(
             "name": record.name, "projectPath": record.project_path, "recipeResult": record.result,
         })).map_err(|_| "environment_request_invalid")?);
     let directory = store.workdir(&record.id)?;
-    let anchor = UnixDirectoryAnchor::new(lock.as_fd(), &directory)
-        .map_err(|failure| format!("environment_{mode}_{}", failure.stage()))?;
-    let output = run_unix_bound_command_async(
-        &command,
-        &[anchor],
-        Some(0),
-        Duration::from_secs(1800),
-        64 * 1024,
-        tokio::time::sleep,
-    )
-    .await
-    .map_err(|failure| format!("environment_{mode}_{}", failure.stage()))?;
+    let output = run_in(&directory, &command, lock)
+        .await
+        .map_err(|stage| format!("environment_{mode}_{stage}"))?;
     if !output.status.success() {
         // Provider stdout and stderr may contain credentials. Keep only an exit
         // status in public/durable diagnostics; scripts own private detailed logs.
@@ -161,6 +150,40 @@ async fn command(
         return Err("environment_output_limit".into());
     }
     Ok(output.stdout)
+}
+
+/// Runs `command` in `directory`, with `lock` held as long as it runs.
+#[cfg(unix)]
+async fn run_in(
+    directory: &Path,
+    command: &CommandSpec,
+    lock: &File,
+) -> Result<CommandOutput, &'static str> {
+    use std::os::fd::AsFd as _;
+
+    use hebbian_bounded_process::{UnixDirectoryAnchor, run_unix_bound_command_async};
+    let anchor =
+        UnixDirectoryAnchor::new(lock.as_fd(), directory).map_err(|cause| cause.stage())?;
+    run_unix_bound_command_async(
+        command,
+        &[anchor],
+        Some(0),
+        Duration::from_secs(1800),
+        64 * 1024,
+        tokio::time::sleep,
+    )
+    .await
+    .map_err(|cause| cause.stage())
+}
+
+/// A project's scripts are for a Unix shell.
+#[cfg(windows)]
+async fn run_in(
+    _directory: &Path,
+    _command: &CommandSpec,
+    _lock: &File,
+) -> Result<CommandOutput, &'static str> {
+    Err("unsupported_on_windows")
 }
 
 pub(super) fn parse_result(stdout: &[u8]) -> Result<RecipeResult, String> {

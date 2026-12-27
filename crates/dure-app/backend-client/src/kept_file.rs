@@ -19,7 +19,8 @@ pub struct FileState {
 
 impl FileState {
     #[cfg(unix)]
-    pub(crate) fn of(entry: &Entry) -> Self {
+    #[must_use]
+    pub fn of(entry: &Entry) -> Self {
         use std::os::unix::fs::MetadataExt as _;
         let metadata = entry.metadata();
         Self {
@@ -34,7 +35,8 @@ impl FileState {
     }
 
     #[cfg(windows)]
-    pub(crate) fn of(entry: &Entry) -> Self {
+    #[must_use]
+    pub fn of(entry: &Entry) -> Self {
         use std::os::windows::fs::MetadataExt as _;
         /// Windows counts in steps of 100 nanoseconds.
         const STEPS: u64 = 10_000_000;

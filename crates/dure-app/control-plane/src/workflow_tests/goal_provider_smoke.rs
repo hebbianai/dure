@@ -19,7 +19,7 @@ pub(crate) fn serve(state: Arc<ServiceState>, endpoint: &Path) -> JoinHandle<()>
             tokio::select! {
                 accepted = listener.accept() => {
                     let (stream, _) = accepted.unwrap();
-                    connections.spawn(crate::handle_connection(Arc::clone(&server_state), stream));
+                    connections.spawn(crate::handle_connection(Arc::clone(&server_state), stream.into()));
                 }
                 done = connections.join_next(), if !connections.is_empty() => { done.unwrap().unwrap().unwrap(); }
             }

@@ -40,8 +40,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dure_backend_client::local_stream::LocalStream;
 use hmux_client::ProcessDescriptor;
-use tokio::net::UnixStream;
 
 use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
 use dure_backend_client::wipe_bytes;
@@ -266,7 +266,7 @@ pub(crate) struct Peer(pub(crate) ProcessDescriptor);
 /// The process that connected over `stream`, as the kernel names it. Where
 /// the kernel gives a pidfd of it, it is read through that: then one that
 /// has ended is none, whichever process has its pid now.
-pub(crate) fn peer_of(stream: &UnixStream) -> Option<Peer> {
+pub(crate) fn peer_of(stream: &LocalStream) -> Option<Peer> {
     dure_backend_client::peer::request_process(stream).map(Peer)
 }
 
@@ -1457,12 +1457,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("backend.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let _dialed = UnixStream::connect(&path).await.unwrap();
+        let _dialed = LocalStream::connect(&path).await.unwrap();
         let (accepted, _) = listener.accept().await.unwrap();
         let peer = peer_of(&accepted).expect("a peer");
         let own = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
         assert_eq!(peer.0, own);
-        let (unnamed, _theirs) = UnixStream::pair().unwrap();
+        let (unnamed, _theirs) = LocalStream::pair().unwrap();
         assert!(peer_of(&unnamed).is_none());
     }
 

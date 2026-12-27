@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
+use dure_backend_client::local_stream::{LocalReadHalf, LocalStream, LocalWriteHalf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Mutex, broadcast, oneshot, watch};
 
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostLease;
@@ -254,7 +253,7 @@ type PendingRequests = BTreeMap<u64, oneshot::Sender<Result<Value, ClaudeDch1Err
 
 struct WriterState {
     request_sequence: u64,
-    writer: OwnedWriteHalf,
+    writer: LocalWriteHalf,
 }
 
 impl ClaudeDch1Client {
@@ -272,7 +271,7 @@ impl ClaudeDch1Client {
         {
             return Err(ClaudeDch1Error::new("attach_configuration_invalid"));
         }
-        let stream = UnixStream::connect(lease.endpoint())
+        let stream = LocalStream::connect(lease.endpoint())
             .await
             .map_err(|_| ClaudeDch1Error::new("connect_failed"))?;
         let (client, event_receiver, terminal_receiver) =
@@ -300,7 +299,7 @@ impl ClaudeDch1Client {
     }
 
     pub(crate) fn from_stream(
-        stream: UnixStream,
+        stream: LocalStream,
         host_generation: &str,
     ) -> (
         Self,
@@ -385,7 +384,7 @@ impl ClaudeDch1Client {
     }
 }
 
-async fn read_loop(mut reader: OwnedReadHalf, inner: Weak<ClientInner>) {
+async fn read_loop(mut reader: LocalReadHalf, inner: Weak<ClientInner>) {
     let result = read_frames(&mut reader, &inner).await;
     let Some(inner) = inner.upgrade() else {
         return;
@@ -401,7 +400,7 @@ async fn read_loop(mut reader: OwnedReadHalf, inner: Weak<ClientInner>) {
 }
 
 async fn read_frames(
-    reader: &mut OwnedReadHalf,
+    reader: &mut LocalReadHalf,
     inner: &Weak<ClientInner>,
 ) -> Result<(), ClaudeDch1Error> {
     let mut expected_server_sequence = 0_u64;
@@ -477,7 +476,7 @@ async fn read_frames(
     }
 }
 
-async fn read_frame(reader: &mut OwnedReadHalf) -> Result<Value, ClaudeDch1Error> {
+async fn read_frame(reader: &mut LocalReadHalf) -> Result<Value, ClaudeDch1Error> {
     let mut header = [0_u8; FRAME_HEADER_BYTES];
     reader
         .read_exact(&mut header)
@@ -548,7 +547,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_client_demultiplexes_ordered_responses_and_push_events() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, mut events, mut terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let (mut server_reader, mut server_writer) = server_stream.into_split();
@@ -609,7 +608,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_local_frame_does_not_burn_the_wire_request_sequence() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, _events, _terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let oversized = client
@@ -655,7 +654,7 @@ mod tests {
             (serde_json::json!(7), None),
             (Value::Null, None),
         ] {
-            let (client_stream, server_stream) = UnixStream::pair().unwrap();
+            let (client_stream, server_stream) = LocalStream::pair().unwrap();
             let (client, _events, _terminal) =
                 ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
             let server = tokio::spawn(async move {
@@ -683,7 +682,7 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_state_survives_when_the_initial_observer_detaches() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, events, terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         drop(events);
@@ -704,7 +703,7 @@ mod tests {
     /// the host (#4301).
     #[tokio::test]
     async fn a_request_the_host_never_answered_says_so() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, _events, _terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let server = tokio::spawn(async move {

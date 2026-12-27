@@ -2,8 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,6 +20,17 @@ enum Unavailable {
     NotExecutable,
     LookupFailed,
     PathMissing,
+}
+
+/// The signal that ended a process. Windows has none.
+fn ended_by(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(windows)]
+    {
+        let _ = status;
+        None
+    }
 }
 
 /// Whether finding a provider's program failed because it is missing or
@@ -79,7 +88,7 @@ fn inspect(path: &Path) -> Result<PathBuf, Unavailable> {
         _ => Unavailable::LookupFailed,
     })?;
     let metadata = fs::metadata(&canonical).map_err(|_| Unavailable::LookupFailed)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    if !metadata.is_file() || !crate::may_run(&metadata) {
         return Err(Unavailable::NotExecutable);
     }
     // A relative PATH entry has no stable absolute spelling of its own.
@@ -245,7 +254,7 @@ impl MoveProbe {
         if !output.status.success() {
             let (reason, code) = match output.status.code() {
                 Some(code) => (ProbeFailure::Exited, Some(code)),
-                None => (ProbeFailure::Signaled, output.status.signal()),
+                None => (ProbeFailure::Signaled, ended_by(output.status)),
             };
             return Err(ProbeError {
                 step: self,

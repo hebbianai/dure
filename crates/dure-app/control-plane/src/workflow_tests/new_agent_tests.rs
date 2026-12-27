@@ -514,14 +514,14 @@ async fn assert_manager_snapshot(state: ServiceState, child_id: Value) {
     wire.connection = Some(BackendConnection {
         mode: PERSISTENT_CONNECTION_MODE.into(),
     });
-    let (client, server) = UnixStream::pair().unwrap();
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let task = tokio::spawn(crate::agent_manager::handle_subscription(
         Arc::new(state),
         BufReader::new(server),
         wire,
     ));
     let mut lines = BufReader::new(client).lines();
-    let frame = async |lines: &mut tokio::io::Lines<BufReader<UnixStream>>| -> Value {
+    let frame = async |lines: &mut tokio::io::Lines<BufReader<tokio::net::UnixStream>>| -> Value {
         let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
             .await
             .unwrap()
