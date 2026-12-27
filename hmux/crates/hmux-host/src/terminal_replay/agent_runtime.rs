@@ -797,11 +797,18 @@ impl TerminalReplay {
         // attempt: it chooses in that dialog (an arrow picking an option),
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
-        // Text the person typed is a prompt of theirs even before the
-        // provider reported anything; only keys that choose and what its
-        // sign-in takes are left for its first report to settle
-        // (`record_controller_write`).
+        // Before any state or dialog report, a counted line can still be
+        // erased or turn out to be an option number. Settle it on Enter
+        // or at the first report, while the draft protects the line.
+        let startup_line = !self.has_agent_runtime_state()
+            && self.program_state().is_none()
+            && !self.past_start_question
+            && !matches!(
+                self.unsubmitted_controller_draft,
+                ControllerDraft::Uncounted { .. }
+            );
         if matches!(edit, ControllerDraftEdit::Inserted(_))
+            && !startup_line
             && !self.sign_in_takes_text(Instant::now())
         {
             self.spend_fresh_prompt();
@@ -1581,10 +1588,19 @@ impl TerminalReplay {
             | SubmitWrite::Resubmit => {
                 self.spend_fresh_prompt();
             }
-            SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
-                self.spend_fresh_prompt();
+            SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => {
+                let draft = &self.unsubmitted_controller_draft;
+                let option = draft
+                    .counted()
+                    .is_some_and(|text| text.chars() == 1 && text.is_digits());
+                let startup_text =
+                    self.input_before_provider_start && draft.has_counted_text() && !option;
+                if (write == SubmitWrite::OrdinaryText || startup_text)
+                    && !self.sign_in_takes_text(Instant::now())
+                {
+                    self.spend_fresh_prompt();
+                }
             }
-            SubmitWrite::OrdinaryText | SubmitWrite::OrdinaryEnter => {}
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
@@ -1645,10 +1661,6 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        // The submit bytes already crossed the PTY boundary, so the draft is
-        // no longer unsubmitted even if the fallible provider fold fails, and
-        // the turn it starts has its own reports to answer an earlier Escape.
-        self.replace_controller_draft(ControllerDraft::Empty);
         // The submitted input no longer holds prompts back; their senders'
         // next attempts meet the turn it starts instead. What it released is
         // published below with anything else the submit changed.
@@ -1662,7 +1674,14 @@ impl TerminalReplay {
             }
             let prompt = pressed_at.as_ref().and_then(PromptFrame::around);
             self.note_program_at_submit(submitted, prompt, write, now);
+        }
+        // The PTY accepted the line. Even without a runtime state yet,
+        // pending input now waits as a submit the first report can acknowledge.
+        if provider_reports_turns || self.has_pending_controller_input() {
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
+        }
+        self.change_controller_draft(ControllerDraft::Empty);
+        if provider_reports_turns {
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
         }

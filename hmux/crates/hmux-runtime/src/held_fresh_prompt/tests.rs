@@ -394,15 +394,15 @@ fn a_held_brief_is_typed_once_after_the_persons_answer_and_ends_the_hold() {
 /// No process observation or dialog report preceded the provider's start.
 #[test]
 fn startup_choices_leave_no_pending_draft_at_the_first_report() {
-    let down = b"\x1b[B".as_slice();
-    for keys in [
-        &[down][..],
+    let choices: &[&[&[u8]]] = &[
+        &[b"\x1b[B"],
         &[b"\x1b[A"],
         &[b"\t"],
         &[b"\x1b"],
         &[b"1"],
         &[b"hi", b"\x7f", b"\x7f"],
-    ] {
+    ];
+    for &keys in choices {
         let runtime = Runtime::new();
         let writer = hold(&runtime);
         for key in keys {
