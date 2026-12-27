@@ -434,6 +434,10 @@ describe("alikeAgentDetails", () => {
 				fixer("unlisted"),
 			]),
 		).toEqual(new Map([["a", { startedAt: 1 }], ["b", { startedAt: 2 }], ["c", { startedAt: 3 }]]));
+		// Made before starts were kept: the branch tells at least one apart.
+		expect(alikeAgentDetails([fixer("a", same), fixer("b", same), fixer("c", { branch: "agent/c" })])).toEqual(
+			new Map([["a", { where: "main" }], ["b", { where: "main" }], ["c", { where: "agent/c" }]]),
+		);
 	});
 });
 

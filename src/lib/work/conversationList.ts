@@ -362,20 +362,20 @@ export interface AlikeAgent {
 }
 
 /** What tells agents that read alike apart, by row key: their branch or
- * folder where every one has its own, else when each started. */
+ * folder where every one has its own, else when each started, or its branch
+ * or folder where that is not known. */
 export function alikeAgentDetails(
 	agents: readonly AlikeAgent[],
 ): ReadonlyMap<string, { where: string } | { startedAt: number }> {
 	const details = new Map<string, { where: string } | { startedAt: number }>();
 	for (const group of groupsOf(agents, (agent) => agent.reads)) {
-		const where = [
-			(agent: AlikeAgent) => agent.branch ?? "",
-			(agent: AlikeAgent) => pathBasename(agent.worktreePath ?? "", ""),
-		].find((of) => new Set(group.map(of)).size === group.length);
+		const branch = (agent: AlikeAgent) => agent.branch ?? "";
+		const folder = (agent: AlikeAgent) => pathBasename(agent.worktreePath ?? "", "");
+		const apart = [branch, folder].find((of) => new Set(group.map(of)).size === group.length);
 		for (const agent of group) {
-			const place = where?.(agent);
-			if (place) details.set(agent.key, { where: place });
-			else if (!where && agent.startedAt !== undefined) details.set(agent.key, { startedAt: agent.startedAt });
+			const where = apart ? apart(agent) : branch(agent) || folder(agent);
+			if (!apart && agent.startedAt !== undefined) details.set(agent.key, { startedAt: agent.startedAt });
+			else if (where) details.set(agent.key, { where });
 		}
 	}
 	return details;

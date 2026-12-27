@@ -146,7 +146,11 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
 		}, OPENING_FRESH_MS);
 	},
-	replace: (key, by) => set((state) => withReplaced(pickOpen(state), key, by)),
+	replace: (key, by) =>
+		set((state) => ({
+			...withReplaced(pickOpen(state), key, by),
+			match: state.match?.row === key ? null : state.match,
+		})),
 	openBeside: (key, at) =>
 		set((state) =>
 			hasRoomBeside(pickOpen(state), key, state.room)
