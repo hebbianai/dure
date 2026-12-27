@@ -51,7 +51,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useFindWorkConversation, WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -95,11 +95,7 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
-/** The new Work screen's main area (#2651): the person's conversation with
- * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent writes to the person, Work shows the agent's own work
- * where Conversation is offered. Otherwise the first send opens their
- * conversation (#3111). */
+/** Work's conversation with the agent or its first-write view (#2651). */
 export function WorkDirectConversation({
 	row,
 	reading = false,
@@ -118,24 +114,19 @@ export function WorkDirectConversation({
 			</section>
 		</WorkConversationArea>
 	);
-	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} name={name} />;
+	if (!row.direct && agent) return <FindConversation row={row} agent={agent} name={name} />;
 	return <ConversationArea row={row} name={name} />;
 }
 
-/** An agent that has not written to the person: its own box where its
- * provider shows one here, else the box that writes to it first. */
-function NotWrittenYet({
-	row,
-	agent,
-	name,
-}: {
+function FindConversation({ row, agent: listed, name }: {
 	row: WorkRow;
-	agent: Agent;
+	agent: NonNullable<WorkRow["agent"]>;
 	name: string;
 }) {
+	const agent = listed.app;
 	const { runtime } = useNativeAgentResponseState(agent);
-	// Judged from what is known at mount, so a moment without the runtime's
-	// state doesn't swap one box for the other.
+	const finding = useFindWorkConversation(listed.profile, listed.id);
+	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
 		return <AgentWork row={row} agent={agent} name={name} />;
 	}

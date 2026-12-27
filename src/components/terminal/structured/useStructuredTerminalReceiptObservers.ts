@@ -70,7 +70,7 @@ export function useStructuredTerminalReceiptObservers({
 	const onExit =
 		onHmuxSessionExit &&
 		((receipt: HmuxSessionExitReceipt) => {
-			endTerminalContent(surfaceId);
+			onPaneConnectionState("ended");
 			onHmuxSessionExit(receipt);
 		});
 

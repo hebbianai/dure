@@ -1726,6 +1726,7 @@ dependencies = [
  "fs2",
  "hebbian-agent-provider",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
