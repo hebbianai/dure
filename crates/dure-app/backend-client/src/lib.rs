@@ -29,11 +29,13 @@ pub mod route_authority;
 mod ssh;
 pub mod ssh_references;
 pub mod ssh_route;
-#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(all(test, unix))]
 mod tests;
 mod transient;
+#[cfg(all(test, windows))]
+mod windows_tests;
 mod wire;
 pub use transient::{Wiped, WipedBytes, wipe_bytes};
 
