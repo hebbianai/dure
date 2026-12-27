@@ -76,10 +76,7 @@ async function press(name: string) {
 }
 const card = () => document.querySelector<HTMLElement>('[data-slot="earlier-projects"]');
 const listed = () =>
-	card() &&
-	within(card() as HTMLElement)
-		.getAllByRole("checkbox")
-		.map((box) => (box as HTMLInputElement).labels?.[0]?.textContent);
+	card() && within(card() as HTMLElement).getAllByRole("listitem").map((row) => row.textContent);
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -139,7 +136,64 @@ it("trusts only the projects the person leaves checked, and doesn't ask again", 
 	render(<Corner />);
 	await connect(SERVER);
 	expect(card()).toBeNull();
-	expect(ipc.read).toHaveBeenCalledTimes(1);
+	// As the server connected, and right before the answer was signed.
+	expect(ipc.read.mock.calls.slice(1)).toEqual([[SERVER, ["/srv/maple"]]]);
+});
+
+it("signs nothing where a row's folder is no longer the one it shows", async () => {
+	render(<Corner />);
+	await connect(SERVER);
+	ipc.read.mockResolvedValue({
+		asked: new Map([
+			["/srv/cedar", "/srv/cedar"],
+			["/srv/maple", "/srv/another"],
+		]),
+		trusted: ["/srv/oak"],
+	});
+	const trust = () => screen.getByRole("button", { name: t("agents.folderTrust.trust") });
+	fireEvent.pointerDown(trust());
+	fireEvent.click(trust(), { detail: 1 });
+	await settled();
+	expect(ipc.trust).not.toHaveBeenCalled();
+	expect(listed()).toEqual(["cedar/srv/cedar", "maple/srv/another/srv/maple"]);
+	expect(ipc.toast.mock.calls).toEqual([[t("agents.earlierProjects.changed", { server: SERVER })]]);
+	// The new list holds as a new card does.
+	fireEvent.pointerDown(trust());
+	fireEvent.click(trust(), { detail: 1 });
+	await settled();
+	expect(ipc.trust).not.toHaveBeenCalled();
+	await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+	await press(t("agents.folderTrust.trust"));
+	expect(ipc.trust.mock.calls).toEqual([[SERVER, ["/srv/cedar", "/srv/maple"], false]]);
+});
+
+it("signs nothing where the folders can't be read again", async () => {
+	render(<Corner />);
+	await connect(SERVER);
+	ipc.read.mockRejectedValueOnce({ code: "backend_transport_timeout" });
+	await press(t("agents.folderTrust.trust"));
+	expect(ipc.trust).not.toHaveBeenCalled();
+	expect(ipc.toast.mock.calls).toEqual([[t("agents.earlierProjects.failed", { server: SERVER })]]);
+	expect(listed()).toHaveLength(2);
+});
+
+it("still trusts the others where one was trusted meanwhile", async () => {
+	render(<Corner />);
+	await connect(SERVER);
+	ipc.read.mockResolvedValue(onRecord(["maple"], ["cedar"]));
+	await press(t("agents.folderTrust.trust"));
+	expect(ipc.trust).toHaveBeenCalledTimes(1);
+	expect(card()).toBeNull();
+});
+
+it("leaves the decision about a single project to the buttons", async () => {
+	ipc.read.mockResolvedValue(onRecord(["cedar"], ["maple", "oak"]));
+	render(<Corner />);
+	await connect(SERVER);
+	expect(listed()).toEqual(["cedar/srv/cedar"]);
+	expect(screen.queryByRole("checkbox")).toBeNull();
+	await press(t("agents.folderTrust.trust"));
+	expect(ipc.trust.mock.calls).toEqual([[SERVER, ["/srv/cedar"], false]]);
 });
 
 it("keeps what the person left out while the card is away", async () => {
@@ -206,6 +260,19 @@ it("never asks about a project registered since", async () => {
 	expect(ipc.read.mock.calls[0][1]).not.toContain("/srv/since");
 });
 
+it.each(["{", "7", "null"])("asks about nothing where its list reads %s", async (entry) => {
+	const view = render(<Corner />);
+	await settled();
+	view.unmount();
+	expect(window.localStorage).toHaveLength(1);
+	const key = window.localStorage.key(0) as string;
+	window.localStorage.setItem(key, entry);
+	render(<Corner />);
+	await connect(SERVER);
+	expect(ipc.read).not.toHaveBeenCalled();
+	expect(card()).toBeNull();
+});
+
 it("asks again after a link that dropped while the answer was on its way", async () => {
 	let fail = (_: unknown) => {};
 	ipc.trust.mockReturnValueOnce(new Promise<void>((_, reject) => (fail = reject)));
@@ -215,7 +282,7 @@ it("asks again after a link that dropped while the answer was on its way", async
 	await connect();
 	fail({ code: "backend_transport_eof", message: "gone" });
 	await settled();
-	expect(ipc.read).toHaveBeenCalledTimes(1);
+	expect(ipc.read).toHaveBeenCalledTimes(2);
 	await connect(SERVER);
 	expect(listed()).toHaveLength(2);
 	expect(screen.getByRole<HTMLButtonElement>("button", { name: t("agents.folderTrust.trust") }).disabled).toBe(false);
@@ -239,8 +306,9 @@ it("can't trust an empty choice", async () => {
 	render(<Corner />);
 	await connect(SERVER);
 	for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
-	const none = t("agents.earlierProjects.trustSome", { count: 0 });
-	expect(screen.getByRole<HTMLButtonElement>("button", { name: none }).disabled).toBe(true);
+	const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+	expect(button(t("agents.folderTrust.trust")).disabled).toBe(true);
+	expect(button(t("agents.folderTrust.dontTrust")).disabled).toBe(false);
 });
 
 it("offers to replace another computer's app as a question of its own", async () => {
@@ -264,7 +332,9 @@ it.each([
 	ipc.trust.mockRejectedValueOnce({ code, message: "/srv/maple: refused" });
 	render(<Corner />);
 	await connect(SERVER);
-	ipc.read.mockResolvedValue(onRecord(["maple"], ["cedar", "oak"]));
+	ipc.read
+		.mockResolvedValueOnce(onRecord(["cedar", "maple"]))
+		.mockResolvedValue(onRecord(["maple"], ["cedar", "oak"]));
 	await press(t("agents.folderTrust.trust"));
 	expect(ipc.toast.mock.calls).toEqual([[t(line, { server: SERVER })]]);
 	expect(listed()).toEqual(["maple/srv/maple"]);

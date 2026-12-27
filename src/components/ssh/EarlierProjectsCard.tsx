@@ -14,7 +14,7 @@ import { t } from "@/lib/i18n";
 import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
 import { goesByOtherApp, unpinnedServerLine } from "@/lib/settings/serverPhones";
-import type { EarlierProjects } from "@/lib/spaces/earlierProjects";
+import { type EarlierProject, type EarlierProjects, stillAsShown } from "@/lib/spaces/earlierProjects";
 import { showErrorToast } from "@/lib/toast";
 import { visiblePath } from "@/lib/ui/visibleText";
 import { cn } from "@/lib/utils";
@@ -32,6 +32,21 @@ function refusalLine(error: unknown, server: string): string {
  *  the card, which is mounted anew when it comes back to the corner. */
 type AnswerProgress = { leftOut: ReadonlySet<string>; busy: boolean; taken: boolean };
 const UNANSWERED: AnswerProgress = { leftOut: new Set(), busy: false, taken: false };
+
+/** A project by its name, the folder that trusting it means, and its own where
+ *  that is another. */
+function ProjectFolders({ name, folder, paths }: Pick<EarlierProject, "name" | "folder" | "paths">) {
+	return (
+		<span className="block min-w-0 flex-1">
+			<span className="block text-sm break-words">{name}</span>
+			{[folder, ...paths.filter((path) => path !== folder)].map((path) => (
+				<span key={path} className="block text-xs leading-4">
+					<FilePath path={visiblePath(path)} className="text-xs leading-4 text-muted-foreground" />
+				</span>
+			))}
+		</span>
+	);
+}
 
 /** The corner card that asks once, for one server, which of the projects the
  *  person added there before they trust (#4448). As on the card of a waiting
@@ -56,15 +71,21 @@ function EarlierProjectsCard({
 }) {
 	const { server, projects } = earlier;
 	const name = useServerName(server) ?? server;
-	const folders = projects.map(({ folder }) => folder);
-	const { answers, pressHandlers } = useHeldAnswers(undefined, [taken, folders]);
+	const shown = projects.map(({ folder, paths }) => [folder, paths]);
+	const { answers, pressHandlers } = useHeldAnswers(undefined, [taken, shown]);
 	const titleId = useId();
 	const effectId = useId();
-	const chosen = projects.filter(({ folder }) => !leftOut.has(folder));
 	const count = projects.length;
+	// The buttons alone decide about a single one.
+	const chosen = count === 1 ? projects : projects.filter(({ folder }) => !leftOut.has(folder));
 	const trust = async (replace: boolean) => {
 		onProgress({ busy: true });
 		try {
+			if (!(await stillAsShown(server, chosen))) {
+				showErrorToast(t("agents.earlierProjects.changed", { server: name }));
+				await onFailed(server);
+				return onProgress({ busy: false, taken: false });
+			}
 			await trustServerProjects(
 				server,
 				chosen.flatMap(({ paths }) => paths),
@@ -110,39 +131,33 @@ function EarlierProjectsCard({
 			>
 				<ul className="px-2.5 py-1">
 					{projects.map(({ folder, name: project, paths }) => (
-						<li key={folder}>
-							<label className="flex items-start gap-2 py-1.5">
-								<input
-									type="checkbox"
-									className="mt-0.5 shrink-0"
-									checked={!leftOut.has(folder)}
-									disabled={busy || taken}
-									onChange={({ target: { checked } }) => {
-										const after = new Set(leftOut);
-										if (checked) after.delete(folder);
-										else after.add(folder);
-										onProgress({ leftOut: after });
-									}}
-								/>
-								<span className="min-w-0 flex-1">
-									<span className="block text-sm break-words">{project}</span>
-									{[folder, ...paths.filter((path) => path !== folder)].map((path) => (
-										<span key={path} className="block text-xs leading-4">
-											<FilePath
-												path={visiblePath(path)}
-												className="text-xs leading-4 text-muted-foreground"
-											/>
-										</span>
-									))}
-								</span>
-							</label>
+						<li key={folder} className="py-1.5">
+							{count === 1 ? (
+								<ProjectFolders name={project} folder={folder} paths={paths} />
+							) : (
+								<label className="flex items-start gap-2">
+									<input
+										type="checkbox"
+										className="mt-0.5 shrink-0"
+										checked={!leftOut.has(folder)}
+										disabled={busy || taken}
+										onChange={({ target: { checked } }) => {
+											const after = new Set(leftOut);
+											if (checked) after.delete(folder);
+											else after.add(folder);
+											onProgress({ leftOut: after });
+										}}
+									/>
+									<ProjectFolders name={project} folder={folder} paths={paths} />
+								</label>
+							)}
 						</li>
 					))}
 				</ul>
 			</ScrollArea>
 			<p
 				id={effectId}
-				className={cn("mt-3 text-sm", taken ? "text-status-warn" : "text-muted-foreground")}
+				className={cn("mt-3 text-sm", !taken && "text-muted-foreground")}
 			>
 				<KeepWhole
 					text={
@@ -152,7 +167,7 @@ function EarlierProjectsCard({
 									count === 1
 										? "agents.earlierProjects.effect.one"
 										: "agents.earlierProjects.effect.other",
-									{ server: name, settings: t("settings.dialog.title") },
+									{ server: name, page: t("common.agent") },
 								)
 					}
 					name={name}
@@ -176,7 +191,6 @@ function EarlierProjectsCard({
 						<Button
 							type="button"
 							size="sm"
-							variant="outline"
 							disabled={busy}
 							onClick={(click) => {
 								if (answers(click)) void trust(true);
@@ -206,7 +220,7 @@ function EarlierProjectsCard({
 								if (answers(click)) void trust(false);
 							}}
 						>
-							{chosen.length === count
+							{chosen.length === count || chosen.length === 0
 								? t("agents.folderTrust.trust")
 								: t("agents.earlierProjects.trustSome", { count: chosen.length })}
 						</Button>

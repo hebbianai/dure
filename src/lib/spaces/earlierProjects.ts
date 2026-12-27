@@ -10,7 +10,7 @@ type Profiles = Parameters<typeof hostBackend>[1];
 
 /** What trusting one folder there means: a project, with those that are
  * worktrees of it. */
-interface EarlierProject {
+export interface EarlierProject {
 	/** The folder the server would trust: a worktree's repository. */
 	readonly folder: string;
 	readonly name: string;
@@ -30,13 +30,16 @@ export interface EarlierProjects {
  * question. */
 const KEY = "dure-projects-from-before-server-trust-v1";
 
-/** Null: never recorded, or it can't be read. */
+/** Null: never recorded. What can't be read was recorded once, and nothing is
+ * left to ask of it: recorded anew, it would name projects registered since. */
 function toAsk(): readonly string[] | null {
 	try {
-		const stored: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? "null");
-		return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : null;
+		const entry = window.localStorage.getItem(KEY);
+		if (entry === null) return null;
+		const stored: unknown = JSON.parse(entry);
+		return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : [];
 	} catch {
-		return null;
+		return [];
 	}
 }
 
@@ -100,4 +103,21 @@ export async function readEarlierProjects(
 			ids: same.map(({ id }) => id),
 		})),
 	};
+}
+
+/** Whether trusting `projects` on `server` still means the folders they were
+ * shown with. The card can stand for days, and the server judges what a path
+ * means only when the answer arrives. */
+export async function stillAsShown(
+	server: string,
+	projects: readonly EarlierProject[],
+): Promise<boolean> {
+	const { asked, trusted } = await readServerProjectTrust(
+		server,
+		projects.flatMap(({ paths }) => paths),
+	);
+	// Of one trusted meanwhile, nothing is left to trust.
+	return projects.every(({ folder, paths }) =>
+		paths.every((path) => asked.get(path) === folder || trusted.includes(path)),
+	);
 }
