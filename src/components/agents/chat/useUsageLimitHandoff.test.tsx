@@ -391,11 +391,12 @@ it.each([
 		offeredAgain: false,
 		underWay: true,
 	},
-	// One Dure couldn't learn of in time may have gone ahead.
+	// One Dure couldn't learn of in time may have gone ahead, or not: it is
+	// offered again, since a press reads the agent first (#2662).
 	{
 		kind: "a switch Dure couldn't learn of in time, which may have gone ahead",
 		failure: { kind: "operation", disposition: "retry_same" } as const,
-		offeredAgain: false,
+		offeredAgain: true,
 		unsure: true,
 	},
 ])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
@@ -476,6 +477,58 @@ it.each([
 	}
 	// Nothing moved by itself.
 	expect(perform).toHaveBeenCalledOnce();
+});
+
+// A move whose request a backend that was down never answered may not have
+// gone ahead: its sentence says to check, and the move is offered again. A
+// press that then finds the agent there moves nothing, as its backend answers
+// a request for what an agent runs on already, and that answers the failure
+// (#2662).
+it("offers a move Dure couldn't tell of again, and a press that finds the agent there answers the failure", async () => {
+	const lost = new AccountSwitchFailure(
+		"account_switch_unconfirmed",
+		"Dure couldn't tell in time whether the switch to “Next” went ahead. Check the account it runs on before choosing again.",
+		new DureBackendRequestError(
+			"backend_transport_unavailable",
+			"The Dure backend is not running.",
+			{ kind: "transport" },
+		),
+	);
+	const perform = vi
+		.fn()
+		.mockRejectedValueOnce(lost)
+		.mockResolvedValueOnce({
+			kind: "completed",
+			conversationId: "codex-thread",
+			runtime: {},
+		});
+	const hook = renderHook(() =>
+		useUsageLimitHandoff(claudeInput("usage_limit", perform)),
+	);
+	const offer = {
+		provider: "codex",
+		targetCredentialId: "account-next",
+		targetName: "Next",
+	};
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toEqual({
+		provider: "codex",
+		error: lost.message,
+		failed: false,
+	});
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+
+	await act(async () => {
+		await hook.result.current.requestProviderMove();
+	});
+	expect(hook.result.current.view.kind).toBe("handled");
+	expect(hook.result.current.providerMove).toBeUndefined();
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+	expect(perform).toHaveBeenCalledTimes(2);
+	expect(perform).toHaveBeenLastCalledWith("account-next");
 });
 
 // A press that may still get there leaves its failure open, and its line,

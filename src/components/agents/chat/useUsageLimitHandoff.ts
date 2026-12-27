@@ -12,6 +12,7 @@ import type {
 import {
 	AccountSwitchFailure,
 	isSwitchNotFailed,
+	isSwitchUnderWay,
 } from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -361,11 +362,13 @@ export function useUsageLimitHandoff({
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
 				failed: !isSwitchNotFailed(error),
-				// A worded refusal of the new login is the backend's to judge. A
-				// switch under way finishes by itself, and one Dure couldn't learn
-				// of in time may have gone ahead: nothing to press again.
+				// A worded refusal of the new login is the backend's to judge, and
+				// a switch under way finishes by itself: nothing to press again.
+				// One Dure couldn't learn of in time is offered again, since a
+				// press reads the agent first and one that finds it there moves
+				// nothing (#2662).
 				final:
-					isSwitchNotFailed(error) ||
+					isSwitchUnderWay(error) ||
 					dureBackendRefusedForGood(
 						error instanceof AccountSwitchFailure && error.refusal
 							? error.refusal
@@ -405,8 +408,8 @@ export function useUsageLimitHandoff({
 		pressed && pressed.error === undefined
 			? { ...pressed.offer, moving: true }
 			: undefined;
-	// Only a failure another press may get past (no answer, a busy backend)
-	// offers the move again.
+	// Only a failure another press may get past (no answer, a busy backend,
+	// a move Dure couldn't learn of) offers the move again.
 	const offer = pressed?.final ? undefined : move;
 
 	const view: UsageLimitHandoffView = !credentialFailure

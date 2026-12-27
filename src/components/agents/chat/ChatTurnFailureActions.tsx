@@ -260,35 +260,42 @@ export function ChatTurnFailureActions({
 					reason: recovery.moveFailure.reason,
 				})
 			: recovery.moveFailure.reason);
+	// A move Dure couldn't learn of in time is offered again after its
+	// sentence, which says to check where the agent runs first (#2662).
+	const offeredAgain =
+		goOnWith !== undefined && recovery?.moveFailure?.failed === false;
+	const goOnWithActions = goOnWith
+		? [
+				{
+					kind: "go_on_with",
+					label: t(
+						moving
+							? "agents.chat.recovery.goOnWithMoving"
+							: "agents.chat.recovery.goOnWith",
+						{ provider: PROVIDERS[goOnWith.provider].label },
+					),
+					run: goOnWith.run,
+					...(!offeredAgain && {
+						note:
+							moveFailure ||
+							t("agents.chat.recovery.goOnWithNote", {
+								provider: PROVIDERS[goOnWith.provider].label,
+							}),
+					}),
+				},
+			]
+		: [];
+	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
+		const action = available[kind];
+		return action ? [{ kind, ...action }] : [];
+	});
 	const actions = recovery?.answered
 		? []
-		: [
-				// With no account of its own left with room, the move is the
+		: offeredAgain
+			? [...failureActions, ...goOnWithActions]
+			: // With no account of its own left with room, the move is the
 				// step that works now.
-				...(goOnWith
-					? [
-							{
-								kind: "go_on_with",
-								label: t(
-									moving
-										? "agents.chat.recovery.goOnWithMoving"
-										: "agents.chat.recovery.goOnWith",
-									{ provider: PROVIDERS[goOnWith.provider].label },
-								),
-								run: goOnWith.run,
-								note:
-									moveFailure ||
-									t("agents.chat.recovery.goOnWithNote", {
-										provider: PROVIDERS[goOnWith.provider].label,
-									}),
-							},
-						]
-					: []),
-				...(failure?.recoveries ?? []).flatMap((kind) => {
-					const action = available[kind];
-					return action ? [{ kind, ...action }] : [];
-				}),
-			];
+				[...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&
@@ -298,8 +305,9 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
-		// A failed move whose offer no longer holds still says why.
-		!goOnWith && !recovery?.answered && moveFailure,
+		// A failed move whose offer no longer holds still says why, and one
+		// offered again says it before the buttons.
+		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,
 	].filter((note): note is string => typeof note === "string");
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
