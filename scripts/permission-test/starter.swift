@@ -13,6 +13,9 @@ let todayProcess = folder.appendingPathComponent("today.pid")
 let app = Bundle.main.bundleURL
 let carried = app.appendingPathComponent("Contents/Resources/Dure.app")
 /// Runs from here: macOS counts a program inside another app as that app.
+/// Where "Quit like an update" keeps the app it replaced, and puts its copy first.
+let replaced = folder.appendingPathComponent("replaced.app")
+let fresh = app.deletingLastPathComponent().appendingPathComponent(".Dure permission test new.app")
 let sessionApp = folder.appendingPathComponent("Dure.app")
 let program = sessionApp.appendingPathComponent("Contents/MacOS/Dure")
 let today = app.appendingPathComponent("Contents/Resources/session-today")
@@ -22,6 +25,7 @@ func run(_ tool: String, _ arguments: [String]) -> Int32 {
 	let process = Process()
 	process.executableURL = URL(fileURLWithPath: tool)
 	process.arguments = arguments
+	process.standardOutput = FileHandle.nullDevice
 	process.standardError = FileHandle.nullDevice
 	do { try process.run() } catch { return -1 }
 	process.waitUntilExit()
@@ -70,7 +74,12 @@ final class Window: NSObject, NSApplicationDelegate {
 	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
 	func show() {
-		let now = (try? String(contentsOf: results, encoding: .utf8)) ?? "Press Start."
+		let now = (try? String(contentsOf: results, encoding: .utf8)) ?? """
+			Press Start.
+
+			macOS will ask questions in the name of "Dure". Your answers count for your
+			real Dure too, so press Allow. "Don't Allow" would take it away from Dure.
+			"""
 		if now == shown { return }
 		shown = now
 		text.string = now
@@ -83,9 +92,14 @@ final class Window: NSObject, NSApplicationDelegate {
 		alert.runModal()
 	}
 
+	/// Not where macOS opened a download from, and not inside another app, whose seal a change would break.
+	func standsAlone() -> Bool {
+		!app.path.contains("/AppTranslocation/") && !app.deletingLastPathComponent().path.contains(".app/")
+	}
+
 	@objc func start() {
 		if FileManager.default.fileExists(atPath: results.path) { return say("The test already runs. Press Clean up to begin again.") }
-		if app.path.contains("/AppTranslocation/") { return say("Move this app to the Applications folder first, then open it there.") }
+		if !standsAlone() { return say("Move this app to the Applications folder first, then open it there.") }
 		do {
 			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 			try Data().write(to: results)
@@ -98,7 +112,7 @@ final class Window: NSObject, NSApplicationDelegate {
 				let file = folder.appendingPathComponent("\(label).plist")
 				try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: file)
 				let code = run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", file.path])
-				note("started \(label.suffix(9)) through launchd (\(code))")
+				note(code == 0 ? "started \(label.suffix(9)) through launchd" : "launchd did not start \(label.suffix(9)) (\(code))")
 			}
 		} catch { return say("The test could not start: \(error.localizedDescription)") }
 		// As the Dure app starts a session today: a session leader of its own, and still the app's.
@@ -115,13 +129,17 @@ final class Window: NSObject, NSApplicationDelegate {
 	/// Puts another copy of this app in its place and ends in the same moment.
 	@objc func quitLikeAnUpdate() {
 		let files = FileManager.default
-		let fresh = app.deletingLastPathComponent().appendingPathComponent(".Dure permission test new.app")
-		let old = folder.appendingPathComponent("replaced.app")
+		if !standsAlone() || !files.fileExists(atPath: results.path) { return say("Press Start first, with this app in the Applications folder.") }
+		if files.fileExists(atPath: replaced.path) { return say("This step was done already.") }
 		do {
 			try files.copyItem(at: app, to: fresh)
-			try files.moveItem(at: app, to: old)
+			try files.moveItem(at: app, to: replaced)
 			try files.moveItem(at: fresh, to: app)
-		} catch { return say("The app could not be replaced: \(error.localizedDescription)") }
+		} catch {
+			if !files.fileExists(atPath: app.path) { try? files.moveItem(at: replaced, to: app) }
+			try? files.removeItem(at: fresh)
+			return say("The app could not be replaced: \(error.localizedDescription)")
+		}
 		note("replaced and quit, as an update does")
 		exit(0)
 	}
@@ -149,11 +167,22 @@ final class Window: NSObject, NSApplicationDelegate {
 		endTodaysSession()
 		let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 		// Otherwise macOS could open this copy when something asks for Dure.
-		for place in [sessionApp, carried, folder.appendingPathComponent("replaced.app/Contents/Resources/Dure.app")] {
+		for place in [sessionApp, carried, replaced.appendingPathComponent("Contents/Resources/Dure.app")] {
 			run(register, ["-u", place.path])
 		}
-		try? FileManager.default.removeItem(at: folder)
-		say("Cleaned up. Quit this app and put it in the Trash.")
+		let files = FileManager.default
+		try? files.removeItem(at: fresh)
+		try? files.removeItem(at: folder)
+		// launchd ends a job in its own time.
+		let deadline = Date().addingTimeInterval(8)
+		var left = labels
+		while !left.isEmpty && Date() < deadline {
+			left = left.filter { run("/bin/launchctl", ["print", "gui/\(getuid())/\($0)"]) == 0 }
+			if !left.isEmpty { usleep(300_000) }
+		}
+		let filesLeft = [folder, fresh].filter { files.fileExists(atPath: $0.path) }
+		if left.isEmpty && filesLeft.isEmpty { return say("Cleaned up. Quit this app and put it in the Trash.") }
+		say("Something is left. Please tell us: \((left + filesLeft.map(\.path)).joined(separator: ", "))")
 	}
 }
 

@@ -6,11 +6,13 @@
 // data: it notes whether macOS would let it, and ends within an hour.
 #include <ApplicationServices/ApplicationServices.h>
 #include <arpa/inet.h>
+#include <crt_externs.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netinet/tcp.h>
 #include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
@@ -19,6 +21,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -52,9 +55,9 @@ static void asked_to_end(int number) {
 }
 
 #ifndef HEARTBEAT_ONLY
-/** Whether `ls`, started by this program as an agent's tool would be, may open
+/** What `ls`, started by this program as an agent's tool would be, may do with
  * `path`. What it lists goes nowhere. */
-static int tool_may_open(char *path) {
+static const char *tool_may_open(char *path) {
 	posix_spawn_file_actions_t files;
 	posix_spawn_file_actions_init(&files);
 	posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
@@ -66,8 +69,8 @@ static int tool_may_open(char *path) {
 	int status = -1;
 	int failed = posix_spawn(&child, arguments[0], &files, NULL, arguments, nothing);
 	posix_spawn_file_actions_destroy(&files);
-	if (failed || waitpid(child, &status, 0) < 0) return 0;
-	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	if (failed || waitpid(child, &status, 0) < 0 || !WIFEXITED(status)) return "did not run";
+	return WEXITSTATUS(status) == 0 ? "allowed" : "BLOCKED";
 }
 
 /** An address on this Mac's own network that is not the router. Only whether
@@ -77,10 +80,12 @@ static int neighbour(struct sockaddr_in *address) {
 	int found = 0;
 	if (getifaddrs(&all)) return 0;
 	for (one = all; one && !found; one = one->ifa_next) {
-		if (!one->ifa_addr || one->ifa_addr->sa_family != AF_INET || strncmp(one->ifa_name, "en", 2) || !(one->ifa_flags & IFF_BROADCAST)) continue;
+		if (!one->ifa_addr || one->ifa_addr->sa_family != AF_INET || !one->ifa_netmask || strncmp(one->ifa_name, "en", 2) || (one->ifa_flags & (IFF_BROADCAST | IFF_RUNNING)) != (IFF_BROADCAST | IFF_RUNNING)) continue;
 		*address = *(struct sockaddr_in *)one->ifa_addr;
 		uint32_t own = ntohl(address->sin_addr.s_addr);
 		uint32_t other = (own & 0xffffff00) | ((own & 0xff) == 213 ? 214 : 213);
+		uint32_t mask = ntohl(((struct sockaddr_in *)one->ifa_netmask)->sin_addr.s_addr);
+		if ((own & mask) != (other & mask)) continue;
 		address->sin_addr.s_addr = htonl(other);
 		address->sin_port = htons(80);
 		found = 1;
@@ -89,27 +94,46 @@ static int neighbour(struct sockaddr_in *address) {
 	return found;
 }
 
+static int try_to_connect(const struct sockaddr_in *address) {
+	int connection = socket(AF_INET, SOCK_STREAM, 0);
+	if (connection < 0) return errno;
+	int wait_seconds = 3;
+	setsockopt(connection, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &wait_seconds, sizeof wait_seconds);
+	int error = connect(connection, (const struct sockaddr *)address, sizeof *address) ? errno : 0;
+	close(connection);
+	return error;
+}
+
 static void check_network(void) {
 	struct sockaddr_in address;
 	if (!neighbour(&address)) {
-		note("local network: this Mac has no network");
+		note("local network: unknown, this Mac is on no network the test can use");
 		return;
 	}
-	int connection = socket(AF_INET, SOCK_STREAM, 0);
-	int wait_seconds = 3;
-	setsockopt(connection, IPPROTO_TCP, 0x20 /* TCP_CONNECTIONTIMEOUT */, &wait_seconds, sizeof wait_seconds);
-	int error = connect(connection, (struct sockaddr *)&address, sizeof address) ? errno : 0;
-	close(connection);
-	note("local network: %s", error == EHOSTUNREACH ? "BLOCKED" : "allowed");
+	int error = try_to_connect(&address);
+	// Nobody being there can look the same once, but not twice in a row.
+	if (error == EHOSTUNREACH) {
+		sleep(2);
+		error = try_to_connect(&address);
+	}
+	if (error == EHOSTUNREACH) note("local network: BLOCKED");
+	else if (!error || error == ECONNREFUSED || error == ETIMEDOUT || error == EHOSTDOWN) note("local network: allowed");
+	else note("local network: unknown (%d)", error);
 }
 
 static void check_folder(const char *home, const char *name) {
 	char path[1024];
 	snprintf(path, sizeof path, "%s/%s", home, name);
+	errno = 0;
 	DIR *folder = opendir(path);
-	int readable = folder && (errno = 0, readdir(folder) != NULL);
+	int readable = folder && readdir(folder) != NULL;
+	int error = errno;
 	if (folder) closedir(folder);
-	note("%s: %s; a tool it starts: %s", name, readable ? "allowed" : "BLOCKED", tool_may_open(path) ? "allowed" : "BLOCKED");
+	if (!readable && error != EPERM && error != EACCES) {
+		note("%s: %s", name, error == ENOENT ? "there is no such folder" : "unknown");
+		return;
+	}
+	note("%s: %s; a tool it starts: %s", name, readable ? "allowed" : "BLOCKED", tool_may_open(path));
 }
 
 static void check_permissions(const char *home) {
@@ -123,14 +147,23 @@ static void check_permissions(const char *home) {
 #endif
 
 int main(void) {
+	// First of all, so that nothing after it can keep this program alive.
+	signal(SIGALRM, SIG_DFL);
+	sigset_t none;
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
+	alarm(LIFETIME_SECONDS);
+	static char *no_environment[] = {NULL};
+	*_NSGetEnviron() = no_environment;
 	const struct passwd *person = getpwuid(getuid());
 	if (!person) return 1;
 	char path[1024];
 	snprintf(path, sizeof path, "%s/Library/Application Support/Dure permission test/results.txt", person->pw_dir);
-	results = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC);
-	if (results < 0) return 1;
+	// Only the plain file that the window made, never a link or a pipe.
+	results = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+	struct stat file;
+	if (results < 0 || fstat(results, &file) || !S_ISREG(file.st_mode) || file.st_nlink != 1 || file.st_uid != getuid()) return 1;
 	signal(SIGTERM, asked_to_end);
-	alarm(LIFETIME_SECONDS);
 	time_t end = time(NULL) + LIFETIME_SECONDS - 60;
 	note("started");
 #ifndef HEARTBEAT_ONLY

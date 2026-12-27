@@ -47,7 +47,13 @@ for (const place of [contents, path.join(session, "Contents")]) {
 	fs.copyFileSync(path.join(root, "src-tauri/icons/icon.icns"), path.join(place, "Resources/icon.icns"));
 }
 plist(path.join(contents, "Info.plist"), info(testId, "Dure permission test", "starter"));
-plist(path.join(session, "Contents/Info.plist"), { ...info(sessionId, "Dure", "Dure"), LSUIElement: true });
+plist(path.join(session, "Contents/Info.plist"), {
+	...info(sessionId, "Dure", "Dure"),
+	LSUIElement: true,
+	// Below every release, so that macOS prefers the real Dure when something asks for its ID.
+	CFBundleShortVersionString: "0.0.1",
+	CFBundleVersion: "0",
+});
 
 compile(path.join(session, "Contents/MacOS/Dure"), "session");
 compile(path.join(contents, "Resources/session-today"), "today's session", ["-DHEARTBEAT_ONLY"]);
