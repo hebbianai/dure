@@ -34,9 +34,10 @@ describe("readCloudPushRequest", () => {
 		const branch = "codex/dure-1";
 		const read = (value: unknown, kind = "cloud_push_request") =>
 			readCloudPushRequest(evidence(value, "dure", kind))?.copy;
-		expect(read({ branch, byDefault: true })).toBe("agents.chat.cloudPush.byDefault");
-		expect(read({ branch, byDefault: false })).toBe("agents.chat.cloudPush.asTold");
-		expect(read({ branch })).toBeUndefined();
-		expect(read({ branch, byDefault: true }, "cloud_result")).toBeUndefined();
+		for (const repository of ["private", "internal", "public", "unknown"])
+			expect(read({ branch, repository })).toBe(`agents.chat.cloudPush.${repository}`);
+		expect(read({ branch, repository: "newer" })).toBe("agents.chat.cloudPush.unknown");
+		expect(read({ repository: "private" })).toBeUndefined();
+		expect(read({ branch, repository: "private" }, "cloud_result")).toBeUndefined();
 	});
 });

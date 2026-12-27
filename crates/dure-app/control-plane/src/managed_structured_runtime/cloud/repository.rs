@@ -1,15 +1,15 @@
-//! Whether a push to the project's repository publishes the work.
+//! Who sees a push to the project's repository.
 use super::github_repository;
+use dure_app::AgentCloudRepositoryV1::{self, Internal, Private, Public, Unknown};
 use dure_source_control::{Budget, GitReader, forge::Forge};
 use std::{path::Path, time::Duration};
 
-/// Where `origin` is, as far as Dure can tell.
+/// `origin`, as far as Dure can tell from here.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Repository {
-    /// On GitHub, and only the people it was shared with see it.
-    Private(String),
-    /// Public, open to a whole company, or not readable from here.
-    Other(Option<String>),
+pub(crate) struct Repository {
+    /// Its name on GitHub.
+    pub(crate) name: Option<String>,
+    pub(crate) seen_by: AgentCloudRepositoryV1,
 }
 
 pub(crate) async fn read(directory: &Path, forge: &Forge) -> Repository {
@@ -19,11 +19,15 @@ pub(crate) async fn read(directory: &Path, forge: &Forge) -> Repository {
         GitReader::new(&cwd, budget()).read(&["remote", "get-url", "--all", "origin"])
     })
     .await;
-    let Ok(Ok(origin)) = origin else {
-        return Repository::Other(None);
+    let name = match &origin {
+        Ok(Ok(origin)) => github_repository(origin.trim()).map(str::to_owned),
+        _ => None,
     };
-    let Some(name) = github_repository(origin.trim()) else {
-        return Repository::Other(None);
+    let Some(name) = name else {
+        return Repository {
+            name,
+            seen_by: Unknown,
+        };
     };
     let path = format!("repos/{name}");
     let arguments = [
@@ -34,11 +38,17 @@ pub(crate) async fn read(directory: &Path, forge: &Forge) -> Repository {
         "--jq",
         ".visibility",
     ];
-    let seen = forge
+    let visibility = forge
         .run_async(directory, &arguments, budget(), tokio::time::sleep)
         .await;
-    match seen {
-        Ok(visibility) if visibility.trim() == "private" => Repository::Private(name.into()),
-        _ => Repository::Other(Some(name.into())),
+    let seen_by = match visibility.as_deref().map(str::trim) {
+        Ok("private") => Private,
+        Ok("internal") => Internal,
+        Ok("public") => Public,
+        _ => Unknown,
+    };
+    Repository {
+        name: Some(name),
+        seen_by,
     }
 }

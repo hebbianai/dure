@@ -45,9 +45,20 @@ pub const AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1: &str = "cloud_push_request"
 #[serde(rename_all = "camelCase")]
 pub struct AgentCloudPushRequestV1 {
     pub branch: String,
-    /// Dure asked for a push unless the task says not to publish. Otherwise
-    /// it asked to publish only what the task asks for.
-    pub by_default: bool,
+    pub repository: AgentCloudRepositoryV1,
+}
+
+/// Who sees a push to the project's repository. Dure asks for one unless the
+/// task says not to publish only when it is private; otherwise it asks to
+/// publish only what the task asks for.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCloudRepositoryV1 {
+    Private,
+    /// Everyone in the company that owns it.
+    Internal,
+    Public,
+    Unknown,
 }
 
 impl AgentCloudPushRequestV1 {
@@ -123,12 +134,12 @@ mod tests {
     fn a_push_request_is_evidence_of_dures_own() {
         let request = AgentCloudPushRequestV1 {
             branch: "codex/dure-1".into(),
-            by_default: true,
+            repository: AgentCloudRepositoryV1::Private,
         };
         assert_eq!(
             serde_json::to_value(request.into_body()).unwrap(),
             json!({"type":"provider_evidence","namespace":"dure","kind":"cloud_push_request",
-                "value":{"branch":"codex/dure-1","byDefault":true}})
+                "value":{"branch":"codex/dure-1","repository":"private"}})
         );
     }
 

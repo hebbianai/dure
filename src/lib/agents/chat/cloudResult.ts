@@ -35,9 +35,16 @@ function branchEvidence(
 	return typeof branch === "string" && branch ? { ...value, branch } : undefined;
 }
 
+const PUSH_COPY = {
+	private: "agents.chat.cloudPush.private",
+	internal: "agents.chat.cloudPush.internal",
+	public: "agents.chat.cloudPush.public",
+	unknown: "agents.chat.cloudPush.unknown",
+} as const;
+
 export interface CloudPushRequest {
 	readonly branch: string;
-	readonly copy: "agents.chat.cloudPush.byDefault" | "agents.chat.cloudPush.asTold";
+	readonly copy: (typeof PUSH_COPY)[keyof typeof PUSH_COPY];
 }
 
 /** What Dure added to the message that opened this turn; undefined for any
@@ -46,10 +53,13 @@ export function readCloudPushRequest(
 	body: AgentTimelineItemBodyV1,
 ): CloudPushRequest | undefined {
 	const value = branchEvidence(body, CLOUD_PUSH_REQUEST_EVIDENCE_KIND);
-	if (typeof value?.byDefault !== "boolean") return undefined;
+	if (!value) return undefined;
+	// Only a private repository is asked by default, so any other one this app
+	// doesn't know reads as one nobody could tell.
+	const repository = Object.keys(PUSH_COPY).find((known) => known === value.repository);
 	return {
 		branch: value.branch,
-		copy: value.byDefault ? "agents.chat.cloudPush.byDefault" : "agents.chat.cloudPush.asTold",
+		copy: PUSH_COPY[(repository as keyof typeof PUSH_COPY | undefined) ?? "unknown"],
 	};
 }
 

@@ -26,7 +26,7 @@ use crate::provider_turn_boundary::TurnBoundary;
 pub(super) mod catalog;
 mod events;
 mod result;
-use super::cloud::{self, repository::Repository};
+use super::cloud;
 use dure_source_control::forge::Forge;
 use events::{Event, Failure};
 
@@ -276,7 +276,7 @@ impl CodexCloud {
             let request = result::request(&branch, &repository);
             let added = AgentCloudPushRequestV1 {
                 branch: branch.clone(),
-                by_default: matches!(repository, Repository::Private(_)),
+                repository: repository.seen_by,
             };
             (format!("{}\n\n{request}", intent.input), Some(added))
         } else {
@@ -604,6 +604,13 @@ impl Turn {
         append(&self.journal, &self.turn, bodies).await
     }
 
+    async fn say_added(&mut self) -> Result<(), CommandError> {
+        match self.added.take() {
+            Some(added) => self.append([added.into_body()]).await,
+            None => Ok(()),
+        }
+    }
+
     async fn lost_client(&self, reason: &str) -> Result<(), CommandError> {
         lost_client(
             &self.journal,
@@ -791,6 +798,11 @@ impl Turn {
                 Some(Event::Thread(None)) => return Err(Failure::lost_thread().error),
                 Some(Event::Thread(Some(id))) => match self.thread.as_deref() {
                     None => {
+                        // Before the thread can be resumed: it remembers what
+                        // Dure added, so the conversation has to say it too.
+                        if self.committed.is_none() {
+                            self.say_added().await?;
+                        }
                         self.journal
                             .commit(vec![
                                 AgentTimelineMutationV1::EstablishProviderConversation {
@@ -812,9 +824,6 @@ impl Turn {
                     }
                     if self.ack.is_some() {
                         self.take_over().await?;
-                        if let Some(added) = self.added.take() {
-                            self.append([added.into_body()]).await?;
-                        }
                         self.admission.started(self.turn.clone());
                         if let Some(ack) = self.ack.take() {
                             let _ = ack.send(Ok(json!({"started":true})));
@@ -824,6 +833,7 @@ impl Turn {
                                 CommandError::new("store_failed", "Turn not recorded.")
                             })?;
                         }
+                        self.say_added().await?;
                         for link in links.drain(..) {
                             self.message(link).await?;
                         }

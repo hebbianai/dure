@@ -3,7 +3,15 @@ use crate::fixture_executable::write_fixture_executable;
 use crate::timeline_bridge_test_support::{
     conversation_with_reference, newest_page, turn_boundaries,
 };
+use cloud::repository::Repository;
 use tempfile::TempDir;
+
+fn unknown() -> Repository {
+    Repository {
+        name: None,
+        seen_by: AgentCloudRepositoryV1::Unknown,
+    }
+}
 
 const THREAD: &str = "889433a9-049b-4b5a-af2f-8a8be49e0a34";
 
@@ -148,7 +156,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
         format!(
             "hello first\n\n\n{}hello again\n",
-            result::request(&cloud::result_branch(&binding), &Repository::Other(None))
+            result::request(&cloud::result_branch(&binding), &unknown())
         )
     );
 }
@@ -792,24 +800,25 @@ async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
 /// push by default, and the conversation always says what Dure added.
 #[tokio::test]
 async fn only_a_private_repository_is_asked_for_a_push_by_default() {
-    let origin = Some("git@github.com:sample/repo.git");
-    let seen = || Repository::Other(Some("sample/repo".into()));
-    let private = || Repository::Private("sample/repo".into());
-    for (origin, gh, order, repository) in [
-        (origin, "echo private", "Fix it.", private()),
-        (origin, "echo private", "Fix it. Don't publish.", private()),
-        (origin, "echo public", "Fix it.", seen()),
-        (origin, "echo public", "Fix it and push it.", seen()),
-        (origin, "echo internal", "Fix it.", seen()),
-        (origin, "exit 1", "Fix it.", seen()),
+    use AgentCloudRepositoryV1::{Internal, Private, Public, Unknown};
+    let github = Some("git@github.com:sample/repo.git");
+    for (origin, gh, order, seen_by) in [
+        (github, "echo private", "Fix it.", Private),
+        (github, "echo private", "Fix it. Don't publish.", Private),
+        (github, "echo public", "Fix it.", Public),
+        (github, "echo public", "Fix it and push it.", Public),
+        (github, "echo internal", "Fix it.", Internal),
+        (github, "exit 1", "Fix it.", Unknown),
         (
             Some("https://example.test/sample/repo"),
             "echo private",
             "Fix it.",
-            Repository::Other(None),
+            Unknown,
         ),
-        (None, "echo private", "Fix it.", Repository::Other(None)),
+        (None, "echo private", "Fix it.", Unknown),
     ] {
+        let name = (origin == github).then(|| "sample/repo".to_owned());
+        let repository = Repository { name, seen_by };
         let (temp, mut provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -850,7 +859,7 @@ echo '{{"type":"turn.completed"}}'
             std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
             format!("{order}\n\n{request}")
         );
-        let by_default = matches!(repository, Repository::Private(_));
+        let by_default = seen_by == Private;
         assert_eq!(
             request.contains("unless the user says not to publish"),
             by_default
@@ -860,7 +869,7 @@ echo '{{"type":"turn.completed"}}'
             !by_default
         );
         assert!(request.contains(&branch) && request.contains("never force a push"));
-        if repository != Repository::Other(None) {
+        if repository.name.is_some() {
             assert!(request.contains("sample/repo"));
             assert_eq!(
                 std::fs::read_to_string(temp.path().join("gh.args"))
@@ -869,7 +878,11 @@ echo '{{"type":"turn.completed"}}'
                 "api --hostname github.com repos/sample/repo --jq .visibility"
             );
         }
-        let added = AgentCloudPushRequestV1 { branch, by_default }.into_body();
+        let added = AgentCloudPushRequestV1 {
+            branch,
+            repository: seen_by,
+        }
+        .into_body();
         assert_eq!(
             page.rows
                 .iter()
@@ -895,4 +908,36 @@ echo '{{"type":"turn.completed"}}'
                 ))
         );
     }
+}
+
+/// The thread keeps what Dure added, so every thread that can be resumed says
+/// so, also when its first turn never began.
+#[tokio::test]
+async fn a_thread_whose_first_turn_never_began_still_says_what_dure_added() {
+    let (_temp, provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.failed","error":{{"message":"No capacity"}}}}'
+"#
+    ))
+    .await;
+    let first = intent(&binding, "first");
+    let _ = provider.service.start_turn(&provider, &first, None).await;
+    let page = newest_page(&provider.service, &binding).await;
+    assert_eq!(
+        page.binding.provider_conversation_ref.as_deref(),
+        Some(THREAD)
+    );
+    let added = AgentCloudPushRequestV1 {
+        branch: cloud::result_branch(&binding),
+        repository: AgentCloudRepositoryV1::Unknown,
+    }
+    .into_body();
+    assert_eq!(
+        page.rows
+            .iter()
+            .filter(|row| row.item.body == added)
+            .count(),
+        1
+    );
 }

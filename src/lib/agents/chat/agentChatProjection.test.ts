@@ -1175,7 +1175,7 @@ describe("agent chat projection", () => {
 			type: "provider_evidence",
 			namespace: "dure",
 			kind: "cloud_push_request",
-			value: { branch: "codex/dure-1", byDefault: true },
+			value: { branch: "codex/dure-1", repository: "private" },
 		};
 		// What Dure added to the message stays in the turn, right below it.
 		const [turn] = projectAgentChatTranscript([lifecycleRow(1, "turn_started", ids), row(2), asked]);

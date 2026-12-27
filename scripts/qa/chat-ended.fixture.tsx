@@ -255,7 +255,7 @@ if (cloudResult) {
 		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
 	];
 }
-const cloudPush = scene.match(/^cloud_push_(default|task)$/)?.[1];
+const cloudPush = scene.match(/^cloud_push_(private|internal|public|unknown)$/)?.[1];
 if (cloudPush) {
 	SCENES[scene] = [
 		...unread.slice(0, 2),
@@ -265,7 +265,7 @@ if (cloudPush) {
 				type: "provider_evidence",
 				namespace: "dure",
 				kind: "cloud_push_request",
-				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", byDefault: cloudPush === "default" },
+				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", repository: cloudPush },
 			},
 			"qa-message",
 		),

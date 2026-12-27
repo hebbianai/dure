@@ -1,3 +1,9 @@
+const REASONS = {
+  internal: "This repository is open to your whole company, so Dure asked it",
+  public: "This repository is public, so Dure asked it",
+  unknown: "Dure couldn't tell whether this repository is public, so it asked the agent",
+};
+
 /** What Dure added to a Codex Cloud agent's first message about its changes
  * (dure-app `AgentCloudPushRequestV1`), when the page holds it. */
 export function codexCloudSession(place, page) {
@@ -5,9 +11,9 @@ export function codexCloudSession(place, page) {
   const value = page.rows.map((row) => row?.item?.body).find((body) => body?.type === "provider_evidence" &&
     body.namespace === "dure" && body.kind === "cloud_push_request")?.value;
   if (typeof value?.branch !== "string" || !/^codex\/dure-[0-9a-f]{20}$/.test(value.branch) ||
-      typeof value.byDefault !== "boolean") return;
-  const { branch, byDefault } = value;
-  return { provider: "codex", pushRequest: { branch, byDefault, message: byDefault
+      typeof value.repository !== "string") return;
+  const { branch, repository } = value;
+  return { provider: "codex", pushRequest: { branch, repository, message: repository === "private"
     ? `Dure asked it to push its changes to ${branch}, unless the task says not to publish them.`
-    : `Dure asked it to publish only what the task asks for, to ${branch}.` } };
+    : `${REASONS[repository] ?? REASONS.unknown} to push to ${branch} only if the task asks for it.` } };
 }

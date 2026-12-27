@@ -2,6 +2,7 @@
 //! answer says it did. Its edits stay in the cloud unless it pushes them.
 
 use super::cloud::repository::Repository;
+use dure_app::AgentCloudRepositoryV1;
 
 fn line(branch: &str, commit: &str) -> String {
     format!("Branch `{branch}` at `{commit}`")
@@ -12,19 +13,18 @@ fn line(branch: &str, commit: &str) -> String {
 /// for by default.
 pub(super) fn request(branch: &str, repository: &Repository) -> String {
     let named = line(branch, "COMMIT");
-    match repository {
-        Repository::Private(name) => format!(
-            "Whenever you change files of the repository {name} in this conversation, and unless the user says not to publish them: commit them and push the commit to its branch {branch}. Push to no other branch, never force a push, and open a pull request only if the user asks for one. Then end your answer with this line, with the full commit ID that you pushed:\n{named}"
-        ),
-        Repository::Other(name) => {
-            let place = name
-                .as_ref()
-                .map_or("on origin".into(), |name| format!("of {name}"));
-            format!(
-                "Only publish what the user asks for. If the user asks you to push your changes, use the branch {branch} {place}, and never force a push. After a push, end your answer with this line, with the full commit ID that you pushed:\n{named}"
-            )
-        }
+    let place = match &repository.name {
+        Some(name) => format!("of {name}"),
+        None => "on origin".into(),
+    };
+    if repository.seen_by == AgentCloudRepositoryV1::Private {
+        return format!(
+            "Whenever you change files of the repository in this conversation, and unless the user says not to publish them: commit them and push the commit to the branch {branch} {place}. Push to no other branch, never force a push, and open a pull request only if the user asks for one. Then end your answer with this line, with the full commit ID that you pushed:\n{named}"
+        );
     }
+    format!(
+        "Only publish what the user asks for. If the user asks you to push your changes, use the branch {branch} {place}, and never force a push. After a push, end your answer with this line, with the full commit ID that you pushed:\n{named}"
+    )
 }
 
 /// The commit that `answer` says is on `branch`.
@@ -55,7 +55,16 @@ fn an_answer_names_one_full_commit_on_its_own_branch() {
     assert_eq!(named_commit(&said, "codex/dure-2"), None);
     assert_eq!(named_commit(&line(branch, "0123456"), branch), None);
     assert_eq!(
-        named_commit(&request(branch, &Repository::Other(None)), branch),
+        named_commit(
+            &request(
+                branch,
+                &Repository {
+                    name: None,
+                    seen_by: AgentCloudRepositoryV1::Unknown
+                }
+            ),
+            branch
+        ),
         None
     );
     assert_eq!(named_commit("Nothing to change.", branch), None);
