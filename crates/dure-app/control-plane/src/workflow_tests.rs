@@ -110,6 +110,7 @@ mod orchestration_observation_tests;
 mod phone_hub_authority_tests;
 mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
+mod phone_resume_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod reread_tests;
@@ -9391,6 +9392,7 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
     assert_eq!(
         wake_requests[0].intent,
         WorkflowPromptDeliveryIntentV1::AgentMessage {
+            work_message: false,
             provider_conversation_id: "coordinator-conversation".into(),
             limit_resets_at_ms: None,
             // The one message waits, from no recorded sender.

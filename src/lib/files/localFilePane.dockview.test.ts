@@ -91,12 +91,17 @@ describe("local file pane transaction", () => {
 		expect(useStore.getState().activeSpaceId).toBe("review");
 	});
 
-	// Only a window that has the keyboard saves its layout by itself, and a
-	// request can come while another window has it.
-	it("saves the Space's layout with the pane it opened", async () => {
+	it("saves the pane at once, for a window without the focus", async () => {
+		fixture();
+		const { panelId } = await openLocalFilePane("review", "/reports/a.md");
+		expect(useStore.getState().layouts.review).toMatchObject({
+			panels: { [panelId]: { params: { path: "/reports/a.md" } } },
+		});
+	});
+
+	it("tells the other windows, and keeps the panes of earlier requests", async () => {
 		fixture();
 		const opened = await openLocalFilePane("review", "/reports/a.md");
-		expect(savedPaneIds("review")).toEqual([opened.panelId]);
 		// Another window that holds the Space is told to take the saved layout.
 		expect(publishLayoutPush.mock.calls).toEqual([[["review"]]]);
 		const again = await openLocalFilePane("review", "/reports/b.md");

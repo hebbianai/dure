@@ -7,10 +7,7 @@ import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 
 /** The GUI opener owns reuse, hidden panes, drafts and the renderer. The
- * receipt confirms placement; loading and read errors belong to the viewer.
- * The Space's layout is saved with the pane here: a request can come while
- * another window has the keyboard, and only the window that has it saves a
- * layout by itself (Workspace.tsx). */
+ * receipt confirms placement; loading and read errors belong to the viewer. */
 export async function openLocalFilePane(spaceId: string, path: string) {
 	const target = {
 		source: "local" as const,
@@ -30,17 +27,16 @@ export async function openLocalFilePane(spaceId: string, path: string) {
 			`Space ${spaceId} is not mounted; to show the file in front instead, use: dure client pane open file PATH --window`,
 		);
 	const existingIds = new Set(api.panels.map((pane) => pane.id));
+	const changed = `Space ${spaceId} changed before the file opened`;
 	const hidden = useHiddenFilePanes.getState().hidden;
 	try {
+		// Saved here: the Space saves its own changes only while this window has the
+		// focus, and an agent opens files while the person is elsewhere.
 		const pane = commitExplicitDockviewMutation({
 			desktopId: spaceId,
 			api,
 			mutate: () => openFileViewerOn(api, target),
-			targetChangedError: () =>
-				new PaneCommandError(
-					"pane_changed",
-					`Space ${spaceId} changed before the file pane was saved`,
-				),
+			targetChangedError: () => new PaneCommandError("pane_changed", changed),
 		});
 		return {
 			panelId: pane.id,

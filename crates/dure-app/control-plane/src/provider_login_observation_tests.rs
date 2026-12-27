@@ -1138,6 +1138,34 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
     limit.identity = None;
     let room = mixed.move_window(&limit, &[Some("fable".into())]).unwrap();
     assert_eq!((room.used_percent, room.captured_at_ms), (99., older));
+    // Only agents whose models have no weekly limit of their own can spare
+    // the used-up ones; an agent without a selected model may run any.
+    for (models, spares_other_model) in [
+        (vec![Some("haiku")], true),
+        (vec![Some("fable")], false),
+        (vec![Some("haiku"), Some("fable")], false),
+        (vec![None], false),
+    ] {
+        assert_eq!(
+            mixed.week(&models, NOW_MS),
+            Some(dure_app::ProviderAccountWeekV1 {
+                ends_at_ms: (NOW_S + 6000) * 1000,
+                spares_other_model,
+            })
+        );
+    }
+    assert_eq!(login.week(&[Some("haiku")], NOW_MS), None);
+    let mut ended = login.clone();
+    ended.usage.reset_windows = vec![ResetUsageWindowV1 {
+        kind: ResetWindowKindV1::Weekly,
+        name: None,
+        reset_at_ms: NOW_MS - 1000,
+        captured_at_ms: NOW_MS - 60_000,
+    }];
+    assert_eq!(
+        ended.week(&[None], NOW_MS).unwrap().ends_at_ms,
+        NOW_MS + dure_app::ProviderAccountWeekV1::LENGTH_MS
+    );
     limit.identity = Some(("model", "Unknown".into()));
     assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
     assert_eq!(login.launch_window(None), None);

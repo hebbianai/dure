@@ -37,7 +37,7 @@ describe("the nightly Linux package build of main (#2269)", () => {
     );
   });
 
-  it("gives way on a pull request while main or release work waits for a hosted Linux machine, and never fails for it (#2866)", () => {
+  it("gives way on a pull request while the hosted machines are full, and never fails for it (#2866)", () => {
     const giveWay = workflow.jobs["give-way"];
     const gives = (github, vars = {}) => evaluate(giveWay.env.GIVE_WAY, { github: { event: {}, repository, ...github }, vars });
     expect(gives({ event_name: "pull_request" })).toBe(true);
@@ -49,7 +49,7 @@ describe("the nightly Linux package build of main (#2269)", () => {
     expect(giveWay.permissions).toEqual({ contents: "read", actions: "read" });
     const step = giveWay.steps.at(-1);
     expect(step).toMatchObject({ "continue-on-error": true, env: { GH_TOKEN: "${{ github.token }}" }, run: "node scripts/pull-request-turn.mjs" });
-    // The step ends 15 minutes after the run started; the job has room for its setup.
+    // The step gives way for 15 minutes; the job has room for its setup.
     expect(giveWay["timeout-minutes"]).toBeGreaterThanOrEqual(step["timeout-minutes"] + 5);
   });
 

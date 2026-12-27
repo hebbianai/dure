@@ -1792,19 +1792,47 @@ async fn a_late_message_before_a_partial_reply_keeps_the_stretch_start() {
 
 async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
     let source_authority = SourceLaunchAuthorityFixture {
+        credential_reference_id: (provider == "antigravity").then(|| "test".into()),
         source_provider_id: provider,
         agent_provider_id: ProviderIdV1::new(provider).unwrap(),
         ..SourceLaunchAuthorityFixture::default()
     };
     let (root, state, _launcher, wakes, _) = fixture_with_source_launch_authority(
         vec![LaunchOutcome::Succeed],
-        vec![DeliveryOutcome::Succeed; 4],
+        vec![DeliveryOutcome::Succeed; 6],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::Default,
         "coordinator-terminal",
         source_authority,
     )
     .await;
+    // A disposable transcript root, independent of the machine's provider state.
+    let execution_profile = if provider == "antigravity" {
+        let accounts = root.path().join("accounts");
+        let directory = accounts.join("antigravity-test");
+        fs::create_dir_all(&directory).unwrap();
+        for folder in [&accounts, &directory] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let profile = state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: provider.into(),
+                    reference_id: "test".into(),
+                    profile_directory_name: "antigravity-test".into(),
+                },
+            )
+            .await
+            .unwrap();
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id,
+            credential_generation: Some(profile.credential_generation),
+        }
+    } else {
+        AgentExecutionProfileV1::ProviderDefault
+    };
     let agent_id = AgentIdV1::new(AGENT).unwrap();
     let authority = state
         .store
@@ -1834,7 +1862,7 @@ async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
             agent_id,
             provider_id: ProviderIdV1::new(provider).unwrap(),
             interaction_profile: AgentInteractionProfileV1::NativeCli,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            execution_profile,
             permission_mode: ProviderPermissionModeV1::Default,
             model: None,
             effort: None,
@@ -2467,3 +2495,6 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
         "Fixed both the retry storm and the missing backoff cap."
     );
 }
+
+#[path = "antigravity_delivery_tests.rs"]
+mod antigravity_delivery;
