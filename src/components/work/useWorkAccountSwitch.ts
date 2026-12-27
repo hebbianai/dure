@@ -12,7 +12,8 @@ import type { AccountProfile, Agent } from "@/types";
 
 /** The account switch of `agent` where Work draws it: About, the start notice
  * and the card of a failed turn. `failedAtMs` is when the turn failed that the
- * switch answers, so that the agent's pane doesn't offer to answer it again. */
+ * switch answers, so that the agent's pane doesn't offer to answer it again; without it
+ * the switch answers the failure an earlier press didn't. */
 export function useWorkAccountSwitch(agent: Agent, failedAtMs?: number) {
 	const profile = agentManagerBackendProfileId(agent);
 	const [transitioning, setTransitioning] = useState(false);
@@ -30,7 +31,7 @@ export function useWorkAccountSwitch(agent: Agent, failedAtMs?: number) {
 			switch: (...move: Parameters<typeof moves.switch>) =>
 				usageLimitHandoffState.settleBy(
 					failedAtMs === undefined
-						? undefined
+						? usageLimitHandoffState.beginAgain(agent.id)
 						: usageLimitHandoffState.begin(agent.id, failedAtMs),
 					() => moves.switch(...move),
 				),

@@ -99,6 +99,16 @@ it("doesn't offer an account that is signed out", async () => {
 	);
 });
 
+it("doesn't go on with another provider's login that is signed out", async () => {
+	const props = input();
+	const signedOut = props.pool.map((account) => ({ ...account, reading: { signedIn: false, usage: null } }));
+	const pane = renderHook(() =>
+		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn() } }),
+	);
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	expect(pane.result.current.providerMove).toBeUndefined();
+});
+
 it("leaves the failed turn open when the completed switch doesn't say it continues it", async () => {
 	const props = input(
 		vi.fn().mockResolvedValue({ kind: "completed", conversationId: "thread" }),

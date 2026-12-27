@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import {
 	type ProviderMoveOffer,
+	recoveryAnswers,
 	useUsageLimitDecision,
 } from "@/components/agents/chat/useUsageLimitDecision";
 import type {
@@ -232,6 +233,15 @@ export function useUsageLimitHandoff({
 				: decision
 					? { kind: "decided", decision }
 					: { kind: "deciding" };
+	if (!episode && recoveryAnswers(recovery)) {
+		return {
+			view: { kind: "handled", answered: true },
+			requestHandoff,
+			providerMove: undefined,
+			providerMoveFailure: undefined,
+			requestProviderMove,
+		};
+	}
 	if (recovery && !episode && recovery.stopped?.kind !== "superseded") {
 		if (
 			recovery.resumeAtMs !== undefined &&
@@ -267,13 +277,6 @@ export function useUsageLimitHandoff({
 				requestProviderMove,
 			};
 		}
-		return {
-			view: { kind: "handled", answered: true },
-			requestHandoff,
-			providerMove: undefined,
-			providerMoveFailure: undefined,
-			requestProviderMove,
-		};
 	}
 	return {
 		view,

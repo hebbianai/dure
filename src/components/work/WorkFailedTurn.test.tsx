@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
+import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
@@ -10,6 +11,8 @@ import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -270,6 +273,58 @@ it("offers nothing more while the agent's pane answers the same failure, until t
 	act(() => usageLimitHandoffState.settle(attempt, { kind: "failed", error: "refused" }));
 	expect(screen.getByText("refused")).toBeTruthy();
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
+});
+
+it("says that the switch waits for the agent's rest, and keeps the way to the account menu", async () => {
+	calls.move.mockResolvedValue({ kind: "scheduled", conversationId: "thread" });
+	anotherAccount();
+	const view = failed("usage_limit", {}, agent, true, 1_007);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	const waits = { ...agent, atRest: { changeId: "change-1", choice: { account: { id: "acc-spare" } } } as never };
+	view.unmount();
+	failed("usage_limit", {}, waits, true, 1_007);
+	expect(screen.getByText(t("agents.account.switchAfterTurn", { name: "Spare" }))).toBeTruthy();
+	expect(screen.queryByText(t("agents.row.switchingAccount"))).toBeNull();
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("agents.chat.recovery.chooseAccount")]);
+});
+
+it("offers the same press again after its person answered no to a busy agent's question", async () => {
+	calls.move.mockRejectedValue(new DureAgentRuntimeSourceActiveError(
+		new DureBackendRequestError("agent_runtime_source_busy", "source busy", { kind: "operation", disposition: "retry_same" }), 7,
+	));
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 1_008);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(usageLimitHandoffState.read("chatty", 1_008)).toBeUndefined();
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	await press(t("common.cancel"));
+	expect(screen.getByRole("button", { name: toSpare })).toBeTruthy();
+});
+
+it("drops an old press's reason once the account menu's switch answered the failure", async () => {
+	calls.move.mockRejectedValueOnce(new Error("the new account's folder is locked"));
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 1_009);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(screen.getByText("the new account's folder is locked")).toBeTruthy();
+	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
+	const about = renderHook(() => useWorkAccountSwitch(agent));
+	await act(async () => about.result.current.switcher?.onSwitch("acc-spare"));
+	expect(screen.queryByText("the new account's folder is locked")).toBeNull();
+	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
+});
+
+it("leaves the account to the backend while its own recovery answers the failure", async () => {
+	anotherAccount();
+	const fixture = chatComposerSessionFixture("claude");
+	const recovery = { attemptId: "attempt-1", failureItemId: "failed-1", target: null, stopped: null, turnState: "uncertain", createdAtMs: 1 };
+	const latestFailure = { itemId: "failed-1", createdAtMs: 1_010, reason: "usage_limit", userInput: "Review the login" };
+	failed("usage_limit", { page: { ...fixture.page, latestFailure, recovery } as never }, agent, true, 1_010);
+	await act(async () => {});
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("agents.chat.recovery.chooseAccount")]);
 });
 
 it("says that its account is being changed instead of offering another change", () => {

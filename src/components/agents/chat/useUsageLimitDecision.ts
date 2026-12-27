@@ -5,6 +5,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
 	stoppedAtLimit,
@@ -42,6 +43,23 @@ export interface ProviderMoveOffer {
 	readonly targetName: string;
 	/** The person pressed it and its receipt hasn't come back yet. */
 	readonly moving?: true;
+}
+
+/** An account that is signed out has no room to go on in. */
+const signedInAccounts = (pool: readonly AccountChoice[]) =>
+	pool.filter((account) => account.reading?.signedIn !== false);
+
+/** Whether the backend's own recovery answers the failure now: it neither
+ * stopped, nor failed, nor waits for the same account's reset. */
+export function recoveryAnswers(
+	recovery: RecoveryObservation | null | undefined,
+): boolean {
+	return (
+		!!recovery &&
+		!recovery.stopped &&
+		recovery.turnState !== "failed" &&
+		(recovery.resumeAtMs === undefined || recovery.turnState !== null)
+	);
 }
 
 /** What answered the turn of `agentId` that failed at `failedAtMs`, from any
@@ -82,12 +100,13 @@ export function useUsageLimitDecision({
 }) {
 	const [decision, setDecision] = useState<UsageLimitHandoffDecision>();
 	const [move, setMove] = useState<ProviderMoveOffer>();
-	const moveToRef = useRef(moveTo);
-	moveToRef.current = moveTo;
-	// An account that is signed out has no room to go on in.
-	const signedIn = pool.filter((account) => account.reading?.signedIn !== false);
+	const signedIn = signedInAccounts(pool);
 	const poolRef = useRef(signedIn);
 	poolRef.current = signedIn;
+	const moveProvider = moveTo?.provider;
+	const movePool = signedInAccounts(moveTo?.pool ?? []);
+	const movePoolRef = useRef(movePool);
+	movePoolRef.current = movePool;
 	const credentialFailure =
 		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
 	const episode = useUsageLimitEpisode(agentId, credentialFailure?.createdAtMs);
@@ -96,8 +115,7 @@ export function useUsageLimitDecision({
 	const failureReason = credentialFailure?.reason;
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;
 	const poolKey = signedIn.map((account) => account.id).join(",");
-	const moveProvider = moveTo?.provider;
-	const movePoolKey = moveTo?.pool.map((account) => account.id).join(",");
+	const movePoolKey = movePool.map((account) => account.id).join(",");
 
 	useEffect(() => {
 		// A new episode (or none) invalidates the previous decision at once,
@@ -146,23 +164,23 @@ export function useUsageLimitDecision({
 				setDecision(next);
 				// Every account of this provider at its limit: the same choice
 				// among the other provider's logins, none of them current.
-				const other = moveToRef.current;
-				if (next.kind !== "refused" || !other || !stoppedAtLimit(failureReason))
+				const others = movePoolRef.current;
+				if (next.kind !== "refused" || !moveProvider || !stoppedAtLimit(failureReason))
 					return;
 				const across = decideUsageLimitHandoff({
 					currentCredentialId: undefined,
-					pool: other.pool,
+					pool: others,
 					observations: accountUsageObservations(
-						other.provider,
+						moveProvider,
 						report,
-						other.pool,
+						others,
 						nowSec,
 					),
 					nowSec,
 				});
 				if (across.kind === "handoff") {
 					setMove({
-						provider: other.provider,
+						provider: moveProvider,
 						targetCredentialId: across.targetCredentialId,
 						targetName: across.targetName,
 					});

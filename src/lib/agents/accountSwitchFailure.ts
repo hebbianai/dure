@@ -19,7 +19,7 @@ import {
 	createDureAgentRuntimeClient,
 	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
-	type DureAgentRuntimeSourceActiveError,
+	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
@@ -142,6 +142,17 @@ export function isSharingNotAgreed(failure: unknown): boolean {
 			? failure.code
 			: WORDED.exec(textOf(failure))?.[1];
 	return code === SHARING_NOT_AGREED;
+}
+
+/** Whether a switch stopped at a question to its person, nothing moved yet:
+ * to share conversations between accounts, or to stop a busy Chat. */
+export function switchAsksFirst(failure: unknown): boolean {
+	return (
+		isSharingNotAgreed(failure) ||
+		(failure instanceof DureAgentRuntimeSourceActiveError &&
+			failure.waitable &&
+			failure.expectedSourceRevision !== undefined)
+	);
 }
 
 /** Whether a switch is under way: not a failure to show as one, since it
