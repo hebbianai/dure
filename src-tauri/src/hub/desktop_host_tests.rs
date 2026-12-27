@@ -21,8 +21,7 @@ fn the_open_app_never_asks_to_open_the_app_for_a_key_or_an_address() {
         ssh: None,
     };
     let no_address = crate::remote_hmux::hub_remote_gateway_config(&without_address, true)
-        .err()
-        .expect("a server without an SSH address");
+        .expect_err("a server without an SSH address");
     for (refusal, code) in [
         (desktop_refusal(Unreached::KeyUnusable), "no_key_file"),
         (desktop_refusal(Unreached::KeyLocked), "key_locked"),
