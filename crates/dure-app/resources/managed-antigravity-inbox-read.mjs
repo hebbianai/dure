@@ -6,8 +6,9 @@
 // the person's that denies the call or asks.
 //
 // Every other call, a subagent's among them, gets `allow`: agy goes on to its
-// own rules and asks as before. An answer without a decision is no substitute:
-// agy before 1.5.30 refuses the call.
+// own rules and asks as before (measured with 1.6.4). An answer without a
+// decision is no substitute: by its changelog, agy before 1.5.30 refused the
+// call.
 //
 // The plugin runs this only in a launch that has an inbox, on Dure's own Node
 // runtime. Its files never change within a version: changing these bytes

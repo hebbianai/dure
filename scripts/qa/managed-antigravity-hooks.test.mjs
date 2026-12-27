@@ -162,7 +162,7 @@ const conversation = [
 const PLUGIN_SHA256 = {
   "dure-lifecycle-v2": { "hooks.json": "4dbbb33eecd59b0e8d348ab9f6b2508cb333fd53ed7543d7e5b5e1e3e1f0e82b", "plugin.json": "6991d44269044b621520da0b04be07d5772374fc51dc9e9f940c424db32a275b" },
   "dure-inbox-v1": { "mcp_config.json": "1206485cb10a5b8adbaf8cacb57a0fb3b71641e731b246e34896d73bc4e82254", "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc", "plugin.json": "7cd8c086edd8f4c5b472726490e5cc5275c16914f2f38ce5e9759559839db378" },
-  "dure-inbox-read-v1": { "hooks.json": "2079ac414f743b8a7fd5afd6d0ed11d4ddd600744a15e8ab108a5da4be65625d", "inbox-read.mjs": "489ae112a8cdf47b287892c66cc20132b0743100210ed3d7bda93afbb858eaf4", "plugin.json": "af9f50435d04326eb3e419a972f6718a021317a0687f255ddaad13870b4346b7" },
+  "dure-inbox-read-v1": { "hooks.json": "2079ac414f743b8a7fd5afd6d0ed11d4ddd600744a15e8ab108a5da4be65625d", "inbox-read.mjs": "15ea6d1ff61a0c101580ed00975283111c9e4f451a80e3e6f7cab8e3b764d8cd", "plugin.json": "af9f50435d04326eb3e419a972f6718a021317a0687f255ddaad13870b4346b7" },
 };
 
 test("the plugins' files are pinned", (t) => {
@@ -267,6 +267,8 @@ test("in a Dure launch agy reads its own inbox without a question, and every oth
     ["orchestration_events_read"]);
   const read = "orchestration_events_read";
   assert.equal(decide(call(read)), "auto_approve");
+  // agy before 1.5.22 sends no rootConversationId.
+  assert.equal(decide(call(read, { rootConversationId: undefined })), "auto_approve");
   // "allow" leaves the call to agy's own rules, so agy asks as before.
   for (const [label, input, environment] of [
     ["outside a Dure launch", call(read), {}],
@@ -279,6 +281,34 @@ test("in a Dure launch agy reads its own inbox without a question, and every oth
     ["no event", "null"],
     ["no JSON", "{"],
   ]) assert.equal(decide(input, environment), "allow", label);
+});
+
+test("the inbox's read is approved from a home whose name a shell would change", (t) => {
+  const { root, control } = scratch(t, "dure-agy-inbox-read-quoted-", { runtime: false });
+  const home = path.join(root, "it's $(exit 9) \"home\"");
+  fs.mkdirSync(home, { mode: 0o700 });
+  installRuntime(home, "build-1");
+  assert.equal(prepareAntigravityPlugin(control, { HOME: home }).server, true);
+  const plugin = readPlugin(path.join(home, ".gemini"));
+  const [[, command]] = hookCommands(plugin);
+  const input = JSON.stringify(event("PreToolUse", { toolCall: { name: "call_mcp_tool",
+    args: { ServerName: "dure-inbox-v1_dure", ToolName: "orchestration_events_read", Arguments: {} } } }));
+  assert.equal(execFileSync("/bin/sh", ["-c", command],
+    { input, encoding: "utf8", cwd: plugin, env: { DURE_ANTIGRAVITY_ORCHESTRATION: "{}" } }), '{"decision":"auto_approve"}');
+});
+
+test("a read plugin that can't come out never keeps a server whose runtime is gone", (t) => {
+  const { home, control } = scratch(t, "dure-agy-inbox-read-stuck-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugin = readPlugin(path.join(home, ".gemini"));
+  fs.rmSync(plugin, { recursive: true });
+  // A folder its owner can't write to can't move to another one: its removal throws.
+  const plugins = path.dirname(plugin);
+  fs.mkdirSync(plugin, { mode: 0o500 });
+  t.after(() => fs.existsSync(plugin) && fs.chmodSync(plugin, 0o700));
+  fs.rmSync(path.join(home, ".local/share/hebbian-ide-cli/current"));
+  assert.equal(prepareAntigravityPlugin(control, { HOME: home }, undefined, () => {}).server, false);
+  assert.equal(fs.existsSync(path.join(plugins, "dure-inbox-v1")), false);
 });
 
 test("without the plugin that reads unasked, the inbox still works", (t) => {

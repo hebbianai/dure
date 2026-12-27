@@ -231,8 +231,9 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
       }
       return { hook, server: true };
     }
-    removeHookExtension(plugins, ...read);
+    // The server first: left behind, it names a runtime that is gone.
     removeHookExtension(plugins, ...server);
+    removeHookExtension(plugins, ...read);
   } catch {
     note("Dure could not set up the agy inbox's server plugin, so this session has no Dure inbox.\n");
   }
