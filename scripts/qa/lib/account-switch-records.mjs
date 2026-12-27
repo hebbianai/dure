@@ -3,6 +3,7 @@
 // posted on a public issue, so it prints only counts, times, operation IDs and
 // the closed codes a record holds: never an agent, an account, a path or
 // message text. Pure: the store is read by account-switch-store.mjs.
+import { readTransitionRecord } from "../../../cli/lib/backend-records.mjs";
 import { formatDuration } from "../../lib/ci-queue-wait.mjs";
 import { durationStats } from "./heavy-agent-seed-plan.mjs";
 
@@ -19,15 +20,6 @@ const COLUMNS = ["Committed", "Repair required", "Source retained", "Superseded"
 
 function token(value) {
   return typeof value === "string" && TOKEN.test(value) ? value : "unreadable";
-}
-
-/** Which login a profile names, for comparison only; never printed. */
-function login(profile) {
-  if (profile?.kind === "provider_default") return "provider default";
-  if (profile?.kind === "credential_reference" && typeof profile.reference_id === "string") {
-    return `account ${profile.reference_id}`;
-  }
-  return undefined;
 }
 
 function kindOf(provider, from, to) {
@@ -58,22 +50,14 @@ function reasonOf(state, record) {
 
 /**
  * One row of `agent_runtime_transitions` as a transition, or
- * `{ unreadable: true }`. `moved` is whether it changes the agent's login:
- * its record names the logins on both sides. `agent` and `targetLogin` serve
- * comparisons only.
+ * `{ unreadable: true }`. `moved` is whether it changes the agent's login.
+ * `agent` and `targetLogin` serve comparisons only.
  */
 export function readTransition(row) {
-  let record;
-  try {
-    record = JSON.parse(row.record_json);
-  } catch {
-    return { unreadable: true };
-  }
-  const intent = record?.intent;
-  const source = intent?.source;
-  const from = login(source?.executionProfile);
-  const to = login(intent?.targetExecutionProfile);
-  if (!from || !to || typeof row.state !== "string") return { unreadable: true };
+  const read = readTransitionRecord(row);
+  if (!read) return { unreadable: true };
+  const { record, intent, targetLogin, movesAccount } = read;
+  const { source } = intent;
   const requestedAtMs = Number.isSafeInteger(intent.requestedAtMs) ? intent.requestedAtMs : row.created_at_ms;
   const final = FINAL.includes(row.state);
   return {
@@ -82,8 +66,8 @@ export function readTransition(row) {
     state: row.state,
     kind: kindOf(source.providerId, source.interactionProfile, intent.targetInteractionProfile),
     toChat: intent.targetInteractionProfile === "structured_protocol",
-    moved: from !== to,
-    targetLogin: to,
+    moved: movesAccount,
+    targetLogin,
     requestedAtMs,
     changedAtMs: row.updated_at_ms,
     endedAtMs: final ? row.updated_at_ms : undefined,

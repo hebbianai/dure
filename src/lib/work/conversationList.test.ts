@@ -7,6 +7,7 @@ import {
 	shownWorkRow,
 	type NamedWorkRow,
 	workConversationList,
+	alikeAgentDetails,
 	workRowDetails,
 } from "@/lib/work/conversationList";
 
@@ -401,6 +402,42 @@ describe("shownWorkRow", () => {
 			key: "local\nlead",
 			waiting: false,
 		});
+	});
+});
+
+describe("alikeAgentDetails", () => {
+	const fixer = (key: string, facts: object = {}) => ({ key, reads: "Fixer\nshop", ...facts });
+
+	it("says nothing of an agent that reads like no other", () => {
+		expect(alikeAgentDetails([fixer("a", { branch: "main" }), { key: "b", reads: "Docs", branch: "main" }])).toEqual(new Map());
+	});
+
+	it("tells those that read alike apart by branch, else by folder", () => {
+		expect(alikeAgentDetails([fixer("a", { branch: "agent/a" }), fixer("b", { branch: "agent/b" })])).toEqual(
+			new Map([["a", { where: "agent/a" }], ["b", { where: "agent/b" }]]),
+		);
+		expect(
+			alikeAgentDetails([
+				fixer("a", { branch: "main", worktreePath: "/dev/shop" }),
+				fixer("b", { branch: "main", worktreePath: "/dev/shop-2" }),
+			]),
+		).toEqual(new Map([["a", { where: "shop" }], ["b", { where: "shop-2" }]]));
+	});
+
+	it("says when each started where any two share branch and folder, and nothing of one it doesn't know", () => {
+		const same = { branch: "main", worktreePath: "/dev/shop" };
+		expect(
+			alikeAgentDetails([
+				fixer("a", { ...same, startedAt: 1 }),
+				fixer("b", { ...same, startedAt: 2 }),
+				fixer("c", { branch: "agent/c", worktreePath: "/dev/c", startedAt: 3 }),
+				fixer("unlisted"),
+			]),
+		).toEqual(new Map([["a", { startedAt: 1 }], ["b", { startedAt: 2 }], ["c", { startedAt: 3 }]]));
+		// Made before starts were kept: the branch tells at least one apart.
+		expect(alikeAgentDetails([fixer("a", same), fixer("b", same), fixer("c", { branch: "agent/c" })])).toEqual(
+			new Map([["a", { where: "main" }], ["b", { where: "main" }], ["c", { where: "agent/c" }]]),
+		);
 	});
 });
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { inspectCliIdentity } from "./runtime-diagnostics.mjs";
+import { cliScriptIdentity } from "./runtime-diagnostics.mjs";
 
 const PROVIDER_CAPABILITIES_API_VERSION = "dure.provider-capabilities/v1";
 
@@ -36,9 +36,7 @@ export function projectProviderCapabilities(catalog = PROVIDERS) {
 }
 
 function providerCapabilitiesReport(scriptPath) {
-  // Only the adjacent source/package identity is relevant. Avoid PATH launcher
-  // resolution, which belongs to runtime diagnostics rather than this export.
-  const identity = inspectCliIdentity({ scriptPath, environment: { PATH: "" } });
+  const identity = cliScriptIdentity({ scriptPath });
   const providers = projectProviderCapabilities();
   return {
     schemaVersion: 1,

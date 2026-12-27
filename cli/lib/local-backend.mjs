@@ -125,7 +125,7 @@ function descriptorSocketPath(root, generation, schemaVersion) {
   return generationSocketPath(root, generation);
 }
 
-function descriptorDatabasePath(root) {
+export function descriptorDatabasePath(root) {
   return join(root, "backend", "application-state.sqlite3");
 }
 
