@@ -568,7 +568,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn new_agent_account_observation_falls_back_to_records_when_provider_check_hangs() {
         let root = tempfile::tempdir().unwrap();
         let dure_home = root.path().join(".dure");
