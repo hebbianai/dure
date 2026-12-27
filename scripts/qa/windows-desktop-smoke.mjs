@@ -247,6 +247,10 @@ run("reg.exe", [
   ...["/v", "dure.exe", "/d", `--remote-debugging-port=${PORT}`, "/f"],
 ]);
 
+// On a new machine PowerShell's own first start takes about 9 seconds, which
+// would count as the app's.
+powershell("$null");
+
 let app;
 const step = async (name, action) => {
   const began = Date.now();
