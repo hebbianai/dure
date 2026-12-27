@@ -116,7 +116,7 @@ describe("ui:capture fixtures", () => {
     });
     expect(uiCaptureFileName(null, "light", "few")).toBe("few-light.png");
     expect(uiCaptureFileName("before", "dark", "few")).toBe("before-few-dark.png");
-    for (const [name, fixture] of Object.entries(UI_CAPTURE_FIXTURES)) {
+    for (const [name, fixture, "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko"] of Object.entries(UI_CAPTURE_FIXTURES)) {
       const files = uiCaptureViews(fixture).map(({ scene, theme }) =>
         uiCaptureFileName("after", theme, scene),
       );
