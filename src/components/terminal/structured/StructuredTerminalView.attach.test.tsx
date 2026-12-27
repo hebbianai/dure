@@ -2425,6 +2425,55 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(mocks.attach).toHaveBeenCalledOnce();
 		});
 
+		it("shows it again each time for a managed shell, which nothing replaces", async () => {
+			const sessionId = "ended-managed";
+			const props = {
+				...freeTerminal(sessionId),
+				binding: {
+					...hmuxManagedBinding(sessionId, "dure-local-shells-v1"),
+					stopFence: stopFenceFixture(),
+				},
+			};
+			const onRecords = installAttachMock();
+			const inFront = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+			await end(onRecords[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			inFront.unmount();
+
+			for (const _time of ["first", "second"]) {
+				const shown = renderTerminalView(props);
+				await waitFor(() =>
+					expect(visibleTerminalText(shown.container)).toContain("disk full"),
+				);
+				expect(shown.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+				shown.unmount();
+			}
+			expect(mocks.attach).toHaveBeenCalledOnce();
+		});
+
+		it("asks the Host for a managed agent that ended", async () => {
+			const sessionId = "ended-agent";
+			const props = {
+				...freeTerminal(sessionId),
+				binding: {
+					...hmuxManagedBinding(sessionId, "workspace-a"),
+					stopFence: stopFenceFixture(),
+				},
+			};
+			const onRecords = installAttachMock();
+			const inFront = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+			await end(onRecords[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			inFront.unmount();
+
+			renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		});
+
 		it("shows it for a pane that was left scrolled up", async () => {
 			const props = freeTerminal("ended-scrolled");
 			const onRecords = installAttachMock();

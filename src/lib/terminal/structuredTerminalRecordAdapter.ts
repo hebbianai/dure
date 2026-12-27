@@ -14,6 +14,7 @@ import {
 	REMOTE_HMUX_HOST_ABSENT,
 	StructuredTerminalAttachRetiredError,
 } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import { HMUX_LOCAL_SHELL_WORKSPACE_ID } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { requireRemoteHmuxAttachGeneration } from "@/lib/hmux/remote/remoteHmuxAttachGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import {
@@ -110,10 +111,17 @@ export async function attachStructuredTerminalRecords(
 	let deliveryStarted = false;
 	let receipt: HmuxStructuredTerminalAttachReceipt;
 	const { access, binding } = request;
+	// Nothing takes the place of a managed shell that ended, so its last lines
+	// stay for as often as its pane is shown. The fence names the generation
+	// that ended: it cannot come back.
+	const managedShell =
+		binding.runtime === "hmux_managed_v1" &&
+		binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID &&
+		binding.stopFence !== undefined;
 	const unseen = () =>
-		access !== "writer" || request.onScreen?.() === false;
+		managedShell || access !== "writer" || request.onScreen?.() === false;
 	const endKey =
-		binding.runtime === "hmux_standalone_v1" &&
+		(managedShell || binding.runtime === "hmux_standalone_v1") &&
 		(access === "hidden" || access === "alerts" || access === "writer")
 			? structuredTerminalAttachmentKey(binding)
 			: undefined;
