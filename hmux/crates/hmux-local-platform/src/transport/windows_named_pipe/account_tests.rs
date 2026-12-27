@@ -154,6 +154,13 @@ fn another_account_can_neither_open_nor_pass_for_a_private_pipe() {
 const OTHER_ACCOUNT: &str = r#"
 param([string]$Base, [string]$Ours, [string]$Theirs)
 $ErrorActionPreference = "Stop"
+# It starts programs as another account, and two that ask it to at once while
+# it is stopped can fail.
+for ($tries = 0; (Get-Service seclogon).Status -ne "Running"; $tries++) {
+  if ($tries -ge 300) { throw "the service seclogon does not start" }
+  Start-Service seclogon -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 100
+}
 $name = "dure-other-" + (Get-Random -Maximum 99999)
 $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser -Name $name -Password $password | Out-Null
@@ -307,6 +314,13 @@ fn an_accounts_elevated_and_ordinary_programs_refuse_each_other() {
 const BOTH_PROGRAMS: &str = r#"
 param([string]$Base, [string]$Test)
 $ErrorActionPreference = "Stop"
+# It starts programs as another account, and two that ask it to at once while
+# it is stopped can fail.
+for ($tries = 0; (Get-Service seclogon).Status -ne "Running"; $tries++) {
+  if ($tries -ge 300) { throw "the service seclogon does not start" }
+  Start-Service seclogon -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 100
+}
 $name = "dure-admin-" + (Get-Random -Maximum 9999)
 $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser -Name $name -Password $password | Out-Null

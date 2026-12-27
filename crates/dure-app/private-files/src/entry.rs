@@ -12,8 +12,8 @@ use std::path::Path;
 /// One file, whatever its names: a second name (a hard link) has the same.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FileId {
-    volume: u64,
-    file: u128,
+    pub volume: u64,
+    pub file: u128,
 }
 
 /// One file, folder or link, as it was when it was read.
@@ -50,7 +50,10 @@ impl Entry {
     /// becomes its owner here, where nothing but the owner is in the way: a
     /// plain file or folder with one name, that nobody else may open, in a
     /// folder nobody else may open. Anything else is answered as it is.
-    pub(crate) fn kept_at(path: &Path) -> io::Result<Self> {
+    ///
+    /// # Errors
+    /// As [`Self::at`].
+    pub fn kept_at(path: &Path) -> io::Result<Self> {
         let entry = Self::at(path)?;
         #[cfg(windows)]
         if entry.only_lacks_its_owner() && Self::holds_only_ours(path) {
@@ -208,6 +211,48 @@ impl Entry {
         }
     }
 
+    /// When it last changed in any way, its access included, in seconds from
+    /// 1970 on and nanoseconds, as the file system stamped it: that clock can
+    /// lag behind `SystemTime::now`.
+    #[must_use]
+    pub fn changed(&self) -> (i64, i64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.ctime(), self.metadata.ctime_nsec())
+        }
+        #[cfg(windows)]
+        since_1970(self.facts.changed)
+    }
+
+    /// When its content was last written, in the same form.
+    #[must_use]
+    pub fn written(&self) -> (i64, i64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.mtime(), self.metadata.mtime_nsec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            since_1970(self.metadata.last_write_time() as i64)
+        }
+    }
+
+    /// The device and the file in the numbers Node's `stat` gives for them. On
+    /// Windows they are shorter than [`Self::id`], which tells files apart.
+    #[must_use]
+    pub fn node_id(&self) -> (u64, u64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.dev(), self.metadata.ino())
+        }
+        #[cfg(windows)]
+        (self.facts.volume & u64::from(u32::MAX), self.facts.index)
+    }
+
     /// Whether this account itself owns it and nobody else may open it: no
     /// access for its group or others, and on Windows an access list that
     /// names only this account, the system and the Administrators group, which
@@ -262,6 +307,31 @@ impl Entry {
     }
 }
 
+/// Windows counts in steps of 100 nanoseconds from the year 1601 on.
+#[cfg(windows)]
+fn since_1970(steps: i64) -> (i64, i64) {
+    const STEPS: i64 = 10_000_000;
+    const SECONDS_TO_1970: i64 = 11_644_473_600;
+    (
+        steps.div_euclid(STEPS) - SECONDS_TO_1970,
+        steps.rem_euclid(STEPS) * 100,
+    )
+}
+
+/// Makes the names in `folder` last through a power cut.
+///
+/// # Errors
+/// The system's, and on Windows `PermissionDenied` when `folder` is a link.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return File::open(folder)?.sync_all();
+    #[cfg(windows)]
+    {
+        // Windows syncs what is open for writing.
+        open_without_following(folder, OpenOptions::new().write(true))?.sync_all()
+    }
+}
+
 /// Open the file at `path` with `options`, never through a link and without
 /// waiting on a pipe. `options` must not create: see
 /// [`crate::create_private_file`].
@@ -286,9 +356,11 @@ pub fn open_without_following(path: &Path, options: &mut OpenOptions) -> io::Res
         use std::os::windows::fs::OpenOptionsExt as _;
         /// Opens a link itself, which is then refused.
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        /// Lets a folder be opened too, as it can be elsewhere.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         refuse_a_stream(path)?;
         let file = options
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)?;
         if file.metadata()?.file_type().is_symlink() {
             return Err(refused("the file is a link"));
