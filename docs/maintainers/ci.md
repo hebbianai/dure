@@ -227,7 +227,10 @@ it installs the app without choices, opens a terminal, closes the app, installs
 it again as an update does, finds that terminal still running, and uninstalls the
 app over another open terminal, with nothing left behind but the person's data.
 [The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
-last two work. The workflow is not part of
+last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
+installs the last nightly build and updates it to the new one from the app, with
+a terminal open. It answers the update feed's address on its own machine and never
+reads the public feed. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a

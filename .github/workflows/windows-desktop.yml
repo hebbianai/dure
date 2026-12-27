@@ -33,7 +33,8 @@ on:
       - scripts/build-hmux-product-runtime.sh
       - scripts/build-remote-git-checkout-helper.sh
       - scripts/ensure-ghostty-vt-proof.mjs
-      - scripts/qa/windows-desktop-*
+      - scripts/qa/lib/windows-desktop.mjs
+      - scripts/qa/windows-*
       - scripts/remote-git-checkout-helper-artifact.mjs
       - scripts/stage-hmux-runtime.sh
       - scripts/stage-remote-git-checkout-helper.sh
@@ -181,6 +182,8 @@ jobs:
     name: Windows installer
     needs: supply
     permissions:
+      # The update smoke starts from the last nightly installer.
+      actions: read
       contents: read
     uses: ./.github/workflows/windows-desktop-build.yml
     with:

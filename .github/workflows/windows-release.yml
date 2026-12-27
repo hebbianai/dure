@@ -92,6 +92,8 @@ jobs:
     name: Windows installer
     needs: inputs
     permissions:
+      # The update smoke starts from the last nightly installer.
+      actions: read
       contents: read
     uses: ./.github/workflows/windows-desktop-build.yml
     with:
