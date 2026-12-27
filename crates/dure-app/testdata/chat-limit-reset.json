@@ -1,0 +1,24 @@
+{
+  "nowMs": 2000000000000,
+  "cases": [
+    { "name": "a full week", "model": "claude-opus-4-1", "weekly": [100, 9], "resetsInHours": 9 },
+    { "name": "the last general reset wins", "model": null, "fiveHour": [100, 2], "weekly": [100, 9], "resetsInHours": 9 },
+    { "name": "a full general window over a later one of the model", "model": "claude-fable-5-2", "fiveHour": [100, 2], "models": [["Fable", 100, 90]], "resetsInHours": 2 },
+    { "name": "the model's own week", "model": "claude-fable-5-2", "weekly": [57, 9], "models": [["Fable", 100, 90], ["Opus", 100, 40]], "resetsInHours": 90 },
+    { "name": "the model's own week, named by the provider", "model": "claude-fable-5-2", "words": "You've hit your Fable 5 limit · resets 3pm", "models": [["Fable", 100, 90]], "resetsInHours": 90 },
+    { "name": "the week of the model the provider named", "model": null, "words": "You've hit your Fable 5 limit · resets 3pm", "models": [["Fable", 100, 90]], "resetsInHours": 90 },
+    { "name": "the model the provider named, after a move to another", "model": "claude-sonnet-4-5", "words": "You've hit your Opus limit", "models": [["Opus", 100, 40], ["Sonnet", 20, 90]], "resetsInHours": 40 },
+    { "name": "a named model with no window", "model": null, "words": "You've hit your Fable 5 limit", "models": [["Opus", 100, 40]], "resetsInHours": null },
+    { "name": "a named model whose window has room", "model": "claude-fable-5-2", "words": "You've hit your Fable 5 limit", "models": [["Fable", 99, 90]], "resetsInHours": null },
+    { "name": "the provider named a general limit the reading doesn't show", "model": "claude-fable-5-2", "words": "You've hit your weekly limit · resets 3pm", "weekly": [99, 9], "models": [["Fable", 100, 90]], "resetsInHours": null },
+    { "name": "other words leave it to the reading", "model": "claude-fable-5-2", "words": "API Error: 429", "models": [["Fable", 100, 90]], "resetsInHours": 90 },
+    { "name": "another model's full week", "model": "claude-sonnet-4-5", "models": [["Opus", 100, 40]], "resetsInHours": null },
+    { "name": "no model known", "model": null, "models": [["Opus", 100, 40]], "resetsInHours": null },
+    { "name": "extra usage is no model", "model": null, "words": "You've hit your Extra usage limit", "models": [["Opus", 100, 40]], "resetsInHours": null },
+    { "name": "room everywhere", "model": "claude-opus-4-1", "fiveHour": [99, 2], "weekly": [20, 9], "resetsInHours": null },
+    { "name": "purchased credits", "model": null, "weekly": [100, 9], "balance": 2, "resetsInHours": null },
+    { "name": "credits don't cover the model's own week", "model": "claude-opus-4-1", "weekly": [100, 9], "models": [["Opus", 100, 40]], "balance": 2, "resetsInHours": 40 },
+    { "name": "a reset that passed", "model": "claude-opus-4-1", "weekly": [100, -1], "models": [["Opus", 100, 0]], "resetsInHours": null },
+    { "name": "a full window with no reset", "model": null, "weekly": [100, null], "resetsInHours": null }
+  ]
+}

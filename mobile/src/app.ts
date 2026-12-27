@@ -834,7 +834,7 @@ export function startApp(root: HTMLElement): () => void {
     },
     resume: { trackScreen: () => trackScreen("session"), refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
-    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
+    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }), followsListing: () => sessionCensus.sync(),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
       switchAccount: ({ view: { row } }) => accountSwitch(row) } });

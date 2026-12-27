@@ -37,6 +37,7 @@ use crate::agent_conversation_outcome::{
     ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
     read_tail,
 };
+use crate::chat_limits::stopped_at_limit;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
@@ -397,7 +398,12 @@ pub(crate) async fn observe(
     runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
-    let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
+    let runtime = chat_runtime(store, agent_id).await?;
+    if !matches!(runtime, Some(ChatRuntime::Running(_))) {
+        let rests = runtime.as_ref().is_some_and(ChatRuntime::rests_at_limit);
+        runtimes.note_limit_stop(agent_id, rests);
+    }
+    let (lifecycle, binding) = match runtime {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
         Some(
@@ -426,6 +432,7 @@ async fn activity(
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
+        runtimes.note_limit_stop(&binding.agent_id, stopped_at_limit(&page));
         let outcome = ConversationOutcome::read(&page, runtimes);
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),

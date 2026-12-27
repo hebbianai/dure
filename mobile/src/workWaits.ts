@@ -29,7 +29,7 @@ import {
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
-import { needsPersonParts } from "./agentRowText";
+import { limitResetsText, needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element, withMessageLang } from "./dom";
@@ -211,8 +211,13 @@ export function waitParts(card: NeedsYouCard): readonly TextPart[] {
  * which that chat shows. A terminal agent's computer sends no reason. */
 function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 	if (failure) {
-		const { copy, detail } = failure;
-		return [t(copy), ...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : [])];
+		const { copy, detail, atLimit } = failure;
+		const resets = atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
+		return [
+			t(copy),
+			...(resets ? [resets] : []),
+			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
+		];
 	}
 	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
 	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];

@@ -50,8 +50,11 @@ type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
   /** Follows what home lists: a resting transcript whether its computer is there, a
-   * conversation what its agent asks, whether it works and what its last turn failed on. */
+   * conversation what its agent asks, whether it works and what its last turn failed on,
+   * a Chat agent's chat when the limit that stopped it resets. */
   listed?(): void;
+  /** Whether it follows that now. Absent: always, where it has `listed`. */
+  needsListing?(): boolean;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
   setVisible(visible: boolean): void;
@@ -129,6 +132,14 @@ export function limitedPlace(place: string, presentation: HubProbeSession["prese
   return limit ? `${limit} · ${place}` : place;
 }
 
+/** What the agent's computer says of it now; what its screen opened on, until
+ * home lists that computer. */
+function presentationNow({ source, session }: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
+  const hub = deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+  if (!hub) return session.presentation;
+  return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId)?.presentation;
+}
+
 /** The same action from the end of the transcript or directly from Work. */
 function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
   const listing = deps.asks?.listing();
@@ -168,6 +179,11 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      limitResetsAtMs: () => {
+        const now = presentationNow(screen, deps);
+        return now?.displayState === "error" ? now.limitResetsAtMs : undefined;
+      },
+      followsListing: deps.followsListing,
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }
@@ -206,6 +222,8 @@ interface ChatOnlyDeps {
   /** What the card above a conversation's box reads and acts through: what
    * its agent asks the person now (`talkAsk.ts`). */
   readonly asks?: TalkAskApp;
+  /** The chat now follows what home lists (`needsListing`). */
+  readonly followsListing?: () => void;
   /** The approval sheet a chat-owned agent's permission answer passes. */
   readonly approvalGate: () => ApprovalGate;
   /** Prompt to stop and remove a removable agent from its chat failure surface. */
@@ -250,7 +268,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    needsListing: () => kept?.chat.listed !== undefined,
+    needsListing: () => kept?.chat.needsListing?.() ?? kept?.chat.listed !== undefined,
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
@@ -266,7 +284,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
-        const { presentation } = screen.session;
+        const presentation = presentationNow(screen, deps);
         return renderAgentChatScreen(
           {
             title: sessionTitle(screen.session),

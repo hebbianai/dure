@@ -500,6 +500,23 @@ describe("what waits on the Work list", () => {
 		expect(words("limited")).toBe(t("home.needsYou.error"));
 	});
 
+	it("says it on a Chat agent's row as well, resting or not (#4588)", () => {
+		const limitResetsAtMs = Date.now() + 600_000;
+		const chat = { agent_chat: true, session_class: "chat_owned" };
+		const resting = { restingSinceMs: Date.now() - 60_000 };
+		draw([
+			session("limited", "error", { ...chat, presentation: { limitResetsAtMs } }),
+			session("rests", "error", { ...chat, presentation: { limitResetsAtMs, ...resting } }),
+			session("older", "error", chat),
+			session("goes-on", "working", { ...chat, presentation: { limitResetsAtMs } }),
+		]);
+		const reached = recoveryText({ limitResetsAtMs }, Date.now());
+		expect(words("limited")).toBe(reached);
+		expect(words("rests")).toBe(reached);
+		expect(words("older")).toBe(t("home.needsYou.error"));
+		expect(row("goes-on").textContent).not.toContain(reached);
+	});
+
 	it("takes no press meant for the card that stood there before", () => {
 		vi.useFakeTimers();
 		const asks = (id: string, attentionId: string) =>

@@ -397,6 +397,7 @@ const chat = createAgentChatView({
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,
   openLink: () => {},
+  limitResetsAtMs: () => limited?.limitResetsAtMs,
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(

@@ -76,6 +76,7 @@ mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
 mod browser_service;
+mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;

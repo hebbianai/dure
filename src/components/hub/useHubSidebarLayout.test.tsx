@@ -803,6 +803,29 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(1_700_000_900_000);
 	});
 
+	/** #4588: the phone's card of a Chat agent says when the limit that
+	 * stopped it resets, only while it stands on that failure. */
+	it("sends a Chat agent's limit reset while it is in error", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs;
+		const facts = { waits: {}, signedOutSwitches: {}, unknown: {} };
+		const resetsAtMs = 1_700_000_900_000;
+		act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
+			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: resetsAtMs } });
+		});
+		expect(sent()).toBe(resetsAtMs);
+		expect(useAgentAttention.getState().recoveryLimits).toEqual({});
+		// It went on before its backend's lists were read again.
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
+		expect(sent()).toBe(resetsAtMs);
+		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
+		expect(sent()).toBeUndefined();
+	});
+
 	/** #879: a phone row says when recovery is switching the agent's account,
 	 * open or unopened, as the desktop's attention watcher resolved it. */
 	it("publishes each Agent recovery is switching account for open and unopened rows", () => {

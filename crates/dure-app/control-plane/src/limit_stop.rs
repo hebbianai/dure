@@ -299,7 +299,7 @@ pub(crate) async fn terminal_reading(
     )))
 }
 
-fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
+pub(crate) fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
     reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
 }
 
@@ -333,7 +333,7 @@ async fn unattempted(
 
 /// Whether the Agent runs on another account than it did at `at_ms`, by the
 /// runtime transitions committed since.
-async fn changed_account(
+pub(crate) async fn changed_account(
     state: &ServiceState,
     current: &AgentRuntimeSelectionV1,
     at_ms: i64,

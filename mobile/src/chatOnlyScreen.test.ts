@@ -4,6 +4,7 @@ import { RESTING, workFixture } from "../qa/workFixture";
 import { hubSessionOrigin } from "./allSessions";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { agentWay } from "./homeListing";
+import { type HubProbeSession, ipc } from "./ipc";
 import type { TalkController } from "./talkView";
 
 const made = vi.hoisted(() => ({
@@ -76,6 +77,59 @@ describe("the conversation on screen", () => {
 		screens.listed();
 		expect(button()).toBeNull();
 		screens.dispose();
+	});
+
+	it("follows the listing for the limit that stopped a Chat agent, and nothing else (#4588)", async () => {
+		const listing = workFixture(false, Date.now());
+		const [hub] = listing.hubs;
+		const resetsAtMs = Date.now() + 3_600_000;
+		const session = { ...hub!.sessions[0]!, session_id: "chat-1", session_class: "chat_owned", agent_chat: true, presentation: { displayState: "error" as const } };
+		let presentation: HubProbeSession["presentation"] = session.presentation;
+		let latest_failure: { sequence: number } | null = { sequence: 1 };
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({
+			outcome: "timeline",
+			timeline: {
+				provider_id: "claude",
+				items: [{ kind: "status", sequence: 1, state: "turn_failed", reason: latest_failure ? "usage_limit" : "provider_error" }],
+				history_complete: true, latest: 1, latest_failure, pending: [], queued: [],
+			} as never,
+		}));
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+		const followsListing = vi.fn();
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(), followsListing,
+			asks: {
+				listing: () => ({ ...listing, hubs: [{ ...hub!, sessions: [{ ...session, presentation }] }] }),
+				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
+			},
+		});
+		const page = screens.render({ source, session }, vi.fn());
+		document.body.append(page);
+		screens.sync({ source, session });
+		await vi.waitFor(() => expect(page.querySelector(".agent-chat__failure")).not.toBeNull());
+		const says = () => page.querySelector(".agent-chat__failure")?.textContent ?? "";
+		expect(screens.needsListing()).toBe(true);
+		expect(followsListing).toHaveBeenCalledOnce();
+		expect(says()).not.toContain("Resets");
+		// The reading came after the screen opened.
+		presentation = { displayState: "error", limitResetsAtMs: resetsAtMs };
+		screens.listed();
+		expect(says()).toContain("Resets");
+		expect(screens.render({ source, session }, vi.fn()).textContent).toContain("Limit reached");
+		// It moved to another account.
+		presentation = { displayState: "error" };
+		screens.listed();
+		expect(says()).not.toContain("Resets");
+		screens.dispose();
+		latest_failure = null;
+		screens.render({ source, session }, vi.fn());
+		screens.sync({ source, session });
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+		expect(screens.needsListing()).toBe(false);
+		expect(followsListing).toHaveBeenCalledOnce();
+		screens.dispose();
+		page.remove();
 	});
 
 	it("tells the conversation whether its agent works, each time it is drawn", () => {

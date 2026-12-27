@@ -56,6 +56,9 @@ export interface AgentRecoveryFacts {
   /** agentId → when the quota group whose limit stopped the terminal Agent
    *  runs again (Unix ms), while nothing continues it by itself. */
   readonly limitsReached?: Record<string, number>;
+  /** agentId → when the usage limit that stopped the Chat Agent's last turn
+   *  resets (Unix ms), for the phone's rows alone. */
+  readonly chatLimits?: Record<string, number>;
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
@@ -126,6 +129,10 @@ interface AgentAttentionStore extends AgentReadFacts {
    *  again, as its backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
   recoveryLimits: Record<string, number>;
+  /** agentId → when the limit that stopped a Chat Agent resets. Only the
+   *  phone's rows read it: this app's own card and rows of a Chat read the
+   *  limit themselves. */
+  chatLimits: Record<string, number>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
   /** The resting Agents whose last turn failed; the attention watcher reads
@@ -213,6 +220,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryKept: {},
   limitMoves: [],
   recoveryLimits: {},
+  chatLimits: {},
   restingSince: {},
   restingAfterFailure: {},
   setRecoveryFacts: ({
@@ -222,6 +230,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     held = {},
     kept = {},
     limitsReached = {},
+    chatLimits = {},
     limitMoves = [],
     restingSince = {},
     restingAfterFailure = {},
@@ -240,6 +249,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (!sameRecord(s.recoveryLimits, limitsReached)) {
         next.recoveryLimits = limitsReached;
       }
+      if (!sameRecord(s.chatLimits, chatLimits)) next.chatLimits = chatLimits;
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
       return Object.keys(next).length === 0 ? s : next;
@@ -387,6 +397,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
+        chatLimits: filterKeys(s.chatLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
         restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
       };

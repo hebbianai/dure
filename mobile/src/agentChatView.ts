@@ -23,7 +23,7 @@
  */
 
 import "./agentChatView.css";
-import { turnErrorDetail, type TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
+import { turnErrorDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -40,6 +40,7 @@ import {
   agentChatResponding,
   applyTimelineAnswer,
   choose,
+  lastTurnFailure,
   mergeOlder,
   pollDelay,
   questionAnswers,
@@ -52,7 +53,9 @@ import {
   unconfirmedMessage,
   unconfirmedMessages,
 } from "./agentChat";
+import { detailText, failureRow } from "./agentChatFailureRow";
 import { openedDiffs } from "./agentChatFiles";
+import { limitResetsText } from "./agentRowText";
 import {
   addPermissionAnswers,
   hasOptionDescriptions,
@@ -99,6 +102,11 @@ export interface AgentChatViewOptions {
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
+  /** When the usage limit that stopped the agent resets, as its computer's
+   * listing says it now (#4588). */
+  readonly limitResetsAtMs?: () => number | undefined;
+  /** The chat now follows what that listing says (`needsListing`). */
+  readonly followsListing?: () => void;
   /** Optional destructive removal action offered beside recovery actions on failed turns. */
   readonly onRemove?: () => void;
   /**
@@ -119,6 +127,11 @@ export interface AgentChatController {
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
   setVisible(visible: boolean): void;
+  /** Whether it shows what its computer's listing says: when the limit that
+   * stopped the agent resets. */
+  needsListing(): boolean;
+  /** That listing may have changed. */
+  listed(): void;
   dispose(): void;
 }
 
@@ -134,54 +147,10 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
-function detailText(detail: TurnFailureDetail): string {
-  return typeof detail === "string" ? detail : t(detail.key, detail.vars);
-}
-
 /** The line of a delivery that could not be confirmed, from what the backend wrote. */
 function unconfirmedText(written: string): string {
   const key = unconfirmedKey(written);
   return key ? t(key) : written;
-}
-
-/** What each recovery a failed turn offers is called. */
-const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
-  retry: "chat.retry",
-};
-
-/**
- * A failed turn the computer said why of, as the desktop draws it: Dure's
- * sentence first, the provider's own words quieter beneath it, and what the
- * phone can do about it.
- */
-function failureRow(
-  failure: AgentChatTurnFailure,
-  recover: (recovery: AgentChatRecovery) => void,
-  onRemove?: () => void,
-): HTMLElement {
-  const block = element("div", `agent-chat__failure${failure.atLimit ? " agent-chat__failure--limit" : ""}`);
-  block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
-  if (failure.detail) {
-    const detail = detailText(failure.detail);
-    block.append(withMessageLang(element("p", "agent-chat__failure-detail", detail), detail));
-  }
-  if (failure.recoveries.length > 0 || onRemove) {
-    const actions = element("div", "agent-chat__failure-actions");
-    for (const recovery of failure.recoveries) {
-      const button = element("button", "chat__meta-action", t(RECOVERY_LABELS[recovery.kind]));
-      button.type = "button";
-      button.addEventListener("click", () => recover(recovery));
-      actions.append(button);
-    }
-    if (onRemove) {
-      const removeButton = element("button", "chat__meta-action chat__meta-action--destructive", t("agentRemove.action"));
-      removeButton.type = "button";
-      removeButton.addEventListener("click", () => onRemove());
-      actions.append(removeButton);
-    }
-    block.append(actions);
-  }
-  return block;
 }
 
 /** How one item draws. `failure`: the turn it ends failed, and the computer
@@ -191,6 +160,8 @@ interface ItemRowContext {
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
+  /** When the limit behind `failure` resets. */
+  readonly resets?: string;
   readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
@@ -205,8 +176,8 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, unconfirmed, recover, onRemove } = context;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed]), draw });
+  const { copyText, opened, failure, resets, unconfirmed, recover, onRemove } = context;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, resets, unconfirmed]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -234,7 +205,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
     }
     case "status":
       return row(() =>
-        failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
+        failure ? failureRow(failure, recover, onRemove, resets) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
       return row(() =>
@@ -335,9 +306,13 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
   // The rows the person opened (a summary, a run of tools), by key.
   const openedRows = new Set<string>();
+  /** Whether the agent stands on a turn a usage limit stopped. */
+  const stoppedAtLimit = () => !!timeline && lastTurnFailure(timeline)?.atLimit === true;
   const paintRows = (queuedHint: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
+    // Only the failure the agent stands on: an earlier one's limit is not known.
+    const resets = stoppedAtLimit() ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const drawn = JSON.stringify([
       timeline?.items,
       timeline?.live_text,
@@ -347,6 +322,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       queuedHint,
       sending,
       retried,
+      resets,
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
@@ -365,6 +341,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
+            ...(resets !== undefined && sequence === timeline?.latest_failure?.sequence ? { resets } : {}),
             unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
@@ -667,7 +644,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       wait = step.wait;
     } else {
       wait = undefined;
+      const followed = stoppedAtLimit();
       timeline = step.timeline;
+      if (!followed && stoppedAtLimit()) options.followsListing?.();
       updateQueueWait();
       if (timeline.turn || timeline.latest_failure?.sequence !== retried) retried = undefined;
     }
@@ -821,6 +800,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         timer = undefined;
       }
       holdWatch();
+    },
+    needsListing: stoppedAtLimit,
+    listed() {
+      if (!disposed && stoppedAtLimit()) paint();
     },
     dispose() {
       disposed = true;
