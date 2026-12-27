@@ -88,8 +88,6 @@ const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
   "scripts/qa/fixtures/claude-background-work.json",
 ]);
 const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
-  // The Linux backend embeds the updater key for release handover.
-  "src-tauri/tauri.conf.json",
   "src-tauri/src/dure_backend_transport/operations.json",
   "src-tauri/src/managed_hook_rendering.rs",
 ]);

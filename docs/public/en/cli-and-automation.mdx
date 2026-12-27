@@ -131,15 +131,13 @@ What it can't do:
 - **Some commands keep it themselves.** A sign-in command may write it to a file the agent can read later.
 - **What the command leaves running keeps it.** Its output after the command ended isn't shown.
 - **Dure never puts the value on the clipboard**, but if you paste it, it's on the clipboard, where the agent's shell can read it.
-
-Dure verifies the previous backend before taking over its sessions. On macOS it checks Dure's code signature. On Linux it checks the installation path and compares the running program with a manifest signed by Dure.
+- **On Linux, Dure relies on its own folder of releases.** When Dure updates, the new backend takes over each agent's session from the one it replaces once it has checked that one. On macOS it checks Dure's signature. On Linux it checks that the backend runs from the folder Dure installs its releases in, which your user can write to.
 
 After a verified update, the same terminal or Chat session can request a new value. If Dure cannot verify the session, restart the agent. You may need to do this in the following cases.
 
 - the agent was started by a Dure from before this feature;
 - Dure's backend stopped without an update, or the update came from a build that isn't a Dure release, such as one built from source;
 - on Linux, a kernel older than 6.5.
-- on Linux, the previous backend has no valid signed manifest. This includes the backend bundled with the desktop app and older standalone packages.
 
 Use this on the same Mac or Linux computer as the agent, in a terminal pane or a Chat tool shell. Give the value in Work on that computer. Your phone shows that the agent asked. You cannot give a value from your phone or send it to a server.
 

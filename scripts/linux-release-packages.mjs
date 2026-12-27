@@ -606,8 +606,20 @@ function signBackendManifest(source, destination, version, signAndCheck) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, bytes);
     signAndCheck(file);
-    fs.chmodSync(`${file}.sig`, 0o644);
-    execFileSync("tar", ["-rf", tar, `${entry}.sig`], options);
+    // Use the manifest's package metadata, independent of the signing host.
+    execFileSync("python3", ["-I", "-c", `
+import os, sys, tarfile
+archive, manifest = sys.argv[1:]
+with tarfile.open(archive, "a", format=tarfile.USTAR_FORMAT) as bundle:
+    source = bundle.getmember(manifest)
+    entry = tarfile.TarInfo(manifest + ".sig")
+    entry.uid, entry.gid = source.uid, source.gid
+    entry.uname, entry.gname = source.uname, source.gname
+    entry.mtime, entry.mode = source.mtime, 0o644
+    with open(entry.name, "rb") as signature:
+        entry.size = os.fstat(signature.fileno()).st_size
+        bundle.addfile(entry, signature)
+`, tar, entry], options);
     gzipToFile(["-nc", tar], destination, options);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -633,13 +645,14 @@ export function signLinuxPackages({ root = process.cwd(), input, output, sign = 
     verifyUpdaterSignature(file, config.plugins.updater.pubkey, signature);
   };
   // The workflow can sign an older tag whose launcher counts an extra file
-  // in its immutable digest. Only add the signature to a source that reads it.
-  const signedHandover = fs.existsSync(path.join(root, "crates/dure-app/control-plane/src/replacement/handover/linux_release.rs"));
+  // in its immutable digest. Check the launcher from the tag being packaged.
+  const launcher = path.join(root, "cli/lib/dure-cli-channel-launcher.mjs");
+  const signsManifest = backend && fs.readFileSync(launcher, "utf8").includes('"install.json.sig"');
   fs.mkdirSync(output);
   for (const entry of packages) {
     const file = path.join(output, entry.name);
     const source = path.join(input, entry.name);
-    if (entry.format === "backend" && signedHandover) {
+    if (entry.format === "backend" && signsManifest) {
       signBackendManifest(source, file, config.version, signAndCheck);
     } else {
       fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);

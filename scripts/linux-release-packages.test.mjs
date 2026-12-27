@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { artifactDigest } from "../cli/lib/dure-cli-channel-launcher.mjs";
+import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import { verifyUpdaterSignature } from "./lib/public-release-contract.mjs";
 import {
   collectLinuxPackages,
@@ -42,6 +43,8 @@ function checkout(pubkey = "unused") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-linux-packages-"));
   roots.push(root);
   fs.mkdirSync(path.join(root, "src-tauri"));
+  fs.mkdirSync(path.join(root, "cli/lib"), { recursive: true });
+  fs.writeFileSync(path.join(root, "cli/lib/dure-cli-channel-launcher.mjs"), 'const manifest = "install.json";');
   fs.writeFileSync(
     path.join(root, "src-tauri/tauri.conf.json"),
     JSON.stringify({ productName: "Dure", version: "0.2.63", plugins: { updater: { pubkey } } }),
@@ -121,11 +124,10 @@ test("signs every Linux package and backend payload and checks each signature ag
   expect(fs.readFileSync(path.join(output, PACKAGES[0]), "utf8")).toBe(`package ${PACKAGES[0]}`);
 });
 
-function backendArchives(root) {
+async function backendArchives(root) {
   const input = packages(root);
-  const verifier = "crates/dure-app/control-plane/src/replacement/handover/linux_release.rs";
-  fs.mkdirSync(path.dirname(path.join(root, verifier)), { recursive: true });
-  fs.writeFileSync(path.join(root, verifier), "");
+  const launcher = "cli/lib/dure-cli-channel-launcher.mjs";
+  fs.copyFileSync(new URL(`../${launcher}`, import.meta.url), path.join(root, launcher));
   const buildId = "0.2.63+0123456789abcdef";
   const payload = path.join(root, "dure-cli");
   const version = path.join(payload, "versions", buildId);
@@ -140,24 +142,36 @@ function backendArchives(root) {
         digest: createHash("sha256").update(name).digest("hex"),
       } },
     }));
-    execFileSync("tar", ["-czf", path.join(input, name), "-C", root, "dure-cli"]);
+    fs.utimesSync(path.join(version, "install.json"), 1700000000, 1700000000);
+    fs.unlinkSync(path.join(input, name));
+    await writeGzipTar({
+      directory: root, name: "dure-cli", output: path.join(input, name),
+      mode: (stat) => stat.mode & 0o777,
+    });
   }
   return input;
 }
 
-test("both Linux backend archives carry signed install manifests without changing the immutable CLI digest", () => {
+test("both Linux backend archives carry signed install manifests without changing the immutable CLI digest", async () => {
   const key = updaterKey();
   const root = checkout(key.pubkey);
-  const input = backendArchives(root);
+  const input = await backendArchives(root);
   const output = signLinuxPackages({ root, input, output: path.join(root, "signed"), sign: key.signFile });
+  const repeated = signLinuxPackages({ root, input, output: path.join(root, "again"), sign: key.signFile });
   for (const name of PACKAGES.filter((file) => file.endsWith(".tar.gz"))) {
     const archive = path.join(output, name);
+    expect(fs.readFileSync(archive)).toEqual(fs.readFileSync(path.join(repeated, name)));
     verifyUpdaterSignature(archive, key.pubkey, fs.readFileSync(`${archive}.sig`, "utf8"));
     const unpacked = fs.mkdtempSync(path.join(root, "check-"));
     execFileSync("tar", ["-xzf", archive, "-C", unpacked, "dure-cli"]);
     const version = fs.realpathSync(path.join(unpacked, "dure-cli/current"));
     const file = path.join(version, "install.json");
     verifyUpdaterSignature(file, key.pubkey, fs.readFileSync(`${file}.sig`, "utf8"));
+    expect(fs.statSync(`${file}.sig`).mtimeMs).toBe(fs.statSync(file).mtimeMs);
+    const owners = execFileSync("tar", ["-tvzf", archive, "--numeric-owner"], { encoding: "utf8" })
+      .trim().split("\n").filter((line) => /\/install\.json(?:\.sig)?$/.test(line));
+    expect(owners).toHaveLength(2);
+    for (const line of owners) expect(line).toMatch(/^\S+\s+(?:\d+\s+)?0[/ ]\s*0\s/);
     const { bundle } = JSON.parse(fs.readFileSync(file));
     expect(bundle.controlPlane.digest).toBe(createHash("sha256").update(name).digest("hex"));
     expect(artifactDigest(version)).toBe(bundle.artifactDigest);
@@ -166,10 +180,10 @@ test("both Linux backend archives carry signed install manifests without changin
   }
 });
 
-test("refuses a backend manifest signed by a different key before signing the archive", () => {
+test("refuses a backend manifest signed by a different key before signing the archive", async () => {
   const key = updaterKey();
   const root = checkout(key.pubkey);
-  const input = backendArchives(root);
+  const input = await backendArchives(root);
   const other = updaterKey();
   const signed = [];
   expect(() => signLinuxPackages({

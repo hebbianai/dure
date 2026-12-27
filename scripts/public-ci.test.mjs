@@ -2311,7 +2311,7 @@ describe("public CI change planning", () => {
     for (const [path, before, after] of [
       ["crates/dure-app/team/src/lib.rs", ["runAppTests"], ["runAppTests", "runDesktopChecks"]],
       ["src-tauri/src/forge.rs", ["runDesktopChecks"], ["runDesktopChecks"]],
-      ["src-tauri/tauri.conf.json", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["src-tauri/tauri.conf.json", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       ["crates/dure-app/dictation/src/whisper.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       // Hmux and the app core link it, too.

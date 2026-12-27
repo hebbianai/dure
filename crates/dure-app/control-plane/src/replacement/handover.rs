@@ -6,9 +6,6 @@
 //! every client still reaches that one at its socket. From any other
 //! process, and on a platform where that can't be proven, it takes none.
 
-#[cfg(target_os = "linux")]
-mod linux_release;
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -43,32 +40,15 @@ pub(crate) async fn prove(
     current: &ServiceDescriptor,
     own_executable: &Path,
 ) -> Option<Proven> {
-    let process = prove_peer(socket, current, own_executable).await?;
-    #[cfg(target_os = "linux")]
-    {
-        let installed = current.control_plane_identity.clone()?;
-        let pid = process.process_id();
-        tokio::task::spawn_blocking(move || linux_release::verify(pid, &installed))
-            .await
-            .ok()??;
-    }
-    Some(Proven {
-        process,
-        socket: socket.to_path_buf(),
-    })
-}
-
-/// The socket and program checks, also used by the unsigned test backend.
-async fn prove_peer(
-    socket: &Path,
-    current: &ServiceDescriptor,
-    own_executable: &Path,
-) -> Option<Exact> {
     #[cfg(target_os = "linux")]
     let backend = Backend::this_release(own_executable)?;
     #[cfg(not(target_os = "linux"))]
     let backend = backend_for_build(own_executable)?;
-    prove_as(socket, current, &backend).await
+    let process = prove_as(socket, current, &backend).await?;
+    Some(Proven {
+        process,
+        socket: socket.to_path_buf(),
+    })
 }
 
 async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend) -> Option<Exact> {
@@ -203,19 +183,6 @@ pub(crate) mod test_support {
     use serde_json::json;
     use tokio::net::UnixListener;
 
-    /// Only the test backend can stand in for a signed release.
-    pub(crate) async fn prove_here(
-        socket: &Path,
-        current: &ServiceDescriptor,
-        own: &Path,
-    ) -> Option<Proven> {
-        let process = prove_peer(socket, current, own).await?;
-        (process.process_id() == std::process::id()).then(|| Proven {
-            process,
-            socket: socket.to_path_buf(),
-        })
-    }
-
     /// The descriptor of a backend this test process serves at `socket`,
     /// running the binary it runs.
     pub(crate) fn served_here(root: &Path, socket: &Path) -> ServiceDescriptor {
@@ -278,7 +245,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{answering, exact_peers, prove_here, served_here, serving};
+    use super::test_support::{answering, exact_peers, served_here, serving};
     use super::*;
     use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
     use hmux_client::ProcessDescriptor;
@@ -322,7 +289,7 @@ mod tests {
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
         let here = served_here(root.path(), &socket);
-        assert_eq!(prove_here(&socket, &here, &own_executable()).await, None);
+        assert_eq!(prove(&socket, &here, &own_executable()).await, None);
         served.abort();
     }
 
@@ -335,7 +302,7 @@ mod tests {
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
 
-        let proven = prove_here(
+        let proven = prove(
             &socket,
             &served_here(root.path(), &socket),
             &own_executable(),
@@ -364,7 +331,7 @@ mod tests {
         let socket = root.path().join("old.sock");
         let served = answering(&socket, json!({ "schemaVersion": 1, "status": "stopping" }));
 
-        let proven = prove_here(
+        let proven = prove(
             &socket,
             &served_here(root.path(), &socket),
             &own_executable(),
@@ -412,12 +379,12 @@ mod tests {
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
         let here = served_here(root.path(), &socket);
-        let proven = prove_here(&socket, &here, &own_executable()).await.unwrap();
+        let proven = prove(&socket, &here, &own_executable()).await.unwrap();
 
         let mut another_process = here.clone();
         another_process.process_id += 1;
         assert_eq!(
-            prove_here(&socket, &another_process, &own_executable()).await,
+            prove(&socket, &another_process, &own_executable()).await,
             None
         );
         #[cfg(target_os = "linux")]
@@ -429,14 +396,11 @@ mod tests {
             };
             let another_binary = installed(|binary| binary.executable_path = "/bin/sh".into());
             assert_eq!(
-                prove_here(&socket, &another_binary, &own_executable()).await,
+                prove(&socket, &another_binary, &own_executable()).await,
                 None
             );
             let another_file = installed(|binary| binary.executable_inode.push('0'));
-            assert_eq!(
-                prove_here(&socket, &another_file, &own_executable()).await,
-                None
-            );
+            assert_eq!(prove(&socket, &another_file, &own_executable()).await, None);
             let mine = Backend::this_release(&own_executable()).unwrap();
             let another_folder = Backend {
                 releases: "/opt/elsewhere".into(),
@@ -450,7 +414,7 @@ mod tests {
             assert_eq!(prove_as(&socket, &here, &release).await, None);
         }
         assert_eq!(
-            prove_here(&root.path().join("nobody.sock"), &here, &own_executable()).await,
+            prove(&root.path().join("nobody.sock"), &here, &own_executable()).await,
             None
         );
 
@@ -461,7 +425,7 @@ mod tests {
         std::fs::rename(&elsewhere, &moved).unwrap();
         let moved_served = serving(listener, given_to_lead(&this_process()), true);
         assert_eq!(
-            prove_here(&moved, &served_here(root.path(), &moved), &own_executable()).await,
+            prove(&moved, &served_here(root.path(), &moved), &own_executable()).await,
             None
         );
         let moved_proof = Proven {
@@ -493,23 +457,6 @@ mod tests {
         served.abort();
     }
 
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn an_unsigned_peer_passes_the_socket_checks_but_carries_no_hosts() {
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
-        let served = answering(&socket, given_to_lead(&this_process()));
-        let here = served_here(root.path(), &socket);
-        assert_eq!(
-            prove_peer(&socket, &here, &own_executable())
-                .await
-                .is_some(),
-            exact_peers()
-        );
-        assert_eq!(prove(&socket, &here, &own_executable()).await, None);
-        served.abort();
-    }
-
     /// A release's backend sits at the same place in every release of one
     /// folder of releases, whichever release it is.
     #[cfg(target_os = "linux")]
@@ -538,7 +485,7 @@ mod tests {
         let socket = root.path().join("old.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let served = serving(listener, given_to_lead(&this_process()), false);
-        let proven = prove_here(
+        let proven = prove(
             &socket,
             &served_here(root.path(), &socket),
             &own_executable(),
@@ -563,7 +510,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("first.sock");
         let served = answering(&first, given_to_lead(&this_process()));
-        let proven = prove_here(&first, &served_here(root.path(), &first), &own_executable()).await;
+        let proven = prove(&first, &served_here(root.path(), &first), &own_executable()).await;
         let (answer, _) = exchange(&first, "{}\n", proven.as_ref(), 64 * 1024)
             .await
             .unwrap();
@@ -576,7 +523,7 @@ mod tests {
             &second,
             json!({ "status": "stopping", "startedHosts": second_backend.to_carry() }),
         );
-        let proven = prove_here(
+        let proven = prove(
             &second,
             &served_here(root.path(), &second),
             &own_executable(),
