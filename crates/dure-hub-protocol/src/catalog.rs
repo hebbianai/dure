@@ -798,10 +798,33 @@ const LONGEST_BOX_ID: usize = 2048;
 ///   title never replaces the hub's.
 ///
 /// The user and keys cross only inside the paired connection.
+/// Maximum UTF-8 character count carried in [`HubBox::box_label`].
+const LONGEST_BOX_LABEL: usize = 128;
+
+/// Sanitizes an optional display name for [`HubBox::box_label`]: trims spaces,
+/// drops control and unseen characters, bounds length, and turns blank text
+/// into `None` without ever discarding the box's account identity.
+pub fn clean_box_label(label: Option<String>) -> Option<String> {
+    let text = label?;
+    let cleaned: String = text
+        .trim()
+        .chars()
+        .filter(|&ch| !ch.is_control() && !crate::notice::is_unseen_character(ch))
+        .take(LONGEST_BOX_LABEL)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubBox {
     /// The box as its rows name it ([`HubCatalogEntry::box_id`]).
     pub box_id: String,
+    /// The display name the desktop app gives this SSH host (#2690). Optional
+    /// so older desktops omit it and older phones ignore it without changing
+    /// [`HUB_CATALOG_VERSION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_label: Option<String>,
     #[serde(flatten)]
     pub account: HostMachine,
 }
@@ -812,8 +835,20 @@ impl HubBox {
     /// [`MOST_BOX_KEYS`] keys.
     #[must_use]
     pub fn checked(box_id: String, account: HostMachine) -> Option<Self> {
-        let named = Self { box_id, account };
+        let named = Self {
+            box_id,
+            box_label: None,
+            account,
+        };
         named.is_well_formed().then_some(named)
+    }
+
+    /// Attaches the desktop app's display name for this box, sanitized and
+    /// bounded; blank text leaves it unset.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.box_label = clean_box_label(Some(label.into()));
+        self
     }
 
     fn is_well_formed(&self) -> bool {
@@ -834,8 +869,24 @@ impl HubCatalog {
     /// another's ([`HubBox::checked`]). Any other box is left unnamed, and a
     /// phone shows its rows as they come.
     pub fn name_box(&mut self, box_id: String, account: HostMachine) {
+        self.name_box_labeled(box_id, account, None);
+    }
+
+    /// Like [`Self::name_box`], also carrying the desktop app's display name
+    /// for the box when known (#2690).
+    pub fn name_box_labeled(
+        &mut self,
+        box_id: String,
+        account: HostMachine,
+        box_label: Option<&str>,
+    ) {
         if self.boxes.len() < MOST_BOXES {
-            self.boxes.extend(HubBox::checked(box_id, account));
+            if let Some(mut named) = HubBox::checked(box_id, account) {
+                if let Some(label) = box_label {
+                    named = named.with_label(label);
+                }
+                self.boxes.push(named);
+            }
         }
     }
 }
@@ -851,6 +902,9 @@ where
 {
     let mut boxes: Vec<HubBox> = frame::readable_entries(deserializer)?;
     boxes.retain(HubBox::is_well_formed);
+    for boxed in &mut boxes {
+        boxed.box_label = clean_box_label(boxed.box_label.take());
+    }
     boxes.truncate(MOST_BOXES);
     Ok(boxes)
 }
@@ -1833,6 +1887,29 @@ mod tests {
             user: user.to_string(),
             host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
         }
+    }
+
+    #[test]
+    fn hub_box_label_is_optional_and_sanitized() {
+        let mut cat = catalog();
+        cat.name_box_labeled(
+            "box-2".into(),
+            account("dev"),
+            Some("  Build\u{202E} Box\n "),
+        );
+        let encoded = encode(&cat).unwrap();
+        let decoded = read(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded.boxes.len(), 1);
+        assert_eq!(decoded.boxes[0].box_label.as_deref(), Some("Build Box"));
+
+        // Older desktops omit box_label; newer phones decode it as None.
+        let mut without_label = serde_json::to_value(&cat).unwrap();
+        without_label["boxes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("box_label");
+        let parsed: HubCatalog = serde_json::from_value(without_label).unwrap();
+        assert_eq!(parsed.boxes[0].box_label, None);
     }
 
     /// Whether a person gave a row's title crosses as the flag alone: absent

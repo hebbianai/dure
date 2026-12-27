@@ -365,7 +365,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		})];
 		act(() => useBackendCompatibilityStore.setState({ profiles }));
 		expect(lastSent(send).servers).toEqual([
-			{ box_id: "build", backend_profile_id: "build-backend" },
+			{ box_id: "build", backend_profile_id: "build-backend", name: "Build box" },
 		]);
 		// The next pass finds the same, so nothing is sent again.
 		const sent = send.mock.calls.length;

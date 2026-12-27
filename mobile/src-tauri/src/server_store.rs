@@ -11,6 +11,7 @@
 //! The module is pure — it takes a path — so it is testable without Tauri,
 //! per the "logic in modules, wiring in components" rule in AGENTS.md.
 
+use dure_hub_protocol::catalog::HubBox;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -363,6 +364,45 @@ pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, 
     document.version = STORE_VERSION;
     save(path, &document)?;
     Ok(document)
+}
+
+/// Updates stored SSH server labels from paired computers' `HubBox` display
+/// names (#2690). `true` when any server's label changed; the updated label
+/// stays on disk even when the computer is offline or closes its pane.
+pub fn apply_box_labels(document: &mut ServerDocument, boxes: &[HubBox]) -> bool {
+    if boxes.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for server in &mut document.servers {
+        let label = boxes.iter().find_map(|boxed| {
+            let matches = boxed
+                .account
+                .is_reached_as(&server.username, &server.host_key_fingerprint);
+            matches.then(|| boxed.box_label.as_deref()).flatten()
+        });
+        if let Some(label) = label {
+            if !label.is_empty() && server.label != label {
+                server.label = label.to_string();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Persists any server label changes learned from paired computers' boxes.
+pub fn rename_from_boxes(path: &Path, boxes: &[HubBox]) -> Result<bool, ServerStoreError> {
+    if boxes.is_empty() {
+        return Ok(false);
+    }
+    let mut document = load(path)?;
+    if !apply_box_labels(&mut document, boxes) {
+        return Ok(false);
+    }
+    document.version = STORE_VERSION;
+    save(path, &document)?;
+    Ok(true)
 }
 
 /// Takes back what `computer` granted, and names the servers that go with it.
@@ -768,5 +808,28 @@ mod tests {
         let read: ServerEntry = serde_json::from_value(stored).expect("decode");
         assert_eq!(read, paired_entry("box"));
         assert_eq!(STORE_VERSION, 3);
+    }
+
+    #[test]
+    fn desktop_box_labels_rename_matching_servers_and_persist() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("servers.json");
+        let mut entry = paired_entry("box");
+        entry.host_key_fingerprint = format!("SHA256:{}", "A".repeat(43));
+        adopt(&path, vec![entry.clone()]).expect("pair");
+
+        let matching = HubBox::checked(
+            "host-1".into(),
+            dure_hub_protocol::offer::HostMachine {
+                user: entry.username.clone(),
+                host_key_fingerprints: vec![entry.host_key_fingerprint.clone()],
+            },
+        )
+        .unwrap()
+        .with_label("Renamed Build Box");
+        assert!(rename_from_boxes(&path, &[matching.clone()]).unwrap());
+        assert_eq!(load(&path).unwrap().servers[0].label, "Renamed Build Box");
+        // Second call with the same label does not rewrite.
+        assert!(!rename_from_boxes(&path, &[matching]).unwrap());
     }
 }

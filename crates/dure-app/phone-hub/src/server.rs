@@ -1502,10 +1502,14 @@ impl CatalogSource for LocalSessions {
                             row.paste_images = takes_pastes;
                         });
                         catalog.sessions.extend(rows);
-                        // The account the rows were read as: a phone that holds
-                        // that account's own hub takes them as its (#2247).
+                        // The account the rows were read as, with the desktop's
+                        // display name for this SSH host (#2247, #2690).
                         if let Some(account) = account {
-                            catalog.name_box(host.id.clone(), account);
+                            catalog.name_box_labeled(
+                                host.id.clone(),
+                                account,
+                                Some(host.name.as_str()),
+                            );
                         }
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
@@ -1523,9 +1527,14 @@ impl CatalogSource for LocalSessions {
             // A server whose rows weren't read, by the account its backend proved
             // to the app: it may run chat agents alone, or none from here, and a
             // phone that holds its hub says by this which server that is (#2247).
-            for HubBox { box_id, account } in &layout.box_accounts {
+            for HubBox {
+                box_id,
+                box_label,
+                account,
+            } in &layout.box_accounts
+            {
                 if !read.contains(&box_id) {
-                    catalog.name_box(box_id.clone(), account.clone());
+                    catalog.name_box_labeled(box_id.clone(), account.clone(), box_label.as_deref());
                 }
             }
             self.questions.budget(&mut catalog.sessions);
