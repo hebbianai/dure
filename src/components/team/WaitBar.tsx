@@ -17,19 +17,39 @@ export function WaitBar({
 	tone = "attention",
 	action,
 	stacked = false,
+	indented = false,
 	inTranscript = false,
 	children,
 }: {
 	slot: string;
-	tone?: keyof typeof TONE;
+	tone?: keyof typeof TONE | "quiet";
 	action?: { readonly label: string; run(): void };
 	/** Several lines: the sign stands beside the first, and the caller marks
 	 * which of them is the status. */
 	stacked?: boolean;
+	/** A quiet line can align with the action above the box instead of the conversation text. */
+	indented?: boolean;
 	/** Among a conversation's messages, in their column and type size. */
 	inTranscript?: boolean;
 	children: ReactNode;
 }) {
+	if (tone === "quiet") {
+		const line = (
+			<div
+				data-slot={slot}
+				className={cn(
+					"flex shrink-0 items-start gap-1 pt-0.5 pb-1.5 text-meta text-muted-foreground",
+					indented
+						? "pr-1 pl-8.5 @2xl/chat:pl-7.5"
+						: "mx-auto max-w-3xl pr-3 pl-2.5 @2xl/chat:pr-4 @2xl/chat:pl-4",
+				)}
+			>
+				{children}
+			</div>
+		);
+		// Undo ChatComposerPlace's gutters before centring the same column as the transcript.
+		return indented ? line : <div className="-mx-2 @2xl/chat:-mx-3">{line}</div>;
+	}
 	const bar = cn(
 		BAR,
 		stacked ? "items-start" : "items-center",

@@ -4,6 +4,7 @@ import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentsInSession } from "./client-registry.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { readAgentNames } from "./listed-agent-names.mjs";
 import { callerRun } from "./run-agent-selection.mjs";
 
 /** How long each backend read that names the caller may take. */
@@ -18,8 +19,25 @@ function listedCallers(registry, claim, sessionId) {
 
 /** An Agent as its Run record names it, in the shape of the app's list with
  * only what that record says. `session` is the one it was found by, if any. */
-const recordedAgent = (run, session) =>
-  ({ id: run.agentId, name: run.name, provider: run.providerId, sessionId: session?.sessionId });
+const recordedAgent = (run, session) => ({
+  id: run.agentId,
+  name: run.name,
+  ...(run.givenName === undefined ? {} : { displayName: run.givenName }),
+  provider: run.providerId,
+  sessionId: session?.sessionId,
+});
+
+/** Applies the name the local backend keeps for each listed caller Agent, if
+ * that backend is already running and answers within LOOKUP_DEADLINE_MS. */
+async function withCallerKeptNames(agents, { callerBackend, requestBackend }) {
+  const ids = agents.map((agent) => agent?.id).filter(Boolean);
+  if (ids.length === 0) return agents;
+  const backend = await callerBackend().catch(() => null);
+  if (!backend) return agents;
+  const kept = await readAgentNames(backend, ids, { requestBackend, deadlineMs: LOOKUP_DEADLINE_MS });
+  if (!kept?.names.size) return agents;
+  return agents.map((agent) => (kept.names.has(agent.id) ? { ...agent, displayName: kept.names.get(agent.id) } : agent));
+}
 
 /** The Agent this process runs for, as its environment claims it (callerClaim)
  * and the app's list names it. One the list does not hold is named by the Run
@@ -40,7 +58,8 @@ export async function callerAgent({ loadRegistry, environment = process.env,
   if (!claim && !sessionId) return { source: null, agents: [] };
   const source = claim?.agentId ? "caller_agent" : "session";
   const listed = listedCallers(loadRegistry(), claim, sessionId);
-  if (listed.length || !claim) return { source, agents: listed };
+  if (listed.length) return { source, agents: await withCallerKeptNames(listed, { callerBackend, requestBackend }) };
+  if (!claim) return { source, agents: listed };
   const backend = await callerBackend();
   if (!backend) return { source, agents: [] };
   const bounded = { ...backend, transportOptions: { ...backend.transportOptions, deadlineMs: LOOKUP_DEADLINE_MS } };

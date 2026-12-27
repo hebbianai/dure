@@ -5,7 +5,7 @@ import { useUsageLimitEpisode } from "@/components/agents/chat/useUsageLimitDeci
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
-import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { type LatestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -52,6 +52,6 @@ export function useWorkFailureLimit(
 		currentCredentialId: choices.current(agentCredentialReferenceId(agent) ?? null)?.id,
 		model,
 		pool: choices.choices,
-		failure,
+		failure: withChosenLogin(failure, agent.provider, choices.choiceOf),
 	});
 }
