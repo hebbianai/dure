@@ -184,8 +184,8 @@ pub fn profile_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{for_everyone, write_owner_file};
     use serde_json::Value;
-    use std::os::unix::fs::PermissionsExt as _;
 
     /// Cases the CLI's `backend-host-links.mjs` is held to as well.
     fn shared() -> Value {
@@ -307,12 +307,12 @@ mod tests {
         assert_eq!(host_links(root.path()).unwrap(), []);
 
         let path = root.path().join(HOST_LINKS_FILE);
-        std::fs::write(&path, shared()["accepted"]["catalog"].to_string()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let catalog = shared()["accepted"]["catalog"].to_string();
+        write_owner_file(&path, catalog.as_bytes(), false);
         assert_eq!(host_links(root.path()).unwrap().len(), 2);
 
         // Another account could have written it.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for_everyone(&path);
         assert_eq!(
             host_links(root.path()).unwrap_err().code,
             "backend_transport_reference_unavailable"
@@ -327,12 +327,8 @@ mod tests {
     fn a_later_link_format_leaves_a_listing_without_links() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(HOST_LINKS_FILE);
-        std::fs::write(
-            &path,
-            r#"{"schemaVersion":2,"kind":"dure.backend_hosts","links":[]}"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let later = br#"{"schemaVersion":2,"kind":"dure.backend_hosts","links":[]}"#;
+        write_owner_file(&path, later, false);
         assert!(host_links(root.path()).is_err());
         let (links, why) = host_links_or_none(root.path());
         assert_eq!(links, []);

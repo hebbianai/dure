@@ -7,7 +7,7 @@ use std::io::{self, Read as _};
 use std::os::windows::fs::symlink_file;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hmux_local_platform::private_storage::{PathOwner, path_owner};
 
@@ -213,6 +213,112 @@ fn nothing_but_the_owner_of_such_a_file_is_ever_repaired() {
         link.join("behind.json")
     }));
 }
+
+/// Not a test of its own: what the next one starts as two programs of one
+/// administrator's account, each a copy of this test program that knows by its
+/// file name which one it is. The elevated one leaves a file of the group in
+/// the ordinary one's folder.
+#[test]
+#[ignore = "only another test starts it"]
+fn one_of_two_programs_that_share_a_folder() {
+    let program = std::env::current_exe().unwrap();
+    let base = program.parent().unwrap();
+    let path = base.join("private").join("sign-in.json");
+    let given = base.join("given");
+    let wait_for = |path: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "no {}", path.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    match program.file_stem().unwrap().to_str().unwrap() {
+        "elevated" => {
+            wait_for(&base.join("private"));
+            fs::write(&path, "{}").unwrap();
+            icacls(&path, &["/setowner", ADMINISTRATORS]);
+            fs::write(&given, "").unwrap();
+        }
+        "ordinary" => {
+            private_folder(base);
+            wait_for(&given);
+            assert_eq!(owner(&path), PathOwner::Administrators);
+            assert_owner_regular_file(&path).unwrap();
+            assert_eq!(owner(&path), PathOwner::CurrentUser);
+            // It has no administrator's rights: it can't give the file back.
+            let back = Command::new("icacls")
+                .arg(&path)
+                .args(["/setowner", ADMINISTRATORS])
+                .output()
+                .unwrap();
+            assert!(!back.status.success(), "{back:?}");
+            assert_eq!(owner(&path), PathOwner::CurrentUser);
+        }
+        // A run of all tests comes by here too.
+        _ => {}
+    }
+}
+
+#[test]
+#[ignore = "makes a local account, so it needs an administrator on a machine of its own"]
+fn a_program_without_administrator_rights_repairs_what_an_elevated_one_left() {
+    let base = tempfile::Builder::new()
+        .tempdir_in(std::env::var_os("PUBLIC").unwrap())
+        .unwrap();
+    for name in ["ordinary.exe", "elevated.exe"] {
+        fs::copy(std::env::current_exe().unwrap(), base.path().join(name)).unwrap();
+    }
+    let script = base.path().join("both.ps1");
+    fs::write(&script, BOTH_PROGRAMS).unwrap();
+    let test = module_path!().split_once("::").unwrap().1;
+    let said = run(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script.to_str().unwrap(),
+            base.path().to_str().unwrap(),
+            &format!("{test}::one_of_two_programs_that_share_a_folder"),
+        ],
+    );
+    assert_eq!(said.matches("1 passed").count(), 2, "{said}");
+}
+
+/// Starts the two programs as a new administrator's account: the ordinary one
+/// as every program of it starts, the elevated one from there, as a person
+/// does with "Run as administrator".
+const BOTH_PROGRAMS: &str = r#"
+param([string]$Base, [string]$Test)
+$ErrorActionPreference = "Stop"
+# It starts programs as another account, and two that ask it to at once while
+# it is stopped can fail.
+for ($tries = 0; (Get-Service seclogon).Status -ne "Running"; $tries++) {
+  if ($tries -ge 300) { throw "the service seclogon does not start" }
+  Start-Service seclogon -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 100
+}
+$name = "dure-admin-" + (Get-Random -Maximum 9999)
+$password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
+New-LocalUser -Name $name -Password $password | Out-Null
+try {
+  Add-LocalGroupMember -Group Administrators -Member $name
+  icacls $Base /grant "${name}:(OI)(CI)M" | Out-Null
+  @"
+`$elevated = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -Command $Base\elevated.exe $Test --exact --ignored *> $Base\elevated.log"
+$Base\ordinary.exe $Test --exact --ignored *> $Base\ordinary.log
+`$elevated.WaitForExit()
+"@ | Set-Content "$Base\inner.ps1"
+  $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+  $inner = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Base\inner.ps1`"" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
+  $null = $inner.Handle
+  $inner.WaitForExit()
+  Get-Content $Base\ordinary.log, $Base\elevated.log
+} finally {
+  Remove-LocalUser -Name $name
+}
+"#;
 
 /// Several of Dure's programs find such a file at the same time.
 #[test]
@@ -436,6 +542,13 @@ fn another_account_cannot_read_a_private_file() {
 const OTHER_ACCOUNT_READS: &str = r#"
 param([string]$Base)
 $ErrorActionPreference = "Stop"
+# It starts programs as another account, and two that ask it to at once while
+# it is stopped can fail.
+for ($tries = 0; (Get-Service seclogon).Status -ne "Running"; $tries++) {
+  if ($tries -ge 300) { throw "the service seclogon does not start" }
+  Start-Service seclogon -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 100
+}
 $name = "dure-other-" + (Get-Random -Maximum 99999)
 $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser -Name $name -Password $password | Out-Null

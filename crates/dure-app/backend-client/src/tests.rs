@@ -148,6 +148,7 @@ fn durable_observation_target_ignores_replaceable_connection_material() {
         .as_mut()
         .unwrap()
         .known_hosts_file
+        .state
         .inode += 1;
 
     assert!(selected.same_observation_target(&rotated));
@@ -1374,43 +1375,6 @@ done
 }
 
 #[test]
-fn malformed_and_miscorrelated_responses_fail_closed() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-persistent-response-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = temporary.path();
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    write_catalog(root, local_profile(&root.join("backend.sock")));
-    let config = RuntimeConfig {
-        profile_selector_override: Some("local".into()),
-        ..RuntimeConfig::default()
-    };
-    let selected = selected_profile(root, &config, None).unwrap();
-    let malformed = parse_response(
-        b"not-json\n",
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(malformed.code, "backend_transport_malformed_response");
-    let source = response_for(
-        &json!({ "requestId": "different-request" }),
-        "dure-local",
-        "local-v1-11111111111111111111111111111111",
-    );
-    let mismatch = parse_response(
-        &source,
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(mismatch.code, "backend_transport_handshake_mismatch");
-}
-
-#[test]
 fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -1551,13 +1515,6 @@ fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
         let error = require_ssh_agent_at(&selected, missing).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
     }
-}
-
-#[tokio::test]
-async fn bounded_line_rejects_eof_without_a_frame() {
-    let mut reader = BufReader::new(&b"{}"[..]);
-    let error = read_bounded_line(&mut reader).await.unwrap_err();
-    assert_eq!(error.code, "backend_transport_eof");
 }
 
 #[test]

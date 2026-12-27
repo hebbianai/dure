@@ -321,3 +321,49 @@ pub fn validate_wire_backend(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::io::BufReader;
+
+    use super::*;
+    use crate::test_support::{response_for, ssh_selected};
+    use crate::{PERSISTENT_CAPABILITY, ProfileEndpoint};
+
+    #[test]
+    fn malformed_and_miscorrelated_responses_fail_closed() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let malformed = parse_response(
+            b"not-json\n",
+            "request-1",
+            &selected,
+            &["client_view.authority.read", PERSISTENT_CAPABILITY],
+        )
+        .unwrap_err();
+        assert_eq!(malformed.code, "backend_transport_malformed_response");
+        let source = response_for(
+            &json!({ "requestId": "different-request" }),
+            &selected.profile.expected.backend_id,
+            &selected.profile.expected.generation,
+        );
+        let mismatch = parse_response(
+            &source,
+            "request-1",
+            &selected,
+            &["client_view.authority.read", PERSISTENT_CAPABILITY],
+        )
+        .unwrap_err();
+        assert_eq!(mismatch.code, "backend_transport_handshake_mismatch");
+    }
+
+    #[tokio::test]
+    async fn bounded_line_rejects_eof_without_a_frame() {
+        let mut reader = BufReader::new(&b"{}"[..]);
+        let error = read_bounded_line(&mut reader).await.unwrap_err();
+        assert_eq!(error.code, "backend_transport_eof");
+    }
+}

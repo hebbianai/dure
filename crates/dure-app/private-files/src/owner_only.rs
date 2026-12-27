@@ -102,6 +102,18 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt, symlink};
 
+    /// Whoever runs the tests as root owns `/` too.
+    #[test]
+    fn a_folder_of_another_account_is_not_this_ones() {
+        // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let entry = crate::Entry::at(Path::new("/")).unwrap();
+        assert!(!entry.is_this_accounts() && !entry.owner_only());
+        assert!(assert_owner_directory(Path::new("/")).is_err());
+    }
+
     #[test]
     fn makes_a_private_folder_and_takes_it_again() {
         let base = tempfile::tempdir().unwrap();
