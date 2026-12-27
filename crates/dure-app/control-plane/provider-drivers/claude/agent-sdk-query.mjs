@@ -1160,13 +1160,11 @@ export function createClaudeAgentSdkQueryFactory({
 			validateSession(message);
 			// Status is a live Query fact. Keep it off the replay stream and
 			// forget it with this turn, even if no compact boundary arrives.
-			if (activeTurn && message.parent_tool_use_id == null) {
-				if (message.type === "system" && message.subtype === "status" && "status" in message) {
-					setCompacting(message.status === "compacting" && !message.compact_result);
-				} else if (message.subtype === "compact_boundary" ||
-					["assistant", "stream_event", "user", "result", "tool_progress"].includes(message.type)) {
-					setCompacting(false);
-				}
+			if (message.type === "system" && message.subtype === "status" && "status" in message) {
+				setCompacting(message.status === "compacting" && !message.compact_result);
+			} else if (message.parent_tool_use_id == null && (message.subtype === "compact_boundary" ||
+				["assistant", "stream_event", "user", "result", "tool_progress"].includes(message.type))) {
+				setCompacting(false);
 			}
 			if (message.type === "system" && message.subtype === "init") {
 				if (!spawnedProcess) throw adapterError("initialize_before_spawn");

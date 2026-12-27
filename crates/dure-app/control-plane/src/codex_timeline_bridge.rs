@@ -2178,7 +2178,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                bridge.compacting_since_ms().await.is_some(),
+                bridge.compacting_since_ms().is_some(),
                 method == "item/started"
             );
         }

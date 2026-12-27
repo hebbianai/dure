@@ -238,14 +238,12 @@ impl TerminalReplay {
             request.takes_answers = offered.takes_answers;
         }
         if published.lifecycle != AgentRuntimeLifecycle::Running
+            || published.background_work
             || published.attention != AgentRuntimeAttention::None
         {
             self.compaction = None;
         }
         if let Some((_, Some(since))) = self.compaction {
-            published.activity = AgentRuntimeActivity::Working;
-            published.background_work = false;
-            published.scheduled_only = false;
             published.compacting_since_unix_ms = Some(since);
         }
         published.attention_since_unix_ms = self.attention_since(&published);

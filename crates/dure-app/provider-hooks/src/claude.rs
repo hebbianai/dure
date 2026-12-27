@@ -258,10 +258,7 @@ fn hook_state(
     stop_may_complete: bool,
 ) -> Result<Option<HookState>, ClaudeHookError> {
     Ok(Some(match name {
-        "PreCompact" | "PostCompact" | "PostToolUse" | "Stop" | "StopFailure" | "Interrupt"
-        | "SessionStart" | "SessionEnd" | "UserPromptSubmit"
-            if subagent =>
-        {
+        "PreCompact" | "Stop" | "StopFailure" | "SessionStart" | "UserPromptSubmit" if subagent => {
             return Ok(None);
         }
         "PreCompact" => match object.get("trigger").and_then(Value::as_str) {
@@ -269,7 +266,6 @@ fn hook_state(
             Some("auto") => HookState::PreparingSummary,
             _ => return Ok(None),
         },
-        "PostCompact" | "PostToolUse" | "Interrupt" | "SessionEnd" => HookState::Compaction(false),
         "SessionStart" if object.get("source").and_then(Value::as_str) == Some("compact") => {
             HookState::Compaction(false)
         }

@@ -166,7 +166,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     lifecycle,
     activity,
     attention,
-    ...(lifecycle === "running" && activity === "working" && Number.isSafeInteger(payload.compacting_since_unix_ms)
+    ...(lifecycle === "running" && Number.isSafeInteger(payload.compacting_since_unix_ms)
       ? { compactingSinceMs: payload.compacting_since_unix_ms as number } : {}),
     ...(attentionId === undefined ? {} : { attentionId }),
     revision,

@@ -1607,6 +1607,15 @@ fn a_failed_turn_admits_the_next_prompt_to_its_conversation_but_no_fresh_brief()
     }
 }
 
+impl Session {
+    fn compacting_since(&self) -> Option<u64> {
+        self.replay
+            .agent_runtime_state()
+            .unwrap()
+            .compacting_since_unix_ms
+    }
+}
+
 fn compacting(began: bool) -> AgentStateReportObservation {
     let mut report = causal(0, "turn", false);
     report.causality.as_mut().unwrap().work_id = None;
@@ -1640,14 +1649,7 @@ fn manual_compaction_ends_on_escape_or_a_different_conversation_without_an_end_h
         session
             .enter(SubmitWrite::OrdinaryEnter)
             .report(compacting(true));
-        assert!(
-            session
-                .replay
-                .agent_runtime_state()
-                .unwrap()
-                .compacting_since_unix_ms
-                .is_some()
-        );
+        assert!(session.compacting_since().is_some());
         if escape {
             session
                 .replay
@@ -1671,14 +1673,7 @@ fn manual_compaction_ends_on_escape_or_a_different_conversation_without_an_end_h
                 .unwrap();
         }
         session.assert_at_rest_after(0);
-        assert!(
-            session
-                .replay
-                .agent_runtime_state()
-                .unwrap()
-                .compacting_since_unix_ms
-                .is_none()
-        );
+        assert!(session.compacting_since().is_none());
     }
 }
 
@@ -1692,12 +1687,7 @@ fn compaction_survives_reattach_and_a_repeated_begin_but_never_completes_a_turn(
             session.replay = provider_ready_for_agent_prompt().0;
         }
         session.report(compacting(true));
-        let began = session
-            .replay
-            .agent_runtime_state()
-            .unwrap()
-            .compacting_since_unix_ms
-            .unwrap();
+        let began = session.compacting_since().unwrap();
         session.report(compacting(true));
         session.now += Duration::from_secs(1800);
         session
@@ -1714,19 +1704,24 @@ fn compaction_survives_reattach_and_a_repeated_begin_but_never_completes_a_turn(
                 .unwrap()
                 .agent_runtime_state
                 .unwrap();
-            assert_eq!(snapshot.activity, AgentRuntimeActivity::Working);
+            assert_eq!(
+                snapshot.activity,
+                if in_turn {
+                    AgentRuntimeActivity::Working
+                } else {
+                    AgentRuntimeActivity::Waiting
+                }
+            );
             assert_eq!(snapshot.compacting_since_unix_ms, Some(began));
         }
-        // PostCompact, then Claude's SessionStart with source compact.
-        session.report(compacting(false)).report(compacting(false));
         assert_eq!(
-            session
-                .replay
-                .agent_runtime_state()
-                .unwrap()
-                .compacting_since_unix_ms,
-            None
+            session.replay.is_semantically_quiescent(),
+            !in_turn,
+            "rest follows the underlying turn"
         );
+        // A repeated SessionStart with source compact is harmless.
+        session.report(compacting(false)).report(compacting(false));
+        assert_eq!(session.compacting_since(), None);
         if in_turn {
             session.assert_working_after(0);
             session.stops("turn").assert_at_rest_after(1);
@@ -1751,14 +1746,7 @@ fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound
     ] {
         let mut session = Session::new();
         session.works("turn").report(compacting(true));
-        assert!(
-            session
-                .replay
-                .agent_runtime_state()
-                .unwrap()
-                .compacting_since_unix_ms
-                .is_some()
-        );
+        assert!(session.compacting_since().is_some());
         match end {
             "tool" | "prompt" => {
                 session.works(if end == "tool" { "turn" } else { "next" });
@@ -1795,36 +1783,23 @@ fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound
                 session.report(report);
             }
         }
-        assert_eq!(
-            session
-                .replay
-                .agent_runtime_state()
-                .unwrap()
-                .compacting_since_unix_ms,
-            None,
-            "{end}"
-        );
+        assert_eq!(session.compacting_since(), None, "{end}");
     }
 }
 
 #[test]
-fn preparing_a_summary_needs_a_quiet_open_turn_and_only_main_activity_cancels_it() {
+fn automatic_compaction_needs_the_live_claude_line_and_an_open_turn() {
     let possible = || {
         let mut report = compacting(true);
         report.compacting = None;
         report.compaction_pending = true;
         report
     };
-    let visible = |s: &Session| {
-        s.replay
-            .agent_runtime_state()
-            .unwrap()
-            .compacting_since_unix_ms
-    };
     for event in ["tool", "post", "stop", "session", "child", "none"] {
         let mut s = Session::new();
+        s.replay = TerminalReplay::new(fence(), 8, 80, TerminalReplayLimits::default()).unwrap();
         s.works("turn").report(possible()).settles();
-        assert_eq!(visible(&s), None);
+        assert_eq!(s.compacting_since(), None);
         match event {
             "tool" => {
                 s.works("turn");
@@ -1847,8 +1822,18 @@ fn preparing_a_summary_needs_a_quiet_open_turn_and_only_main_activity_cancels_it
         }
         s.now += Duration::from_secs(12);
         s.settles();
+        assert_eq!(s.compacting_since(), None, "silence during {event}");
+        s.replay
+            .ingest_output_at("❯ quote Compacting conversation…\r\n".as_bytes(), s.now)
+            .unwrap();
+        s.settles();
+        assert_eq!(s.compacting_since(), None);
+        s.replay
+            .ingest_output_at("✻ Compacting conversation… (14m 56s)\r\n".as_bytes(), s.now)
+            .unwrap();
+        s.settles();
         assert_eq!(
-            visible(&s).is_some(),
+            s.compacting_since().is_some(),
             matches!(event, "child" | "none"),
             "{event}"
         );
@@ -1858,7 +1843,7 @@ fn preparing_a_summary_needs_a_quiet_open_turn_and_only_main_activity_cancels_it
         }
         s.assert_working_after(0);
         s.report(compacting(false));
-        assert_eq!(visible(&s), None);
+        assert_eq!(s.compacting_since(), None);
         s.stops("turn").assert_at_rest_after(1);
     }
     let mut idle = Session::new();
@@ -1866,7 +1851,7 @@ fn preparing_a_summary_needs_a_quiet_open_turn_and_only_main_activity_cancels_it
     idle.report(possible());
     idle.now += Duration::from_secs(12);
     idle.settles().assert_at_rest_after(0);
-    assert_eq!(visible(&idle), None);
+    assert_eq!(idle.compacting_since(), None);
 }
 
 #[test]
@@ -1874,19 +1859,7 @@ fn a_new_report_of_rest_after_manual_compaction_clears_the_line_without_a_turn()
     let mut s = Session::new();
     s.replay = provider_ready_for_agent_prompt().0;
     s.program("working").report(compacting(true));
-    assert!(
-        s.replay
-            .agent_runtime_state()
-            .unwrap()
-            .compacting_since_unix_ms
-            .is_some()
-    );
+    assert!(s.compacting_since().is_some());
     s.program("idle").settles().assert_at_rest_after(0);
-    assert_eq!(
-        s.replay
-            .agent_runtime_state()
-            .unwrap()
-            .compacting_since_unix_ms,
-        None
-    );
+    assert_eq!(s.compacting_since(), None);
 }

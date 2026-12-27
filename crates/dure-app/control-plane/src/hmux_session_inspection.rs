@@ -1168,6 +1168,27 @@ mod tests {
     /// inspection that lists no capability still reads its idle age, and a
     /// malformed age refuses without breaking ordinary inspection.
     #[test]
+    fn manual_compaction_keeps_the_idle_fence_for_switch_when_idle_and_the_rest_clock() {
+        let mut observed = inspection();
+        observed["controllerInputPending"] = json!(false);
+        observed["semanticIdleMs"] = json!("1000");
+        let read = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected()).unwrap()
+        };
+        let idle = read(&observed);
+        observed["agentRuntimeState"]["compacting_since_unix_ms"] = json!(123);
+        let manual = read(&observed);
+        assert_eq!(
+            manual.managed_stop_quiescence_fence().unwrap(),
+            idle.managed_stop_quiescence_fence().unwrap()
+        );
+        assert!(manual.is_agent_quiescent());
+        assert_eq!(manual.semantic_idle_age(), idle.semantic_idle_age());
+        observed["agentRuntimeState"]["activity"] = json!("working");
+        assert!(read(&observed).managed_stop_quiescence_fence().is_err());
+    }
+
+    #[test]
     fn semantic_idle_age_is_read_from_every_managed_host_without_breaking_ordinary_inspection() {
         for value in [
             json!(null),

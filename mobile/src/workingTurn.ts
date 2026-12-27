@@ -18,7 +18,7 @@ export function workingTurn({ workingSinceMs, compactingSinceMs, progressUnconfi
 }
 
 export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
-	if (state === "working" && turn.compactingSinceMs !== undefined) return t("common.compacting");
+	if ((state === "working" || state === "waiting") && turn.compactingSinceMs !== undefined) return t("common.compacting");
 	return t(state === "working" && turn.progressUnconfirmed
 		? "agents.progress.unconfirmed"
 		: AGENT_STATUS_MARK[state].labelKey);
@@ -30,6 +30,16 @@ export function workingWords(turn: LiveTurn): HTMLElement {
 	const words = element("span", "working-turn", stateWords("working", turn));
 	setWorkingTime(words, turn);
 	return words;
+}
+
+/** The existing status line in both kinds of chat. Only a visible
+ * compaction needs a clock here. */
+export function chatStatusClock(status: HTMLElement) {
+	let stop: (() => void) | undefined;
+	return (visible: boolean) => {
+		stop?.();
+		stop = visible && status.querySelector("[data-working-since]") ? followWorkingMinutes(status) : undefined;
+	};
 }
 
 /** A clock can be replaced without replacing or announcing the line. */

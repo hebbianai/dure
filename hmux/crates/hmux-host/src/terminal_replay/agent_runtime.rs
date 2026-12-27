@@ -151,7 +151,7 @@ pub struct AgentStateReportObservation {
     /// A compaction boundary, independent of any turn boundary. True
     /// begins it, false ends it. Absent on ordinary activity reports.
     pub compacting: Option<bool>,
-    /// A summary may be preparing in parallel. Only a quiet open turn can show it.
+    /// Background preparation. Wait for Claude's status line before showing it.
     pub compaction_pending: bool,
 }
 
@@ -962,7 +962,7 @@ impl TerminalReplay {
 
     /// A manual request or an explicit driver start is immediately visible.
     /// Claude may prepare an automatic summary in parallel. Only promote it
-    /// after ten quiet seconds in a foreground turn, timing from that point.
+    /// on seeing its status line in a foreground turn, timing from that point.
     pub(super) fn observe_compaction(
         &mut self,
         report: &AgentStateReportObservation,
@@ -987,12 +987,30 @@ impl TerminalReplay {
     }
 
     pub(super) fn advance_compaction(&mut self, now: Instant) {
-        if let Some((start, since)) = &mut self.compaction {
-            let elapsed = now.saturating_duration_since(*start);
-            if elapsed >= Duration::from_secs(45 * 60) {
-                self.compaction = None;
-            } else if since.is_none() && elapsed >= Duration::from_secs(10) {
-                *since = Some(super::unix_ms_now());
+        let Some((start, since)) = self.compaction else {
+            return;
+        };
+        if now.saturating_duration_since(start) >= Duration::from_secs(45 * 60) {
+            self.compaction = None;
+        } else if since.is_none() && self.compaction_checked_seq != Some(self.output_seq) {
+            // PreCompact can be background preparation. Only Claude's live
+            // status line confirms a pause, never silence or a quoted phrase.
+            self.compaction_checked_seq = Some(self.output_seq);
+            if (0..self.terminal.size().0).rev().any(|row| {
+                self.terminal.row_cells(row).is_ok_and(|cells| {
+                    let text = super::approval_dialog::text_of(&cells);
+                    let status = text
+                        .trim()
+                        .trim_start_matches(['✻', '✽', '✶', '✳', '✢', '·', '*'])
+                        .trim_start();
+                    status
+                        .strip_prefix("Compacting conversation")
+                        .is_some_and(|rest| {
+                            rest.is_empty() || rest.starts_with('…') || rest.starts_with("...")
+                        })
+                })
+            }) {
+                self.compaction = Some((now, Some(super::unix_ms_now())));
             }
         }
     }

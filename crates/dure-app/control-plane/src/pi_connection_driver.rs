@@ -204,8 +204,8 @@ impl Relay for State {
                 "message_end"
                 | "agent_settled"
                 | "agent_start"
-                | "auto_compaction_start"
-                | "auto_compaction_end"
+                | "compaction_start"
+                | "compaction_end"
                 | "tool_execution_start"
                 | "tool_execution_end",
             ) => {
@@ -224,8 +224,12 @@ impl Relay for State {
 #[test]
 fn compaction_edges_wake_the_pi_session_without_a_message() {
     let mut relay = State::default();
-    for kind in ["auto_compaction_start", "auto_compaction_end"] {
-        let output = relay.on_agent(json!({"type":kind})).unwrap();
+    // @earendil-works/pi-coding-agent 0.85.1, AgentSession.compact (aborted).
+    for event in [
+        json!({"type":"compaction_start","reason":"manual"}),
+        json!({"type":"compaction_end","reason":"manual","aborted":true,"willRetry":false}),
+    ] {
+        let output = relay.on_agent(event).unwrap();
         assert!(matches!(&output[..],[Output::Client(message)] if message["method"]=="pi/changed"));
     }
 }

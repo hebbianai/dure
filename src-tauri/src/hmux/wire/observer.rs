@@ -40,7 +40,7 @@ pub struct ObserverAgentRuntimeState {
     /// without one and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
-    /// This compaction's start on the Host clock, only while working.
+    /// This compaction's start on the Host clock, even between turns.
     /// Older Hosts omit it and older readers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting_since_unix_ms: Option<u64>,

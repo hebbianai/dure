@@ -197,12 +197,6 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
     /// with its newest history; later ones read only what Pi appended.
     async fn sync(&self, projection: &mut Projection) -> Result<ProjectedHistory, Error> {
         let state = self.client.state().await?;
-        if self
-            .compaction
-            .observe(state.is_compacting && state.pending_ui.is_empty())
-        {
-            let _ = self.service.invalidate_runtime(&self.binding).await;
-        }
         let mut entries = match projection.entries.take() {
             Some(mut entries) => {
                 self.client.read_newer(&mut entries).await?;
@@ -256,6 +250,15 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         if newest != NewestTurn::Running {
             self.settle_active_turn(projection, &history, newest)
                 .await?;
+        }
+        let compacting = state.is_compacting
+            && state.pending_ui.is_empty()
+            && projection
+                .active
+                .as_ref()
+                .is_some_and(|turn| projection.stopped.as_ref() != Some(&turn.client_message_id));
+        if self.compaction.observe(compacting) {
+            let _ = self.service.invalidate_runtime(&self.binding).await;
         }
         let mut pending = BTreeMap::new();
         let mut requests = Vec::new();
@@ -419,20 +422,11 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for PiTimelineBr
 }
 
 impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
-    fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
-        Box::pin(async move {
-            // The pi/changed handler already sampled this session.
-            let projection = self.projection.lock().await;
-            if !self.connected.load(Ordering::SeqCst)
-                || projection
-                    .active
-                    .as_ref()
-                    .is_none_or(|turn| projection.stopped.as_ref() == Some(&turn.client_message_id))
-            {
-                return None;
-            }
-            self.compaction.since()
-        })
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.connected
+            .load(Ordering::SeqCst)
+            .then(|| self.compaction.since())
+            .flatten()
     }
 
     fn start_turn<'a>(

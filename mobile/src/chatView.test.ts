@@ -594,6 +594,18 @@ describe("the chat view", () => {
       );
     });
 
+    it("uses the compaction clock for a manual compaction at rest and during a turn", async () => {
+      const { container } = open({ now: () => 3 * MINUTE });
+      controller?.setVisible(true);
+      await flush();
+      for (const activity of ["waiting", "working"] as const) {
+        controller?.observe(runtime({ activity, compactingSinceMs: MINUTE }));
+        expect(container.querySelector(".chat__status")?.textContent).toContain("Compacting · 2 min");
+      }
+      controller?.observe(runtime());
+      expect(container.querySelector(".chat__status")?.textContent).not.toContain("Compacting");
+    });
+
     it("explains a compaction without changing where the message waits", async () => {
       const { options, container } = open({ agentName: "reader", promptWhileWorking: true });
       controller?.observe(working({ compactingSinceMs: Date.now() }));

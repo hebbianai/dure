@@ -64,6 +64,7 @@ import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentatio
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
+import { chatStatusClock, type LiveTurn, workingWords } from "./workingTurn";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
@@ -87,6 +88,7 @@ import { createRequestPresses } from "./requestPress";
 import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 
 export interface AgentChatViewOptions {
+  readonly works?: () => true | LiveTurn | undefined;
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
   /** `undefined`: the approval sheet did not pass, so nothing was sent. */
@@ -114,6 +116,7 @@ export interface AgentChatViewOptions {
 }
 
 export interface AgentChatController {
+  listed(): void;
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
   setVisible(visible: boolean): void;
@@ -382,6 +385,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   };
 
+  const followStatus = chatStatusClock(status);
   const paintStatus = () => {
     const parts: Node[] = [];
     if (fallback) {
@@ -403,7 +407,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) {
-        parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+        const turn = options.works?.();
+        parts.push(loader(12), typeof turn === "object" && turn.compactingSinceMs !== undefined
+          ? workingWords(turn) : element("span", undefined, t("chat.status.working")));
       }
     } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
       // Hooks that don't run are no conversation yet.
@@ -411,6 +417,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
     status.replaceChildren(...parts);
     status.hidden = parts.length === 0;
+    followStatus(visible && !disposed);
   };
 
   const answer = async (
@@ -788,12 +795,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    listed: paintStatus,
     mount(container) {
       frame.mount(container);
     },
     setVisible(next) {
       if (visible === next) return;
       visible = next;
+      followStatus(visible);
       if (visible) {
         void refresh();
       } else {
@@ -806,6 +815,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     },
     dispose() {
       disposed = true;
+      followStatus(false);
       resetQueueWait();
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;

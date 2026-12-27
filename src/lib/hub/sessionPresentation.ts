@@ -203,9 +203,11 @@ export function sessionPresentation(
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
+			compactingSinceMs: row.now.compactingSinceMs,
+		}),
 		...(row.displayState === "working" && row.now?.kind === "responding" && {
 			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
-			...(row.now.compactingSinceMs !== undefined && { compactingSinceMs: row.now.compactingSinceMs }),
 			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
 			...(row.now.reported && { programReport: row.now.reported }),
 		}),

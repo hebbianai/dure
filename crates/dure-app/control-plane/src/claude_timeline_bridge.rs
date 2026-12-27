@@ -829,8 +829,8 @@ where
     S: AgentTimelineStore + 'static,
     T: ClaudeDch1Transport,
 {
-    fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
-        Box::pin(async move { self.transport.compacting_since(&self.identity) })
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.transport.compacting_since(&self.identity)
     }
 
     fn start_turn<'a>(

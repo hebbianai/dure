@@ -608,7 +608,7 @@ pub struct AgentRuntimeStateProjection {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
-    /// This compaction's start on the Host clock, only while working.
+    /// This compaction's start on the Host clock. A manual one can run between turns.
     /// Older Hosts omit it and older readers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting_since_unix_ms: Option<u64>,
@@ -1519,7 +1519,7 @@ pub struct AgentStateReport {
     /// begins it, false ends it. Absent on ordinary activity reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<bool>,
-    /// A summary may be preparing in parallel. Only a quiet open turn can show it.
+    /// Background preparation. Wait for Claude's status line before showing it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub compaction_pending: bool,
 }

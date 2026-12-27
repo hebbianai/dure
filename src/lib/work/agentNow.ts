@@ -88,12 +88,15 @@ export function agentNow(
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
 	const { runtime, observed } = facts;
+	const compactingSinceMs = facts.chatCompactingSinceMs ??
+		(observed !== false && runtime?.lifecycle === "running" ? runtime.compactingSinceUnixMs : undefined);
+	// A manual /compact can run at the prompt without opening a turn.
+	if (display === "waiting" && compactingSinceMs !== undefined) {
+		return { kind: "responding", display: "working", compactingSinceMs };
+	}
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
 		const sinceMs = workingSinceMs(facts);
-		const compactingSinceMs = display === "working"
-			? facts.chatCompactingSinceMs ?? (observed !== false && runtime && runs(runtime) ? runtime.compactingSinceUnixMs : undefined)
-			: undefined;
 		// As the pane's own badge reads it, and never from a snapshot no live
 		// stream supports.
 		const unconfirmed =
@@ -104,7 +107,7 @@ export function agentNow(
 		return {
 			kind: "responding",
 			display,
-			...(compactingSinceMs !== undefined && { compactingSinceMs }),
+			...(display === "working" && compactingSinceMs !== undefined && { compactingSinceMs }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
 			...(unconfirmed && compactingSinceMs === undefined ? { unconfirmed: true } : {}),

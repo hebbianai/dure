@@ -167,6 +167,12 @@ fn a_reading_fills_the_rows_state_and_activity_with_no_screen() {
     let served = rows.served("a", T0).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("waiting"));
     assert_eq!(served.activity_at, None, "a first reading dates nothing");
+    let mut manual = idle(0);
+    manual.compacting_since_unix_ms = Some(T0);
+    rows.read("b", 1, manual, T0);
+    let served = rows.served("b", T0).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.compacting_since_ms, Some(T0));
 
     rows.read("a", 2, working(0), T0 + 5_000);
     let served = rows.served("a", T0 + 5_000).unwrap();

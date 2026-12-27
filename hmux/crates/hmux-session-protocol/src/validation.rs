@@ -642,7 +642,7 @@ fn validate_agent_runtime_state_projection(
     }
     if projection.compacting_since_unix_ms.is_some()
         && (projection.lifecycle != AgentRuntimeLifecycle::Running
-            || projection.activity != AgentRuntimeActivity::Working
+            || projection.attention != AgentRuntimeAttention::None
             || projection.background_work)
     {
         return Err(inconsistent("agent_runtime_state.compacting_since_unix_ms"));

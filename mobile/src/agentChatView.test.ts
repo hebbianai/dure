@@ -1,3 +1,4 @@
+import { turnClock } from "./computerClock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentChatController,
@@ -99,6 +100,21 @@ afterEach(() => {
 });
 
 describe("the chat of a chat-owned agent", () => {
+  it("reads the compaction clock from the live listing without a timeline change", async () => {
+    const current = { compactingSinceMs: 60_000, turnClock: turnClock(180_000, () => 1) };
+    let works: typeof current | undefined = current;
+    const { container } = open({
+      fetch: async () => answer(timeline({ turn: { turn_id: "turn-2" } })),
+      works: () => works,
+    });
+    await flush();
+    const status = () => container.querySelector(".chat__status")?.textContent;
+    expect(status()).toContain("Compacting · 2 min");
+    works = undefined;
+    controller?.listed();
+    expect(status()).toContain(t("chat.status.working"));
+  });
+
   it("draws messages and a tool by name and state", async () => {
     const { container } = open();
     await flush();

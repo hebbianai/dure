@@ -600,6 +600,7 @@ pub struct TerminalReplay {
     // Presentation only. A manual compaction has no turn to finish, so
     // keep the underlying provider state, including its work identity.
     compaction: Option<(Instant, Option<u64>)>,
+    compaction_checked_seq: Option<u64>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
@@ -1040,6 +1041,7 @@ impl TerminalReplay {
             synchronized_update: Default::default(),
             last_output_at: None,
             compaction: None,
+            compaction_checked_seq: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),

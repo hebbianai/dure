@@ -509,14 +509,7 @@ fn a_conversation_is_reported_only_once_its_transcript_exists() {
 #[test]
 fn compaction_belongs_only_to_the_main_conversation() {
     for trigger in ["auto", "manual"] {
-        for (name, began) in [
-            ("PreCompact", true),
-            ("PostCompact", false),
-            ("PostToolUse", false),
-            ("Interrupt", false),
-            ("SessionEnd", false),
-            ("SessionStart", false),
-        ] {
+        for (name, began) in [("PreCompact", true), ("SessionStart", false)] {
             let input = with(
                 event(name),
                 serde_json::json!({"trigger":trigger, "source":"compact"}),

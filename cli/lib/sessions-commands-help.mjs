@@ -119,7 +119,8 @@ backgroundWork, compactingSinceMs, queuedInputs}); it is null on every other row
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
 During compaction ACTIVITY shows compacting and its age. In --json activity stays
-working and runtime.agentRuntimeState.compactingSinceMs (chatRuntime.compactingSinceMs
+working during a turn or waiting between turns. The optional field
+runtime.agentRuntimeState.compactingSinceMs (chatRuntime.compactingSinceMs
 for Chat) gives the start of this compaction in Unix milliseconds when known.
 After a turn, ACTIVITY shows waiting+background, activity working and
 backgroundWork true while work its provider started, such as a shell or a

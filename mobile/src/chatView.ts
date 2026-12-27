@@ -46,7 +46,7 @@ import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork"
 import type { RemoteSession } from "./sessions";
 import { type ChatAnswerOptions, createChatAnswers } from "./chatAnswers";
 import { createQuestionCard } from "./chatQuestionCard";
-import { type Clock, computerClock } from "./computerClock";
+import { type Clock, computerClock, turnClock } from "./computerClock";
 import {
   agentReadiness,
   attentionNotice,
@@ -70,6 +70,7 @@ import {
 } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
+import { chatStatusClock, workingWords } from "./workingTurn";
 import type { AskImage } from "./chatImages";
 import {
   afterDelivery,
@@ -417,6 +418,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     );
   };
 
+  const followStatus = chatStatusClock(status);
   const paintStatus = () => {
     const state = readiness();
     const empty = list.childElementCount === 0 && !queued && !sent;
@@ -441,9 +443,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
     } else if (!transcript) {
       parts.push(loader(12));
       say("chat.loading");
+    } else if (runtime?.compactingSinceMs !== undefined) {
+      parts.push(loader(12), workingWords({ compactingSinceMs: runtime.compactingSinceMs, turnClock: turnClock(now(), now) }));
     } else if (state === "working") {
       parts.push(loader(12));
-      say(runtime?.compactingSinceMs !== undefined ? "common.compacting" : "chat.status.working");
+      say("chat.status.working");
     } else if (state === "exited") {
       say("chat.status.exited");
     } else if (empty) {
@@ -451,6 +455,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
     status.replaceChildren(...parts);
     status.hidden = parts.length === 0;
+    followStatus(visible && !disposed);
   };
 
   const shownApproval = () => {
@@ -843,6 +848,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     setVisible(next) {
       if (visible === next) return;
       visible = next;
+      followStatus(visible);
       if (visible) {
         void refresh();
         void refreshBackground();
@@ -856,6 +862,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     },
     dispose() {
       disposed = true;
+      followStatus(false);
       answers.dispose();
       stopPolling();
       holdWatch();

@@ -159,15 +159,13 @@ impl CompactionClock {
     }
 }
 
-pub type CompactionFuture<'a> = Pin<Box<dyn Future<Output = Option<u64>> + Send + 'a>>;
-
 /// Provider-private command adapter. Event translation travels in the opposite
 /// direction through `commit_provider_event`; the common service never branches
 /// on provider identity.
 pub trait AgentProviderCommands: Send + Sync {
     /// Live activity only. Never creates or completes a timeline turn.
-    fn compacting_since_ms(&self) -> CompactionFuture<'_> {
-        Box::pin(async { None })
+    fn compacting_since_ms(&self) -> Option<u64> {
+        None
     }
 
     fn start_turn<'a>(

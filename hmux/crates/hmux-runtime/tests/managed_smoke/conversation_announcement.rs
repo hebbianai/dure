@@ -220,28 +220,34 @@ fn a_fresh_observer_sees_a_manual_compaction_and_no_finished_turn() {
     let id = "conversation-first";
     fixture.write_transcript(id);
     fixture.run("pane", "startup", session_start("startup", id));
-    for (event, working) in [("PreCompact", true), ("PostCompact", false)] {
-        fixture.run(
-            "pane",
-            event,
-            serde_json::json!({
-                "hook_event_name": event, "session_id": id, "trigger": "manual"
-            }),
-        );
-        let observer = fixture.observer();
-        let state = observer
-            .attachment()
-            .initial_snapshot
-            .agent_runtime_state
-            .as_ref()
-            .unwrap();
-        assert_eq!(state.compacting_since_unix_ms.is_some(), working);
-        assert_eq!(
-            state.activity == hmux_client::AgentRuntimeActivity::Working,
-            working
-        );
-        assert_eq!(state.turn_completed_count, "0");
-        observer.detach().unwrap();
+    for (name, event) in [
+        (
+            "begin",
+            serde_json::json!({"hook_event_name":"PreCompact","session_id":id,"trigger":"manual"}),
+        ),
+        ("end", session_start("compact", id)),
+    ] {
+        fixture.run("pane", name, event);
+        // PreCompact returns before the asynchronous report reaches the Host.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let observer = fixture.observer();
+            let state = observer
+                .attachment()
+                .initial_snapshot
+                .agent_runtime_state
+                .as_ref()
+                .unwrap();
+            assert_eq!(state.activity, hmux_client::AgentRuntimeActivity::Waiting);
+            assert_eq!(state.turn_completed_count, "0");
+            let visible = state.compacting_since_unix_ms.is_some();
+            observer.detach().unwrap();
+            if visible == (name == "begin") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name}");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

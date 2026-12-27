@@ -501,13 +501,11 @@ async fn activity(
         .map_err(unavailable)?
         .unwrap_or(0);
     let compacting_since_ms = if working && attention == ConversationAttention::None {
-        match runtimes.for_stop(&binding) {
-            Ok(commands) => commands
-                .compacting_since_ms()
-                .await
-                .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS),
-            Err(_) => None,
-        }
+        runtimes
+            .for_stop(&binding)
+            .ok()
+            .and_then(|commands| commands.compacting_since_ms())
+            .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS)
     } else {
         None
     };

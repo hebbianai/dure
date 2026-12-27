@@ -143,7 +143,7 @@ function programStatus(value, lifecycle) {
 }
 
 function compaction(state, since) {
-  return state.lifecycle === "running" && state.activity === "working" && Number.isSafeInteger(since) && since > 0
+  return state.lifecycle === "running" && Number.isSafeInteger(since) && since > 0
     ? { compactingSinceMs: since } : {};
 }
 

@@ -197,7 +197,7 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
 function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
-	if (item.view && workItemWorks(item)) {
+	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
 		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
 			return { working: workingWords(item.view), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };

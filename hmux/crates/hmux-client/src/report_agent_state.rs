@@ -23,11 +23,11 @@ use hmux_session_protocol::{
     MANAGED_AUTHORIZATION_GRANT_CAPABILITY, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProviderConversationIdentityReport,
 };
-use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
 use hmux_session_protocol::{
-    AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
+    AGENT_STATE_REPORT_COMPACTION_CAPABILITY, AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
     AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure,
 };
+use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
 use serde::Serialize;
 use std::fmt;
 #[cfg(feature = "local-runtime")]
@@ -148,7 +148,7 @@ pub struct AgentStateReport {
     /// A compaction boundary, independent of any turn boundary. True
     /// begins it, false ends it. Absent on ordinary activity reports.
     pub compacting: Option<bool>,
-    /// A summary may be preparing in parallel. Only a quiet open turn can show it.
+    /// Background preparation. Wait for Claude's status line before showing it.
     pub compaction_pending: bool,
 }
 
@@ -225,6 +225,10 @@ impl AgentStateReport {
         }
         if !supports(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY) {
             self.turn_failure = None;
+        }
+        if !supports(AGENT_STATE_REPORT_COMPACTION_CAPABILITY) {
+            self.compacting = None;
+            self.compaction_pending = false;
         }
         if !supports(AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY) {
             self.resolved_startup_gate = None;
@@ -708,6 +712,9 @@ impl LocalSession {
         }
         if report.turn_failure.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY);
+        }
+        if report.compacting.is_some() || report.compaction_pending {
+            optional_capabilities.push(AGENT_STATE_REPORT_COMPACTION_CAPABILITY);
         }
         if report.resolved_startup_gate.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY);
@@ -1524,6 +1531,30 @@ pub(crate) mod tests {
         ] {
             let error = session.report_agent_state(invalid, None).unwrap_err();
             assert_eq!(error.code(), "hmux_invalid_agent_state_report");
+        }
+    }
+
+    #[test]
+    fn compaction_downgrades_without_losing_the_ordered_report() {
+        let plain = AgentStateReport {
+            resolved_startup_gate: None,
+            ..signed_in_report()
+        };
+        for (compacting, compaction_pending) in
+            [(Some(true), false), (Some(false), false), (None, true)]
+        {
+            let report = AgentStateReport {
+                compacting,
+                compaction_pending,
+                ..plain.clone()
+            };
+            assert_eq!(report.clone().for_host(|_| false), plain);
+            assert_eq!(
+                report
+                    .clone()
+                    .for_host(|name| name == "agent_state_report_compaction_v1"),
+                report
+            );
         }
     }
 

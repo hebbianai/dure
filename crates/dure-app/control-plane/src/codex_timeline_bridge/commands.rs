@@ -4,14 +4,11 @@ impl<S> AgentProviderCommands for CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
 {
-    fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
-        Box::pin(async move {
-            if self.connected.load(Ordering::SeqCst) {
-                self.compaction.since()
-            } else {
-                None
-            }
-        })
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.connected
+            .load(Ordering::SeqCst)
+            .then(|| self.compaction.since())
+            .flatten()
     }
 
     fn start_turn<'a>(

@@ -234,7 +234,7 @@ export function useHubSidebarLayoutForSpaces(
 				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 				restingAfterFailure[agent.id],
 			);
-			if (displayState !== "working") return { displayState };
+			if (displayState !== "working" && displayState !== "waiting") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
 			const chat = structuredAgentTierInputs(agent, tiers, undefined);
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);

@@ -1809,7 +1809,7 @@ test("a live status times just one compaction without adding a timeline event", 
 	let output;
 	const changes = [];
 	observed.onCompaction = (since) => changes.push(since);
-	const status = (status) => ({ type: "system", subtype: "status", status, session_id: SESSION_ID });
+	const status = (status) => ({ type: "system", subtype: "status", status, session_id: SESSION_ID, uuid: crypto.randomUUID() });
 	const controller = await createController(prepared, observed, steeredQuery(observed, (stream) => {
 		output = stream;
 		stream.push(status("compacting"));
@@ -1817,7 +1817,6 @@ test("a live status times just one compaction without adding a timeline event", 
 	assert.equal(controller.compactingSinceMs(), undefined);
 	const turn = controller.startTurn({ clientMessageId: "compact-turn", input: "build" });
 	await waitForCondition(() => controller.compactingSinceMs() > 0);
-	output.push({ ...status(null), parent_tool_use_id: "child" });
 	output.push(status("compacting"));
 	output.push(status("requesting"));
 	await waitForCondition(() => controller.compactingSinceMs() === undefined);
