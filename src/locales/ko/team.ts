@@ -47,7 +47,7 @@ export const team: Record<string, string> = {
 	"team.versions": "이전 버전 {count}개",
 	"team.versions.one": "이전 버전 1개",
 	"team.versions.some": "이전 버전",
-	"team.versions.newer": "새 버전이 있습니다",
+	"team.versions.newer": "새 버전으로 가기",
 	"team.thread.title": "스레드",
 	"team.thread.replies": "답장 {count}개",
 	"team.thread.replies.one": "답장 1개",

@@ -300,19 +300,17 @@ async fn query_answer(
     mut asked: Decided<Answer>,
 ) -> Result<Value, BackendDispatchError> {
     if let Decided::Done(answer) = &mut asked {
-        // A client counts what is unread from the messages it is told of,
-        // and one with a newer version is not: it reads the counts again.
-        let versions = answer
-            .messages_mut()
-            .iter()
-            .any(|message| message.replaces.is_some());
-        if let Answer::Watched(watched) = answer {
-            watched.gap |= versions;
-        }
         if !reads.iter().any(|feature| feature == MESSAGES_REPLACE) {
+            let mut versions = false;
             for message in answer.messages_mut() {
-                message.replaces = None;
+                versions |= message.replaces.take().is_some();
                 message.replaced_by = None;
+            }
+            // It counts what is unread from the messages it is told of, and
+            // one with a newer version is not. As it can't tell which, it
+            // reads the counts again.
+            if let Answer::Watched(watched) = answer {
+                watched.gap |= versions;
             }
         }
         // The authorized answer already exists. What stands beside a message

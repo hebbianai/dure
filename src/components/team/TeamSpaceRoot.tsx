@@ -17,7 +17,6 @@ import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamF
 import { attachTeamWindowServices } from "@/lib/team/teamWindowServices";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { createPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
-import { messageFeatures } from "@/lib/team/client/messageFeatures";
 import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
@@ -118,18 +117,16 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	}, [link, paused]);
 	const organization = personal?.workspace?.organization;
 	const person = personal?.workspace?.person;
-	// As one word, so the same features do not make another client.
-	const reads = personal?.workspace?.reads?.join(" ");
 	const client = useMemo(() => {
 		if (organization === undefined || person === undefined) return team;
-		const mine = createPersonalTeamClient({ organization, person, ...messageFeatures(reads?.split(" ")) }, personalCalls, {
+		const mine = createPersonalTeamClient({ organization, person }, personalCalls, {
 			known: currentLocalAgents,
 			personName: t("team.personal.you"),
 			visible: seen,
 			onVisible: onSeen,
 		});
 		return withPersonalTeamClient({ organization, client: mine }, team);
-	}, [team, organization, person, reads]);
+	}, [team, organization, person]);
 	// The personal client names this computer's agents when people are read,
 	// and nothing the host tells says one is named otherwise now.
 	const attach = useMemo(

@@ -111,7 +111,8 @@ async fn a_file_of_the_same_name_is_told_of_and_replaces_nothing() {
 }
 
 /// An open client counts what is unread from the messages it is told of. A
-/// newer version leaves one fewer, so the watch has it read the list again.
+/// newer version leaves one fewer, so the watch has it read the list again,
+/// unless it says that it reads versions: it then knows from the message.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watcher_reads_its_counts_again_after_a_newer_version() {
     let (_root, state) = with_lead().await;
@@ -132,6 +133,15 @@ async fn a_watcher_reads_its_counts_again_after_a_newer_version() {
     send_plan(&state, "three", Some(replaces)).await;
     let told = watch(Some(&plain["cursor"])).await;
     assert_eq!(told["gap"], true, "{told}");
+    let body = json!({
+        "schemaVersion": 1, "limit": 50, "cursor": plain["cursor"],
+        "reads": ["messages.replace.v1"],
+    });
+    let told = personal(&state, "team.personal_watch", body).await.unwrap();
+    let told = &told["answer"]["with"];
+    assert_eq!(told["gap"], false, "{told}");
+    let sent = &told["events"][0]["replaces"];
+    assert_eq!(sent["first"], first["result"]["kept"]["seq"], "{told}");
 }
 
 /// Only a client that says it reads versions is sent which message replaces

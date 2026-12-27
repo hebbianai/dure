@@ -47,7 +47,7 @@ export const team: Record<string, string> = {
 	"team.versions": "{count} 个较早版本",
 	"team.versions.one": "1 个较早版本",
 	"team.versions.some": "较早版本",
-	"team.versions.newer": "有更新的版本",
+	"team.versions.newer": "前往更新的版本",
 	"team.thread.title": "话题",
 	"team.thread.replies": "{count} 条回复",
 	"team.thread.replies.one": "1 条回复",

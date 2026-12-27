@@ -1,5 +1,5 @@
 import { ArrowDown } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -41,7 +41,7 @@ export function TeamVersions({
 	const partial = versions.partial && snapshot.earlier?.has(conversation) === true;
 	const failed = useEffectEvent((notice: TeamNotice) => {
 		showToast(noticeText(notice, personalPage));
-		setOpen(false);
+		if (messages.length === 0) setOpen(false);
 	});
 	const [pages, setPages] = useState(0);
 	useEffect(() => {
@@ -57,7 +57,21 @@ export function TeamVersions({
 		};
 		// `pages`: the page that came is followed by the one before it.
 	}, [open, partial, pages, actions, conversation]);
-	if (messages.length === 0 && !partial) return null;
+	// Every one of them was read, and none is folded: the person is taken to
+	// the last one that stays in its place, or told that they are gone.
+	const none = messages.length === 0 && !partial;
+	const { stays } = versions;
+	useEffect(() => {
+		if (!open || !none) return;
+		setOpen(false);
+		if (stays === undefined) showToast(t("team.message.notHere"));
+		else useChannelsView.getState().goToMessage(conversation, stays);
+	}, [open, none, stays, conversation]);
+	const askedRef = useRef<HTMLLIElement>(null);
+	useEffect(() => {
+		if (open && wanted) askedRef.current?.scrollIntoView?.({ block: "nearest" });
+	}, [open, wanted]);
+	if (none) return null;
 	return (
 		<Disclosure
 			size="meta"
@@ -79,7 +93,7 @@ export function TeamVersions({
 			{open && (
 				<ol className="m-0 flex list-none flex-col gap-3 p-0 pt-1">
 					{messages.map((version) => (
-						<li key={version.seq} className="flex min-w-0 flex-col gap-1">
+						<li key={version.seq} ref={version.seq === asked ? askedRef : undefined} className="flex min-w-0 flex-col gap-1">
 							<time
 								dateTime={new Date(version.createdAtMs).toISOString()}
 								className="text-meta text-muted-foreground tabular-nums"

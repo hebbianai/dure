@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { messageVersions } from "@/lib/team/messageVersions";
+import { messageVersions, replacedMessages } from "@/lib/team/messageVersions";
 import type { TeamMessage } from "@/lib/team/teamModel";
 
 const said = (seq: number, extra: Partial<TeamMessage> = {}): TeamMessage => ({
@@ -21,7 +21,7 @@ const later = (seq: number, of: number, extra: Partial<TeamMessage> = {}) => sai
 const shown = (messages: readonly TeamMessage[]) => {
 	const { under, folded, newer } = messageVersions(messages, "me");
 	return {
-		under: Object.fromEntries([...under].map(([seq, { messages: each, partial }]) => [seq, [each.map((m) => m.seq), partial]])),
+		under: Object.fromEntries([...under].map(([seq, { messages: each, partial, stays }]) => [seq, [each.map((m) => m.seq), partial, ...(stays ? [stays] : [])]])),
 		folded: [...folded],
 		newer: Object.fromEntries(newer),
 	};
@@ -44,13 +44,22 @@ describe("the versions of a message", () => {
 	it("leaves one the person answered where it is, and says which is newer", () => {
 		// They wrote while 2 was the newest: that is about 2, not about 1.
 		expect(shown([first(1, 2), later(2, 1, { replacedBy: 4 }), mine(3), later(4, 1)])).toEqual({
-			under: { 4: [[1], false] },
+			under: { 4: [[1], false, 2] },
 			folded: [1],
 			newer: { 2: 4 },
 		});
 		// Quoted later, or replied to in its thread.
-		expect(shown([first(1, 2), later(2, 1), mine(3, { answers: { seq: 1 } })])).toEqual({ under: {}, folded: [], newer: { 1: 2 } });
+		expect(shown([first(1, 2), later(2, 1), mine(3, { answers: { seq: 1 } })])).toEqual({ under: { 2: [[], false, 1] }, folded: [], newer: { 1: 2 } });
 		expect(shown([said(1, { replacedBy: 2, replies: 1 }), later(2, 1)]).newer).toEqual({ 1: 2 });
+	});
+
+	it("knows a newer version before it is told what that one replaced", () => {
+		expect(shown([said(1), later(2, 1)])).toEqual({ under: { 2: [[1], false] }, folded: [1], newer: {} });
+		// The newest was deleted, and 2 still names it.
+		const deleted = [first(1, 2), later(2, 1, { replacedBy: 3 }), later(3, 1, { deletedAtMs: 9 })];
+		expect(shown(deleted).under).toEqual({ 2: [[1], false] });
+		expect([...replacedMessages(deleted)]).toEqual([1]);
+		expect([...replacedMessages([said(1), later(2, 1), said(3)])]).toEqual([1]);
 	});
 
 	it("counts no deleted one, and folds nothing under one", () => {

@@ -4,11 +4,14 @@
 // are about it.
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 
-/** The earlier versions folded under a message, oldest first. */
+/** The earlier versions of a message, as they show with it. */
 export interface EarlierVersions {
+	/** The ones folded under it, oldest first. */
 	messages: readonly TeamMessage[];
 	/** Older ones may come with the messages before the first one held. */
 	partial: boolean;
+	/** The number of the last one that stays in its own place. */
+	stays?: number;
 }
 
 export interface MessageVersions {
@@ -21,40 +24,51 @@ export interface MessageVersions {
 }
 
 const isShown = (message: TeamMessage) => message.deletedAtMs === undefined && message.shownAs !== "removed";
-/** What every version of one message has in common. */
-const chainOf = (message: TeamMessage) => message.replaces?.first ?? message.seq;
+
+/** The messages sent as versions of one, by the number of the first, each in
+ * order. Told from the messages alone: that an earlier one was replaced, or
+ * is the newest again, may be heard later than what made it so. */
+function chainsOf(messages: readonly TeamMessage[]): ReadonlyMap<number, readonly TeamMessage[]> {
+	const chains = new Map<number, TeamMessage[]>();
+	for (const { replaces } of messages) if (replaces) chains.set(replaces.first, []);
+	if (chains.size > 0) for (const message of messages) chains.get(message.replaces?.first ?? message.seq)?.push(message);
+	return chains;
+}
+
+/** The numbers of the messages a newer version stands for. */
+export function replacedMessages(messages: readonly TeamMessage[]): ReadonlySet<number> {
+	return new Set([...chainsOf(messages).values()].flatMap((chain) => chain.filter(isShown).slice(0, -1).map(({ seq }) => seq)));
+}
 
 /** How the versions among `messages`, which are in order, show to `viewer`. */
 export function messageVersions(messages: readonly TeamMessage[], viewer: PrincipalId): MessageVersions {
-	const newest = new Map<number, TeamMessage>();
-	for (const message of messages)
-		if (message.replaces && message.replacedBy === undefined && isShown(message)) newest.set(chainOf(message), message);
 	const under = new Map<number, EarlierVersions>();
 	const folded = new Set<number>();
 	const newer = new Map<number, number>();
-	if (newest.size === 0) return { under, folded, newer };
+	const chains = chainsOf(messages);
+	if (chains.size === 0) return { under, folded, newer };
 	const own = messages.filter((message) => message.author === viewer);
 	/** The person replied to it, or wrote while it was the newest version. */
-	const answered = ({ seq, replacedBy = seq, replies }: TeamMessage) =>
-		replies > 0 || own.some((said) => said.answers?.seq === seq || (said.seq > seq && said.seq < replacedBy));
-	const earlier = new Map<number, TeamMessage[]>();
-	for (const message of messages) {
-		const now = newest.get(chainOf(message));
-		if (!now || message.replacedBy === undefined || !isShown(message)) continue;
-		if (answered(message)) {
-			newer.set(message.seq, now.seq);
-			continue;
-		}
-		folded.add(message.seq);
-		const versions = earlier.get(now.seq);
-		if (versions) versions.push(message);
-		else earlier.set(now.seq, [message]);
-	}
+	const answered = ({ seq, replies }: TeamMessage, next: number) =>
+		replies > 0 || own.some((said) => said.answers?.seq === seq || (said.seq > seq && said.seq < next));
 	const start = messages[0]?.seq ?? 0;
-	for (const [first, { seq }] of newest) {
-		const partial = first < start;
-		const versions = earlier.get(seq) ?? [];
-		if (partial || versions.length > 0) under.set(seq, { messages: versions, partial });
+	for (const [first, chain] of chains) {
+		const newest = chain.filter(isShown).pop();
+		if (!newest?.replaces) continue;
+		const versions: TeamMessage[] = [];
+		let stays: number | undefined;
+		for (const [index, message] of chain.entries()) {
+			if (message.seq >= newest.seq) break;
+			if (!isShown(message)) continue;
+			if (answered(message, chain[index + 1].seq)) {
+				newer.set(message.seq, newest.seq);
+				stays = message.seq;
+			} else {
+				folded.add(message.seq);
+				versions.push(message);
+			}
+		}
+		under.set(newest.seq, { messages: versions, partial: first < start, ...(stays === undefined ? {} : { stays }) });
 	}
 	return { under, folded, newer };
 }

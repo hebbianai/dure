@@ -6,7 +6,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
-import { messageFeatures } from "@/lib/team/client/messageFeatures";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
 import type { SecretCalls } from "@/lib/team/client/secretActions";
 import { record } from "@/lib/team/client/wireReaders";
@@ -93,7 +92,7 @@ export function readPersonalStatus(value: unknown): PersonalSpaceStatus | undefi
 	if (!personal.on) return { offered: true, on: false };
 	const { organizationId, person } = personal;
 	if (typeof organizationId === "string" && typeof person === "string")
-		return { offered: true, on: true, workspace: { organization: organizationId, person, ...messageFeatures(personal.features) } };
+		return { offered: true, on: true, workspace: { organization: organizationId, person } };
 	return { offered: true, on: true, unavailable: true };
 }
 

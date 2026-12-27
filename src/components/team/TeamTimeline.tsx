@@ -25,6 +25,8 @@ export const JUMP_MARK_MS = 1800;
 /** How long a page of earlier messages may take before the timeline says it
  * is being read. */
 export const EARLIER_QUIET_MS = 300;
+/** Fewer rows than this may not fill the view. */
+const FEW_ROWS = 10;
 
 /** A line across the timeline with its words at the start: a day, how many
  * replies follow a thread's root, or where the reader's unread messages
@@ -164,8 +166,15 @@ export function TeamTimeline({
 	// lands; one that comes at once shows nothing.
 	const [startShown, setStartShown] = useState<string>();
 	const [readingEarlier, setReadingEarlier] = useState(false);
+	// Where most of what is held is folded, the rows may not fill the view,
+	// and nobody can scroll up to the first. A page that folded whole left
+	// the first row as it was, and is followed too.
+	const shownRows = rows.filter((row) => row.kind === "message");
+	const foldedCount = shownRows.reduce((all, { versions }) => all + (versions?.messages.length ?? 0), 0);
+	const first = startShown ?? (foldedCount > 0 && shownRows.length < FEW_ROWS ? shownRows[0]?.key : undefined);
+	const startOf = first === undefined ? undefined : `${first} ${foldedCount}`;
 	useEffect(() => {
-		if (startShown === undefined || !earlier) return;
+		if (startOf === undefined || !earlier) return;
 		const slow = setTimeout(() => setReadingEarlier(true), EARLIER_QUIET_MS);
 		void actions.showEarlier(conversation).then((outcome) => {
 			clearTimeout(slow);
@@ -174,7 +183,7 @@ export function TeamTimeline({
 		});
 		// Away from the start before then: nothing is said of it.
 		return () => clearTimeout(slow);
-	}, [startShown, earlier, actions, conversation]);
+	}, [startOf, earlier, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
@@ -278,7 +287,9 @@ export function TeamTimeline({
 		if (!extra) return listed;
 		const row = { key: extra.key, content: extra.content };
 		if (extra.beforeSeq === undefined) return [...listed, row];
-		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq) - head;
+		// A message folded under its newer version is in that one's row.
+		const before = askedMessageRow(rows, extra.beforeSeq);
+		const at = rows.findIndex((each) => each.key === before) - head;
 		return at < 0 ? listed : [...listed.slice(0, at), row, ...listed.slice(at)];
 	}, [items, rows, extra, head]);
 	const pictures = useMemo(

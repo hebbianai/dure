@@ -47,7 +47,7 @@ export const team: Record<string, string> = {
 	"team.versions": "以前のバージョン {count} 件",
 	"team.versions.one": "以前のバージョン 1 件",
 	"team.versions.some": "以前のバージョン",
-	"team.versions.newer": "新しいバージョンがあります",
+	"team.versions.newer": "新しいバージョンへ移動",
 	"team.thread.title": "スレッド",
 	"team.thread.replies": "返信 {count} 件",
 	"team.thread.replies.one": "返信 1 件",

@@ -10,6 +10,9 @@ import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { EarlierVersions } from "@/lib/team/messageVersions";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 
+const toast = vi.hoisted(() => ({ showToast: vi.fn() }));
+vi.mock("@/lib/toast", () => toast);
+
 const KEY = conversationKey("org", "dm");
 const version = (seq: number, body: string): TeamMessage => ({
 	id: `m${seq}`,
@@ -37,7 +40,10 @@ const fold = (versions: EarlierVersions, { asked, earlier = false }: { asked?: n
 	);
 };
 
-beforeEach(() => showEarlier.mockReset());
+beforeEach(() => {
+	showEarlier.mockReset();
+	toast.showToast.mockReset();
+});
 afterEach(cleanup);
 
 describe("the earlier versions under a message", () => {
@@ -66,6 +72,27 @@ describe("the earlier versions under a message", () => {
 		rerender(fold({ messages: [version(1, "First draft.")], partial: false }, { earlier: true }));
 		expect(screen.getByText(t("team.versions.one"))).toBeTruthy();
 		expect(screen.getByText("First draft.")).toBeTruthy();
+	});
+
+	it("take the person to the one that stays when none of those read is folded, or say they are gone", async () => {
+		showEarlier.mockResolvedValue({ taken: true, came: true });
+		const { rerender } = render(fold({ messages: [], partial: true }, { earlier: true }));
+		fireEvent.click(screen.getByText(t("team.versions.some")));
+		rerender(fold({ messages: [], partial: false, stays: 1 }));
+		await waitFor(() => expect(useChannelsView.getState().messageJump).toMatchObject({ conversation: KEY, seq: 1 }));
+		rerender(fold({ messages: [], partial: true }, { earlier: true }));
+		fireEvent.click(screen.getByText(t("team.versions.some")));
+		rerender(fold({ messages: [], partial: false }));
+		await waitFor(() => expect(toast.showToast).toHaveBeenCalledWith(t("team.message.notHere")));
+	});
+
+	it("stay open with the ones held when older ones can't be read", async () => {
+		showEarlier.mockResolvedValue({ taken: false, notice: { reason: "unreachable" } });
+		render(fold({ messages: [version(7, "Wider columns.")], partial: true }, { earlier: true }));
+		fireEvent.click(screen.getByText(t("team.versions.some")));
+		await waitFor(() => expect(toast.showToast).toHaveBeenCalledOnce());
+		expect(screen.getByText("Wider columns.")).toBeTruthy();
+		expect(showEarlier).toHaveBeenCalledOnce();
 	});
 
 	it("show no line when none is left to read", () => {
