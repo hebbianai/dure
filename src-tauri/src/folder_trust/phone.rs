@@ -355,6 +355,14 @@ fn waiting(held: &Value) -> Vec<HubFolderQuestion> {
     described(HERE, held, &BTreeMap::new())
 }
 
+/// Whether an answer about a start on a server is about one that the main window
+/// names there. This computer's own starts have their own way, never as a server's.
+fn named_there(named: &BTreeMap<Start, QuestionNames>, answer: &FolderAnswer) -> bool {
+    answer.server.as_ref().is_none_or(|server| {
+        server != HERE && named.contains_key(&(server.clone(), answer.operation_id.clone()))
+    })
+}
+
 /// The start that waits for exactly what the phone showed. One whose account is
 /// gone can't be trusted.
 fn asked_about<'a>(
@@ -769,6 +777,11 @@ impl<R: Runtime> AppFolderAnswers<R> {
         phone: &AnsweringPhone,
         permission: &PhonePermission,
     ) -> Result<FolderAnswerOutcome, String> {
+        // The phone says which server: no backend is asked for one the phones were
+        // not shown.
+        if !named_there(&lock(&NAMED), answer) {
+            return Ok(FolderAnswerOutcome::Stale);
+        }
         let app = self.app.clone();
         let (dure_home, _) = crate::app_home::app_root_resolution()?;
         if let Some(server) = answer.server.clone() {

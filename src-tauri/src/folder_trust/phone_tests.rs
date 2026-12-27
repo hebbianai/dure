@@ -295,6 +295,50 @@ fn an_older_reading_never_lands_after_a_newer_one() {
     assert_eq!(kept["ssh-box"], (2, newer));
 }
 
+/// The server is the phone's word, so an answer counts only where the main window
+/// named that start on it. This app has no backend: whatever would ask one says that
+/// nothing was confirmed.
+#[test]
+fn an_answer_about_a_start_nobody_named_on_that_server_asks_no_backend() {
+    let person = Person::new();
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let answers = AppFolderAnswers {
+        app: app.handle().clone(),
+    };
+    let names = |operation: &str, server: Value| {
+        serde_json::from_value::<QuestionNames>(json!({
+            "operationId": operation, "server": server,
+        }))
+        .unwrap()
+    };
+    let on = |server: &str| json!({ "id": server, "name": server });
+    *lock(&NAMED) = by_start(vec![
+        names("own", Value::Null),
+        names("start-1", on("named-box")),
+        names("start-2", on("other-box")),
+    ]);
+    for (server, operation, outcome) in [
+        ("named-box", "start-1", FolderAnswerOutcome::Unconfirmed),
+        (HERE, "own", FolderAnswerOutcome::Stale),
+        (HERE, "start-1", FolderAnswerOutcome::Stale),
+        ("connected-box", "start-1", FolderAnswerOutcome::Stale),
+        ("named-box", "start-2", FolderAnswerOutcome::Stale),
+    ] {
+        for trust in [true, false] {
+            let answer = FolderAnswer {
+                operation_id: operation.into(),
+                server: Some(server.into()),
+                ..answer(&person, trust)
+            };
+            let told = answers.answer(&answer, &phone(&person), &PhonePermission::always());
+            assert_eq!(told.outcome, outcome, "{server} {operation} {trust}");
+        }
+    }
+    lock(&NAMED).clear();
+}
+
 /// After a Trust on a server, the phones stop asking only about the starts in that
 /// folder. The backend there reads the provider's record for the others.
 #[test]
