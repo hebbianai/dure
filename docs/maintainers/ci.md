@@ -182,7 +182,7 @@ integration test, an example or the program, so a new desktop test belongs in
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
 verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
 about 100 seconds; a failing test still names its file and line. For a backtrace with
-line numbers, run the test on a Mac with full debug info:
+line numbers, run the test on a Mac, whose build keeps line tables:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
 In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops

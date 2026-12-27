@@ -1679,7 +1679,7 @@ describe("public CI workflow wiring", () => {
     // took the dure crate's unit-test build from 251 s to 147 s (#1598). Panic
     // messages keep their file and line; only backtraces lose line numbers
     // (docs/maintainers/ci.md says how to get them back). The local gate keeps
-    // full debug info for a person's debugger. The presence crate's tests run
+    // line tables for a person's debugger. The presence crate's tests run
     // here because the app's build compiles it anyway.
     const desktopTests =
       "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
