@@ -38,6 +38,9 @@ pub enum RetryDirective {
     RetryAfterResync,
 }
 
+/// What an `UnexpectedFrame` says the Host sent when it closed instead.
+pub(crate) const CLOSED_TRANSPORT: &str = "closed transport";
+
 /// The one spelling of "the transport ended". `code()` and `retry_directive()`
 /// both key off it, so the wire code and its retry posture cannot drift apart.
 pub(crate) const TRANSPORT_CLOSED_CODE: &str = "hmux_transport_closed";
@@ -483,6 +486,12 @@ impl ClientError {
                 code: TRANSPORT_CLOSED_CODE,
                 ..
             } => RetryDirective::Reconnect,
+            // A Host that closed before it answered the Hello attached
+            // nothing, so a fresh attach repeats nothing.
+            Self::UnexpectedFrame {
+                expected: "hello_ack",
+                actual,
+            } if actual == CLOSED_TRANSPORT => RetryDirective::Reconnect,
             // A Host that missed a deadline may only be busy (#4036). A fresh
             // attach reads nothing of the old stream and sends nothing again.
             error if error.host_did_not_answer() => RetryDirective::Reconnect,
@@ -656,6 +665,27 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn only_a_close_before_the_hello_is_answered_can_be_attached_again() {
+        let sent = |expected, actual: &str| {
+            ClientError::UnexpectedFrame {
+                expected,
+                actual: actual.to_owned(),
+            }
+            .retry_directive()
+        };
+
+        assert_eq!(
+            sent("hello_ack", CLOSED_TRANSPORT),
+            RetryDirective::Reconnect
+        );
+        assert_eq!(sent("hello_ack", "input"), RetryDirective::Never);
+        assert_eq!(
+            sent("input_receipt", CLOSED_TRANSPORT),
+            RetryDirective::Never
+        );
+    }
 
     #[test]
     fn ordinary_io_failures_do_not_inherit_endpoint_recovery() {
