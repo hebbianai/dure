@@ -942,7 +942,8 @@ pub struct HubHelloAck {
     /// nothing, read as 0; a phone that predates it ignores it.
     #[serde(default)]
     pub newest_phone_feature: u16,
-    /// Exactly one Attach outcome follows before any Hmux traffic.
+    /// One Attach outcome comes before any Hmux traffic, or the computer closes
+    /// without one: then the phone learns no reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attach_outcome: bool,
 }
