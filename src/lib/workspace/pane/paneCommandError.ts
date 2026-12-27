@@ -23,8 +23,8 @@ export class PaneCommandError extends Error {
 	}
 }
 
-/** A Space's own window was opened for a request and did not show the Space
- * in the time the request had. The window stays open. */
+/** A request needed a Space's own window, which was not open, and that window
+ * did not come to show the Space in the time the request had. */
 export function spaceWindowOpeningError(spaceId: string): PaneCommandError {
 	return new PaneCommandError(
 		"pane_not_found",

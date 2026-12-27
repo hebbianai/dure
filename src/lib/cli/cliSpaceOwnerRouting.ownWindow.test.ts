@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	emitTo: vi.fn(async () => {}),
 	openPopoutWindowQuietly: vi.fn(),
 	waitForDesktopDockview: vi.fn(),
+	mountedHere: new Set<string>(),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({ emitTo: mocks.emitTo }));
@@ -25,6 +26,8 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("@/lib/workspace/dock/dockRegistry")
 	>()),
+	getDockview: (spaceId: string) =>
+		mocks.mountedHere.has(spaceId) ? {} : undefined,
 	waitForDesktopDockview: mocks.waitForDesktopDockview,
 }));
 
@@ -58,6 +61,7 @@ beforeEach(() => {
 	mocks.emitTo.mockReset().mockResolvedValue(undefined);
 	mocks.openPopoutWindowQuietly.mockReset().mockResolvedValue(home);
 	mocks.waitForDesktopDockview.mockReset().mockResolvedValue(undefined);
+	mocks.mountedHere.clear();
 	useStore.setState({
 		spaces: [
 			{ id: "home", name: "Home" },
@@ -90,6 +94,17 @@ describe("a CLI request for a Space whose own window is not open", () => {
 			],
 		]);
 		expect(mocks.waitForDesktopDockview).not.toHaveBeenCalled();
+	});
+
+	it("has the main window open it also when a pane lookup left the Space mounted there", async () => {
+		mocks.mountedHere.add("held");
+		await expect(routed("held")).resolves.toEqual({ kind: "elsewhere" });
+		expect(mocks.openPopoutWindowQuietly).toHaveBeenCalledExactlyOnceWith(
+			"held",
+			3_000,
+		);
+		expect(forwarded()).toHaveLength(1);
+		expect(forwarded()[0][0]).toEqual({ kind: "WebviewWindow", label: home });
 	});
 
 	it("says that the window is still opening when it does not come in time", async () => {

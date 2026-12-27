@@ -429,18 +429,79 @@ describe("presentation Space owner routing", () => {
 			}
 		});
 
-		it("opens no window for a Space that an open window shows", async () => {
+		it("opens no window when the Space's own window shows it", async () => {
+			for (const label of ["main", "win-100-1"]) {
+				const source = dependencies({
+					currentWindowLabel: () => label,
+					resolveOwner: vi.fn(async () => home),
+				});
+				await expect(
+					routeCliRequestToSpaceOwner(request(), source),
+				).resolves.toEqual({ kind: "elsewhere" });
+				expect(source.openOwnWindow).not.toHaveBeenCalled();
+				expect(source.forward).toHaveBeenCalledExactlyOnceWith(
+					home,
+					expect.objectContaining({ reqId: "closed-window" }),
+				);
+			}
+		});
+
+		// A pane lookup can leave the Space mounted in a window that does not
+		// show it. What runs on such a copy is seen by nobody.
+		it.each(["main", "win-100-2"])(
+			"is opened also when %s holds a copy of the Space",
+			async (holder) => {
+				const source = dependencies({
+					resolveOwner: vi.fn(async () => holder),
+				});
+				await expect(
+					routeCliRequestToSpaceOwner(request(), source),
+				).resolves.toEqual({ kind: "elsewhere" });
+				expect(source.openOwnWindow).toHaveBeenCalledExactlyOnceWith(
+					"space-popout",
+				);
+				expect(source.forward).toHaveBeenCalledExactlyOnceWith(
+					home,
+					expect.objectContaining({ reqId: "closed-window" }),
+				);
+			},
+		);
+
+		it("is left to the main window by a window that holds a copy of the Space", async () => {
 			const source = dependencies({
+				currentWindowLabel: () => "win-100-2",
 				resolveOwner: vi.fn(async () => "win-100-2"),
 			});
 			await expect(
 				routeCliRequestToSpaceOwner(request(), source),
 			).resolves.toEqual({ kind: "elsewhere" });
 			expect(source.openOwnWindow).not.toHaveBeenCalled();
-			expect(source.forward).toHaveBeenCalledExactlyOnceWith(
-				"win-100-2",
-				expect.objectContaining({ reqId: "closed-window" }),
+			expect(source.forward).not.toHaveBeenCalled();
+		});
+
+		it("leaves closing a pane to a window that holds the Space, as before", async () => {
+			const close = {
+				reqId: "saved",
+				action: "pane.close",
+				params: { targetPanelId: "pane", spaceId: "space-popout" },
+			};
+			const holder = dependencies({ resolveOwner: vi.fn(async () => "main") });
+			await expect(routeCliRequestToSpaceOwner(close, holder)).resolves.toEqual(
+				{ kind: "local", spaceId: "space-popout" },
 			);
+			const other = dependencies({
+				currentWindowLabel: () => "win-100-1",
+				resolveOwner: vi.fn(async () => "main"),
+			});
+			await expect(routeCliRequestToSpaceOwner(close, other)).resolves.toEqual({
+				kind: "elsewhere",
+			});
+			expect(other.forward).toHaveBeenCalledExactlyOnceWith(
+				"main",
+				expect.objectContaining({ reqId: "saved" }),
+			);
+			for (const source of [holder, other])
+				expect(source.openOwnWindow).not.toHaveBeenCalled();
 		});
 
 		it.each([

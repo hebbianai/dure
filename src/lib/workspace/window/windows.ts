@@ -604,7 +604,8 @@ export async function openPopoutWindowQuietly(
 			return undefined;
 		await waitForMountedWorkspaceWindow(space.id, label, left());
 		return label;
-	} catch {
+	} catch (error) {
+		console.error(`[popout window:${spaceId}] not ready for a request`, error);
 		return undefined;
 	}
 }

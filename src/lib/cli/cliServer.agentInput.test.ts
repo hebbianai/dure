@@ -29,6 +29,10 @@ vi.mock("@/lib/platform/tauriBridge", async (original) => ({
 			payload: unknown;
 		}) => unknown,
 	) => {
+		// The app has registered the request listener a moment after it was
+		// asked to.
+		if (name === "cli:request")
+			await new Promise((resolve) => setTimeout(resolve));
 		mocks.listeners.set(name, callback);
 		return () => {
 			mocks.listeners.delete(name);

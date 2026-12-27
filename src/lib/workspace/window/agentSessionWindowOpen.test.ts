@@ -766,12 +766,17 @@ describe("a popout Space's window opened for what a person did not go to", () =>
 		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
 	});
 
-	it("answers nothing when the window does not show the Space", async () => {
-		mocks.waitForMountedWorkspaceWindow.mockRejectedValue(
-			new Error("not mounted"),
-		);
+	it("answers nothing when the window does not show the Space, and logs why", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const reason = new Error("not mounted");
+		mocks.waitForMountedWorkspaceWindow.mockRejectedValue(reason);
 		await expect(openPopoutWindowQuietly("held", 3_000)).resolves.toBeUndefined();
 		expect(mocks.created).toHaveLength(1);
+		expect(log).toHaveBeenCalledExactlyOnceWith(
+			"[popout window:held] not ready for a request",
+			reason,
+		);
+		log.mockRestore();
 	});
 
 	it("gives the showing what the opening left of the wait", async () => {

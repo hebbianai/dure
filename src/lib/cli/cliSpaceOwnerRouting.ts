@@ -55,8 +55,10 @@ export interface SpaceOwnerObservation {
 	active: boolean;
 }
 
-/** `elsewhere`: another window runs the request, because this one forwarded
- * it there or it was addressed there. That window claims and completes it. */
+/** `elsewhere`: another window runs the request: this one forwarded it
+ * there, it was addressed there, or it is left to the main window, which
+ * opens the Space's own window. The window that runs it claims and completes
+ * it. */
 export type CliSpaceOwnerRoute =
 	| { kind: "local"; spaceId?: string }
 	| { kind: "elsewhere" };
@@ -308,7 +310,13 @@ export async function routeCliRequestToSpaceOwner(
 	};
 	if (typeof windowLabel === "string") return local();
 	let owner = await dependencies.resolveOwner(spaceId);
-	if (!owner && ownWindow && RUNS_ONLY_WHERE_SHOWN.has(request.action)) {
+	// Only the Space's own window shows it. Another window that holds it has
+	// a copy that a pane lookup left mounted there (dock.ts), which nobody sees.
+	if (
+		ownWindow &&
+		owner !== ownWindow &&
+		RUNS_ONLY_WHERE_SHOWN.has(request.action)
+	) {
 		// The app hands a request to its windows only while the main window is
 		// open (src-tauri/src/server.rs), so that is the one to open another.
 		if (currentWindowLabel !== MAIN_WINDOW_LABEL) return { kind: "elsewhere" };
