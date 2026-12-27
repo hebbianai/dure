@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
 use serde_json::{Value, json};
-use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 

@@ -98,6 +98,7 @@ pub(super) fn policy_for(
         | agent_spawn_discard::OPERATION
         | folder_questions::SETTLE
         | signed_folder_trust::GIVE
+        | signed_folder_trust::GIVE_PROJECTS
         | signed_folder_trust::TAKE_BACK
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
@@ -315,6 +316,7 @@ mod tests {
             agent_spawn_discard::OPERATION,
             folder_questions::SETTLE,
             signed_folder_trust::GIVE,
+            signed_folder_trust::GIVE_PROJECTS,
             signed_folder_trust::TAKE_BACK,
             "agent_runtime.native_rehost.reconcile",
             "agent_runtime.native_resume.publish",

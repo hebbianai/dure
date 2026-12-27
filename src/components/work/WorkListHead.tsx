@@ -92,6 +92,8 @@ export function WorkListHead({
 						inputClassName="h-8"
 						placeholder={t("work.conversations.search")}
 						value={query}
+						// A backend takes 256 bytes: 80 characters in any script.
+						maxLength={80}
 						onChange={(event) => search(event.target.value)}
 						onClear={() => {
 							search("");

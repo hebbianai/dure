@@ -23,9 +23,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_DELETE_CHILD,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
-    FILE_WRITE_DATA, FileBasicInfo, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    READ_CONTROL, VOLUME_NAME_NT, WRITE_DAC, WRITE_OWNER,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileIdInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
@@ -62,8 +62,7 @@ pub struct EntryFacts {
     /// [`EntryAccess::OwnerOnly`] and Windows' own installer.
     pub others_may_write: bool,
     /// When anything about it last changed, its name or its access list too, in
-    /// steps of 100 nanoseconds from the year 1601 on. No program can set this
-    /// by setting the other times.
+    /// steps of 100 nanoseconds from the year 1601 on.
     pub changed: i64,
 }
 
@@ -264,9 +263,12 @@ impl Named {
     };
 }
 
-/// Every right that changes an entry, what is in it, or who may do so.
+/// Every right that changes an entry, what is in it, or who may do so. Who may
+/// write only its attributes can still turn an empty folder into a junction.
 const WRITES: u32 = FILE_WRITE_DATA
     | FILE_APPEND_DATA
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_WRITE_EA
     | FILE_DELETE_CHILD
     | DELETE
     | WRITE_DAC

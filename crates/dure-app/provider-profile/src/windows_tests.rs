@@ -82,7 +82,7 @@ fn nothing_is_written_through_a_link() {
     std::fs::write(&target, "{}").unwrap();
     let linked = root.path().join("linked.json");
     std::os::windows::fs::symlink_file(&target, &linked).unwrap();
-    assert!(platform::new_ledger(&linked).is_err());
+    assert!(platform::new_private_file(&linked).is_err());
     let folder = root.path().to_str().unwrap();
     assert!(claude_shared_state::trust_folder(&linked, folder).is_err());
     assert!(codex_trust::trust_folder(&linked, folder).is_err());

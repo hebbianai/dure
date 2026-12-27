@@ -9,7 +9,7 @@
 //! may do, conversations, messages and threads, what each has read, limits,
 //! the log watchers follow, and the audit log; and the agents of a personal
 //! workspace with the messages on their way to them, and the files that go
-//! between them and their person (#2651). It keeps no search index,
+//! between them and their person (#2651). It keeps no
 //! notification choices or retention yet. A request that would store one
 //! of those fails whole ([`StoreError::NotKept`]).
 

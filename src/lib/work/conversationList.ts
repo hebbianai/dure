@@ -4,6 +4,7 @@ import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
+import { pathBasename } from "@/lib/files/paths";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import { recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
@@ -184,10 +185,14 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 export interface RowAgentWords {
 	name?: string;
 	project?: string;
+	/** What was said in its conversation is searched by itself (#3270), so
+	 * its newest words find no row. */
+	messagesSearched?: boolean;
 }
 
 /** The rows that hold `query`, in their order: in the agent's name or
- * project, the name its conversation gives it, or the newest words said.
+ * project, the name its conversation gives it, or the newest words said
+ * where messages are not searched by themselves.
  * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
  * for finds every row. */
 export function findWorkConversations<A extends ListAgent, D extends ListDirect>(
@@ -198,9 +203,9 @@ export function findWorkConversations<A extends ListAgent, D extends ListDirect>
 	const normalized = normalizeSpacesQuery(query);
 	if (!normalized) return every;
 	return every.filter((each) => {
-		const { name, project } = wordsOf(each);
+		const { name, project, messagesSearched } = wordsOf(each);
 		const party = each.direct?.with.find((one) => one.kind === "agent");
-		return matchesSpacesQuery(normalized, [name, project, party?.name, each.direct?.newest.text]);
+		return matchesSpacesQuery(normalized, [name, project, party?.name, messagesSearched ? undefined : each.direct?.newest.text]);
 	});
 }
 
@@ -346,9 +351,39 @@ export function workRowDetails(
 	return details;
 }
 
+/** An agent as a found message names it: `reads` is all it says before its
+ * detail. An agent this app doesn't list has neither place nor start. */
+export interface AlikeAgent {
+	key: string;
+	reads: string;
+	branch?: string;
+	worktreePath?: string;
+	startedAt?: number;
+}
+
+/** What tells agents that read alike apart, by row key: their branch or
+ * folder where every one has its own, else when each started, or its branch
+ * or folder where that is not known. */
+export function alikeAgentDetails(
+	agents: readonly AlikeAgent[],
+): ReadonlyMap<string, { where: string } | { startedAt: number }> {
+	const details = new Map<string, { where: string } | { startedAt: number }>();
+	for (const group of groupsOf(agents, (agent) => agent.reads)) {
+		const branch = (agent: AlikeAgent) => agent.branch ?? "";
+		const folder = (agent: AlikeAgent) => pathBasename(agent.worktreePath ?? "", "");
+		const apart = [branch, folder].find((of) => new Set(group.map(of)).size === group.length);
+		for (const agent of group) {
+			const where = apart ? apart(agent) : branch(agent) || folder(agent);
+			if (!apart && agent.startedAt !== undefined) details.set(agent.key, { startedAt: agent.startedAt });
+			else if (where) details.set(agent.key, { where });
+		}
+	}
+	return details;
+}
+
 /** The groups of two or more rows that `by` names alike, in list order. */
-function groupsOf(rows: readonly NamedWorkRow[], by: (row: NamedWorkRow) => string): NamedWorkRow[][] {
-	const groups = new Map<string, NamedWorkRow[]>();
+function groupsOf<R>(rows: readonly R[], by: (row: R) => string): R[][] {
+	const groups = new Map<string, R[]>();
 	for (const row of rows) {
 		const key = by(row);
 		const group = groups.get(key);

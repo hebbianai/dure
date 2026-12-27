@@ -130,7 +130,7 @@ export function validDescriptorSocket(root, { generation, schemaVersion, socketP
     ? legacyGenerationSocketPath(root, generation) : generationSocketPath(root, generation));
 }
 
-function descriptorDatabasePath(root) {
+export function descriptorDatabasePath(root) {
   return join(root, "backend", "application-state.sqlite3");
 }
 

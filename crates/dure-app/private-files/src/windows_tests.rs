@@ -148,7 +148,9 @@ fn only_what_lets_others_change_a_file_counts_as_writing() {
     assert!(!others_may_write());
     icacls(&path, &["/grant", &format!("{EVERYONE}:RX")]);
     assert!(!others_may_write());
-    for right in ["W", "M", "F", "(AD)", "(DE)", "(WDAC)", "(WO)"] {
+    for right in [
+        "W", "M", "F", "(AD)", "(DE)", "(WA)", "(WEA)", "(WDAC)", "(WO)",
+    ] {
         icacls(&path, &["/grant:r", &format!("{EVERYONE}:{right}")]);
         assert!(others_may_write(), "{right}");
     }

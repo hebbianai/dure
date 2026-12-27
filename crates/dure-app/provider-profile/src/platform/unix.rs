@@ -284,7 +284,7 @@ pub(crate) fn private_folders(path: &Path) -> std::io::Result<()> {
         .create(path)
 }
 
-pub(crate) fn new_ledger(new: &Path) -> std::io::Result<File> {
+pub(crate) fn new_private_file(new: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create(true)

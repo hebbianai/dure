@@ -144,8 +144,8 @@ pub(super) fn require_private_login(
     account: &Path,
 ) -> Result<(), dure_app::ProviderAccountLoginRefusalV1> {
     use dure_app::ProviderAccountLoginRefusalV1::{Exposed, Unreadable, Untrusted};
-    let folder = invocation.provider_folder(account);
-    for directory in [account, &folder, &folder.join("antigravity-cli")] {
+    let [folder, login] = invocation.login_directories(account);
+    for directory in [account, &folder, &login] {
         match Entry::at(directory) {
             Ok(entry)
                 if entry.metadata().is_dir() && !entry.is_link() && entry.is_this_accounts() => {}
@@ -216,7 +216,7 @@ pub(crate) fn private_folders(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn new_ledger(new: &Path) -> io::Result<File> {
+pub(crate) fn new_private_file(new: &Path) -> io::Result<File> {
     match create_private_file(new) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             // Never truncate an older file through a link.

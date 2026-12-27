@@ -211,6 +211,21 @@ impl Entry {
         }
     }
 
+    /// Whether anyone but its owner and the system may change it, by its mode or
+    /// its access list. Who owns it is a question of its own. On Windows the
+    /// Administrators group and Windows' own installer don't count: they can
+    /// change any program, as root can elsewhere.
+    #[must_use]
+    pub fn others_may_write(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.mode() & 0o022 != 0
+        }
+        #[cfg(windows)]
+        self.facts.others_may_write
+    }
+
     /// When it last changed in any way, its access included, in seconds from
     /// 1970 on and nanoseconds, as the file system stamped it: that clock can
     /// lag behind `SystemTime::now`.
@@ -245,21 +260,6 @@ impl Entry {
             use std::os::windows::fs::MetadataExt as _;
             since_1970(self.metadata.last_write_time() as i64)
         }
-    }
-
-    /// Whether anyone but its owner and the system may change it, by its mode or
-    /// its access list. Who owns it is a question of its own. On Windows the
-    /// Administrators group and Windows' own installer don't count: they can
-    /// change any program, as root can elsewhere.
-    #[must_use]
-    pub fn others_may_write(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            self.metadata.mode() & 0o022 != 0
-        }
-        #[cfg(windows)]
-        self.facts.others_may_write
     }
 
     /// The device and the file in the numbers Node's `stat` gives for them. On

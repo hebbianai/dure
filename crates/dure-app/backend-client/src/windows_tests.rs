@@ -168,9 +168,8 @@ fn a_file_an_administrators_program_left_is_taken_back_or_the_way_out_is_named()
     let profiles = root.path().join("backend-profiles.json");
     let references = root.path().join(ssh_references::CATALOG_FILE);
     let ours = |path: &Path| {
-        dure_private_files::Entry::at(path)
-            .unwrap()
-            .is_this_accounts()
+        let entry = dure_private_files::Entry::at(path).unwrap();
+        entry.owner_only()
     };
     for path in [&profiles, &references, &record] {
         for_administrators(path);
