@@ -5784,7 +5784,7 @@ describe("페어링한 컴퓨터", () => {
         if (away && query.read === "recent") return { failed: "unavailable" };
         return { result: { answer: query.read === "recent"
           ? { answer: "recent", with: { organizationId: "org", items: id === place ? [item] : [] } }
-          : { answer: "messages", with: { messages: [message], more: false } } } };
+          : { answer: "messages", with: { messages: [message], more: false, receipts: [{ seq: 1, status: "sent" }] } } } };
       });
       vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (id, notify) => {
         if (id === place) changed = () => notify("changed");
@@ -5801,7 +5801,7 @@ describe("페어링한 컴퓨터", () => {
       await vi.waitFor(() => expect(row()).toBeDefined());
       row()!.click();
       await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta")?.textContent).toContain(
-        kind === "taken" ? t("talk.receipt.sent") : t("talk.delivery.other", { agent: "Login" })));
+        kind === "taken" ? t("talk.receipt.saved") : t("talk.delivery.other", { agent: "Login" })));
       return { root, disconnect: () => { away = true; changed(); } };
     }
 

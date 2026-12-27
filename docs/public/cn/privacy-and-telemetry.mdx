@@ -66,6 +66,12 @@ iPhone 和 Android 版 Dure 应用不发送使用数据。它没有分析工具�
 - 你指定的服务会收到官方服务会收到的同样信息：与这台电脑配对的所有手机的 Apple 推送令牌、上文所述的事件，以及这台电脑的证书。
 - Apple 只投递由为应用签名的团队的密钥发出的提醒，因此你的服务还需要你自己构建的 iPhone 版 Dure，以及你自己的 APNs 密钥和应用标识符。该服务的源代码位于仓库的 `mobile/push-service`。
 
+## 云端代理
+
+如果你在 **Codex Cloud** 或 **Claude 云端** 中启动代理，该仓库的代码会在对应提供商的云端运行，而不是在这台电脑上运行。只有在你主动选择云端运行或将其交由代理执行时才会发生这种情况；本地和 SSH 代理不会自行迁移到云端。
+
+对于 Claude 云端会话，在 [claude.ai/customize/connectors](https://claude.ai/customize/connectors) 断开 GitHub 连接会删除云端会话使用的 GitHub 凭据，在重新连接之前，云端会话将失去对 GitHub 的访问权限（参见 [Claude Code 云端设置文档](https://code.claude.com/docs/en/web-quickstart#remove-the-web-setup-token)）。
+
 ## 文档站点
 
 `docs.dureai.dev` 会向同一个 PostHog 项目发送页面浏览，以便我们了解哪些页面有帮助。这是 Mintlify 的标准分析集成；项目会丢弃请求的 IP 地址，文档站点上的任何内容都不会与应用的安装 ID 关联。

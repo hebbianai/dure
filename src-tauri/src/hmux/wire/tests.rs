@@ -425,9 +425,8 @@ fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
             multi_select: true,
             other_answer: true,
         }],
-        dialog: None,
-        drawing: None,
         dialog_name: Some("answer: Which checks should run? (Lint · Tests)".into()),
+        ..Default::default()
     };
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         attention_id: Some("attention-9".into()),

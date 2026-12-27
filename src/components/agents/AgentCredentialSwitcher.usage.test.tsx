@@ -10,8 +10,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
+import { momentLabel } from "@/lib/ui/moment";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 
 const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
@@ -87,6 +89,82 @@ afterEach(() => {
 });
 
 describe("pane account usage", () => {
+	describe("switch limits", () => {
+		const language = currentLang();
+		beforeEach(() => setLang("en"));
+		afterEach(() => setLang(language));
+
+		it.each([
+			["all models", "codex", null, 100, 0, "Weekly"],
+			["Claude's general week", "claude", "opus", 100, 24, "Weekly"],
+			["only this model", "claude", "claude-opus-4-1", 24, 100, "Weekly · Opus"],
+			["another model", "claude", "sonnet", 24, 100, null],
+			["room", "claude", "opus", 24, 27, null],
+		] as const)("marks the full window without blocking a pick: %s", async (_, provider, model, weekly, used, label) => {
+			const now = Math.floor(Date.now() / 1000);
+			const resetsAt = now + 93_600;
+			const login = servedLogin("personal", {
+				capturedAt: now,
+				weekly: { usedPercent: weekly, resetsAt },
+				modelWeekly: [{ model: "Opus", usedPercent: used, resetsAt }],
+			});
+			usageRecentMock.mockResolvedValue({ ...report(), claudeLogins: [login], codexLogins: [login] });
+			render(<AgentCredentialSwitcher {...props} provider={provider} model={model} />);
+			openMenu();
+			const row = await screen.findByRole("menuitem", { name: /personal/ });
+			await within(row).findByText(`${weekly}%`);
+			if (label) {
+				const warning = `full until ${momentLabel(resetsAt * 1000, Date.now())}`;
+				expect(row.textContent).toContain(`${label} · ${warning}`);
+				expect(row.querySelector(".text-status-warn")?.textContent).toBe(warning);
+				expect(row.textContent?.startsWith(`personal${label} · ${warning}`)).toBe(true);
+			} else {
+				expect(row.textContent).not.toMatch(/full until/i);
+				expect(row.querySelector(".text-status-warn")).toBeNull();
+				expect(within(row).getByText(`${used}%`)).toBeTruthy();
+			}
+			fireEvent.click(row);
+			expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith("personal");
+		});
+
+		it("shows the later general reset when Opus will reset first", async () => {
+			const now = Math.floor(Date.now() / 1000);
+			const resetsAt = now + 4 * 86_400;
+			const login = servedLogin("personal", {
+				capturedAt: now,
+				weekly: { usedPercent: 100, resetsAt },
+				modelWeekly: [{ model: "Opus", usedPercent: 100, resetsAt: now + 86_400 }],
+			});
+			usageRecentMock.mockResolvedValue({ ...report(), claudeLogins: [login] });
+			render(<AgentCredentialSwitcher {...props} provider="claude" model="opus" />);
+			openMenu();
+			const row = await screen.findByRole("menuitem", { name: /personal/ });
+			await within(row).findByText(/full until/);
+			expect(row.textContent).toContain(`Weekly · full until ${momentLabel(resetsAt * 1000, Date.now())}`);
+			expect(row.textContent).not.toMatch(/Opus · full until/i);
+		});
+
+		it("wraps the remote model's reset time in a narrow menu", async () => {
+			const now = Math.floor(Date.now() / 1000);
+			const resetsAt = now + 86_400;
+			const usage = parseLoginUsage(servedLogin("work", {
+				capturedAt: now,
+				weekly: { usedPercent: 25, resetsAt },
+				modelWeekly: [{ model: "Opus 4.1", usedPercent: 100, resetsAt }],
+			}).usage);
+			render(<AgentCredentialSwitcher {...props} provider="claude" model="opus" hostName="build-box"
+				currentAccount={undefined} accounts={[{ id: "work", name: "work", reading: { signedIn: true, usage } }]} />);
+			openMenu();
+			const line = await screen.findByText(/Opus 4.1 ·/);
+			const time = momentLabel(resetsAt * 1000, Date.now());
+			expect(line.textContent).toContain(`Opus 4.1 · full until ${time}`);
+			expect(line.querySelector(".whitespace-nowrap")?.textContent).toBe(time);
+			expect(line.classList.contains("whitespace-normal")).toBe(true);
+			expect(line.closest(".truncate")).toBeNull();
+			expect(usageRecentMock).not.toHaveBeenCalled();
+		});
+	});
+
 	it("reads once on open and keeps exact account limits distinct from aggregate usage", async () => {
 		render(<AgentCredentialSwitcher {...props} />);
 		expect(usageRecentMock).not.toHaveBeenCalled();

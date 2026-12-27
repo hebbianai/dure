@@ -34,12 +34,13 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
 | Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
-| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
-| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
+| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | CI |
+| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | CI |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop crate, compiled for Windows | `pnpm app:windows:check` | No | No | No | CI |
+| Private files on Windows (makes a local account and a drive) | `pnpm private-files:windows` | No | No | No | CI |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
 | iOS app | [Mobile setup](#ios-and-android) | Yes | Untested | No | No |
 | Android app | [Mobile setup](#ios-and-android) | Untested | Untested | Untested | Untested |
@@ -345,7 +346,7 @@ client. Shared runtime and protocol changes can affect several platforms.
 | Platform | Development entrypoints | Current verification and distribution |
 | --- | --- | --- |
 | macOS, Apple Silicon | `pnpm app:dev`, `pnpm build:app` | Anonymous source app build and isolated background native smoke verified. Official desktop download available. |
-| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, cold-launches the app, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
+| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, opens a terminal in the app, uninstalls it, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
 | Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
 | iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and the link of its library for iOS run in CI; device builds, signing and distribution require their own verification. |
 | Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for Android run in CI; emulator/device builds and distribution require their own verification. |
@@ -535,7 +536,7 @@ prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
 creates the NSIS installer; it does not install it. The
 [Windows desktop workflow](.github/workflows/windows-desktop.yml) prepares the
-reviewed native inputs, builds the installer, verifies an installed cold launch,
+reviewed native inputs, builds the installer, installs, uses and uninstalls it,
 uploads the x64 installer as a workflow artifact, and runs the app's own Rust
 tests and lint. The unsigned installer
 uses the configured WebView2 download bootstrapper and is not an official

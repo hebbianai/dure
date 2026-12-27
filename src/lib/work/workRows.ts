@@ -43,6 +43,7 @@ export function readWorkConversationList(
 			listedDisplayStates(useAgentAttention.getState()),
 			agentsActivityAt(state.agents, state.sessionActivity),
 			state.pinnedPanes,
+			useAgentAttention.getState().restingSince,
 		),
 		directs,
 		startedRowKey(useWorkNewStore.getState()),

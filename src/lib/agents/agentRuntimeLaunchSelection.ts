@@ -74,6 +74,9 @@ export interface AgentRuntimeLaunchSelectionView {
 	readonly conversationId?: string;
 	readonly loaded: boolean;
 	readonly hydrationError: boolean;
+	/** Its backend isn't up yet and nothing is known: there is nothing to
+	 * choose against (#4418). */
+	readonly unread?: true;
 	readonly model: string | null;
 	readonly effort: string | null;
 	readonly permissionMode: DureProviderPermissionModeV1;

@@ -6,7 +6,7 @@ use hmux_host::local_protocol::{
     LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
 };
 use hmux_host::local_protocol::{
-    AgentRuntimeStateProjection, OperationReceiptReason, SessionFence,
+    AgentRuntimeStateProjection, AnswerRefusal, OperationReceiptReason, SessionFence,
 };
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
@@ -31,6 +31,9 @@ pub(crate) enum InputAdmission {
     /// attention is current, no key input reached the PTY since it was raised
     /// and, for an approval, the terminal shows the dialog they answer.
     AttentionResponse(hmux_host::terminal_replay::AttentionResponse),
+    /// Answers for the hook that waits for them, under that same rule. They
+    /// write nothing to the PTY (`question_answers`).
+    QuestionAnswers(hmux_host::terminal_replay::QuestionAnswers),
     /// The person's Enter or Backspaces for the unsent draft the Host
     /// counted, admitted only while that exact draft revision is current and
     /// no dialog, question or approval holds the keys.
@@ -50,7 +53,7 @@ pub(crate) enum InputAdmission {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct FencedInputGrants {
     pub(crate) draft_guarded: hmux_runtime_contract::DraftGuardedInput,
-    pub(crate) attention_response: bool,
+    pub(crate) attention_response: hmux_runtime_contract::AttentionResponseInput,
     pub(crate) draft_resolution: bool,
 }
 
@@ -121,7 +124,14 @@ impl InputAdmission {
         if let input_intent::Intent::AttentionResponse(response) = intent {
             // Never degrade to ordinary keys: an unnegotiated answer is an
             // authorization refusal, not unfenced input.
-            return if fenced.attention_response {
+            if let Some(answers) = question_answers::of(response) {
+                return if fenced.attention_response.answers {
+                    Ok(Self::QuestionAnswers(answers))
+                } else {
+                    Err(hmux_runtime_contract::TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY)
+                };
+            }
+            return if fenced.attention_response.keys {
                 Ok(Self::AttentionResponse(
                     hmux_host::terminal_replay::AttentionResponse {
                         expected_attention_id: response.expected_attention_id.clone(),
@@ -259,9 +269,10 @@ impl InputAdmission {
             Self::Ordinary => SubmitWrite::OrdinaryEnter,
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             Self::AgentPrompt(prompt) if prompt.target.is_fresh() => SubmitWrite::Brief,
-            Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse(_) => {
-                SubmitWrite::Admitted
-            }
+            Self::AgentPrompt(_)
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_) => SubmitWrite::Admitted,
             #[cfg(unix)]
             Self::BriefResubmit => SubmitWrite::BriefResubmit,
         }
@@ -286,6 +297,7 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
             #[cfg(unix)]
             Self::BriefResubmit => None,
@@ -380,7 +392,7 @@ impl InputAdmission {
             #[cfg(unix)]
             Self::BriefResubmit => (!host.brief_resubmit_admitted(fence)?)
                 .then_some(OperationReceiptReason::AgentRuntimeChanged),
-            Self::Ordinary | Self::AgentPrompt(_) => None,
+            Self::Ordinary | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => None,
         })
     }
 
@@ -406,6 +418,7 @@ impl InputAdmission {
                     | Self::DraftGuarded { .. }
                     | Self::DraftResolution { .. }
                     | Self::AttentionResponse(_)
+                    | Self::QuestionAnswers(_)
                     | Self::BriefResubmit
             ) || terminal_dialog_open())
     }
@@ -419,6 +432,7 @@ impl InputAdmission {
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
             #[cfg(unix)]
             Self::BriefResubmit => None,
@@ -437,6 +451,7 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => false,
             #[cfg(unix)]
             Self::BriefResubmit => false,
@@ -476,6 +491,7 @@ impl InputAdmission {
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
             | Self::BriefResubmit => None,
         }
@@ -515,6 +531,7 @@ impl InputAdmission {
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
             | Self::BriefResubmit => None,
         }
@@ -546,6 +563,7 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
             #[cfg(unix)]
             Self::BriefResubmit => AgentPromptAdmission::Eligible,
@@ -592,6 +610,7 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
             | Self::BriefResubmit => (OperationReceiptReason::HostExiting, None),
         }
@@ -633,6 +652,9 @@ pub(crate) enum InputTransactionOutcome {
     Written,
     NotWritten(OperationReceiptReason),
     Failed(OperationReceiptReason),
+    /// Answers went to the hook that waits for them, not to the PTY.
+    HandedOver,
+    AnswersRefused(AnswerRefusal),
 }
 
 impl InputTransactionOutcome {
@@ -755,6 +777,7 @@ impl PtyWriteOutcome {
 }
 
 mod prepared;
+mod question_answers;
 pub(crate) use prepared::{InputStep, PreparedInput};
 
 /// Applies one input with a writer that completes synchronously, as the

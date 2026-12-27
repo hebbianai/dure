@@ -375,9 +375,11 @@ pub struct SessionPresentation {
     )]
     pub program_report: Option<String>,
     /// Unix milliseconds of the newest direct message for which desktop
-    /// Work confirmed a normal last turn with nothing still running. The
-    /// phone compares it to that same message. Absent without confirmation
-    /// and from older desktops; an older phone ignores it.
+    /// Work confirmed a normal last turn with nothing still running. For an
+    /// agent without such a conversation, the earlier of its `activityAt` and
+    /// `restingSinceMs`. The phone compares it to that same time. Absent
+    /// without confirmation and from older desktops; an older phone ignores
+    /// it, and folds no agent without a conversation.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

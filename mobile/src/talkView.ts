@@ -1,4 +1,4 @@
-import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt, visibleReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -326,16 +326,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				row.with.find((party) => party.principal === principal)?.name ?? agentName,
 			),
 		);
+		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
 			next.deletedAtMs === undefined &&
-			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+			visibleReceipt(next) === status;
 		const receipt =
+			status !== undefined &&
 			!others.has(message.author) &&
 			message.deletedAtMs === undefined &&
 			!continues;
 		const stamp = [];
-		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (receipt) stamp.push(t(`talk.receipt.${status}`));
 		if (last || receipt)
 			stamp.push(
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
