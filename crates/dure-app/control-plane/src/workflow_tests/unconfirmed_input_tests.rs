@@ -160,6 +160,49 @@ async fn work_keeps_the_lost_acknowledgement_visible_even_with_an_old_fallback()
     assert_eq!(chat.provider.heard().len(), 2);
 }
 
+/// The person's Work message that waited in the queue and whose steer got no
+/// answer shows in Work as unconfirmed, by what Work already reads of a
+/// message's delivery (#4301), and the conversation says so under it.
+#[tokio::test]
+async fn work_shows_a_queued_message_whose_steer_got_no_answer_as_unconfirmed() {
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.state
+        .phone_hub
+        .host(std::sync::Weak::new())
+        .await
+        .unwrap();
+    personal::switch(&chat.state, true).await;
+    let notes = personal::notes(&chat.state).await;
+    let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
+    let mut post = personal::post(&notes, TEXT, "work-no-answer");
+    if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+        mentions.push(principal);
+    }
+    personal::command(&chat.state, None, &post).await.unwrap();
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+    pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    let queued = chat.queue().await;
+    assert_eq!(queued.len(), 1);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    let read = personal::query(&chat.state, None, &personal::latest(&notes))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "delivery.unconfirmed",
+        "{read}"
+    );
+    assert_eq!(chat.provider.heard().len(), 1);
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(said_unconfirmed(&chat).await, queued);
+}
+
 /// What the conversation keeps of the steer that carried the input `id`.
 async fn steer_error(chat: &Chat, id: &str) -> String {
     let effect = chat
