@@ -137,7 +137,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 
 	it("never shows its buttons beside those of another model (#4621)", () => {
 		const both = {
-			recoveryFault: { cause: "connection_lost", attemptId: "attempt-1" },
+			recoveryFault: { cause: "connection_lost", attemptId: "attempt-both" },
 			goOnWithModel: { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" },
 		};
 		const buttons = (state: string) =>
