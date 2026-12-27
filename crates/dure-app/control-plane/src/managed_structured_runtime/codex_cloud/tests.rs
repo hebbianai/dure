@@ -957,7 +957,7 @@ async fn a_turn_that_left_its_changes_in_the_cloud_says_so() {
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
-echo '{{"type":"item.completed","item":{{"type":"agent_message","phase":"final_answer","text":"{answer}"}}}}'
+printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","phase":"final_answer","text":"{answer}"}}}}'
 echo '{{"type":"turn.completed"}}'
 "#
         ))
