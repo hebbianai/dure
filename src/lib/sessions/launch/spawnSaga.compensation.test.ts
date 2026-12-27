@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
+import { t } from "@/lib/i18n";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import type { Agent, Project } from "@/types";
@@ -24,7 +26,10 @@ const mocks = vi.hoisted(() => ({
 	provisionWorktree: vi.fn(),
 	scanWorktrees: vi.fn(),
 	resolveExistingWorktree: vi.fn(),
+	showErrorToast: vi.fn(),
 }));
+
+vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
 
 const localRuntimeBinding = {
 	schemaVersion: 1,
@@ -423,6 +428,45 @@ describe("spawn saga journal authority and compensation", () => {
 		expect(mocks.append).toHaveBeenCalledWith(
 			"spawn-1",
 			expect.objectContaining({ event: "saga_finished", state: "succeeded" }),
+		);
+	});
+
+	it("says in the app why a start nobody watched has no sign-in on its server", async () => {
+		const { project, registered } = remoteSpawnFixtures();
+		store.projects = [project];
+		store.addAgent.mockImplementation(async () => {
+			store.agents = [registered];
+			return registered;
+		});
+		mocks.receipt.mockResolvedValueOnce({
+			v: 1,
+			receiptId: "spawn-1",
+			request: {
+				receiptId: "spawn-1",
+				project: "project",
+				provider: "codex",
+				useWorktree: false,
+			},
+			steps: [],
+			state: "running",
+			updatedAt: 1,
+		});
+		const refusal = new ServerSignInNeededError("Work", "build-box");
+		mocks.ensureRemoteManaged.mockRejectedValueOnce(refusal);
+		mocks.showErrorToast.mockClear();
+
+		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+		expect(mocks.append).toHaveBeenCalledWith(
+			"spawn-1",
+			expect.objectContaining({
+				event: "step_failed",
+				step: "runtime_session",
+				error: expect.objectContaining({ message: refusal.message }),
+			}),
+		);
+		expect(mocks.showErrorToast).toHaveBeenCalledExactlyOnceWith(
+			t("agents.serverSignIn.refused", { account: "Work", host: "build-box" }),
 		);
 	});
 
