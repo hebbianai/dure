@@ -18,7 +18,7 @@ pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
 /// What a login must have left for a task nobody sent there by name.
 const ROOM_PERCENT: f64 = 15.0;
 /// The task is better off here than waiting longer for an answer.
-const CHECKS: Duration = Duration::from_secs(45);
+pub(crate) const CHOOSE_PLACE_CHECKS: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -101,7 +101,7 @@ pub(crate) async fn choose_place(
         .execution_profile
         .validate()
         .map_err(|_| invalid())?;
-    let chosen = tokio::time::timeout(CHECKS, choose(state, &request)).await;
+    let chosen = tokio::time::timeout(CHOOSE_PLACE_CHECKS, choose(state, &request)).await;
     let chosen = match chosen.unwrap_or(Ok(Err(Why::Unreadable)))? {
         Ok(cloud) => cloud,
         Err(why) => Destination::Here { why },
