@@ -1914,6 +1914,7 @@ mod tests {
                     crate::watched_rows::Rest {
                         since_ms: 7,
                         after_failure: false,
+                        at_limit: false,
                     },
                 )]
                 .into(),

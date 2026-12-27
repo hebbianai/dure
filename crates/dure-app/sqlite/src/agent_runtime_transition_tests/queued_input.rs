@@ -10,14 +10,14 @@ use dure_app::{
     AgentTimelineReadV1, AgentTurnIdV1,
 };
 
-fn chat_selection() -> AgentRuntimeSelectionV1 {
+pub(super) fn chat_selection() -> AgentRuntimeSelectionV1 {
     AgentRuntimeSelectionV1 {
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         ..native_selection()
     }
 }
 
-fn chat_binding() -> AgentInteractionBindingV1 {
+pub(super) fn chat_binding() -> AgentInteractionBindingV1 {
     let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = structured_authority()
     else {
         unreachable!()
@@ -27,7 +27,7 @@ fn chat_binding() -> AgentInteractionBindingV1 {
 
 /// An Agent on `selection` with a conversation: its current one on chat, the
 /// one it had before in a terminal.
-async fn agent_with_conversation(
+pub(super) async fn agent_with_conversation(
     temp_dir: &TempDir,
     selection: &AgentRuntimeSelectionV1,
 ) -> SqliteDomainStore {
@@ -56,7 +56,7 @@ fn input(name: &str, at_ms: i64) -> AgentStartTurnIntentV1 {
     }
 }
 
-fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
+pub(super) fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
     AgentRuntimeTransitionIntentV1 {
         source: chat_selection(),
         source_authority: structured_authority(),
@@ -66,7 +66,7 @@ fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
     }
 }
 
-fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
+pub(super) fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
     AgentRuntimeTransitionIntentV1 {
         requested_at_ms: 140,
         ..intent(operation, &format!("{operation}-key"))
@@ -74,7 +74,7 @@ fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
 }
 
 /// Takes the switch's next step from wherever its journal is.
-async fn step(
+pub(super) async fn step(
     store: &SqliteDomainStore,
     plan: &AgentRuntimeTransitionIntentV1,
     next: AgentRuntimeTransitionAdvanceV1,
@@ -116,7 +116,10 @@ async fn queued_state(
 
 /// Commits the switch: the terminal publishes its authority, then the
 /// selection moves to it.
-async fn commit_to_terminal(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+pub(super) async fn commit_to_terminal(
+    store: &SqliteDomainStore,
+    plan: &AgentRuntimeTransitionIntentV1,
+) {
     let identity = dure_app::agent_runtime_native_launch_identity_v1(&plan.operation_id);
     let AgentRuntimeBindingAuthorityV1::NativeCli { mut authority } = native_authority() else {
         unreachable!()
