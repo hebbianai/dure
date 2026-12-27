@@ -11,7 +11,10 @@ let folder = home.appendingPathComponent("Library/Application Support/Dure permi
 let results = folder.appendingPathComponent("results.txt")
 let todayProcess = folder.appendingPathComponent("today.pid")
 let app = Bundle.main.bundleURL
-let program = app.appendingPathComponent("Contents/Resources/Dure.app/Contents/MacOS/Dure")
+let carried = app.appendingPathComponent("Contents/Resources/Dure.app")
+/// Runs from here: macOS counts a program inside another app as that app.
+let copy = folder.appendingPathComponent("Dure.app")
+let program = copy.appendingPathComponent("Contents/MacOS/Dure")
 let today = app.appendingPathComponent("Contents/Resources/session-today")
 
 @discardableResult
@@ -86,6 +89,7 @@ final class Window: NSObject, NSApplicationDelegate {
 		do {
 			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 			try Data().write(to: results)
+			try FileManager.default.copyItem(at: carried, to: copy)
 			for label in labels {
 				let job: [String: Any] = [
 					"Label": label, "ProgramArguments": [program.path], "RunAtLoad": true,
@@ -145,8 +149,8 @@ final class Window: NSObject, NSApplicationDelegate {
 		endTodaysSession()
 		let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 		// Otherwise macOS could open this copy when something asks for Dure.
-		for place in [app, folder.appendingPathComponent("replaced.app")] {
-			run(register, ["-u", place.appendingPathComponent("Contents/Resources/Dure.app").path])
+		for place in [copy, carried, folder.appendingPathComponent("replaced.app/Contents/Resources/Dure.app")] {
+			run(register, ["-u", place.path])
 		}
 		try? FileManager.default.removeItem(at: folder)
 		say("Cleaned up. Quit this app and put it in the Trash.")
