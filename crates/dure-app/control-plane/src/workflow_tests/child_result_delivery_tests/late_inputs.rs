@@ -207,9 +207,12 @@ async fn check(child: bool, reply: Reply) {
     }
     let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = heard.clone();
-    state.agent_conversations.on_accepted_input(move |_| {
-        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    });
+    state
+        .agent_conversations
+        .service()
+        .on_accepted_input(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
     let hand = || {
         AgentInbox::Conversation(binding.clone()).hand(
             &state,
