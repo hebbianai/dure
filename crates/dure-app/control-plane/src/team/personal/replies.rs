@@ -1,6 +1,7 @@
 //! A completed turn answers its person's stretch once. The guard and the
 //! post share the store's transaction with ordinary agent messages.
 
+use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::home::outgoing;
 use dure_team::host::{Among, Command, Reply, Served, serve_command};
@@ -199,7 +200,7 @@ impl Opened {
         home: &HomeId,
         agent: AgentRef,
         received: (ResourceId, u64),
-        text: String,
+        (text, ask): (String, Option<Question>),
         client_id: ClientId,
         next_start: Option<i64>,
     ) -> Result<Decided<Option<u64>>, PersonalError> {
@@ -211,7 +212,7 @@ impl Opened {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: client_id.clone(),
-            ask: None,
+            ask: ask.map(Box::new),
             answers: None,
             signed: None,
         };

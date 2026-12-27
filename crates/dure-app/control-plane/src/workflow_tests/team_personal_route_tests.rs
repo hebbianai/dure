@@ -1160,7 +1160,8 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
     // It names the form for each kind of answer (#4479).
     for form in [
-        "`dure notify --option A --option B -- <question>`",
+        "end your response with a fenced code block marked `dure`",
+        "`dure notify --permission --option A --option B -- <question>`",
         "`dure notify --file PATH -- <text>`",
         "`dure notify --progress -- <one line>`",
     ] {

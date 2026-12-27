@@ -337,6 +337,41 @@ async fn a_turn_an_agents_send_joined_still_answers_the_person_once() {
 }
 
 #[tokio::test]
+async fn a_final_response_that_ends_with_a_question_asks_it_with_a_card() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some(
+        "It is ready.\n\n```dure\nquestion: Which one goes in?\n- The chart\n- A table\n```".into(),
+    );
+    assert!(reply(&mentioned, &turn).await);
+    // Read again, as after a restart: asked once.
+    assert!(!reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(kept[1]["body"], "It is ready.\n\nWhich one goes in?");
+    assert_eq!(kept[1]["ask"]["state"], "open");
+    assert_eq!(kept[1]["ask"]["response"]["options"][1]["label"], "A table");
+}
+
+#[tokio::test]
+async fn a_question_the_host_refuses_leaves_the_final_response_as_it_was_written() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    // One choice is no choice.
+    let written = "It is ready.\n\n```dure\nquestion: Which one goes in?\n- The chart\n```";
+    turn.response = Some(written.into());
+    assert!(reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(kept[1]["body"], written);
+    assert_eq!(kept[1]["ask"], Value::Null);
+}
+
+#[tokio::test]
 async fn an_empty_final_response_posts_nothing() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;

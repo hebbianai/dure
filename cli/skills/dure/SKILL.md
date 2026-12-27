@@ -12,7 +12,7 @@ When you write to the person, choose the form that fits:
 
 | You have | Use |
 |---|---|
-| a choice for them | `dure notify --option A --option B -- "question"`, not a numbered list |
+| a choice for them | a `dure` block at the end of your response, or `dure notify --option A --option B -- "question"`; not a numbered list |
 | a value you need from them | `dure notify --field NAME -- "question"` |
 | a picture, page or document | `dure notify --file PATH -- "what it shows"` |
 | over a minute of work on their message | `dure notify --progress -- "one line"`, before you start |
@@ -26,6 +26,19 @@ so put the whole answer in it. Only `--progress` is no answer; it shows while a
 message of theirs waits for one. When the person has to act or would want to
 know now (a blocker, the end of long work), tell them with `dure notify "..."`.
 The guide says when to stay quiet.
+
+When a message of theirs says that your final response returns by itself, it
+can end with a question. The block is the last thing in the response, and the
+person sees its choices as buttons:
+
+````text
+```dure
+question: Which version goes in the report?
+- The chart
+- Only a table
+```
+````
+
 Give a command the person should run in a fenced code block of its own: the
 exact text to paste, without `$`. Say why first. The block gets a copy
 button. Short references stay inline.

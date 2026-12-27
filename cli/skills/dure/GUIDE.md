@@ -1929,6 +1929,14 @@ question's message: once it needs no answer any more, withdraw it with
 `dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
 message or a field: a command that needs one gets it with `dure secret run`.
 
+When their message says that your final response returns by itself, the
+response can ask too: end it with one fenced code block marked `dure`, with a
+line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
+more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A block with anything else in it, or with text after it, stays in your answer as
+you wrote it. A question that asks leave, or one with `--otherwise`, goes with
+`dure notify`.
+
 When you can go on without an answer, say with what: `--otherwise TEXT` with
 `--by TIME` (`18:00`, or a date and time with its zone) or `--in DURATION`
 (`30m`, `2h`, `1d`), within 7 days. The card shows the person both. If no
