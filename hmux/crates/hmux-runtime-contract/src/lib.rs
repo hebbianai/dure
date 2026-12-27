@@ -310,7 +310,7 @@ pub const TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY: &str = "terminal_draft_res
 pub const TERMINAL_HISTORY_FIND_CAPABILITY: &str = "terminal_history_find_v1";
 
 /// A viewport requests the output tail before Exit, even if its
-/// current viewport is scrolled. No change to the viewport record format.
+/// current viewport is scrolled. That last frame alone carries `exit_tail`.
 pub const TERMINAL_EXIT_TAIL_CAPABILITY: &str = "terminal_exit_tail_v1";
 
 /// Selects exactly one prompt wire lane without reinterpreting independent
