@@ -135,11 +135,11 @@ same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `presentation.error.message` gives the
 `dure runs open` command that opens its pane. Exit 4: the start was made but waits,
-mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Nothing
-failed, so never start another agent for the task; `summary.error` (and
-`startWait`) says what it waited for and what to do. The receipt keeps that answer:
-follow the agent with `dure runs show AGENT_ID`, and run the command again only
-where `summary.error` says so. Exit 0 with `summary.presentation` `background` and
+mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Don't start
+another agent beside it; `summary.error` (and `startWait`) says what it waited for
+and what to do. The receipt keeps that answer: follow the agent with
+`dure runs show AGENT_ID`, and send the task or run the command again only where
+`summary.error` says so. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.

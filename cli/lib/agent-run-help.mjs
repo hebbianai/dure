@@ -106,7 +106,8 @@ working headlessly: do not start it again; presentation.error.message gives the 
 4 the start was made but waits, mostly for a person: at sign-in, a folder-trust prompt, Claude's
 Code Mode question or Codex's question about hooks. Do not start another agent for the task:
 summary.error (and startWait) says what it waited for and what to do. The receipt keeps that answer,
-so follow the agent with dure runs show, and run the command again only where summary.error says so.
+so follow the agent with dure runs show, and send the task or run the command again only where
+summary.error says so.
 ${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
