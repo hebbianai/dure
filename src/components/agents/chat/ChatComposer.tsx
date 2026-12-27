@@ -9,7 +9,10 @@ import {
 	ChatRuntimeRepairNotice,
 	type ChatRuntimeRepairView,
 } from "@/components/agents/chat/ChatRuntimeRepairNotice";
-import { useChatModelPicker } from "@/components/agents/chat/ChatTurnFailureActions";
+import {
+	useChatModelPicker,
+	useLimitedModel,
+} from "@/components/agents/chat/ChatTurnFailureActions";
 import {
 	ChatComposerSendButton,
 	ChatComposerShell,
@@ -121,14 +124,16 @@ export function ChatComposer({
 		() => latestTurnFailure(latestFailure, rows),
 		[latestFailure, rows],
 	);
+	const limitedModel = useLimitedModel();
 	// The failed turn offers its recoveries in the transcript; the composer
 	// keeps its model pill on screen while that failure asks for a model.
 	const failureAsksForModel =
 		!session.activeTurn &&
 		pageFailure !== undefined &&
-		presentTurnFailure(pageFailure.reason, pageFailure.cause).recoveries.includes(
-			"choose_model",
-		);
+		(limitedModel !== undefined ||
+			presentTurnFailure(pageFailure.reason, pageFailure.cause).recoveries.includes(
+				"choose_model",
+			));
 	const launchControlsPresentation = useAgentLaunchControlsPresentation(
 		launchSelection?.presentation,
 		{ modelAttention: failureAsksForModel },

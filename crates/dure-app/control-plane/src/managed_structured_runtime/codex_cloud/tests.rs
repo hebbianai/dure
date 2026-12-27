@@ -6,6 +6,13 @@ use crate::timeline_bridge_test_support::{
 use cloud::repository::Repository;
 use tempfile::TempDir;
 
+fn request(branch: &str, repository: &Repository, allowed: bool) -> String {
+    result::request(
+        branch,
+        &cloud::push_request::push_request(branch, repository, allowed),
+    )
+}
+
 fn unknown() -> Repository {
     Repository {
         name: None,
@@ -156,7 +163,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
         format!(
             "hello first\n\n\n{}hello again\n",
-            result::request(&cloud::result_branch(&binding), &unknown(), false)
+            request(&cloud::result_branch(&binding), &unknown(), false)
         )
     );
 }
@@ -232,12 +239,13 @@ echo '{{"type":"turn.started"}}'
         assert!(page.queued_inputs.inputs.is_empty());
         let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
         assert!(outcome.turn_completed.is_none() && outcome.exit_to_report().is_none());
+        assert!(outcome.client_exit.is_none() && outcome.activity.working);
         let text = serde_json::to_string(&page.rows).unwrap();
         assert!(
             text.contains(reason) && text.contains("may still be working"),
             "{text}"
         );
-        assert!(text.contains("Check the thread in Codex before asking again."));
+        assert!(!text.contains("Check the thread in Codex"));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
             cloud::without_push_request(
@@ -274,6 +282,7 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
         None,
         "Dure restarted while the turn was running.",
         false,
+        true,
     )
     .await
     .unwrap();
@@ -784,7 +793,7 @@ async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
         markdown: format!("Done.\n\nBranch `{branch}` at `{commit}`"),
     });
     append(&journal, &turn, answers).await.unwrap();
-    close_interrupted(&journal, &binding, &turn, None, "Dure restarted.")
+    close_interrupted(&journal, &binding, &turn, None, "Dure restarted.", true)
         .await
         .unwrap();
     let page = newest_page(&provider.service, &binding).await;
@@ -857,7 +866,7 @@ echo '{{"type":"turn.completed"}}'
         let page = finished(&provider, &binding).await;
 
         let branch = cloud::result_branch(&binding);
-        let request = result::request(&branch, &repository, false);
+        let request = request(&branch, &repository, false);
         assert_eq!(
             std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
             format!("{order}\n\n{request}")

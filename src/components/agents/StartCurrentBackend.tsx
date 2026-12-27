@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 
 /** Starts this app's own backend in place of the older one, and, when an
@@ -28,7 +28,9 @@ export function StartCurrentBackend({
 				size="xs"
 				onClick={() => openSettingsPage("backends")}
 			>
-				{t("agents.nativeChat.error.showBackends")}
+				{t("agents.nativeChat.error.showBackends", {
+					page: t("settings.nav.servers").toLocaleLowerCase(currentLang()),
+				})}
 			</Button>
 		);
 	return (

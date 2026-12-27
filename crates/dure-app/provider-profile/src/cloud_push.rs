@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn only_a_repository_the_person_allowed_is_allowed_until_it_is_taken_back() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap().join(".dure");
+        let home = dunce::canonicalize(root.path()).unwrap().join(".dure");
         std::fs::create_dir(&home).unwrap();
         let grant = |repository: &str, at_ms| CloudPushGrant {
             repository: repository.into(),
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn a_yes_ends_when_more_people_may_see_the_repository_than_then() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap().join(".dure");
+        let home = dunce::canonicalize(root.path()).unwrap().join(".dure");
         std::fs::create_dir(&home).unwrap();
         for (given, now, allowed) in [
             (Private, Public, false),

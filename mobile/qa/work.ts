@@ -42,6 +42,7 @@ import { placeId } from "../src/personalPlaces";
 import { drawerParts, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
+import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
 import { ASKING, LIMITED, OPEN_TALK, RESTING, WORKING, workFixture } from "./workFixture";
 
@@ -217,8 +218,10 @@ function conversation(): HTMLElement {
 	return page;
 }
 
+model = withChatDiff(model, query);
 const root = document.getElementById("root")!;
 const actions: CensusActions = {
+	...(query.has("diff") ? { answerChat: () => {} } : {}),
 	open: () => {},
 	openTalk: () => {},
 	answerApproval: () => {},

@@ -92,8 +92,15 @@ async fn stable_structured_authority(
     }
 }
 
+pub(super) const WORKSPACE_UNAVAILABLE: &str = "agent_runtime_workspace_unavailable";
+
 fn recovery_runtime_error(error: StructuredProviderRuntimeErrorV1) -> AgentConversationApiErrorV1 {
     match error.kind {
+        StructuredProviderRuntimeErrorKindV1::RequestInvalid
+            if error.code == WORKSPACE_UNAVAILABLE =>
+        {
+            AgentConversationApiErrorV1::WorkspaceUnavailable
+        }
         StructuredProviderRuntimeErrorKindV1::RequestInvalid => {
             AgentConversationApiErrorV1::RequestInvalid
         }
@@ -218,6 +225,24 @@ mod tests {
         ] {
             let details = refused(kind, detail).details.unwrap();
             assert!(details.get("reasonCheck").is_none(), "{details}");
+        }
+    }
+
+    #[test]
+    fn only_a_missing_workspace_explains_an_invalid_resume() {
+        let missing = "agent_runtime_workspace_unavailable";
+        for (code, details) in [
+            (missing, Some(json!({ "reasonCode": missing }))),
+            ("managed_provider_request_invalid", None),
+            ("agent_runtime_workspace_unavailable: private detail", None),
+        ] {
+            let refused = crate::agent_conversation_api_error(recovery_runtime_error(
+                StructuredProviderRuntimeErrorV1::new(Kind::RequestInvalid, code),
+            ));
+            assert_eq!(refused.code, "agent_conversation_request_invalid");
+            assert_eq!(refused.message, refused.code);
+            assert_eq!(refused.disposition, Disposition::Terminal);
+            assert_eq!(refused.details, details);
         }
     }
 

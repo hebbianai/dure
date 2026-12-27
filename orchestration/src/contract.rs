@@ -380,6 +380,10 @@ pub const REPLACED_WAKE_REASON: &str = "superseded_by_replacement";
 /// of its own unless that read leaves it unread.
 pub const UNREAD_WAKE_REASON: &str = "earlier_wake_unread";
 
+/// The earlier process may have taken this message. Only a person can
+/// choose to send it again. No automatic claim or digest may do so.
+pub const UNCONFIRMED_WAKE_REASON: &str = "delivery_unconfirmed";
+
 /// The wake reason of a delivery whose Message `by` superseded.
 pub fn superseded_wake_reason(by: crate::domain::Supersession) -> &'static str {
     match by {

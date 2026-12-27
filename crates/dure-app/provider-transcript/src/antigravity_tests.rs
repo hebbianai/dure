@@ -310,3 +310,125 @@ fn antigravity_hidden_user_input_separates_turns_and_running_planner_is_not_fina
     assert_eq!(turn.inputs, [final_turn::InputOrigin::Provider]);
     assert_eq!(turn.response.as_deref(), Some("Internal done"));
 }
+
+#[test]
+fn work_needs_the_recorded_person_input_in_the_same_conversation() {
+    let brain = tempfile::tempdir().unwrap();
+    let read = || AntigravityWorkInputs::read(brain.path(), "conversation");
+    let bare = crate::InboxWake::for_message("0123456789ab");
+    let text = crate::InboxWake::with_person_messages(&bare, "Message 1 in dm:\nThe words\n");
+    let input = |message: &str| {
+        json!({
+            "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "content": format!("<USER_REQUEST>\n{message}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>context</ADDITIONAL_METADATA>")
+        })
+    };
+    write_log(brain.path(), "other", &[input(&text)]);
+    assert!(read().is_none());
+    let mut records = vec![json!({"type": "GENERIC", "content": text})];
+    for (field, other) in [
+        ("source", "SYSTEM"),
+        ("type", "PLANNER_RESPONSE"),
+        ("status", "CANCELED"),
+    ] {
+        let mut step = input(&text);
+        step[field] = json!(other);
+        records.push(step);
+    }
+    let path = write_log(brain.path(), "conversation", &records[..3]);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), Some(false));
+    write_log(brain.path(), "conversation", &records);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), None);
+    records.push(input(&text.replace("The words", "Other words")));
+    write_log(brain.path(), "conversation", &records);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), Some(true));
+    fs::write(&path, format!("{}\n{{", input("unrelated"))).unwrap();
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), None);
+    records.push(input(&text));
+    write_log(brain.path(), "conversation", &records);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), Some(true));
+}
+
+#[test]
+fn a_readable_tail_after_old_damage_covers_new_work_and_is_cached() {
+    let brain = tempfile::tempdir().unwrap();
+    let path = write_log(brain.path(), "conversation", &[]);
+    let record = json!({"created_at":"2026-12-21T00:00:00Z","type":"GENERIC"});
+    let read = || AntigravityWorkInputs::read(brain.path(), "conversation").unwrap();
+    let after = 1_798_358_400_000;
+    for large in [false, true] {
+        let mut contents = format!("broken\n{record}\n");
+        if large {
+            let step = format!(
+                "{}\n",
+                json!({
+                    "type":"GENERIC","content":"x".repeat(2000),
+                    "created_at":"2026-12-21T00:00:00Z"
+                })
+            );
+            let count = (crate::MAX_TRANSCRIPT_PAGE_SOURCE_BYTES as usize).div_ceil(step.len());
+            contents.push_str(&step.repeat(count));
+        }
+        fs::write(&path, contents).unwrap();
+        let start = std::time::Instant::now();
+        let inputs = read();
+        let cold = start.elapsed();
+        let start = std::time::Instant::now();
+        assert!(std::sync::Arc::ptr_eq(&inputs, &read()));
+        eprintln!(
+            "Work record {} bytes, first {cold:?}, cached {:?}",
+            fs::metadata(&path).unwrap().len(),
+            start.elapsed()
+        );
+        assert_eq!(inputs.recorded("absent", after), Some(false));
+        assert_eq!(inputs.recorded("absent", 0), None);
+    }
+}
+
+#[test]
+fn joined_inputs_keep_each_wake_but_only_new_input_reveals_the_resumed_queue() {
+    let brain = tempfile::tempdir().unwrap();
+    let wake = |reference| {
+        crate::InboxWake::with_person_messages(
+            &crate::InboxWake::for_message(reference),
+            "the words",
+        )
+    };
+    let text = format!("{}\n\n{}", wake("000000000002"), wake("000000000003"));
+    let step = |text: &str, time| {
+        json!({
+            "type":"USER_INPUT", "source":"USER_EXPLICIT", "status":"DONE",
+            "created_at":time, "content":format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")
+        })
+    };
+    let read = || AntigravityWorkInputs::read(brain.path(), "joined").unwrap();
+    let resumed = chrono::DateTime::parse_from_rfc3339("2026-12-27T17:05:30.2+09:00")
+        .unwrap()
+        .timestamp_millis();
+    let queued = step(&text, "2026-12-27T17:05:28.2+09:00");
+    write_log(brain.path(), "joined", std::slice::from_ref(&queued));
+    let before = read();
+    assert!(!before.has_input_since(resumed));
+    let path = write_log(
+        brain.path(),
+        "joined",
+        &[
+            queued,
+            step(crate::InboxWake::RESUME, "2026-12-27T17:05:41.9+09:00"),
+        ],
+    );
+    let after = read();
+    assert!(after.has_input_since(resumed));
+    assert_eq!(after.recorded("000000000002", 0), Some(true));
+    assert_eq!(after.recorded("000000000003", 0), Some(true));
+    assert_eq!(after.recorded("000000000004", 0), Some(false));
+    let activity = activity_from_file(&path, "antigravity", "joined").unwrap();
+    let resume = activity.transcript.entries.last().unwrap();
+    assert_eq!(resume.text, crate::InboxWake::RESUME);
+    assert!(matches!(
+        resume.origin,
+        Some(crate::TranscriptEntryOrigin::InboxWake { ref reference, messages: 1 })
+            if reference == "resume"
+    ));
+    assert_eq!(after.recorded("resume", 0), Some(false));
+}
