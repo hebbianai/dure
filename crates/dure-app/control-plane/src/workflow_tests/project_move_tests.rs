@@ -1302,5 +1302,6 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
 }
 
 mod chat_move;
+pub(super) use source_busy::write_restart_inspection_for;
 mod source_busy;
 mod structured;
