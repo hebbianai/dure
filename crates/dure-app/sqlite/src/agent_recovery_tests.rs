@@ -370,6 +370,7 @@ async fn a_recovery_prepared_before_a_follow_up_was_refused_sends_the_turns_mess
     super::failure::refused(&store, &follow_up).await;
     super::failure::take_back(&store, &follow_up).await;
     switch(&store, &record, &record.attempt_id).await;
+    let failure = tail(&store).await.latest_failure;
     let sent = store
         .prepare_agent_recovery_turn(&record.attempt_id, 400)
         .await
@@ -384,7 +385,11 @@ async fn a_recovery_prepared_before_a_follow_up_was_refused_sends_the_turns_mess
         .unwrap();
     assert_eq!(record.stopped, None);
     assert_eq!(record.input, start_turn().input);
-    assert_eq!(Some(record.failure), tail(&store).await.latest_failure);
+    assert_eq!(
+        Some(record.failure),
+        failure,
+        "the failure as the store read it"
+    );
 }
 
 /// A refused follow-up that the person leaves in the queue goes first, as
