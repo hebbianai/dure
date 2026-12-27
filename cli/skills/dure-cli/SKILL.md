@@ -107,6 +107,9 @@ to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dur
 unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
 push only if the task does. For Codex, the person choosing Always for a repository in the
 app counts as private does.
+When a cloud start is missing a step that only your person can do, such as a sign-in or a
+published environment, `dure run` names it with what it means for them. Ask them once,
+and don't take the step yourself.
 `--push` adds a request to push to the task, `--no-push` one not to publish. A push to a
 public repository can't be taken back, so pass `--push` there only when your own task calls for it. Dure brings the pushed branch into the
 project when the turn ends, without changing its checkout. Otherwise the changes stay
