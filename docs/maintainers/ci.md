@@ -353,8 +353,9 @@ Pull request runs, and dispatches of the public checks on a branch, therefore
 stand in one line of their own before they start: they plan one at a time, and
 the others wait in the plan job's concurrency group, without a machine. The run
 at the front gives way while any job, whoever's it is, has waited a minute or
-more for a hosted Linux or Windows machine; the Macs have [their own
-line](#the-line-for-hosted-macos-runners). It goes on once no job waits that long,
+more for a hosted Linux or Windows machine, but not a job stuck for over an hour;
+the Macs have [their own line](#the-line-for-hosted-macos-runners). The line has
+100 places, and GitHub cancels every run beyond them. It goes on once no job waits that long,
 after 15 minutes at the front at the latest, or at once when GitHub can't be
 read, and it never fails the run. Its step summary names what it gave way to
 ([script](../../scripts/pull-request-turn.mjs)). `main`, its merge queue, the

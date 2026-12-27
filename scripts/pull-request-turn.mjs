@@ -28,6 +28,9 @@ import { reader, waitForTurn } from "./hosted-macos-turn.mjs";
 export const GIVE_WAY_LIMIT_MS = 15 * 60_000;
 // A job waits a few seconds for a machine even on a calm day.
 export const WAITED_ENOUGH_MS = 60_000;
+// GitHub has left a job without a machine for hours while others got theirs. Such
+// a job says nothing about room, and must not hold everyone in the line.
+export const STUCK_MS = 60 * 60_000;
 // The runs behind the front wait for it, so it looks again soon.
 export const LOOK_AGAIN_MS = 60_000;
 // This step only orders runs, so it leaves GITHUB_TOKEN's hourly budget (5,000
@@ -39,14 +42,15 @@ const sharedHosted = (labels) =>
 
 /**
  * Of `jobs`, the one that has waited longest for a hosted machine other than a
- * Mac, as `{ job, since }`, when that is at least WAITED_ENOUGH_MS; else null.
+ * Mac, as `{ job, since }`, when that is at least WAITED_ENOUGH_MS; else null. A
+ * job that has waited longer than STUCK_MS doesn't count.
  */
 export function waitingJob(jobs, now) {
   let found = null;
   for (const job of jobs) {
     if (job?.status !== "queued" || !sharedHosted(job.labels)) continue;
     const since = Date.parse(job.created_at ?? "");
-    if (!Number.isFinite(since) || now - since < WAITED_ENOUGH_MS) continue;
+    if (!Number.isFinite(since) || now - since < WAITED_ENOUGH_MS || now - since > STUCK_MS) continue;
     if (!found || since < found.since) found = { job, since };
   }
   return found;

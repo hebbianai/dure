@@ -10,6 +10,7 @@ import {
   giveWaySummary,
   LOOK_AGAIN_MS,
   readLongWait,
+  STUCK_MS,
   WAITED_ENOUGH_MS,
   waitingJob,
 } from "./pull-request-turn.mjs";
@@ -74,6 +75,14 @@ describe("which waiting job shows that the machines are full", () => {
     ]) {
       expect(waitingJob([other], NOW), other.name).toBeNull();
     }
+  });
+
+  it("passes over a job stuck for more than an hour, and still sees the others", () => {
+    const stuck = job("stuck", { created_at: new Date(NOW - STUCK_MS - 1000).toISOString() });
+    expect(waitingJob([stuck], NOW)).toBeNull();
+    expect(waitingJob([stuck, job("other")], NOW)?.job.name).toBe("other");
+    const github = fakeGitHub({ queued: [run(2), run(1)], jobs: { 1: [stuck], 2: [job("other")] } });
+    expect(readLongWait({ api: github.api, repository, now: NOW }).waiting).toMatchObject({ run: { id: 2 } });
   });
 
   it("names the job that has waited longest", () => {
