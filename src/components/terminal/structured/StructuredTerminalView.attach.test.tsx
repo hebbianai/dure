@@ -2437,15 +2437,25 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(mocks.attach).toHaveBeenCalledOnce();
 		});
 
-		it("shows it again each time for a managed shell, which nothing replaces", async () => {
-			const sessionId = "ended-managed";
-			const props = {
-				...freeTerminal(sessionId),
+		it.each([
+			{
+				of: "a managed shell",
 				binding: {
-					...hmuxManagedBinding(sessionId, "dure-local-shells-v1"),
+					...hmuxManagedBinding("ended-managed", "dure-local-shells-v1"),
 					stopFence: stopFenceFixture(),
 				},
-			};
+			},
+			{
+				of: "a shell on a server",
+				binding: remoteHmuxStandaloneBinding(
+					"standalone_source",
+					"workspace_source",
+					"host-rts",
+					"ended_nonce",
+				),
+			},
+		])("shows it again each time for $of, which nothing replaces", async ({ binding }) => {
+			const props = { ...freeTerminal(binding.sessionId), binding };
 			const onRecords = installAttachMock();
 			const inFront = renderTerminalView(props);
 			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
