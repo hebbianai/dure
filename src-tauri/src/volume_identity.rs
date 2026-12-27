@@ -7,6 +7,8 @@
 use std::fs::File;
 use std::io;
 
+// Dure binds plugin targets on macOS and Linux alone.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum VolumeIdentity {
     /// The filesystem's own ID. A block-for-block copy of the volume has the
@@ -17,6 +19,7 @@ pub(crate) enum VolumeIdentity {
     Mount(u64),
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl VolumeIdentity {
     #[cfg(unix)]
     pub(crate) fn of(directory: &File) -> io::Result<Self> {

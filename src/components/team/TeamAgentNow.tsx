@@ -29,7 +29,10 @@ import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { resolveText, t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
@@ -77,25 +80,28 @@ export function FailedTurnBar({
 	failure,
 	stop = {},
 	reported,
+	atLimit,
 	children,
 }: {
 	failure?: TurnFailurePresentation;
 	stop?: AgentStop;
 	reported?: string;
+	/** The turn stopped at a usage or rate limit, even without a loaded `failure`. */
+	atLimit?: boolean;
 	/** What came of the last way on, under the reason. */
 	children?: ReactNode;
 }) {
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
-	const { text, atMs, atLimit, recoveries } = failure
+	const { text, atMs, atLimit: fromStop, recoveries } = failure
 		? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs, atLimit: failure.atLimit, recoveries: failure.recoveries }
-		: stopWords(stop);
+		: stopWords(stop, undefined, atLimit);
 	const detail = failure?.detail && resolveText(failure.detail);
 	// The sentence of a fault that may pass says it all; the provider's code
 	// for it is there on hover.
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
-		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit}>
+		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop}>
 			<Quote message={reported} emphasis />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 			{children}
@@ -126,7 +132,9 @@ export function AgentWaitBar({ display, reported, stop, onAct }: {
 	onAct?: () => void;
 }) {
 	const openWork = useContext(OpenAgentWork);
-	if (display === "error") return <FailedTurnBar reported={reported} stop={stop} />;
+	if (isFailedDisplayState(display)) {
+		return <FailedTurnBar reported={reported} stop={stop} atLimit={display === "limit"} />;
+	}
 	const run = onAct ?? (openWork && isWorkAttentionState(display) ? () => openWork(display) : undefined);
 	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
@@ -246,7 +254,9 @@ export function TeamAgentNow({
 		<span className="shrink-0">
 			{now.restsAfterFailure && !crashed && (
 				<>
-					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					<span className={now.restsAfterFailure === "limit" ? "text-status-warn" : "text-status-error"}>
+						{t(now.restsAfterFailure === "limit" ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")}
+					</span>
 					{" · "}
 				</>
 			)}

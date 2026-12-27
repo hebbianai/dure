@@ -554,5 +554,5 @@ fn probe_source_refusal(status: SessionProbeStatus) -> Option<SourceRefusal> {
         SessionProbeStatus::StaleTransport | SessionProbeStatus::Exited => None,
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

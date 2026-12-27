@@ -1,7 +1,7 @@
 use super::*;
 
 mod checkout;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod checkout_tests;
 mod launch;
 mod operation;
@@ -945,7 +945,7 @@ mod tests {
             target: SessionConversionTarget::Managed,
             provider_id: "codex".into(),
             expected_conversation_id: expected_conversation_id.map(str::to_string),
-            cwd: "/tmp".into(),
+            cwd: crate::test_environment::absolute("/tmp"),
             confirmed: true,
             permission_mode: PermissionMode::Default,
             credential_id: None,
@@ -963,7 +963,7 @@ mod tests {
         recovery::RecoveryResumeCheckpoint {
             provider_id: "codex".into(),
             resume_identity: "conversation-1".into(),
-            provider_cwd: "/tmp".into(),
+            provider_cwd: crate::test_environment::absolute("/tmp"),
             source_host_process_id: 100,
             source_host_start_marker: "1".into(),
             source_provider_process_id: 101,

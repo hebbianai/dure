@@ -585,15 +585,21 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 	});
 
 	it("says that the turn failed for one put to rest after it, and still offers Resume (#4550)", () => {
-		rows([["failed", "exited", 0, {}], ["rests", "exited", 0, {}]]);
-		useAgentAttention.setState({ restingSince: { failed: 5, rests: 5 }, restingAfterFailure: { failed: true } });
+		rows([["failed", "exited", 0, {}], ["limited", "exited", 0, {}], ["rests", "exited", 0, {}]]);
+		useAgentAttention.setState({
+			restingSince: { failed: 5, limited: 5, rests: 5 },
+			restingAfterFailure: { failed: true, limited: "limit" },
+		});
 		render(<WorkConversationList />);
 		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limited")).toBe(t("agents.status.limitReached"));
 		expect(words("rests")).toBe("rests says");
 		const failedRow = screen.getByText("failed").closest("li");
 		expect(failedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		const limitedRow = screen.getByText("limited").closest("li");
+		expect(limitedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("attention");
 		expect(dotTone("rests")).toBeUndefined();
-		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(2);
+		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(3);
 	});
 
 	it("says only that it isn't running once its agent received the message (#4436)", () => {

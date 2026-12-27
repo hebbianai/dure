@@ -114,7 +114,7 @@ export function useAppAgentNow(
 		}),
 	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
-	const restsAfterFailure = useAgentAttention((facts) => id !== undefined && facts.restingAfterFailure[id] === true);
+	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
@@ -131,11 +131,13 @@ export function useAppAgentNow(
 
 /** Why an agent stopped, for its row and the line under its conversation
  * alike (#4550), when, where the words name no time of their own, and what
- * its person can do about it. */
+ * its person can do about it. `row`: the reason in a few words, where the
+ * sentence is long for a row. `atLimit`: its mark says that a limit stopped it. */
 export function stopWords(
 	{ sinceMs, limitResetsAtMs, promptWaits, reason, cause }: AgentStop,
 	nowMs = Date.now(),
-): { text: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
+	atLimit = false,
+): { text: string; row?: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
 	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
 	const limit =
 		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
@@ -143,19 +145,15 @@ export function stopWords(
 			: undefined;
 	if (limit) return { text: limit, atLimit: true, recoveries: [] };
 	const failure = reason && presentTurnFailure(reason, cause);
+	// Going on at a limit only meets it again.
+	const limited = atLimit || failure?.atLimit;
 	return {
-		text: t(failure?.copy ?? "agents.chat.lifecycle.turn_failed"),
-		...(failure?.atLimit && { atLimit: true }),
+		text: t(failure?.copy ?? (limited ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")),
+		...(reason && failure && { row: t(turnFailureRowCopy(reason, cause)) }),
+		...(limited && { atLimit: true }),
 		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
-		recoveries: ["go_on"],
+		recoveries: limited ? [] : ["go_on"],
 	};
-}
-
-/** Why an agent stopped, as its row says it: in a few words, and as the line
- * under its conversation does where that is short already. */
-export function rowStopWords(stop: AgentStop, nowMs = Date.now()): string {
-	const { text, recoveries } = stopWords(stop, nowMs);
-	return stop.reason && recoveries.includes("go_on") ? t(turnFailureRowCopy(stop.reason, stop.cause)) : text;
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it

@@ -16,6 +16,8 @@ it("reads since when each agent rests, and leaves out an entry it can't read and
 			agents: [
 				{ agentId: "a", restingSinceMs: 7, name: "worker" },
 				{ agentId: "failed", restingSinceMs: 8, lastTurnFailed: { reason: "provider_error" } },
+				{ agentId: "limited", restingSinceMs: 10, lastTurnFailed: { reason: "usage_limit" } },
+				{ agentId: "throttled", restingSinceMs: 11, lastTurnFailed: { reason: "rate_limit" } },
 				{ agentId: "unsaid", restingSinceMs: 9, lastTurnFailed: {} },
 				{ agentId: "b", restingSinceMs: "7" },
 				{ agentId: "c", restingSinceMs: 7, startedBySchedule: true },
@@ -24,8 +26,8 @@ it("reads since when each agent rests, and leaves out an entry it can't read and
 		}),
 	);
 	expect(await readRestingAgents("team", invoke)).toEqual({
-		since: { a: 7, failed: 8, unsaid: 9 },
-		afterFailure: { failed: true, unsaid: true },
+		since: { a: 7, failed: 8, unsaid: 9, limited: 10, throttled: 11 },
+		afterFailure: { failed: true, unsaid: true, limited: "limit", throttled: "limit" },
 	});
 	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
 		operation: "agent_runtime.resting.list",
