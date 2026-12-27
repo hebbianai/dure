@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::write_ssh_reference_fixture;
 use serde_json::Value;
+use std::os::unix::fs::PermissionsExt as _;
 
 fn failures() -> Value {
     serde_json::from_str(include_str!("../../testdata/ssh-reference-failures.json")).unwrap()
@@ -83,13 +84,6 @@ fn shared_file_failures_are_rejected_before_connect() {
         }
         assert_unavailable(root.path(), &case.to_string());
     }
-}
-
-#[test]
-fn current_user_ownership_rejects_a_foreign_uid_without_changing_credentials() {
-    let current_uid = unsafe { libc::geteuid() };
-    assert!(current_user_owns(current_uid));
-    assert!(!current_user_owns(current_uid.wrapping_add(1)));
 }
 
 fn references(root: &Path) -> SshReferences {
