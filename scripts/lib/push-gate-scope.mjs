@@ -107,6 +107,8 @@ const CLI_SCRIPT_PATHS = new Set(["cli/dure.mjs"]);
 const CLI_SCRIPT_PREFIXES = ["cli/lib/"];
 // The CLI command that Hmux's tests run against the real `hmux`: its module and
 // everything that imports. push-gate-scope.test.mjs holds the list to both.
+const PROMPT_WORDS = "cli/lib/first-prompt-words.json";
+const PROMPT_FORMATTER = "hmux/crates/hmux-cli/src/first_prompt_words.rs";
 const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/bounded-command.mjs",
   "cli/lib/managed-rehost-identity.mjs",
@@ -449,6 +451,7 @@ function scopesForKnownPath(path) {
   if (DURE_APP_GENERATED_CONTRACT_PATHS.has(path)) {
     return ["app-core", "desktop", "frontend"];
   }
+  if (path === PROMPT_WORDS) return ["app-core", "hmux-core", "script-tests"];
   if (path === CONTROL_PLANE_BUILD_IDENTITY_PATH) {
     return ["app-core", "desktop", "frontend", "script-tests"];
   }
@@ -596,7 +599,7 @@ function scopesForKnownPath(path) {
       if (path.startsWith(HMUX_WINDOWS_TESTED_CRATE_PREFIX)) scopes.push("desktop");
       return scopes;
     }
-    if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    if (path === PROMPT_FORMATTER || DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("app-core");
     }
     if (path.startsWith(HMUX_PAIRING_HOST_PREFIX)) scopes.push("mobile-rust");
@@ -665,6 +668,7 @@ export function classifyChangedPaths(paths, evidence = {}) {
 // the files elsewhere that they start, read or compile in.
 const SUITE_OWNS = Object.freeze({
   "app-core": (path) =>
+    path === PROMPT_FORMATTER ||
     path.startsWith("crates/dure-app/") ||
     // The bundled plugins' manifests, and what the `dure` CLI runs and reads.
     path.startsWith("plugins/") ||
@@ -692,6 +696,7 @@ const SUITE_OWNS = Object.freeze({
       path.startsWith(prefix),
     ),
   "hmux-core": (path) =>
+    path === PROMPT_WORDS ||
     path.startsWith("hmux/") ||
     path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
     path === FIXTURE_EXECUTABLE_PATH ||

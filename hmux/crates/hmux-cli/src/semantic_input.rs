@@ -335,6 +335,10 @@ fn follow_prompt(
     json!({"state":"unknown"})
 }
 
+fn prompt_host_gone(error: &ClientError) -> bool {
+    error.is_session_absent() || error.code() == "hmux_session_exited"
+}
+
 fn observe_prompt(
     catalog: &LocalSessionCatalog,
     session: &str,
@@ -343,31 +347,35 @@ fn observe_prompt(
     wait: bool,
 ) -> Value {
     let selector = SessionSelector::new(session, Some(workspace.to_owned()));
-    let Ok(mut observer) =
-        LocalSessionObserver::connect(catalog, &selector, ObserverAttachOptions::default())
-    else {
-        return json!({"state":"unknown"});
-    };
-    let mut initial = observer
+    let mut observer =
+        match LocalSessionObserver::connect(catalog, &selector, ObserverAttachOptions::default()) {
+            Ok(observer) => observer,
+            Err(error) if prompt_host_gone(&error) => return json!({"state":"unknown"}),
+            Err(_) => return Value::Null,
+        };
+    // An older Host may never send a state frame.
+    let Some(state) = observer
         .attachment()
         .initial_snapshot
         .agent_runtime_state
         .as_deref()
-        .map(|state| (state.terminal_epoch.clone(), state.fresh_prompt));
-    // A show must not wait for the first state frame. Older Hosts may never send one.
-    if initial.is_none() {
+    else {
         let _ = observer.detach();
         return Value::Null;
-    }
+    };
+    let mut initial = Some((state.terminal_epoch.clone(), state.fresh_prompt));
     let answer = follow_prompt(epoch, wait, || {
         initial.take().or_else(|| {
             loop {
-                match observer.read_event().ok()?? {
-                    ObserverEvent::AgentRuntimeState(state) => {
+                match observer.read_event() {
+                    Ok(Some(ObserverEvent::AgentRuntimeState(state))) => {
                         return Some((state.terminal_epoch, state.fresh_prompt));
                     }
-                    ObserverEvent::Exit(_) => return None,
-                    _ => {}
+                    Ok(Some(ObserverEvent::Exit(_))) => return None,
+                    Err(error) if prompt_host_gone(&error) => return None,
+                    Ok(Some(_)) => {}
+                    // No answer from this Host, just as with an older Host.
+                    Ok(None) | Err(_) => return Some((epoch.into(), None)),
                 }
             }
         })
@@ -405,8 +413,12 @@ fn print_prompt(
     json: bool,
     answer: Value,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let lost = send == Some(true) && answer["state"] == "let_go";
-    let mut report = json!({"schemaVersion":1,"ok":!lost});
+    let failure = match (send, answer["state"].as_str()) {
+        (Some(true), Some("let_go")) => Some("hmux_first_prompt_lost"),
+        (Some(true), None | Some("unknown")) => Some("hmux_first_prompt_unconfirmed"),
+        _ => None,
+    };
+    let mut report = json!({"schemaVersion":1,"ok":failure.is_none()});
     if send.is_some() {
         report["receipt"] = json!({"state":"held"});
     }
@@ -426,7 +438,9 @@ fn print_prompt(
             cli_println!("{line}")?;
         }
     }
-    if !answer.is_null() {
+    if answer.is_null() {
+        report["diagnostic"] = json!({"message":line});
+    } else {
         report["firstPrompt"] = answer;
         if let Some(line) = follow {
             report["diagnostic"] = json!({"follow":line});
@@ -435,8 +449,8 @@ fn print_prompt(
     if json {
         cli_println!("{}", serde_json::to_string_pretty(&report)?)?;
     }
-    if lost {
-        return Err(Box::new(CliError("hmux_first_prompt_lost".into())));
+    if let Some(code) = failure {
+        return Err(Box::new(CliError(code.into())));
     }
     Ok(())
 }
@@ -649,6 +663,33 @@ mod tests {
                 .is_err()
             );
             assert!(print_prompt("agent", "project", "epoch", None, json, answer.clone()).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_first_prompt_observer_can_be_refused_because_the_session_exited() {
+        assert!(prompt_host_gone(&ClientError::HostRefused {
+            code: hmux_client::HostErrorCode::SessionExited,
+            message: "ended".into(),
+            retry: hmux_client::RetryDirective::Never,
+        }));
+    }
+
+    #[test]
+    fn a_first_prompt_connect_error_says_to_check_again_without_resending() {
+        let root = tempfile::NamedTempFile::new().unwrap();
+        let catalog = LocalSessionCatalog::new(root.path());
+        let answer = observe_prompt(&catalog, "worker", "project", "epoch", true);
+        let (line, send) = prompt_words(&answer, "worker", "worker");
+        assert!(line.contains("check again"), "{line}");
+        assert_eq!(send, None);
+        assert!(print_prompt("worker", "project", "epoch", Some(true), true, answer).is_err());
+    }
+
+    #[test]
+    fn a_first_prompt_wait_fails_without_a_definite_answer() {
+        for answer in [json!({"state":"unknown"}), Value::Null] {
+            assert!(print_prompt("worker", "project", "epoch", Some(true), true, answer).is_err());
         }
     }
 

@@ -1712,6 +1712,7 @@ dependencies = [
  "dirs",
  "dunce",
  "dure-app-protocol",
+ "dure-private-files",
  "fs2",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1811,6 +1812,7 @@ dependencies = [
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "dure-app",
  "hmux-runtime-contract",
  "hmux-session-protocol",
@@ -1876,9 +1878,11 @@ dependencies = [
 name = "dure-session-runtime"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
+ "dure-private-files",
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",

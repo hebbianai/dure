@@ -621,11 +621,10 @@ async fn wake_with_message(
             hearing: Hearing::OwnTurn,
             chat_notice: None,
         };
-        let given = if started && tries == 0 {
-            inbox.deliver_at_start(state, message, prompt.take()).await
-        } else {
-            inbox.deliver(state, message).await
-        };
+        let first = started && tries == 0;
+        let given = inbox
+            .deliver_with(state, message, first, None, prompt.as_deref_mut())
+            .await;
         tries += 1;
         if given.is_ok() || !typed || tries == TYPED_TRIES {
             return given.map(|()| guard);

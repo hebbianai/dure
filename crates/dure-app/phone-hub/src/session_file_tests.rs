@@ -57,7 +57,7 @@ fn framed(picture: &[u8]) -> Vec<u8> {
 /// remote-box tests list, saving this box's pastes with `pastes`, if any,
 /// within a fresh budget.
 fn hub(pastes: Option<Arc<Recorded>>) -> crate::server::HubServices {
-    use crate::host::remote_box_tests::sessions_reaching;
+    use crate::host::remote_box_fixtures::sessions_reaching;
     let services = crate::server::HubServices::with_gateway(
         Arc::new(sessions_reaching(Arc::new(PastedBox::default()))),
         crate::server::GatewayProcess::new(
@@ -351,7 +351,7 @@ const PHONE_REMOVED: &str = "(session_file_phone_removed)";
 /// an older phone.
 #[test]
 fn the_paste_of_a_removed_phone_is_not_saved() {
-    use crate::host::remote_box_tests::REMOTE_BOX;
+    use crate::host::remote_box_fixtures::REMOTE_BOX;
     let (pastes, remote) = (
         Arc::new(Recorded::default()),
         Arc::new(PastedBox::default()),
@@ -419,7 +419,7 @@ impl crate::host::RemoteBoxes for PastedBox {
         host: &RemoteHost,
         _within: Duration,
     ) -> Result<crate::host::ListedBox, String> {
-        crate::host::remote_box_tests::rows_of(&host.id).map(Into::into)
+        crate::host::remote_box_fixtures::rows_of(&host.id).map(Into::into)
     }
 
     fn gateway(
@@ -464,7 +464,7 @@ impl crate::host::RemoteBoxes for PastedBox {
 /// hub does not reach goes nowhere.
 #[test]
 fn a_remote_boxs_paste_goes_to_that_box() {
-    use crate::host::remote_box_tests::{REMOTE_BOX, sessions_reaching};
+    use crate::host::remote_box_fixtures::{REMOTE_BOX, sessions_reaching};
     let remote = Arc::new(PastedBox::default());
     let sessions = sessions_reaching(Arc::clone(&remote) as Arc<dyn crate::host::RemoteBoxes>);
     let hub = TestHub::start(|services| {
@@ -526,7 +526,7 @@ fn a_remote_boxs_paste_goes_to_that_box() {
 /// A remote box's rows offer a paste only on a hub whose host pastes there.
 #[test]
 fn a_remote_boxs_rows_offer_a_paste_only_where_its_host_pastes() {
-    use crate::host::remote_box_tests::{REMOTE_BOX, sessions_reaching};
+    use crate::host::remote_box_fixtures::{REMOTE_BOX, sessions_reaching};
     use crate::server::CatalogSource as _;
     let offered = |remotes: Arc<dyn crate::host::RemoteBoxes>| {
         sessions_reaching(remotes)
@@ -539,7 +539,7 @@ fn a_remote_boxs_rows_offer_a_paste_only_where_its_host_pastes() {
     };
     assert_eq!(offered(Arc::new(PastedBox::default())), [true, true]);
     assert_eq!(
-        offered(Arc::new(crate::host::remote_box_tests::RowsOnly)),
+        offered(Arc::new(crate::host::remote_box_fixtures::RowsOnly)),
         [false, false]
     );
 }
@@ -549,7 +549,8 @@ fn a_remote_boxs_rows_offer_a_paste_only_where_its_host_pastes() {
 #[test]
 fn a_listed_fence_is_the_rows_own_at_the_attached_terminal() {
     let rows =
-        crate::host::remote_box_tests::rows_of(crate::host::remote_box_tests::REMOTE_BOX).unwrap();
+        crate::host::remote_box_fixtures::rows_of(crate::host::remote_box_fixtures::REMOTE_BOX)
+            .unwrap();
     let target = |workspace_id: &str, session_id: &str| PasteTarget {
         workspace_id: workspace_id.into(),
         session_id: session_id.into(),
@@ -598,7 +599,7 @@ fn listing(
     pastes: &Arc<Recorded>,
     remote: &Arc<PastedBox>,
 ) -> crate::server::HubServices {
-    use crate::host::remote_box_tests::sessions_reaching;
+    use crate::host::remote_box_fixtures::sessions_reaching;
     let mut sessions = sessions_reaching(Arc::clone(remote) as Arc<dyn crate::host::RemoteBoxes>);
     sessions.local = Arc::new(OneSession(local));
     crate::server::HubServices::with_gateway(
@@ -665,7 +666,7 @@ fn refusal(answer: &released_phone::Answer) -> &str {
 /// at that row's current terminal, whatever the file was called.
 #[test]
 fn an_older_phones_paste_goes_to_its_listed_session_at_the_current_terminal() {
-    use crate::host::remote_box_tests::REMOTE_BOX;
+    use crate::host::remote_box_fixtures::REMOTE_BOX;
     let pastes = Arc::new(Recorded::default());
     let remote = Arc::new(PastedBox::default());
     let with = listing("standalone_abc", &pastes, &remote);
@@ -779,7 +780,7 @@ fn an_older_phone_pastes_a_file_after_the_greeting() {
     let served = Arc::clone(&pastes);
     let hub = TestHub::start(|services| {
         let mut sessions =
-            crate::host::remote_box_tests::sessions_reaching(Arc::new(PastedBox::default()));
+            crate::host::remote_box_fixtures::sessions_reaching(Arc::new(PastedBox::default()));
         sessions.local = Arc::new(OneSession("standalone_abc"));
         crate::server::HubServices {
             source: Arc::new(sessions),

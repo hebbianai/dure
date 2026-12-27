@@ -138,7 +138,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `presentation.error.message` gives the
-`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
+`dure runs open` command that opens its pane. Exit 4: the start was made but waits,
+mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Don't start
+another agent beside it; `summary.error` (and `startWait`) says what it waited for
+and what to do. The receipt keeps that answer: follow the agent with
+`dure runs show AGENT_ID`, and send the task or run the command again only where
+`summary.error` says so. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
@@ -164,7 +169,7 @@ full `capabilities` list (also on `dure projects … --json`).
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -179,15 +184,10 @@ that prompt. The receipt ends
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
 SSH). Only the person answers it, in the agent's pane in the app: never press a
-key there for them, also when asked to. Once the folder is trusted Dure types
-the held brief, so don't send it again unless `dure runs show AGENT_ID` says
-that the agent never got it: something else was typed there first, the agent
-ended, or the write failed. It then says why and prints the command that sends
-the brief again; `--json` carries that as `launch.firstPrompt` (`state` is
-`held`, `written`, `let_go` with a `reason`, or `unknown`: its Host stopped, so
-the agent may not have it). An older Host or backend says nothing there. A Host
-older than the hold writes nothing instead: the receipt ends `retry_required` with the same error,
-so retry the Run once the folder is trusted. A Claude Run
+key there for them, also when asked to. After trusting the folder, check
+`dure runs show AGENT_ID` (`launch.firstPrompt` in JSON) before resending the brief.
+If the Host predates held prompts, the receipt ends `retry_required` with
+the same error. Retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a
 dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
 Dure types the brief once Claude is ready. `startWait.on` then says what it
@@ -291,7 +291,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
+In the desktop app, first add an unregistered account under **Settings → Agents**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -343,9 +343,14 @@ workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout. Background work that still holds it after ten minutes comes with the
+command that goes on without it (`--end-background-work` and its IDs). It ends that
+work for good, so run it only when the person, or the agent whose work it is, agrees.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
@@ -687,14 +692,8 @@ the installed CLI.
 
 ## Track a sent message
 
-If the message wakes a terminal without an inbox, `--track` waits for any
-held first prompt instead of returning a file. Without it, follow the printed
-`dure wait` command (`diagnostic.follow`). Check `firstPrompt.state` for
-`held`, `written`, `let_go` with a reason, or `unknown`. Only `let_go` proves
-the message was lost. Dure keeps no copy. Use the suggested send command
-with your own text to send it again. If a wait times out, check again with
-the same wait command. A worker that finishes after a second send can still
-complete the task. Check `dure wait --task` for the result.
+For a held first message, follow the printed `dure wait` command or use
+`--track` to wait for the answer (`firstPrompt` in JSON).
 
 Use `dure send <agent-or-session> --track --json "message"` for a durable inbox message.
 Use `--workspace ID` with an exact Session ID. This requires an observable managed

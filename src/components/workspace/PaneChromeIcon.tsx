@@ -1,6 +1,5 @@
 import { FileText, GitBranch, Globe, Server, Terminal } from "lucide-react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { GithubRailIcon } from "@/components/sidebar/RailIcons";
 import type { Provider } from "@/types";
 
 export function PaneChromeIcon({
@@ -16,13 +15,6 @@ export function PaneChromeIcon({
 				provider={terminalProvider}
 				className="size-3 text-inherit"
 			/>
-		);
-	}
-	if (component === "github") {
-		return (
-			<PaneIconSlot>
-				<GithubRailIcon />
-			</PaneIconSlot>
 		);
 	}
 	const Icon =

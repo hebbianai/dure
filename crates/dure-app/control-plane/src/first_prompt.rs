@@ -107,7 +107,7 @@ pub(crate) struct FirstPrompts {
 struct Known {
     queue: VecDeque<HeldPrompt>,
     /// By the terminal of the start it was sent to, the oldest first.
-    answers: VecDeque<(String, FirstPrompt)>,
+    answers: VecDeque<(WorkflowSessionGenerationV1, FirstPrompt)>,
     /// The terminals of the starts whose prompt is watched now.
     starts: HashSet<String>,
 }
@@ -122,7 +122,7 @@ impl FirstPrompts {
             let settled = known
                 .answers
                 .iter()
-                .any(|(known, answer)| known == epoch && answer.is_settled());
+                .any(|(known, answer)| &known.terminal_epoch == epoch && answer.is_settled());
             if settled || !known.starts.insert(epoch.clone()) {
                 return;
             }
@@ -147,29 +147,44 @@ impl FirstPrompts {
 
     /// Remembers `answer`. One that says nothing, as from a Host that stopped
     /// meanwhile, does not take the place of what the Host had said.
-    fn answered(&self, terminal_epoch: &str, answer: FirstPrompt) {
+    fn answered(&self, session: &WorkflowSessionGenerationV1, answer: FirstPrompt) {
+        let terminal_epoch = &session.terminal_epoch;
         let mut known = self.known();
         known.starts.remove(terminal_epoch);
         if !answer.is_settled()
             && known
                 .answers
                 .iter()
-                .any(|(epoch, heard)| epoch == terminal_epoch && heard.is_settled())
+                .any(|(known, heard)| &known.terminal_epoch == terminal_epoch && heard.is_settled())
         {
             return;
         }
-        known.answers.retain(|(epoch, _)| epoch != terminal_epoch);
+        known
+            .answers
+            .retain(|(known, _)| &known.terminal_epoch != terminal_epoch);
         if known.answers.len() == ANSWERS_KEPT {
             known.answers.pop_front();
         }
-        known.answers.push_back((terminal_epoch.into(), answer));
+        known.answers.push_back((session.clone(), answer));
+    }
+
+    pub(crate) fn remembered(&self, session: &str, workspace: &str) -> Option<Value> {
+        let known = self.known();
+        let (key, answer) = known
+            .answers
+            .iter()
+            .rfind(|(key, _)| key.session_id == session && key.workspace_id == workspace)?;
+        Some(json!({
+            "schemaVersion": 1, "firstPrompt": answer.wire()?,
+            "session": {"session_id":session,"workspace_id":workspace,"terminal_epoch":key.terminal_epoch}
+        }))
     }
 
     fn answer(&self, terminal_epoch: &str) -> Option<FirstPrompt> {
         self.known()
             .answers
             .iter()
-            .find(|(epoch, _)| epoch == terminal_epoch)
+            .find(|(session, _)| session.terminal_epoch == terminal_epoch)
             .map(|(_, answer)| *answer)
     }
 
@@ -228,9 +243,7 @@ async fn follow(state: Arc<ServiceState>, held: HeldPrompt) {
 }
 
 async fn settle(state: &ServiceState, held: HeldPrompt, answer: FirstPrompt) {
-    state
-        .first_prompts
-        .answered(&held.session.terminal_epoch, answer);
+    state.first_prompts.answered(&held.session, answer);
     match held.sender {
         HeldFor::Start => {}
         HeldFor::Delegation(receipt) => {
@@ -291,25 +304,26 @@ mod tests {
         assert_eq!(FirstPrompt::NotSaid.wire(), None);
     }
 
+    fn session() -> WorkflowSessionGenerationV1 {
+        serde_json::from_value::<WorkflowSessionGenerationV1>(json!({
+            "sessionId": "session", "workspaceId": "workspace", "providerId": "claude",
+            "runnerPrincipal": "runner", "runnerInstance": "instance", "channelEpoch": "1",
+            "hostInstanceId": "host", "terminalEpoch": "terminal-1",
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn an_answer_counts_for_its_own_start_only() {
         let prompts = FirstPrompts::default();
         let gone = FirstPrompt::LetGo(FreshPromptLetGoReason::AgentExited);
-        prompts.answered("terminal-1", gone);
+        prompts.answered(&session(), gone);
         assert_eq!(prompts.standing("terminal-1", None), gone);
         assert_eq!(prompts.standing("terminal-2", None), FirstPrompt::NotSaid);
     }
 
     #[test]
     fn a_start_asked_for_again_is_watched_once_and_keeps_what_its_host_said() {
-        let session = || {
-            serde_json::from_value::<WorkflowSessionGenerationV1>(json!({
-                "sessionId": "session", "workspaceId": "workspace", "providerId": "claude",
-                "runnerPrincipal": "runner", "runnerInstance": "instance", "channelEpoch": "1",
-                "hostInstanceId": "host", "terminalEpoch": "terminal-1",
-            }))
-            .unwrap()
-        };
         let prompts = FirstPrompts::default();
         let waiting = || prompts.known().queue.len();
         prompts.follow(session(), HeldFor::Start);
@@ -318,15 +332,15 @@ mod tests {
         assert_eq!(prompts.standing("terminal-1", None), FirstPrompt::Held);
 
         // Nobody could say: asked for again, its Host is asked again.
-        prompts.answered("terminal-1", FirstPrompt::Unknown);
+        prompts.answered(&session(), FirstPrompt::Unknown);
         prompts.follow(session(), HeldFor::Start);
         assert_eq!(waiting(), 2);
 
         let gone = FirstPrompt::LetGo(FreshPromptLetGoReason::AgentExited);
-        prompts.answered("terminal-1", gone);
+        prompts.answered(&session(), gone);
         prompts.follow(session(), HeldFor::Start);
         assert_eq!(waiting(), 2);
-        prompts.answered("terminal-1", FirstPrompt::Unknown);
+        prompts.answered(&session(), FirstPrompt::Unknown);
         assert_eq!(prompts.standing("terminal-1", None), gone);
     }
 }

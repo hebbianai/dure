@@ -73,7 +73,9 @@ export async function observeRunStatuses(runs, scope, collect = collectFilteredS
         status.recovery = pin.value.pin.pinned || pin.value.pin.kept ? "off" : "on";
       }
       if (live.status === "fulfilled") Object.assign(status, live.value);
-      if (launch.status === "fulfilled" && launch.value?.launch?.firstPrompt) status.firstPrompt = launch.value.launch.firstPrompt;
+      const start = launch.status === "fulfilled" && launch.value?.launch;
+      if (start?.firstPrompt) status.firstPrompt = start.firstPrompt;
+      if (start?.settlement) status.settlement = start.settlement;
       return { ...run, ...status };
     })));
   }

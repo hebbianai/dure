@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { useAppAgentNow } from "@/components/team/useAgentNow";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
 import { hostWaitOf, waitsInTerminal } from "@/lib/agents/inputReason";
@@ -65,7 +66,9 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 		: undefined;
 	// Also from what was last seen of a session no Host reports on any more.
 	const ended = (resolved ?? activity) === "exited";
-	return { currentRoute, routeFor, dialog, ended, now: agentNow(display, { runtime, observed }) };
+	const own = useAppAgentNow(agent?.id, undefined);
+	const now = inTerminal ? agentNow("input", { runtime, observed }) : (own ?? undefined);
+	return { currentRoute, routeFor, dialog, ended, now };
 }
 
 /** Store and runtime wiring for the Work side panel's Work tab (#2651):

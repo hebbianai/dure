@@ -384,6 +384,7 @@ export async function readDelegatedWorkflow({
     apiVersion: WORKFLOW_COMPLETION_API_VERSION,
     kind: "dure.workflow.show",
     ...(asking.answer() && { firstPrompt: asking.answer() }),
+    ...(asking.settlement() && { settlement: asking.settlement() }),
     profile: {
       id: backend.profile.id,
       transport: backend.profile.transport?.kind,
@@ -421,7 +422,8 @@ export function formatWorkflowCompletion(report) {
 export function formatWorkflowReceipt(report) {
   const session = report.receipt.session;
   const header = [`${report.taskId} ${report.receipt.status} (${report.dispatchId}, generation ${report.generation})`,
-    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: session?.sessionId, workspaceId: session?.workspaceId, backendId: report.profile.id }),
+    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: session?.sessionId, workspaceId: session?.workspaceId, backendId: report.profile.id },
+      report.receipt.status === "completed" ? "completed" : report.settlement?.state),
   ].join("\n");
   return report.receipt.result === undefined
     ? header

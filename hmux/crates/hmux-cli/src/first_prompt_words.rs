@@ -5,7 +5,7 @@ use serde_json::Value;
 pub(crate) fn prompt_words(answer: &Value, name: &str, target: &str) -> (String, Option<String>) {
     if answer.is_null() {
         return (
-            "This Host cannot report what happened to the first prompt.".into(),
+            "This Host did not answer about the first prompt. Please check again.".into(),
             None,
         );
     }

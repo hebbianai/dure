@@ -355,6 +355,141 @@ async fn a_final_response_that_ends_with_a_question_asks_it_with_a_card() {
     assert_eq!(kept[1]["ask"]["response"]["options"][1]["label"], "A table");
 }
 
+/// Waits for the files of `turn`, which are read beside the route.
+async fn until_posted(mentioned: &Mentioned, turn: &Completed) {
+    for _ in 0..200 {
+        if reply(mentioned, turn).await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the answer was not posted");
+}
+
+/// An agent with a chart in its working folder, and their conversation.
+async fn with_a_chart() -> (Mentioned, tempfile::TempDir, ResourceId) {
+    // The backend is running before the turn ends.
+    crate::phone_hub::answer_files::started_at_ms();
+    let mut mentioned = Mentioned::start().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let agent = mentioned.state.store.agent(&agent).await.unwrap().unwrap();
+    let workspace = mentioned.state.store.workspace(&agent.workspace_id);
+    let folder = PathBuf::from(workspace.await.unwrap().unwrap().root_path);
+    // The fixture keeps Dure's home and the project in one folder.
+    let dure_home = tempfile::tempdir().unwrap();
+    mentioned.state.home = dure_home.path().to_path_buf();
+    std::fs::write(folder.join("chart.txt"), "a chart").unwrap();
+    let conversation = direct(&mentioned).await;
+    (mentioned, dure_home, conversation)
+}
+
+#[tokio::test]
+async fn a_file_a_final_response_names_goes_with_it_once() {
+    let (mentioned, _dure_home, conversation) = with_a_chart().await;
+    let response = "It is ready.\n\n```dure\nfile: chart.txt\nfile: /etc/hosts\n```";
+
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some(response.into());
+    turn.finished_at_ms = Some(crate::now_ms().unwrap());
+    until_posted(&mentioned, &turn).await;
+    assert!(!reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(kept[1]["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+    assert_eq!(kept[1]["attachments"][0]["bytes"], 7);
+    assert_eq!(
+        kept[1]["body"],
+        "It is ready.\n\nFile not sent: hosts (it is outside the agent's folder and its \
+         temporary folders)."
+    );
+
+    // An answer from before this backend started, read after a restart.
+    let asked = post(&mentioned, &conversation, None, "p2", "Again").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-2").await;
+    turn.response = Some("Here.\n\n```dure\nfile: chart.txt\n```".into());
+    turn.finished_at_ms = Some(1);
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[3]["attachments"], Value::Null);
+    let body = kept[3]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("Here.\n\nFile not sent: chart.txt (the answer came in late"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_only_files_is_alerted_by_their_names() {
+    let (mut mentioned, dure_home, conversation) = with_a_chart().await;
+    mentioned.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(dure_home.path(), true);
+    let (_subscriber, mut alerts) = mentioned.state.phone_hub.notices.join().unwrap();
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some("```dure\nfile: chart.txt\n```".into());
+    turn.finished_at_ms = Some(crate::now_ms().unwrap());
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[1]["body"], "");
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+    assert_eq!(alerts.try_recv().unwrap().text, "chart.txt");
+}
+
+#[tokio::test]
+async fn an_answer_waits_for_its_files_and_a_notice_only_so_long() {
+    use crate::phone_hub::personal_replies::{TurnAnswer, conclude};
+    async fn outcome(
+        mentioned: &Mentioned,
+        turn: &Completed,
+        files_at_most: Option<std::time::Duration>,
+    ) -> TurnAnswer {
+        conclude(
+            &mentioned.state,
+            &mentioned.opened().await,
+            &mentioned.home(),
+            &AgentIdV1::new(AGENT).unwrap(),
+            turn,
+            (None, files_at_most),
+        )
+        .await
+        .unwrap()
+    }
+    let (mentioned, _dure_home, conversation) = with_a_chart().await;
+    let reads = &mentioned.state.phone_hub.answer_files;
+    let answer = async |key: &str| {
+        let asked = post(&mentioned, &conversation, None, key, "Make the chart").await;
+        let mut turn = completed(&mentioned, &conversation, vec![asked], key).await;
+        turn.response = Some("Here.\n\n```dure\nfile: chart.txt\n```".into());
+        turn.finished_at_ms = Some(crate::now_ms().unwrap());
+        turn
+    };
+
+    // The route comes back for it.
+    let held = reads.hold().await;
+    let turn = answer("turn-1").await;
+    assert_eq!(outcome(&mentioned, &turn, None).await, TurnAnswer::Reading);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 1);
+    drop(held);
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+
+    // A notice behind it is not kept waiting.
+    let _held = reads.hold().await;
+    let turn = answer("turn-2").await;
+    let soon = Some(std::time::Duration::from_millis(10));
+    assert_eq!(outcome(&mentioned, &turn, soon).await, TurnAnswer::Posted);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[3]["attachments"], Value::Null);
+    assert_eq!(
+        kept[3]["body"],
+        "Here.\n\nFile not sent: chart.txt (reading it took too long)."
+    );
+}
+
 #[tokio::test]
 async fn a_question_the_host_refuses_leaves_the_final_response_as_it_was_written() {
     let mentioned = Mentioned::start().await;
@@ -1642,7 +1777,7 @@ async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() 
             &mentioned.home(),
             &AgentIdV1::new(AGENT).unwrap(),
             turn,
-            None,
+            (None, None),
         )
         .await
         .unwrap()

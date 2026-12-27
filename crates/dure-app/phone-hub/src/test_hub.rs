@@ -56,6 +56,7 @@ impl CatalogSource for NoSessions {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -164,6 +165,7 @@ impl TestHub {
     }
 
     /// The same, with its connections cut as the hub's host does it.
+    #[cfg(unix)]
     pub fn remove_phone_now(&self) {
         self.remove_phone();
         self.link.disconnect_device(self.phone_id());

@@ -94,6 +94,17 @@ impl BackendHttp {
     }
 }
 
+impl BackendHttp {
+    /// Whether the server at `url` answers at all, whatever it says. The
+    /// request carries no login.
+    pub(crate) async fn answers(&self, url: &str) -> bool {
+        let (agent, url) = (self.0.clone(), url.to_owned());
+        tokio::task::spawn_blocking(move || agent.get(&url).call().is_ok())
+            .await
+            .unwrap_or(false)
+    }
+}
+
 impl UsageHttp for BackendHttp {
     async fn get<'a>(
         &'a self,

@@ -194,6 +194,19 @@ export function isTerminalLinkGesture(
 	return event.button === 0 && isTerminalLinkModifier(event, platform);
 }
 
+/** Plain primary-button click without Cmd, Ctrl or Alt, used by dedicated
+ * sign-in terminals whose URLs open on a direct click. */
+export function isPlainTerminalLinkGesture(event: {
+	readonly button: number;
+	readonly metaKey: boolean;
+	readonly ctrlKey: boolean;
+	readonly altKey: boolean;
+}): boolean {
+	return (
+		event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey
+	);
+}
+
 /** Routes one activated link. Shift sends it to the operating system where
  * the operating system can open it: URLs and local files. */
 export function terminalLinkDestination(

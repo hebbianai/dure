@@ -29,7 +29,13 @@ describe("shortcut definitions", () => {
 	});
 
 	it("lists the pane maximize toggle in Settings on the platform modifier", () => {
-		const global = shortcutGroups().find((group) => group.group === "Global");
+		const groups = shortcutGroups();
+		for (const group of groups) {
+			expect(group.group).toMatch(/^settings\.shortcuts\.group\./);
+		}
+		const global = groups.find(
+			(group) => group.group === "settings.shortcuts.group.global",
+		);
 		expect(global?.items.map((item) => item.id)).toContain(
 			"toggle-maximize-pane",
 		);

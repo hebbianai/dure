@@ -120,6 +120,9 @@ struct Clients {
     running: Option<Running>,
     probe: Option<Running>,
     checked: Option<(std::time::SystemTime, u64)>,
+    /// Every message so far, while Codex surely has none of them: the next one
+    /// may begin the thread. Not known after a restart.
+    unsent: Option<Vec<String>>,
 }
 
 impl Clients {
@@ -174,7 +177,7 @@ impl CodexCloud {
     async fn command(
         &self,
         binding: &AgentInteractionBindingV1,
-        intent: &AgentStartTurnIntentV1,
+        begins: bool,
         clients: &mut Clients,
     ) -> Result<Command, CommandError> {
         // Recheck the exact generation at every exec, without running local
@@ -203,7 +206,7 @@ impl CodexCloud {
             Some(id) if dure_provider_adapter::exact_uuid_identity(id) => {
                 command.args(["resume", id]);
             }
-            None if self.first_message == intent.client_message_id => {
+            None if begins => {
                 if let Some(id) = &self.environment_id {
                     command.args(["--env", id]);
                 }
@@ -256,7 +259,17 @@ impl CodexCloud {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let mut command = match self.command(binding, intent, &mut slot).await {
+        let begins = binding.provider_conversation_ref.is_none()
+            && (slot.unsent.is_some() || self.first_message == intent.client_message_id);
+        // The task is in what Codex never got, not always in what follows it.
+        let mut inputs = slot.unsent.take().unwrap_or_default();
+        inputs.retain(|input| *input != intent.input);
+        inputs.push(intent.input.clone());
+        let command = self.command(binding, begins, &mut slot).await;
+        if begins && command.is_err() {
+            slot.unsent = Some(inputs.clone());
+        }
+        let mut command = match command {
             Err(error) if committed.is_none() && error.code.starts_with("cloud_") => {
                 // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
@@ -280,13 +293,22 @@ impl CodexCloud {
             });
             let asked = cloud::push_request::push_request(&branch, &repository, allowed);
             let request = result::request(&branch, &asked);
-            (format!("{}\n\n{request}", intent.input), Some(asked.added))
+            (
+                format!("{}\n\n{request}", inputs.join("\n\n")),
+                Some(asked.added),
+            )
         } else {
             (intent.input.clone(), None)
         };
-        let mut child = command
-            .spawn()
-            .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                if begins {
+                    slot.unsent = Some(inputs);
+                }
+                return Err(protocol_error("Could not launch Codex CLI."));
+            }
+        };
         let mut stdin = child
             .stdin
             .take()
@@ -360,7 +382,16 @@ impl CodexCloud {
             if matches!(&result, Err(e) if e.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE) {
                 let _ = running.child.start_kill();
             }
+            // Codex says the thread before it submits the message. A client that
+            // ended by itself without a word of one never submitted it.
+            let silent = matches!(result, Ok(End::Disconnected(None)))
+                && stream.thread.is_none()
+                && !running.interrupted;
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
+                Ok(Ok(status)) if silent && status.code().is_some_and(|code| code != 0) => {
+                    clients.unsent = Some(inputs);
+                    format!("Codex CLI ended with {status}.")
+                }
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
                 Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
                 Err(_) => {
@@ -689,8 +720,8 @@ impl Turn {
             _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
             End::Failed(failure) => failure,
             End::Unrecorded => {
-                let reason = "Dure could not record the output of Codex CLI.";
-                return self.lost_client(client, reason).await;
+                let cause = CodexCloudContactLostV1::UNRECORDED;
+                return self.lost_client(client, cause).await;
             }
             End::Disconnected(error) if self.ack.is_some() => {
                 self.or_wait(error.unwrap_or_else(diagnostic))

@@ -20,7 +20,7 @@ pub(crate) fn fence() -> SessionFence {
     }
 }
 
-fn control(body: FrameBody) -> Vec<u8> {
+pub(crate) fn control(body: FrameBody) -> Vec<u8> {
     FrameCodec::new(Default::default())
         .encode(&WireFrame {
             protocol_version: PROTOCOL_V1,

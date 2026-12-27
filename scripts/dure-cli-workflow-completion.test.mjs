@@ -481,3 +481,11 @@ it("keeps a local worker's resend out of the inbox that --backend requires", () 
     firstPrompt: { state: "let_go", reason: "write_failed" } });
   expect(text).toContain("dure send worker --workspace project --file");
 });
+
+it("shows a completed task with its first prompt loss without suggesting another send", () => {
+  const text = formatWorkflowReceipt({ taskId, dispatchId, generation: 1, profile: { id: "local" },
+    receipt: { status: "completed", result: "done" }, firstPrompt: { state: "let_go", reason: "person_prompt" } });
+  expect(text).toContain("completed");
+  expect(text).toContain("may belong to");
+  expect(text).not.toContain("dure send");
+});

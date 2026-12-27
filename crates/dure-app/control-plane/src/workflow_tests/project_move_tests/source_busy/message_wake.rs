@@ -567,23 +567,30 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
 
 #[tokio::test]
 async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
-    check_prompt_wake(true, true).await;
+    check_prompt_wake(true, true, false).await;
 }
 
 #[tokio::test]
 async fn a_wake_without_first_prompt_observation_keeps_inbox_recovery() {
-    check_prompt_wake(false, true).await;
+    check_prompt_wake(false, true, false).await;
 }
 
 #[tokio::test]
 async fn a_wake_reports_the_first_prompt_written_at_once() {
-    check_prompt_wake(true, false).await;
+    check_prompt_wake(true, false, false).await;
 }
 
-async fn check_prompt_wake(asks: bool, held: bool) {
+#[tokio::test]
+async fn a_second_typing_try_at_wake_reports_the_first_prompt_written() {
+    check_prompt_wake(true, false, true).await;
+}
+
+async fn check_prompt_wake(asks: bool, held: bool, retry: bool) {
     let mut rested = rested_with("claude", false).await;
     let prompts = FakePromptDeliverer::new(vec![
-        if held {
+        if retry {
+            DeliveryOutcome::Fail("hmux_agent_prompt_runtime_changed", false)
+        } else if held {
             DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true)
         } else {
             DeliveryOutcome::Succeed
@@ -627,6 +634,7 @@ async fn check_prompt_wake(asks: bool, held: bool) {
         .await
         .unwrap();
     if !held {
+        assert_eq!(prompts.requests().len(), if retry { 2 } else { 1 });
         assert_eq!(result["firstPrompt"], json!({"state":"written"}));
         return;
     }

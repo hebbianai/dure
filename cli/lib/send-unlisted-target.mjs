@@ -178,11 +178,7 @@ Cursor terminal, a provider command such as /compact, or a message with
 --no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
 sent and the error names why and what to do next. A stopped Agent is refused. A repeated
 send with the same --idempotency-key is not delivered twice.
-When a message wakes a terminal with no inbox, its Host can hold the first
-message until the agent can take it. Follow the printed dure wait command
-(diagnostic.follow in JSON) or use --track to wait here. There is no tracking
-file for this send. firstPrompt says held, written, let_go with a reason, or
-unknown. Only let_go proves loss. Dure keeps no copy to resend.`;
+For a held first message, follow the printed dure wait command (diagnostic.follow in JSON).`;
 
 /** The refusal of a send that can't wake the resting `agent`: one in a form
  * only a running terminal takes, or one whose backend or provider doesn't wake

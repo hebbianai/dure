@@ -39,7 +39,7 @@ export interface AccountUsageCheck {
 }
 
 /** Where a usage report keeps each provider's accounts as it serves them. */
-const SERVED_LOGINS: Record<
+export const SERVED_LOGINS: Record<
 	UsageRefreshProvider,
 	(report: UsageRecentReport) => readonly AccountLoginUsage[] | undefined
 > = {

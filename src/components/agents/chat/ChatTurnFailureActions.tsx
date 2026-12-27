@@ -13,15 +13,19 @@ import type {
 	StructuredAgentPaneRecoveryHeld,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import {
-	limitedToModel,
+	type FailureLimit,
+	stoppedByLimit,
 	type TurnFailurePresentation,
 	type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, resolveText, t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
 
 /** Credential recoveries the owning pane can perform. Offered only for a
@@ -46,9 +50,8 @@ export interface ChatTurnFailureRecovery {
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
 	readonly answered?: boolean;
-	/** The one model whose own limit the latest failed turn reached; the
-	 * account has room for others (#4493). */
-	readonly limitedModel?: string;
+	/** The limit that stopped the latest failed turn (#4493). */
+	readonly limit?: FailureLimit;
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
@@ -96,6 +99,16 @@ interface ChatTurnFailureSurface {
 	 * can send again now (`unconfirmedToSendAgain`), and the send. */
 	readonly sendAgainFor: string | undefined;
 	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
+	readonly goOn: ChatGoOn | undefined;
+}
+
+/** Tells the agent to go on from where it stopped (#4550). */
+export interface ChatGoOn {
+	readonly run: () => void;
+	/** It was told, or is being told. */
+	readonly told: boolean;
+	/** Why the last press didn't reach it. */
+	readonly note?: string;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -118,6 +131,7 @@ export function ChatTurnFailureSurfaceProvider({
 	offersModelPicker = false,
 	openModelPicker,
 	resend,
+	goOn,
 	sendAgainFor,
 	sendAgain,
 	children,
@@ -127,6 +141,7 @@ export function ChatTurnFailureSurfaceProvider({
 	/** Where a surface without a composer of the Agent chooses its model. */
 	openModelPicker?: () => void;
 	resend?: () => void;
+	goOn?: ChatGoOn;
 	sendAgainFor?: string;
 	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
@@ -135,8 +150,8 @@ export function ChatTurnFailureSurfaceProvider({
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend, sendAgainFor, sendAgain }),
-		[recovery, modelPicker, chooseModel, resend, sendAgainFor, sendAgain],
+		() => ({ recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -160,18 +175,38 @@ export function useSendUnconfirmedAgain(
 
 /** The one model whose own limit the surface's latest failed turn reached. */
 export function useLimitedModel(): string | undefined {
-	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limitedModel;
+	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limit?.model;
 }
 
-/** The latest failed turn as its surface words it: a limit it knows to be
- * one model's says so and offers another model. */
+/** The latest failed turn as its surface words it, with what it knows of the
+ * limit that stopped it. */
 export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 	failure: T | undefined,
 ): T | undefined {
-	const model = useLimitedModel();
-	return failure && model
-		? { ...failure, ...limitedToModel(failure, model) }
+	const limit = useContext(ChatTurnFailureSurfaceContext)?.recovery?.limit;
+	return failure && limit
+		? { ...failure, ...stoppedByLimit(failure, limit, currentLang()) }
 		: failure;
+}
+
+/** What a failed turn's sentence leaves out, on a line of its own; the
+ * provider's own words in its tooltip where Dure's took their place. */
+export function TurnFailureDetailLine({
+	failure,
+	className,
+}: {
+	failure: TurnFailurePresentation;
+	className: string;
+}) {
+	return failure.detail ? (
+		<span
+			data-selectable
+			title={failure.said && resolveText(failure.said)}
+			className={cn("mt-0.5 basis-full break-words", className)}
+		>
+			{resolveText(failure.detail)}
+		</span>
+	) : null;
 }
 
 /** The account move recovery made for one failed item, when it made one. */
@@ -223,6 +258,7 @@ const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 interface RecoveryAction {
 	readonly label: string;
 	readonly run: () => void;
+	readonly disabled?: boolean;
 	/** What the press means before it, or why it didn't move, in a quiet
 	 * line after the row's buttons. */
 	readonly note?: string;
@@ -268,12 +304,12 @@ export function ChatTurnFailureActions({
 	failure,
 	children,
 }: {
-	/** Absent for a failure whose reason nobody knows. */
-	failure?: TurnFailurePresentation;
+	failure?: Pick<TurnFailurePresentation, "recoveries">;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
+	const environments = cloudProvider("codex")?.environments?.setup;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
 		...(surface?.chooseModel
@@ -286,6 +322,22 @@ export function ChatTurnFailureActions({
 			: {}),
 		...(surface?.resend
 			? { retry: { label: t("common.retry"), run: surface.resend } }
+			: {}),
+		...(environments && {
+			set_up_environment: {
+				label: t("agents.chat.cloudStep.setUp"),
+				run: () => void openExternalUrl(environments),
+			},
+		}),
+		...(surface?.goOn
+			? {
+					go_on: {
+						label: t("agents.chat.recovery.goOn"),
+						run: surface.goOn.run,
+						disabled: surface.goOn.told,
+						note: surface.goOn.note,
+					},
+				}
 			: {}),
 		// The same check the model picker's footer runs: Settings > General
 		// reports its outcome.
@@ -389,7 +441,7 @@ export function ChatTurnFailureActions({
 					variant="outline"
 					wrap
 					className={CHAT_QUIET_ACTION}
-					disabled={moving}
+					disabled={moving || action.disabled}
 					onClick={action.run}
 				>
 					{action.label}

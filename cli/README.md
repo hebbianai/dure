@@ -47,6 +47,13 @@ next try got through. It reads the local backend's records without starting the
 backend, sends nothing and never changes the exit status. `coverage: partial`
 means that some refusals leave no record yet; `not_recorded` names them.
 
+A start stopped outside its recorded stages leaves no other record, so the
+backend adds a line to `backend/logs/refusals.jsonl` in the Dure home: the time,
+the Dure release, how far the start came, a reason code, whether a person or an
+agent asked, and a digest that ties its tries together. Only you can open the
+file. It stays on this computer, keeps at most 256 KiB, and drops lines after 30
+days.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect
@@ -178,18 +185,8 @@ receipts on stdout with exit code 2; successful evaluations exit 0.
 Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 [Apache License, Version 2.0 (Apache-2.0)](LICENSE).
 
-When a message wakes a terminal agent without an inbox, its Host may hold the
-message until the agent can take it. Follow the printed `dure wait` command
-(`diagnostic.follow` in JSON), or use `--track` to wait for that answer in the
-send itself. The receipt says what happened at send time. `firstPrompt.state`
-says what is known now. `held` means wait, `written` means typed into the
-terminal, and `let_go` means nothing was typed. Follow the instructions to
-send it again if you still want it. `unknown` means nobody heard what happened.
-Dure keeps no copy to resend. An older Host or backend may give no answer.
-A timeout is no reason to send again. Check the same wait command later.
-If you sent again after a loss, the original delivery record stays in place.
-A later child turn or request for help takes priority in `dure wait --children`.
-A worker can still complete its task with `dure workflow done`.
+For a held first message, follow the printed `dure wait` command or use
+`--track` to wait for the answer (`firstPrompt` in JSON).
 
 For an inbox, `dure send NAME --track --json "message"` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
@@ -260,7 +257,7 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 Both apply on the chat runtime too: a chat-runtime agent is idle once its
 conversation has no running or queued turn and no open question.
 
-A schedule saved in the app while Default agent pane is Terminal records
+A schedule saved in the app with “New agents open in” set to Terminal records
 `interactionPreference: "native_cli"`, and its runs start as terminal sessions.
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
@@ -300,7 +297,7 @@ never start later. After Trust the waiting run starts. After Don't trust it ends
 existing trust decision in the selected account: for that folder, for its
 repository's main folder or, outside any repository, for a parent. Without one it
 fails with `schedule_claude_project_trust_required`; Dure does not accept trust
-dialogs or turn bypass approvals into folder trust. While the app is open there,
+dialogs or treat “Don't ask” as folder trust. While the app is open there,
 Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider

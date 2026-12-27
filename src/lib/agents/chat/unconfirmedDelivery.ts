@@ -15,8 +15,13 @@ const DELIVERY_UNCONFIRMED_CODE = "agent_conversation_turn_unconfirmed";
 
 /** Whether `row` is Dure's word that the delivery of the message it names
  * could not be confirmed (#4301): that message waited in the queue, and its
- * provider never answered when Dure handed it over. */
-export function isDeliveryUnconfirmedRow({ item }: AgentTimelineRowV1): boolean {
+ * provider never answered when Dure handed it over. The phone's chat asks
+ * this of its own rows. */
+export function isDeliveryUnconfirmedRow({
+	item,
+}: {
+	readonly item: Pick<AgentTimelineRowV1["item"], "body" | "clientMessageId">;
+}): boolean {
 	return (
 		item.body.type === "error" &&
 		item.body.code === DELIVERY_UNCONFIRMED_CODE &&

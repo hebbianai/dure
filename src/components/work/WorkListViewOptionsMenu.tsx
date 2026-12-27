@@ -1,6 +1,7 @@
 import {
 	ArrowUpDown,
 	Filter,
+	History,
 	Layers,
 	ListTree,
 	Plus,
@@ -15,6 +16,7 @@ import {
 } from "@/components/common/ListViewOptionsMenu";
 import { WorkSectionDialog } from "@/components/work/WorkSectionMenu";
 import { t } from "@/lib/i18n";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import {
 	hasActiveWorkListFilter,
@@ -175,6 +177,16 @@ export function WorkListViewOptionsMenu({
 			label: t("work.row.create"),
 			icon: Plus,
 			onSelect: () => window.setTimeout(() => setCreatingSection(true), 0),
+		},
+		{
+			id: "import-session",
+			label: t("work.importSession.action"),
+			icon: History,
+			onSelect: () =>
+				window.setTimeout(
+					() => useWorkImportSessionStore.getState().openDialog(),
+					0,
+				),
 		},
 		...(hasCustomView
 			? [

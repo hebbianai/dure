@@ -40,7 +40,6 @@ use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
-use crate::run_links::{ChildRuntime, child_runtime};
 use crate::workflow_launch::{
     CredentialAwareWorkflowSessionLauncher, LaunchPromptObservation, LaunchPromptWatch,
     WORKFLOW_PROMPT_HELD_FOR_START,
@@ -79,6 +78,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) keep_folder: &'a KeepFolder<'a>,
     /// What starts the Agent (#3249).
     pub(crate) start_cause: Option<AgentStartCauseV1>,
+    /// Nobody is at the start to answer what the provider asks once
+    /// ([`crate::start_attendance`]).
+    pub(crate) unattended: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -976,6 +978,7 @@ async fn execute_prepared_stage(
                 working_directory: workspace_root.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
+                unattended: execution.unattended,
             };
             launch
                 .validate()
@@ -1467,30 +1470,33 @@ async fn execute_prepared_stage(
                     )
                     .await
                 }
-                Ok(_) => {
+                result => {
+                    let (code, detail) = match result {
+                        Ok(effect)
+                            if matches!(
+                                effect.state,
+                                AgentTurnEffectStateV1::Uncertain
+                                    | AgentTurnEffectStateV1::Prepared
+                            ) || dure_app::agent_input_is_unconfirmed(
+                                effect.provider_receipt.as_ref(),
+                            ) =>
+                        {
+                            (dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(), None)
+                        }
+                        Ok(_) => ("agent_spawn_structured_prompt_failed".into(), None),
+                        Err(failure) => (failure.code, failure.detail),
+                    };
                     append(
                         store,
                         &receipt,
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            error_code: "agent_spawn_structured_prompt_failed".into(),
-                            error_detail: None,
-                            may_have_written: None,
-                        },
-                    )
-                    .await
-                }
-                Err(failure) => {
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::StructuredPromptDelivery,
-                            attempt,
-                            error_code: failure.code,
-                            error_detail: failure.detail,
-                            may_have_written: None,
+                            may_have_written: (code
+                                == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                .then_some(true),
+                            error_code: code,
+                            error_detail: detail,
                         },
                     )
                     .await
@@ -1747,7 +1753,7 @@ fn native_launch(
     }
 }
 
-fn structured_binding(
+pub(crate) fn structured_binding(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<&AgentInteractionBindingV1, String> {
     receipt
@@ -1808,29 +1814,7 @@ pub(crate) fn session_holding_prompt(
     held.then(|| runtime_session(receipt).ok()).flatten()
 }
 
-/// What became of the prompt this start's Host held, whatever the receipt
-/// says for good.
-pub(crate) async fn first_prompt(
-    state: &ServiceState,
-    receipt: &AgentSpawnJournalReceiptV1,
-) -> FirstPrompt {
-    if session_holding_prompt(receipt).is_none() {
-        return FirstPrompt::NotSaid;
-    }
-    match child_runtime(state, &receipt.plan.agent_id).await {
-        Ok(ChildRuntime::Terminal(selection, authority)) => {
-            let host = inspect_terminal(state, &selection, &authority).await;
-            let host = host.ok().flatten();
-            first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await
-        }
-        Ok(ChildRuntime::Stopped { .. }) => first_prompt_of_stopped(state, receipt).await,
-        _ => FirstPrompt::NotSaid,
-    }
-}
-
-/// [`first_prompt`] of an agent that was stopped, and its Host with it: what
-/// the terminal it was stopped in left behind. Nobody can say more of it than
-/// that the agent may not have received it.
+/// What the terminal of a stopped agent left behind.
 pub(crate) async fn first_prompt_of_stopped(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -1860,7 +1844,7 @@ pub(crate) async fn first_prompt_of_stopped(
     }
 }
 
-/// [`first_prompt`] of an agent whose terminal is `authority`'s now, by what
+/// The first prompt of an agent whose terminal is `authority`'s now, by what
 /// that terminal's `host` says. The agent's own conversation proves that it
 /// got the prompt where no Host can say, as an older one never does.
 pub(crate) async fn first_prompt_on(
@@ -2129,7 +2113,7 @@ async fn amp_login_confirmed(
         .cloned()
         .collect();
     let Some(executable) =
-        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+        dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
                 program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")

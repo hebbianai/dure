@@ -131,6 +131,7 @@ mod scm_write;
 mod remote_hmux_install;
 mod remote_path;
 mod remote_provider_runtime;
+mod remote_resume_settings;
 mod remote_github;
 mod remote_platform;
 mod remote_ports;
@@ -2347,6 +2348,7 @@ pub fn run() {
             quick_message::capture::quick_message_capture_ask,
             quick_message::capture::quick_message_capture_settings,
             quick_message::capture::quick_message_capture_target,
+            mobile_pairing::mobile_pairing_supports_host_ids,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,

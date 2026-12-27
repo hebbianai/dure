@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::agent_spawn_api::{run_entry, run_page};
 use crate::agent_spawn_parents::session_agent;
+use crate::first_prompt::FirstPrompt;
 use crate::{
     BackendDispatchError, ServiceState, child_result_delivery, pull_requests, valid_token,
 };
@@ -74,31 +75,7 @@ pub(crate) async fn list(
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
         run[*field] = parent.clone();
-        let mut prompt = crate::first_prompt::FirstPrompt::NotSaid;
-        let session = observe_prompt
-            .then(|| crate::agent_spawn_apply::session_holding_prompt(receipt))
-            .flatten();
-        if let Some(session) = &session {
-            prompt = state.first_prompts.standing(&session.terminal_epoch, None);
-        }
-        let succeeded = receipt.state == AgentSpawnJournalStateV1::Succeeded;
-        if succeeded || session.is_some() {
-            let settlement = child_result_delivery::settlement_with_prompt(
-                state,
-                &receipt.plan.agent_id,
-                session.map(|_| (receipt, &mut prompt)),
-            )
-            .await;
-            if let Some(answer) = prompt.wire() {
-                run["firstPrompt"] = answer;
-            } else if !succeeded {
-                return run;
-            }
-            run["settlement"] = settlement.reading;
-            if let Some(outcome_id) = settlement.outcome_id {
-                run["outcomeId"] = json!(outcome_id);
-            }
-        }
+        attach(state, receipt, &mut run, observe_prompt, true).await;
         run
     }))
     .await;
@@ -106,4 +83,42 @@ pub(crate) async fn list(
     crate::agent_name::attach_to_runs(&state.store, &mut runs).await;
     crate::agent_lifecycle::attach_to_runs(&state.store, &mut runs).await;
     Ok(json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
+}
+
+/// A Run and its parent read the same Host once, under the same deadline.
+pub(crate) async fn attach(
+    state: &ServiceState,
+    receipt: &dure_app::AgentSpawnJournalReceiptV1,
+    run: &mut Value,
+    observe_prompt: bool,
+    child: bool,
+) {
+    let mut prompt = FirstPrompt::NotSaid;
+    let session = observe_prompt
+        .then(|| crate::agent_spawn_apply::session_holding_prompt(receipt))
+        .flatten();
+    if let Some(session) = &session {
+        prompt = state.first_prompts.standing(&session.terminal_epoch, None);
+    }
+    let succeeded = child && receipt.state == AgentSpawnJournalStateV1::Succeeded;
+    if succeeded || session.is_some() {
+        let settlement = child_result_delivery::settlement_with_prompt(
+            state,
+            &receipt.plan.agent_id,
+            session.map(|_| (receipt, &mut prompt)),
+        )
+        .await;
+        if let Some(answer) = prompt.wire() {
+            run["firstPrompt"] = answer;
+        } else if !succeeded {
+            return;
+        }
+        if !child && !matches!(prompt, FirstPrompt::LetGo(_)) {
+            return;
+        }
+        run["settlement"] = settlement.reading;
+        if child && let Some(outcome_id) = settlement.outcome_id {
+            run["outcomeId"] = json!(outcome_id);
+        }
+    }
 }

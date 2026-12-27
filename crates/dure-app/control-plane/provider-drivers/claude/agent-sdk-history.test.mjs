@@ -83,8 +83,18 @@ test("project moves read the exact account history without copying or changing i
 			"filename alone cannot grant identity",
 		);
 		await rm(file);
-		await writeFile(path.join(root, "outside.jsonl"), content);
-		await symlink(path.join(root, "outside.jsonl"), file);
+		if (process.platform === "win32") {
+			// A project junction needs no symlink privilege. A reader following
+			// it would find the exact session under a different account.
+			const outside = path.join(root, "outside");
+			await mkdir(outside);
+			await writeFile(path.join(outside, `${sessionId}.jsonl`), content);
+			await rm(original, { recursive: true });
+			await symlink(outside, original, "junction");
+		} else {
+			await writeFile(path.join(root, "outside.jsonl"), content);
+			await symlink(path.join(root, "outside.jsonl"), file);
+		}
 		assert.equal(
 			(await reader(binding)).status,
 			"incomplete",

@@ -226,7 +226,7 @@ async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it
         let give = async || {
             let inbox = AgentInbox::of(&state, &recipient).await.unwrap().unwrap();
             inbox
-                .deliver_at_start(&state, message(), None)
+                .deliver_with(&state, message(), true, None, None)
                 .await
                 .unwrap();
         };
@@ -323,4 +323,157 @@ async fn a_worker_completes_a_held_delegation_after_the_host_types_it() {
 #[tokio::test]
 async fn a_worker_completes_a_held_delegation_after_a_second_send() {
     complete_held_task(FirstPrompt::LetGo(WriteFailed)).await;
+}
+
+fn worker_report(
+    state: &ServiceState,
+    task: &DelegateOnceReceiptV1,
+    answer: Value,
+    activity: &str,
+) {
+    let session = task.session.as_ref().unwrap();
+    let shown = json!({
+        "schema_version":1, "session_id":session.session_id, "workspace_id":session.workspace_id,
+        "session_class":"managed", "provider_id":session.provider_id, "lifecycle":"ready","health":"healthy",
+        "runner_principal":session.runner_principal,"runner_instance":session.runner_instance,
+        "channel_epoch":session.channel_epoch,"host_instance_id":session.host_instance_id,
+        "terminal_epoch":session.terminal_epoch,"output_seq":"1",
+        "agentRuntimeState":{"terminal_epoch":session.terminal_epoch,"revision":"1",
+        "observed_through_output_seq":"1","lifecycle":"running","activity":activity,"attention":"none",
+        "turn_completed_count":"0","fresh_prompt":answer}
+    });
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", session.session_id)),
+        shown.to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_still_holding_the_prompt_corrects_a_remembered_unknown() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    settle_all(&state, FirstPrompt::Unknown).await;
+    worker_report(&state, &task, json!({"state":"held"}), "waiting");
+    let read = delegation_receipt(&state, task).await.unwrap();
+    assert_eq!(read["firstPrompt"]["state"], "held");
+}
+
+#[tokio::test]
+async fn a_completed_worker_after_restart_can_show_its_lost_first_prompt() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    state.phone_hub.shutdown().await;
+    state.store.close().await;
+    let (next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    let loss = json!({"state":"let_go","reason":"person_prompt"});
+    worker_report(&next, &task, loss.clone(), "working");
+    bind_fixture_worker_context(&next, &task).await;
+    complete_delegate_once(
+        &next,
+        DelegateOnceCompleteBody {
+            schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+            task_id: task.task_id.clone(),
+            dispatch_id: task.dispatch_id.clone(),
+            generation: task.generation,
+            session: task.session.clone().unwrap(),
+            result: Some("done".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let shown = show_delegate_once(
+        &next,
+        DelegateOnceShowBody {
+            schema_version: 1,
+            task_id: task.task_id.clone(),
+            dispatch_id: task.dispatch_id.clone(),
+            generation: task.generation,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["receipt"]["status"], "completed");
+    assert_eq!(shown["firstPrompt"], loss);
+    // A stale active receipt races completion. Recording must not fail the read.
+    assert!(delegation_receipt(&next, task).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_worker_busy_after_loss_reports_the_first_prompt_as_history() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    settle_all(&state, FirstPrompt::LetGo(WriteFailed)).await;
+    worker_report(
+        &state,
+        &task,
+        FirstPrompt::LetGo(WriteFailed).wire().unwrap(),
+        "working",
+    );
+    let shown = show_delegate_once(
+        &state,
+        DelegateOnceShowBody {
+            schema_version: 1,
+            task_id: task.task_id,
+            dispatch_id: task.dispatch_id,
+            generation: task.generation,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["settlement"]["state"], "working", "{shown}");
+}
+
+#[tokio::test]
+async fn sessions_show_keeps_a_first_prompt_when_the_session_is_gone() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    settle_all(&state, FirstPrompt::Written).await;
+    let session = task.session.unwrap();
+    let request = test_request(
+        &state,
+        "sessions.show",
+        &["sessions.show", "agent_spawn.first_prompt.v1"],
+        json!({"schemaVersion":1,"sessionId":session.session_id,"workspaceId":session.workspace_id}),
+    );
+    let read = dispatch(&state, &serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(read["firstPrompt"]["state"], "written");
+    assert_eq!(read["session"]["terminal_epoch"], session.terminal_epoch);
 }

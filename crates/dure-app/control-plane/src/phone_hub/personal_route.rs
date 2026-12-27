@@ -746,6 +746,7 @@ pub(crate) async fn pass(
                         route.reply_failed(agent, &count, Some(key), "reply_skipped");
                     }
                     passed.moved |= finished.posted;
+                    passed.waiting |= finished.reading;
                     if finished.unanswered
                         && !finished.posted
                         && matches!(&reading, Reading::Waiting { .. })
@@ -763,7 +764,10 @@ pub(crate) async fn pass(
                         route.replying.insert(agent.clone());
                         // Held notes have no pending delivery to rediscover
                         // on Resume. Keep the reply, asleep until then.
-                        if !finished.posted && matches!(reading, Reading::Exited) {
+                        if !finished.posted
+                            && !finished.reading
+                            && matches!(reading, Reading::Exited)
+                        {
                             route.asleep.insert(agent.clone());
                         }
                     } else {
@@ -1061,7 +1065,7 @@ async fn give(
         at_home,
     };
     inbox
-        .deliver_with(state, message, false, Some(typing))
+        .deliver_with(state, message, false, Some(typing), None)
         .await
 }
 

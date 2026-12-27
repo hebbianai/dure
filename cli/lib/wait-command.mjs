@@ -58,9 +58,7 @@ in now. This needs a backend with agent_spawn.conversation_observation.v1.
 Rehosting changes the target generation and cannot complete the old wait.
 Response end does not prove a particular prompt was accepted or a task succeeded.
 
---first-prompt follows just the message held for this start. Written means it
-reached the terminal. A lost prompt ends the wait with the reason and how to
-send it again. An unknown answer does not prove delivery or loss.
+--first-prompt follows just the held message. Unknown means nobody can say whether it arrived.
 Operation: reads the same dure run/spawn request. A completed turn after a second
 send counts as success even if the original prompt was lost. Never retries execution.
 Message: reads the private tracking file from 'dure send --track'. Default: inbox observed.
@@ -481,9 +479,9 @@ export async function collectWait(options, {
             : watchesConversation()
               ? { conversation: await observeRun({ backend: runs, operationId: target.operationId, deadlineMs }) }
               : await readSession(deadlineMs, observations === 0);
-        // A second send can finish work without changing the original launch receipt.
+        // Older backends report only the receipt. Keep their exact-generation check.
         const launched = subject === "run" && !report.error && launchEvidence(report.receipt)?.session;
-        if (launched && ["let_go", "unknown"].includes((asking.answer() ?? report.firstPrompt)?.state)) {
+        if (launched && !asking.settlement() && !report.settlement && ["let_go", "unknown"].includes((asking.answer() ?? report.firstPrompt)?.state)) {
           const { sessionId, workspaceId } = launched;
           const current = await querySession({ action: "show", sessionId, workspaceId, hmuxCommand, backend, deadlineMs });
           if (TRANSIENT_OBSERVATION_ERRORS.includes(current.error?.code)) report = current;
@@ -505,29 +503,35 @@ export async function collectWait(options, {
         const session = report.receipt?.session ?? target;
         const plan = report.receipt?.plan;
         const answer = asking.answer() ?? firstPromptAnswer(report.firstPrompt);
-        if (finishedTurn || (subject === "task" && report.receipt?.status === "completed")) {
+        const current = (asking.settlement() ?? report.settlement)?.state;
+        firstPrompt = answer ?? firstPrompt;
+        if (finishedTurn || (subject === "run" && current === "turn_completed") ||
+            (subject === "task" && report.receipt?.status === "completed")) {
           observation = report.receipt;
-          firstPrompt = answer;
           return result("completed", 0);
         }
         if (subject === "first_prompt") {
-          const epoch = runtime?.generation?.terminalEpoch;
+          const epoch = runtime?.generation?.terminalEpoch ?? asking.epoch();
+          if (epoch === target.terminalEpoch && answer) lastError = undefined;
           firstPrompt = (epoch && epoch !== target.terminalEpoch) || lastError?.code === "hmux_session_not_found"
-            ? { state: "unknown" } : firstPromptAnswer(runtime?.agentRuntimeState?.freshPrompt) ?? answer ?? firstPrompt;
-        } else {
-          firstPrompt = answer ?? firstPrompt;
+            ? { state: "unknown" } : firstPromptAnswer(runtime?.agentRuntimeState?.freshPrompt) ?? firstPrompt;
         }
-        if (subject === "first_prompt" && !firstPrompt && !lastError) {
-          await pause(Math.min(500, Math.max(1, remaining)));
-          continue;
-        }
-        if (firstPrompt && (subject === "first_prompt" ? !lastError || firstPrompt.state === "unknown" : report.receipt)) {
+        if (subject === "first_prompt" ? !lastError || firstPrompt?.state === "unknown" : firstPrompt && report.receipt) {
           observation = report.receipt ?? runtime?.agentRuntimeState ?? null;
           diagnostic = undefined;
+          if (!firstPrompt || ["working", "unavailable", "unobservable"].includes(current)) {
+            await pause(Math.min(500, Math.max(1, remaining)));
+            continue;
+          }
           const lines = firstPromptLines(firstPrompt, {
             name: plan?.request?.agentName ?? session.sessionId, selector: plan?.agentId ?? session.sessionId,
             workspaceId: session.workspaceId, backendId: backend?.profile?.id,
           }).join("\n");
+          if (current && current !== "launch_failed") {
+            if (["stopped", "exited"].includes(current)) return result("unknown", 2, "wait_response_exited", "The agent ended.");
+            if (current === "turn_completed") return result("unknown", 2, "wait_task_incomplete", "The worker finished a turn without completing the task.");
+            return result("failed", 1, "wait_response_attention_required", `The agent needs attention (${current}).`);
+          }
           if (firstPrompt.state === "let_go") return result("failed", 1,
             subject === "task" ? "wait_task_start_failed" : "wait_first_prompt_lost", lines);
           if (firstPrompt.state === "unknown") return result("unknown", 2, "wait_first_prompt_unknown", lines);
@@ -662,13 +666,15 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
   const shown = shortIds(children.map((child) => child.agentId));
   const childLines = children.flatMap((child) => [
     `  ${child.name}\t${shown(child.agentId)}\t${child.state}\n`,
-    ...firstPromptLines(child.firstPrompt?.state === "written" || ["launch_failed", "launching", "unobservable"].includes(child.state)
-      ? child.firstPrompt : undefined, { name: child.name, selector: child.agentId, backendId: report.backendId }).map(line => `  ${line}\n`),
+    ...firstPromptLines(child.firstPrompt, { name: child.name, selector: child.agentId, backendId: report.backendId },
+      child.state === "launch_failed" ? undefined : child.state).map(line => `  ${line}\n`),
   ]).join("");
-  const written = report.firstPrompt?.state === "written" ? firstPromptLines(report.firstPrompt, {})[0] + "\n" : "";
+  const history = report.firstPrompt?.state === "written" || (report.firstPrompt?.state === "let_go" &&
+    !["wait_task_start_failed", "wait_first_prompt_lost"].includes(report.error?.code))
+    ? firstPromptLines(report.firstPrompt, {}, report.error?.code === "wait_task_incomplete" ? "turn_completed" : report.state)[0] + "\n" : "";
   const nextLine = report.subject === "children" && report.observation?.cursor
     ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`
-    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${written}${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
+    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${history}${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
   return report.exitCode;
 }

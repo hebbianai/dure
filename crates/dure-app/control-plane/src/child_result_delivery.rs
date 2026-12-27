@@ -1,12 +1,13 @@
 //! Tells the agent that started a Run what became of it. When a child
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A stop at rest after a turn the parent already
-//! heard stays in the Run and the parent's waits without a second notice
-//! ([`stops`]). A terminal parent's exact Session receives one
-//! durable Message through the same path as `dure send --track`, and is woken
-//! to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
-//! in its conversation: a running turn takes it at the provider's next step,
-//! and otherwise it waits in the parent's queue in one notice for all its
+//! heard stays in the Run and the parent's waits without a second notice, and
+//! one under a policy that reports no turns is held back with them
+//! ([`stops`]). A terminal parent's exact Session receives one durable
+//! Message through the same path as `dure send --track`, and is woken to read
+//! it ([`crate::agent_inbox`]). A Chat parent receives the same text in its
+//! conversation: a running turn takes it at the provider's next step, and
+//! otherwise it waits in the parent's queue in one notice for all its
 //! children, each child with its newest outcome
 //! ([`crate::child_result_notices`]).
 //!
@@ -82,6 +83,7 @@ use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
 use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, Resting};
+use crate::agent_recovery::passing_fault;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
@@ -96,6 +98,7 @@ use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exite
 use crate::runtime_login_failures::{PersonWait, WaitsFor};
 use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
+use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
 
 mod host_reads;
 mod stops;
@@ -237,7 +240,9 @@ impl ChildResultDeliveries {
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
-                *since = since.saturating_sub(passed);
+                *since = since
+                    .checked_sub(Duration::from_millis(passed.unsigned_abs()))
+                    .unwrap();
             }
         }
     }
@@ -350,12 +355,15 @@ struct LinkedChild {
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
     delivered: Option<String>,
+    /// Hearing a later question never makes the first loss news again.
+    loss_told: bool,
     /// The marker of the last finished turn the parent received, which a
     /// dialog the child's program opens after it does not replace.
     heard_turn: Option<String>,
-    /// The marker of a stop at its provider's limit that account recovery
-    /// has not settled, and since when the parent isn't told of it.
-    settling: Option<(String, i64)>,
+    /// The marker of an error that recovery has not settled, and since when
+    /// the parent isn't told of it. This clock stands still while the computer
+    /// sleeps, as recovery does.
+    settling: Option<(String, Instant)>,
     /// The parent conversation whose notice holds an outcome of this child.
     waiting_in: Option<AgentInteractionSessionIdV1>,
     failures: u32,
@@ -365,6 +373,9 @@ struct LinkedChild {
     lead: Option<AgentIdV1>,
     /// That lead couldn't receive: the child isn't observed meanwhile.
     paused: bool,
+    /// The close its policy holds back, so that a pass needn't read again how
+    /// the child rested ([`Observation::HeldStop`]).
+    held_stop: Option<OperationIdV1>,
     /// Its parent has nothing more to hear for now ([`RunLinks::is_settled`]).
     settled: bool,
     /// The child ended and its parent heard: nothing more will be sent.
@@ -400,20 +411,21 @@ impl LinkedChild {
         if observed.outcome == ChildOutcomeV1::TurnCompleted {
             self.heard_turn = Some(observed.marker.clone());
         }
+        self.loss_told |= observed.marker.starts_with("first_prompt:");
         self.delivered = Some(observed.marker.clone());
         self.settled = true;
         self.finished = observed.outcome.ends_run();
     }
 
-    /// Whether the stop `marker` names is no news yet, since account recovery
-    /// may still continue the child by itself.
-    fn awaits_recovery(&mut self, marker: &str, stop: &LimitStop, now: i64) -> bool {
+    /// Since when the parent isn't told of the stop `marker` names, while
+    /// recovery may still continue the child by itself.
+    fn settling_since(&mut self, marker: &str, now: i64) -> i64 {
         let since = match &self.settling {
             Some((settling, since)) if settling == marker => *since,
-            _ => now,
+            _ => Instant::now(),
         };
         self.settling = Some((marker.to_owned(), since));
-        stop.is_settling(since, now)
+        now.saturating_sub(i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX))
     }
 
     /// Keeps what an old Run already showed when it was first read as no news
@@ -443,6 +455,10 @@ impl LinkedChild {
 
     /// Takes in its part in its Chat parent's notice.
     fn take_in(&mut self, part: &ChildResultNoticeV1) {
+        self.loss_told |= part
+            .heard
+            .as_ref()
+            .is_some_and(|m| m.starts_with("first_prompt:"));
         self.heard_turn.clone_from(&part.heard_turn);
         self.waiting_in = part
             .pending
@@ -722,6 +738,7 @@ async fn refresh_children(
             read: part.is_some(),
             old_news: None,
             delivered: None,
+            loss_told: false,
             heard_turn: None,
             settling: None,
             waiting_in: None,
@@ -729,6 +746,7 @@ async fn refresh_children(
             retry_at_ms: 0,
             lead: None,
             paused: false,
+            held_stop: None,
             settled: false,
             finished: false,
             conversation: None,
@@ -801,6 +819,9 @@ enum Observation {
     Outcome(ObservedOutcome),
     /// This stop ended the Run after a turn the parent heard.
     QuietStop(String),
+    /// This stop ended a Run at rest, whose finished turns its policy holds
+    /// back. The stop is held back with them.
+    HeldStop,
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
     /// It can't be read now, so what it reported last stands.
@@ -848,6 +869,12 @@ async fn deliver_outcome(
             }
             return Ok(nothing(child));
         }
+        // As with any outcome held back below, a later policy can report it.
+        Observation::HeldStop => {
+            child.read = true;
+            child.settled = true;
+            return Ok(nothing(child));
+        }
         Observation::Working => {
             child.read = true;
             return Ok(nothing(child));
@@ -887,8 +914,17 @@ async fn deliver_outcome(
         }
         _ => None,
     };
-    if limit.is_some_and(|stop| child.awaits_recovery(&observed.marker, &stop, now)) {
-        return Ok(nothing(child));
+    if observed.outcome == ChildOutcomeV1::Error && observed.wait.is_none() {
+        let since = child.settling_since(&observed.marker, now);
+        let repaired = match child.terminal.as_ref().map(|reading| &reading.inspection) {
+            Some(host) => passing_fault::is_repaired(state, &child.agent_id, host, since, now)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?,
+            None => false,
+        };
+        if repaired || limit.is_some_and(|stop| stop.is_settling(since, now)) {
+            return Ok(nothing(child));
+        }
     }
     let answer = async {
         match &observed.result {
@@ -986,6 +1022,13 @@ async fn deliver_outcome(
                 name = child.name,
             ),
         ),
+        (None, Some(why)) if observed.marker.starts_with("first_prompt:") => (
+            format!("{} missed its first prompt", child.name),
+            format!(
+                "{why}\n\nAgent `{}` · Run `{operation_id}`.\n",
+                child.agent_id
+            ),
+        ),
         (None, _) => result_message(
             &child.name,
             &child.agent_id,
@@ -1000,6 +1043,7 @@ async fn deliver_outcome(
         ),
     };
     if observed.outcome == ChildOutcomeV1::Error
+        && !observed.marker.starts_with("first_prompt:")
         && let Some(reason) = &observed.diagnostic
     {
         markdown.push_str(&format!("\n{reason}\n"));
@@ -1177,10 +1221,23 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
-            if let Some(turn) =
-                stops::reported_turn(state, run, &child.parent, &operation_id, interface).await?
+            if !turns_reported && child.held_stop.as_ref() == Some(&operation_id) {
+                return Ok(Observation::HeldStop);
+            }
+            if let Some(quiet) = stops::quiet_stop(
+                state,
+                run,
+                &child.parent,
+                &operation_id,
+                interface,
+                turns_reported,
+            )
+            .await?
             {
-                return Ok(Observation::QuietStop(turn));
+                if matches!(quiet, Observation::HeldStop) {
+                    child.held_stop = Some(operation_id);
+                }
+                return Ok(quiet);
             }
             return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcomeV1::Stopped,
@@ -1230,7 +1287,14 @@ async fn observe_child(
         && turns == 0
     {
         let marker = format!("first_prompt:{epoch}");
-        if let answer @ FirstPrompt::LetGo(_) = state.first_prompts.standing(epoch, host) {
+        let answer = state.first_prompts.standing(epoch, host);
+        if let FirstPrompt::LetGo(reason) = answer
+            && (host.is_some_and(|host| after_loss(host).is_none()) || reason == AgentExited)
+        {
+            if child.loss_told {
+                child.settled = true;
+                return Ok(Observation::Unknown);
+            }
             let answer = answer.wire().expect("a lost prompt carries a reason");
             let (why, send) =
                 first_prompt_words::prompt_words(&answer, &child.name, child.agent_id.as_str());
@@ -1248,8 +1312,8 @@ async fn observe_child(
         // entry still proves this zero-turn exit was reported as a loss.
         if outcome == Some(ChildOutcomeV1::Exited) {
             let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
-            let sent = child.delivered.as_ref() == Some(&marker)
-                || match &child.parent {
+            let sent = async |marker: String| -> Result<bool, BackendDispatchError> {
+                Ok(match &child.parent {
                     LinkedParent::Here(parent) => !state
                         .store
                         .orchestration_message_progress(&interaction_id(run, parent, &marker))
@@ -1266,8 +1330,11 @@ async fn observe_child(
                         .await
                         .map_err(unavailable)?
                         .is_some(),
-                };
-            if sent {
+                })
+            };
+            if (child.loss_told || sent(marker).await?)
+                && !sent(format!("turn_completed:{epoch}:1")).await?
+            {
                 child.finished = true;
                 child.settled = true;
                 return Ok(Observation::Unknown);
@@ -1540,10 +1607,12 @@ async fn read_settlement(
             } else {
                 inspect_terminal(state, &selection, &authority).await?
             };
+            let mut lost = false;
             if let Some((receipt, answer)) = prompt {
                 use crate::agent_spawn_apply::first_prompt_on;
                 *answer =
                     first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await;
+                lost = matches!(answer, FirstPrompt::LetGo(_));
             }
             if archived {
                 return Ok((
@@ -1562,6 +1631,7 @@ async fn read_settlement(
             let settled = match outcome {
                 Some(outcome) => outcome.code(),
                 None if inspection.agent_runtime_state.is_none() => "unobservable",
+                None if lost && after_loss(&inspection).is_none() => "launch_failed",
                 None => "working",
             };
             (
@@ -1670,6 +1740,15 @@ fn chat_outcome(
     })
 }
 
+/// A Host keeps the first loss throughout its epoch. Only an idle agent
+/// with no finished turn is still waiting for its first work.
+pub(crate) fn after_loss(host: &HmuxSessionInspection) -> Option<&'static str> {
+    if host.is_agent_quiescent() && host.turn_completed_count() == Some(0) {
+        return None;
+    }
+    Some(classify(host).map_or("working", |outcome| outcome.code()))
+}
+
 /// The outcome a terminal child's Host shows, by its marker, before
 /// [`heard_first`] puts an unheard turn ahead of it. Two inspections that
 /// show the same one tell a parent nothing new.
@@ -1679,7 +1758,10 @@ fn shown_outcome(
     (
         classify(inspection)
             .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection)),
-        inspection.first_prompt(&inspection.terminal_epoch),
+        match inspection.first_prompt(&inspection.terminal_epoch) {
+            FirstPrompt::LetGo(_) if after_loss(inspection).is_some() => FirstPrompt::NotSaid,
+            prompt => prompt,
+        },
     )
 }
 
@@ -2030,7 +2112,7 @@ pub(crate) fn result_message(
         // each one sent again joins them. A plain guarded send is refused
         // and kept nowhere. Dure never sends or clears a person's text.
         ChildOutcomeV1::HeldPrompts => format!(
-            "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
+            "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. The exception is a message you sent that still stands there: the agent never took it, and `dure enter {name} --ignore-draft` submits it once nothing else stands there. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
         ),
         ChildOutcomeV1::TurnCompleted | ChildOutcomeV1::Error => match limit {
             // Work sent before the reset starts a turn that stops the same way.
@@ -2851,7 +2933,7 @@ mod tests {
         assert_eq!(
             body,
             "Your child Run **fix-12** has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal.\n\
-             \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
+             \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. The exception is a message you sent that still stands there: the agent never took it, and `dure enter fix-12 --ignore-draft` submits it once nothing else stands there. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
              Agent `agent-1` · Run `operation-1` · outcome `held_prompts`.\n"
         );
     }
@@ -3381,6 +3463,7 @@ mod tests {
             read: false,
             old_news: None,
             delivered: None,
+            loss_told: false,
             heard_turn: None,
             settling: None,
             waiting_in: None,
@@ -3388,6 +3471,7 @@ mod tests {
             retry_at_ms: 0,
             lead: None,
             paused: false,
+            held_stop: None,
             settled: false,
             finished: false,
             conversation: Some(ConversationReading {

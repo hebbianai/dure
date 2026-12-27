@@ -33,8 +33,7 @@ The worker starts in that Agent's workspace with its permission mode, receives t
 summary and up to 16 KiB of instructions, and finishes with 'dure workflow done'.
 --provider defaults to the calling Agent's provider. delegate prints the task,
 dispatch and generation for 'dure wait --task' and 'show'. Both report what
-became of a held first prompt. If it was lost, the wait ends and says how to
-send it again. After an uncertain
+became of a held first prompt and any later work. After an uncertain
 outcome, rerun the same command with the printed --idempotency-key; a new key
 starts another worker.`,
     },

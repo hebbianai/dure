@@ -48,6 +48,9 @@ import {
   timelineFailure,
   toolRunCall,
   turnFailures,
+  unconfirmedKey,
+  unconfirmedMessage,
+  unconfirmedMessages,
 } from "./agentChat";
 import { openedDiffs } from "./agentChatFiles";
 import {
@@ -64,7 +67,7 @@ import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow, queuedLook } from "./chatMessageRow";
+import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
@@ -135,6 +138,12 @@ function detailText(detail: TurnFailureDetail): string {
   return typeof detail === "string" ? detail : t(detail.key, detail.vars);
 }
 
+/** The line of a delivery that could not be confirmed, from what the backend wrote. */
+function unconfirmedText(written: string): string {
+  const key = unconfirmedKey(written);
+  return key ? t(key) : written;
+}
+
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
   retry: "chat.retry",
@@ -150,7 +159,7 @@ function failureRow(
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
 ): HTMLElement {
-  const block = element("div", "agent-chat__failure");
+  const block = element("div", `agent-chat__failure${failure.atLimit ? " agent-chat__failure--limit" : ""}`);
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   if (failure.detail) {
     const detail = detailText(failure.detail);
@@ -175,11 +184,14 @@ function failureRow(
   return block;
 }
 
-/** How one item draws. `failure`: the turn it ends failed, and the computer said why. */
+/** How one item draws. `failure`: the turn it ends failed, and the computer
+ * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
+ * what the computer wrote about that. */
 interface ItemRowContext {
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
+  readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
 }
@@ -193,8 +205,8 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, recover, onRemove } = context;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
+  const { copyText, opened, failure, unconfirmed, recover, onRemove } = context;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -213,6 +225,9 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
           : item.role === "user"
             ? personRow(item.text, item.truncated === true, copyText)
             : messageRow(item.role, item.text, item.truncated === true, copyText);
+        if (unconfirmed !== undefined) {
+          return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
+        }
         // The agent has it but has not taken it up: it keeps its place.
         return item.held ? queuedLook(message, t("agentChat.held")) : message;
       });
@@ -222,7 +237,12 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
         failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
-      return row(() => element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))));
+      return row(() =>
+        // Here only while its message is not (`shownItems`).
+        unconfirmedMessage(item) !== undefined
+          ? element("p", "agent-chat__status-row", unconfirmedText(item.message))
+          : element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))),
+      );
     case "conversation_summary":
       return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
     case "skipped_hooks": {
@@ -331,6 +351,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
+    const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
     frame.keepPlace(() =>
       frame.showRows(
         gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
@@ -344,6 +365,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
+            unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },

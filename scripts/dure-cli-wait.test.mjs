@@ -663,3 +663,43 @@ test("a stale Session reading cannot prove the Run finished after a second send"
   const { result } = observe([stale], { args: ["--operation-id", receipt.operationId], queryRun });
   expect(await result).toMatchObject({ exitCode: 1, firstPrompt });
 });
+
+test.each(["task", "run"])("a %s wait sees the first turn through after a second send", async (subject) => {
+  const firstPrompt = { state: "let_go", reason: "person_prompt" };
+  const task = subject === "task";
+  const receipt = task ? { status: "active", session: { sessionId: "worker", workspaceId: "project" } }
+    : { operationId: "op", state: "prompt_delivery_uncertain", lastSequence: 1, plan: { agentId: "worker" } };
+  const args = task ? taskArgs : ["--operation-id", "op"];
+  const query = () => sequence([{ receipt, firstPrompt, settlement: { state: "working" } },
+    { receipt: task ? { ...receipt, status: "completed" } : receipt, firstPrompt, settlement: { state: "turn_completed" } }]);
+  const read = query();
+  const context = { queryRun: read, queryTask: read, pause: async () => {} };
+  const output = vi.fn();
+  expect(await runWaitCommand(args, { resolveContext: async () => context, output })).toBe(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(output.mock.calls[0][0]).toContain("may belong to");
+  expect(output.mock.calls[0][0]).not.toContain("send it again");
+  expect(await observe([], { args, queryRun: query(), queryTask: query() }).result)
+    .toMatchObject({ state: "completed", firstPrompt });
+});
+
+test("a missing Session can still have a remembered first prompt answer", async () => {
+  const backend = { profile: { id: "local", expected: { capabilities: ["agent_spawn.first_prompt.v1"] } } };
+  const querySession = async ({ requestBackend }) => {
+    await requestBackend(backend.profile, { operation: "sessions.show", requiredCapabilities: [] });
+    return { error: { code: "hmux_session_not_found" } };
+  };
+  const requestBackend = async () => ({ result: { firstPrompt: { state: "written" }, session: { terminal_epoch: "terminal-1" } } });
+  expect(await observe([], { args: firstArgs, querySession, backend, requestBackend }).result)
+    .toMatchObject({ state: "completed", firstPrompt: { state: "written" } });
+});
+
+test.each(["input_required", "approval_required", "exited"])("a run wait reports %s after the loss", async (state) => {
+  const receipt = { operationId: "op", plan: { agentId: "worker" }, state: "prompt_delivery_uncertain" };
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const queryRun = sequence([{ receipt, firstPrompt, settlement: { state: "working" } }, { receipt, firstPrompt, settlement: { state } }]);
+  const report = await observe([], { args: ["--operation-id", "op"], queryRun }).result;
+  expect(queryRun).toHaveBeenCalledTimes(2);
+  expect(report).toMatchObject({ firstPrompt, error: { code: state === "exited" ? "wait_response_exited" : "wait_response_attention_required" } });
+  expect(report.error.message).not.toContain("send it again");
+});

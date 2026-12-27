@@ -229,7 +229,11 @@ impl TerminalReplay {
         now: Instant,
     ) -> Option<SubmitNote> {
         let brief = write == Some(SubmitWrite::Brief);
-        let unread = brief || (write == Some(SubmitWrite::Admitted) && self.program_still_starts());
+        let senders = matches!(
+            write,
+            Some(SubmitWrite::Admitted | SubmitWrite::AdmittedEnter)
+        );
+        let unread = brief || (senders && self.program_still_starts());
         let standing = if self.program_rests() {
             Some(Standing::Rested {
                 pressed_at,

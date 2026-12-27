@@ -2,14 +2,14 @@
 //!
 //! What counts is a pull request whose head is in the same repository and
 //! that was still open at or after the branch's first Run started, so an old
-//! pull request on a reused branch name produces nothing. Each fact carries
+//! pull request on a reused branch name produces nothing. Lifecycle events carry
 //! the host's own time, so one first seen late, after the backend was down,
 //! is still recorded with when it happened. A fact belongs to the newest Run
 //! that had started by then, or to the first Run when it happened earlier.
 
 use dure_app::{
-    BranchRunV1, PullRequestEventKindV1, PullRequestEventSubjectV1, PullRequestEventV1,
-    PullRequestRefV1,
+    BranchRunV1, PullRequestCheckStateV1, PullRequestChecksV1, PullRequestEventKindV1,
+    PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
 };
 use dure_source_control::forge::{HeadPullRequest, HeadPullRequestEvent};
 
@@ -110,14 +110,10 @@ pub(super) fn events(
             {
                 continue;
             }
-            let run = owner(&watch.runs, occurred_at);
             let event = PullRequestEventV1::observed(
                 kind,
                 reference.clone(),
-                PullRequestEventSubjectV1 {
-                    agent_id: run.agent_id.clone(),
-                    run: run.run.clone(),
-                },
+                owner(&watch.runs, occurred_at),
                 occurred_at,
                 observed_at_ms,
             );
@@ -127,16 +123,48 @@ pub(super) fn events(
                 events.push(event);
             }
         }
+
+        // Unlike the timeline, the rollup only describes the current head.
+        // The store decides whether this observation changes the last result.
+        if pull_request.state == "OPEN"
+            && merged_at.is_none()
+            && closed_at.is_none()
+            && let Some(rollup) = &pull_request.checks
+        {
+            let state = match rollup.state.as_str() {
+                "FAILURE" | "ERROR" => PullRequestCheckStateV1::Failed,
+                "SUCCESS" => PullRequestCheckStateV1::Passed,
+                "PENDING" | "EXPECTED" => PullRequestCheckStateV1::Running,
+                _ => continue,
+            };
+            let event = PullRequestEventV1::observed_checks(
+                reference,
+                owner(&watch.runs, observed_at_ms),
+                PullRequestChecksV1 {
+                    state,
+                    head_commit: rollup.head_commit.clone(),
+                },
+                observed_at_ms,
+            );
+            if event.validate().is_ok() {
+                events.push(event);
+            }
+        }
     }
     events
 }
 
 /// The newest Run started at or before `at_ms`, else the first Run.
-fn owner(runs: &[BranchRunV1], at_ms: i64) -> &BranchRunV1 {
-    runs.iter()
+fn owner(runs: &[BranchRunV1], at_ms: i64) -> PullRequestEventSubjectV1 {
+    let run = runs
+        .iter()
         .rev()
         .find(|run| run.started_at_ms <= at_ms)
-        .unwrap_or(&runs[0])
+        .unwrap_or(&runs[0]);
+    PullRequestEventSubjectV1 {
+        agent_id: run.agent_id.clone(),
+        run: run.run.clone(),
+    }
 }
 
 fn time(value: Option<&String>) -> Option<i64> {
@@ -173,6 +201,7 @@ mod tests {
             closed_at: closed.map(Into::into),
             timeline_items: Default::default(),
             is_cross_repository: false,
+            checks: None,
         }
     }
 
@@ -228,6 +257,41 @@ mod tests {
         );
         assert!(late.iter().all(|event| event.observed_at_ms == 9));
         assert_eq!(late[0].pull_request.head_branch, "agent/fix");
+    }
+
+    #[test]
+    fn missing_unknown_and_invalid_rollups_leave_the_other_pull_requests_intact() {
+        let watch = watch(vec![branch_run(
+            "run",
+            "/app/.git",
+            "agent/fix",
+            STARTED_MS,
+        )]);
+        let mut answer = Vec::new();
+        for (number, state, head) in [
+            (11, None, "a".repeat(40)),
+            (12, Some("FUTURE"), "b".repeat(40)),
+            (13, Some("SUCCESS"), "bad".into()),
+            (14, Some("SUCCESS"), "d".repeat(40)),
+        ] {
+            let mut pr = pull_request(number, STARTED, None, None);
+            pr.checks = state.map(|state| dure_source_control::forge::HeadPullRequestChecks {
+                state: state.into(),
+                head_commit: head,
+            });
+            answer.push(pr);
+        }
+        let now = STARTED_MS + 1_000;
+        assert_eq!(
+            summary(&events("example/app", &watch, &answer, now, &[])),
+            [
+                ("pr.opened", 11, "run", STARTED_MS),
+                ("pr.opened", 12, "run", STARTED_MS),
+                ("pr.opened", 13, "run", STARTED_MS),
+                ("pr.opened", 14, "run", STARTED_MS),
+                ("pr.checks", 14, "run", now),
+            ]
+        );
     }
 
     #[test]

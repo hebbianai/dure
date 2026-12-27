@@ -34,6 +34,7 @@ use dure_app::{
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
+use crate::agent_conversation::SteerPolicy;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::agent_runtime_transition_apply::deferred;
 use crate::backend_log::{
@@ -187,11 +188,27 @@ async fn kept_input(
     session: &dure_app::AgentInteractionSessionIdV1,
     input: &AgentClientMessageIdV1,
 ) -> Result<Option<AgentInputReceiptV1>, BackendDispatchError> {
-    state
+    let failed = |error: crate::agent_conversation_api::AgentConversationApiErrorV1| {
+        BackendDispatchError::from(error.code())
+    };
+    let kept = state
         .agent_conversations
         .kept(session, input)
         .await
-        .map_err(|error| BackendDispatchError::from(error.code()))
+        .map_err(failed)?;
+    if matches!(&kept, Some(AgentInputReceiptV1::Turn {receipt})
+        if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+            && !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()))
+        && let Ok(id) = crate::agent_conversation_api::refused_steer_requeue_id(input)
+        && let Some(copy) = state
+            .agent_conversations
+            .kept(session, &id)
+            .await
+            .map_err(failed)?
+    {
+        return Ok(Some(copy));
+    }
+    Ok(kept)
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -306,17 +323,18 @@ impl AgentInbox {
         state: &ServiceState,
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
-        self.deliver_with(state, message, false, None).await
+        self.deliver_with(state, message, false, None, None).await
     }
 
-    /// A Work delivery carries its receipt through a possible wake. Only
-    /// the terminal fallback needs it: the other inboxes persist the IDs.
+    /// Only a terminal without an inbox needs a typing receipt for Work
+    /// or a first prompt answer for a sender following a wake.
     pub(crate) async fn deliver_with(
         self,
         state: &ServiceState,
         message: InboxMessage,
         at_start: bool,
         typing: Option<Typing<'_>>,
+        prompt: Option<&mut FirstPrompt>,
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Session(session) => {
@@ -329,7 +347,7 @@ impl AgentInbox {
                 if !at_start && message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                type_message(state, session, message, at_start, typing, None).await
+                type_message(state, session, message, at_start, typing, prompt).await
             }
             Self::Conversation(binding) => {
                 give_input(
@@ -343,24 +361,6 @@ impl AgentInbox {
                 .await
             }
             Self::Resting(resting) => wake_and_deliver(state, resting, message, typing).await,
-        }
-    }
-
-    /// [`Self::deliver`] to an agent just started for this Message. A
-    /// terminal without an inbox takes no typed Message while its provider
-    /// starts, so its Host keeps this one as the agent's first prompt until
-    /// the provider can take it.
-    pub(crate) async fn deliver_at_start(
-        self,
-        state: &ServiceState,
-        message: InboxMessage,
-        prompt: Option<&mut FirstPrompt>,
-    ) -> Result<(), BackendDispatchError> {
-        match self {
-            Self::Terminal(session) => {
-                type_message(state, session, message, true, None, prompt).await
-            }
-            other => other.deliver_with(state, message, true, None).await,
         }
     }
 
@@ -427,7 +427,7 @@ fn wake_and_deliver<'a>(
         AgentInbox::of(state, &recipient)
             .await?
             .ok_or(RECIPIENT_UNAVAILABLE)?
-            .deliver_with(state, message, true, typing)
+            .deliver_with(state, message, true, typing, None)
             .await
     })
 }
@@ -673,7 +673,11 @@ async fn type_message(
         // one, or lets it go. One that can't say which has accepted it, as
         // before a Host could.
         Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
-            let answer = held_prompt(state, &session).await;
+            let answer = prompt_host(state, &session)
+                .await
+                .map_or(FirstPrompt::Held, |host| {
+                    host.first_prompt(&session.terminal_epoch)
+                });
             // A send belongs to its caller. Follow just the generation, never
             // retain its text for the internal Message retry.
             if let Some(prompt) = prompt {
@@ -722,15 +726,15 @@ async fn type_message(
 
 /// What the Host that just took this prompt to hold says of it. One that did
 /// not answer is asked again as it is followed.
-async fn held_prompt(state: &ServiceState, session: &WorkflowSessionGenerationV1) -> FirstPrompt {
+pub(crate) async fn prompt_host(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Option<HmuxSessionInspection> {
     let asked = AgentSpawnParentV1 {
         session_id: session.session_id.clone(),
         workspace_id: session.workspace_id.clone(),
     };
-    match inspect(state, &asked).await {
-        Ok(host) => host.first_prompt(&session.terminal_epoch),
-        Err(_) => FirstPrompt::Held,
-    }
+    inspect(state, &asked).await.ok()
 }
 
 /// A Work message its agent's Host holds as the agent's first prompt.
@@ -979,13 +983,23 @@ async fn give_input(
     let intent = input_intent(binding, id, input)?;
     let conversations = &state.agent_conversations;
     let given = match hearing {
-        Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
+        Hearing::NextStep | Hearing::OwnTurn => {
+            match conversations.deliver_input(&intent, notice).await {
+                Ok(held) if held.state == crate::agent_conversation_api::InputState::Awaiting => {
+                    return Err(RECIPIENT_SILENT.into());
+                }
+                result => result.map(|_| ()),
+            }
+        }
         Hearing::NextTurn => return own_turn::start(state, binding, &intent, notice).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {
             let person = Some(dure_app::AgentInputOriginV1::Person);
-            match conversations.steer_input(&intent, person).await {
+            match conversations
+                .steer_input_from(&intent, person, SteerPolicy::Work)
+                .await
+            {
                 Ok(steered) => conversations
                     .queue_unsteered(
                         &intent,

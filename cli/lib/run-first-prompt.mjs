@@ -20,26 +20,34 @@ export const supportsFirstPrompt = (profile) => profile.expected?.capabilities?.
  * client doesn't know. The rest of the answer passes through.
  */
 export function askingFirstPrompt(requestBackend = performBackendProfileRequest) {
-  let said;
+  let said, settlement, epoch;
   return {
     answer: () => firstPromptAnswer(said),
+    settlement: () => settlement,
+    epoch: () => epoch,
     async requestBackend(profile, request, options) {
       if (!supportsFirstPrompt(profile)) return requestBackend(profile, request, options);
       const response = await requestBackend(profile, { ...request,
         requiredCapabilities: [...request.requiredCapabilities, CAPABILITY],
         ...(request.operation === "agent_spawn.status" ? { body: { ...request.body, observeFirstPrompt: true } } : {}) }, options);
-      const { firstPrompt, ...result } = response.result ?? {};
+      const { firstPrompt, settlement: reading, ...result } = response.result ?? {};
       said = firstPrompt;
+      settlement = reading;
+      epoch = result.session?.terminal_epoch;
       return { ...response, result };
     },
   };
 }
 
 /** One set of words for the Host's answer, also read by hmux and child notices. */
-export function firstPromptLines(firstPrompt, { name, selector, backendId, workspaceId }) {
+export function firstPromptLines(firstPrompt, { name = "The agent", selector, backendId, workspaceId }, later) {
   if (!firstPrompt) return [];
-  const line = words[firstPrompt.reason ?? firstPrompt.state].replace("{name}", () => name);
-  if (firstPrompt.state === "held" || firstPrompt.state === "written") return [line];
+  const template = words[firstPrompt.reason ?? firstPrompt.state];
+  const history = later && firstPrompt.state === "let_go";
+  const line = (history ? template.split(". ")[0] + "." : template).replace("{name}", () => name);
+  if (firstPrompt.reason === "person_prompt" && ["completed", "turn_completed"].includes(later))
+    return [line + " The finished turn may belong to the message the person typed first."];
+  if (history || firstPrompt.state === "held" || firstPrompt.state === "written") return [line];
   const reference = { selector, backendId };
   // --backend forces inbox delivery, which a local terminal may not support.
   const send = dureCommandLine(["send", ...(backendId && backendId !== "local" ? ["--backend", backendId] : []), selector,

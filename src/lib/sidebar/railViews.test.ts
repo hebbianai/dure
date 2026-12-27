@@ -1,62 +1,45 @@
 import { describe, expect, it } from "vitest";
-import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
-import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import {
-	GITHUB_PLUGIN_ID,
 	RAIL_VIEWS,
+	RAIL_VIEWS_EXPLICIT_VERSION,
 	normalizeRailViewMarks,
 	railView,
 	railViewAvailable,
-	railViewMarksKeptForContent,
 	railViewOpens,
 	railViewPlace,
+	railViewRule,
 	railViewShownTab,
 	withRailViewMark,
 } from "@/lib/sidebar/railViews";
 
 const available = { available: true };
 
-function startingRail(content: Partial<Record<string, boolean>> = {}) {
+function startingRail(mainWindow: boolean) {
 	return RAIL_VIEWS.filter(
 		(view) =>
-			railViewPlace(view.rule, undefined, {
-				available: true,
-				content: content[view.id],
+			railViewPlace(railViewRule(view, mainWindow), undefined, {
+				available: railViewAvailable(view, {
+					mode: "pro",
+					teamSpace: true,
+					mainWindow,
+				}),
 			}) === "rail",
 	).map((view) => view.id);
 }
 
 describe("railViewPlace", () => {
-	it("starts a rail nobody arranged with Work, Spaces, Files and Source Control", () => {
-		expect(startingRail()).toEqual(["work", "spaces", "files", "github"]);
+	it("starts a rail nobody arranged with Work in the main window and Spaces in a secondary window", () => {
+		expect(startingRail(true)).toEqual(["work"]);
+		expect(startingRail(false)).toEqual(["spaces"]);
 	});
 
-	it("adds a view with its first item, in the list's order and never by use", () => {
-		expect(startingRail({ ssh: true, automations: true })).toEqual([
-			"work",
-			"spaces",
-			"files",
-			"ssh",
-			"github",
-			"automations",
-		]);
-	});
-
-	it("keeps Sessions in More whatever it holds", () => {
-		expect(railViewPlace("more", undefined, { available: true, content: true })).toBe(
-			"more",
-		);
-	});
-
-	it("follows the person's mark over the view's rule", () => {
+	it("follows the person's explicit mark over the view's rule", () => {
 		expect(railViewPlace("start", "hidden", available)).toBe("more");
 		expect(railViewPlace("more", "shown", available)).toBe("rail");
-		expect(railViewPlace("content", "shown", { available: true, content: false })).toBe(
-			"rail",
-		);
+		expect(railViewPlace("more", "hidden", available)).toBe("more");
 	});
 
-	it("shows a view with something waiting even when the person hid it", () => {
+	it("shows a view with something waiting even when unpinned or hidden", () => {
 		expect(railViewPlace("start", "hidden", { available: true, waiting: true })).toBe(
 			"rail",
 		);
@@ -82,7 +65,7 @@ describe("where a view can open", () => {
 
 	it("folds Automations in Basic and keeps the views without a tier", () => {
 		expect(railViewOpens(view("automations"), { ...pro, mode: "basic" })).toBe(false);
-		expect(railViewOpens(view("ssh"), { ...pro, mode: "basic" })).toBe(true);
+		expect(railViewOpens(view("files"), { ...pro, mode: "basic" })).toBe(true);
 		expect(railViewOpens(view("automations"), pro)).toBe(true);
 	});
 
@@ -110,47 +93,48 @@ describe("where a view can open", () => {
 	});
 });
 
-describe("railViewMarksKeptForContent", () => {
-	it("keeps a view the first time it is seen with something in it", () => {
-		expect(railViewMarksKeptForContent({}, ["ssh"])).toEqual({ ssh: "shown" });
-	});
-
-	it("leaves a hidden view hidden and changes nothing already marked", () => {
-		expect(
-			railViewMarksKeptForContent({ ssh: "hidden", automations: "shown" }, ["ssh", "automations"]),
-		).toBeUndefined();
-	});
-});
-
 describe("withRailViewMark", () => {
 	it("marks one view and keeps the others", () => {
-		expect(withRailViewMark({ ssh: "shown" }, "work", "hidden")).toEqual({
-			ssh: "shown",
+		expect(withRailViewMark({ files: "shown" }, "work", "hidden")).toEqual({
+			files: "shown",
 			work: "hidden",
 		});
 	});
 });
 
 describe("normalizeRailViewMarks", () => {
-	it("keeps every icon an install saved before the rail had marks", () => {
-		const marks = normalizeRailViewMarks(undefined, true);
-		for (const view of RAIL_VIEWS) expect(marks[view.id]).toBe("shown");
-		// The bundled GitHub view, which that rail showed without asking.
-		const github = {
-			plugin: { manifest: { id: GITHUB_PLUGIN_ID } },
-			contributionId: "dure.github.views",
-			container: { id: "dure.github.issues" },
-		} as DurePluginViewContainer;
-		expect(marks[pluginSidebarContainerKey(github)]).toBe("shown");
-	});
-
-	it("reads saved marks and drops what is not a mark", () => {
+	it("drops legacy auto-shown marks before the explicit rail version and strips retired ssh/recovery marks", () => {
 		expect(
 			normalizeRailViewMarks(
-				{ ssh: "hidden", tag: "shown", work: "pinned", files: 1 },
-				false,
+				{
+					work: "shown",
+					spaces: "shown",
+					files: "hidden",
+					ssh: "hidden",
+					recovery: "hidden",
+				},
+				undefined,
 			),
-		).toEqual({ ssh: "hidden", tag: "shown" });
-		expect(normalizeRailViewMarks(["ssh"], false)).toEqual({});
+		).toEqual({ files: "hidden" });
+		expect(normalizeRailViewMarks(undefined, undefined)).toEqual({});
+	});
+
+	it("keeps explicit shown and hidden marks at the explicit version and drops retired or invalid entries", () => {
+		expect(
+			normalizeRailViewMarks(
+				{
+					files: "hidden",
+					spaces: "shown",
+					ssh: "shown",
+					recovery: "shown",
+					work: "pinned",
+					github: 1,
+				},
+				RAIL_VIEWS_EXPLICIT_VERSION,
+			),
+		).toEqual({ files: "hidden", spaces: "shown" });
+		expect(
+			normalizeRailViewMarks(["ssh"], RAIL_VIEWS_EXPLICIT_VERSION),
+		).toEqual({});
 	});
 });

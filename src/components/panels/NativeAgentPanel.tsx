@@ -71,7 +71,7 @@ import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutatio
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
+import { openConversationInWorkImporter } from "@/lib/sessions/sessionsPaneTarget";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -405,7 +405,7 @@ export function NativeAgentPanel({
           openHeldSession: () => {
             const holder = continuation.holder;
             if (!holder) return;
-            void openConversationInSessions({
+            void openConversationInWorkImporter({
               provider: agent.provider,
               conversationId: recoveryConversationId,
               sessionId: holder.sessionId,

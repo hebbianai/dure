@@ -27,6 +27,7 @@ export const UNREAD_CHILD_REASONS = new Set(["observation_unavailable", "host_ge
  * A child stopped through Dure has ended like one whose provider exited; a
  * failed reading is not a state of the child, so it keeps working. */
 const SETTLEMENT_STATES = Object.freeze({
+  launch_failed: { state: "launch_failed" },
   turn_completed: { state: "turn_completed" },
   input_required: { state: "attention_required", attention: "input_required" },
   dialog_open: { state: "attention_required", attention: "dialog_open" },
@@ -94,7 +95,10 @@ function settledChild(run) {
   const firstPrompt = firstPromptAnswer(run.firstPrompt);
   const current = SETTLEMENT_STATES[state];
   const settled = { ...current, ...detail, ...(firstPrompt ? { firstPrompt } : {}), ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
-  if (current?.state === "attention_required" || state === "turn_completed" ||
+  if (state === "unavailable" || current?.state === "attention_required" || state === "turn_completed" ||
+      (state === "working" && firstPrompt?.state === "let_go") ||
+      (current?.state === "exited" && (firstPrompt?.state === "unknown" ||
+        (firstPrompt?.reason !== "agent_exited" && detail.turnCompletedCount == null))) ||
       BigInt(detail.turnCompletedCount ?? detail.turnCompletedSequence ?? 0) > 0n) return settled;
   if (firstPrompt?.state === "held") return { state: "launching", firstPrompt };
   if (firstPrompt?.state === "let_go") return { state: "launch_failed", firstPrompt };

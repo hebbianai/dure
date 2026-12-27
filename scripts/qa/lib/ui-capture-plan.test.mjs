@@ -65,6 +65,17 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the context ring and its tooltip in wide and narrow Chats", () => {
+    for (const width of [760, 320]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "chat-context-narrow" : "chat-context"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows the Markdown diagram and source at both panel widths in both themes", () => {
     for (const width of [380, 960]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 380 ? "markdown-svg-narrow" : "markdown-svg"];
@@ -82,6 +93,17 @@ describe("ui:capture fixtures", () => {
       expect(fixture?.viewport.width).toBe(width);
       expect(uiCaptureViews(fixture)).toEqual(
         ["large-update-en", "large-update-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the hint on hiding the agent update progress, running and stopped, in both languages, widths and themes", () => {
+    for (const name of ["agent-update-progress", "agent-update-progress-narrow"]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport.width).toBe(name.endsWith("narrow") ? 380 : 1100);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"]
           .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }
@@ -129,7 +151,7 @@ describe("ui:capture fixtures", () => {
       { scene: null, theme: "dark" },
     ]);
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["ssh-config-routes"])).toContainEqual({
-      scene: "refused",
+      scene: "dialog-refused",
       theme: "dark",
     });
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["chat-cloud"])).toContainEqual({

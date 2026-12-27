@@ -60,6 +60,7 @@ mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 use folder_questions::UntrustedFolder;
+use start_attendance::Attendance;
 mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
@@ -155,6 +156,7 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+mod refusal_record;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
@@ -180,6 +182,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod signed_folder_trust;
+mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -2321,7 +2324,7 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     Ok(response)
 }
 
-async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Value, String> {
+async fn show_session(state: &ServiceState, body: &SessionsShowBody) -> Result<Value, String> {
     if body.schema_version != 1
         || !valid_token(&body.session_id)
         || body
@@ -2555,11 +2558,8 @@ async fn show_agent_spawn(
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
     }
-    if observe_first_prompt
-        && let Some(receipt) = &receipt
-        && let Some(answer) = agent_spawn_apply::first_prompt(state, receipt).await.wire()
-    {
-        shown["firstPrompt"] = answer;
+    if observe_first_prompt && let Some(receipt) = &receipt {
+        agent_spawn_children::attach(state, receipt, &mut shown, true, false).await;
     }
     if include_start && let Some(receipt) = &receipt {
         agent_start::add_status(state, receipt, &mut shown).await?;
@@ -2567,16 +2567,19 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a start. `cause` is what starts the Agent (#3249).
+/// Applies a start. `cause` is what starts the Agent (#3249), and
+/// `attendance` who is there to answer it.
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
+    let applied =
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2589,6 +2592,7 @@ async fn apply_agent_spawn_once(
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2731,6 +2735,12 @@ async fn apply_agent_spawn_once(
             },
             keep_folder: &keep_folder,
             start_cause: Some(cause),
+            unattended: match attendance {
+                Attendance::Nobody => true,
+                Attendance::Recorded => {
+                    start_attendance::unattended(state, &receipt.plan.request).await?
+                }
+            },
             launch,
         })
     } else {
@@ -3026,6 +3036,8 @@ async fn workflow_launch_request(
             .into(),
         prelaunch_command: None,
         first_run_prompts: plan.first_run_prompts,
+        // `delegate_once` says so on the launch it makes.
+        unattended: false,
     };
     launch
         .validate()
@@ -3111,11 +3123,13 @@ async fn delegate_once(
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
-        let launch = state
+        let mut launch = state
             .store
             .prepare_delegate_once_launch(&request, &launch)
             .await
             .map_err(workflow_store_error)?;
+        // An agent coordinates it, and the prepared launch doesn't keep this.
+        launch.unattended = true;
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -3544,41 +3558,49 @@ async fn delegation_receipt(
     mut receipt: DelegateOnceReceiptV1,
 ) -> Result<Value, BackendDispatchError> {
     use first_prompt::FirstPrompt;
-    let mut answer = FirstPrompt::NotSaid;
+    let mut result = json!({"schemaVersion":1});
     if let (Some(prompt), Some(session)) = (&receipt.prompt_delivery, &receipt.session) {
-        if prompt.state == WorkflowPromptDeliveryStateV1::Uncertain {
-            answer = state.first_prompts.standing(&session.terminal_epoch, None);
-            if answer == FirstPrompt::NotSaid {
-                let target = dure_app::AgentSpawnParentV1 {
-                    session_id: session.session_id.clone(),
-                    workspace_id: session.workspace_id.clone(),
-                };
-                if let Ok(host) = agent_inbox::inspect(state, &target).await {
-                    answer = host.first_prompt(&session.terminal_epoch);
-                }
+        let uncertain = prompt.state == WorkflowPromptDeliveryStateV1::Uncertain;
+        let stored =
+            serde_json::from_value(json!({"state":"let_go","reason":prompt.error_code})).ok();
+        let mut answer = FirstPrompt::of(stored.as_ref());
+        if uncertain || matches!(answer, FirstPrompt::LetGo(_)) {
+            let epoch = &session.terminal_epoch;
+            let host = agent_inbox::prompt_host(state, session).await.filter(|h| {
+                &h.terminal_epoch == epoch
+                    && h.agent_runtime_state
+                        .as_ref()
+                        .is_none_or(|s| s.is_well_formed(epoch))
+            });
+            if uncertain {
+                answer = state.first_prompts.standing(epoch, host.as_ref());
             }
-            if let FirstPrompt::LetGo(reason) = answer {
-                let error_code = json!(reason).as_str().unwrap_or_default().to_owned();
-                receipt = record_delegate_prompt(
+            if matches!(answer, FirstPrompt::LetGo(_))
+                && let Some(later) = host.as_ref().and_then(child_result_delivery::after_loss)
+            {
+                result["settlement"] = json!({"state":later});
+            }
+        }
+        if let Some(value) = answer.wire() {
+            if uncertain
+                && receipt.status == WorkflowDispatchStateV1::Active
+                && let Some(reason) = value["reason"].as_str()
+                && let Ok(updated) = record_delegate_prompt(
                     state,
                     receipt.clone(),
                     session.clone(),
-                    WorkflowPromptDeliveryOutcomeV1::Failed { error_code },
+                    WorkflowPromptDeliveryOutcomeV1::Failed {
+                        error_code: reason.into(),
+                    },
                 )
-                .await?;
+                .await
+            {
+                receipt = updated;
             }
-        } else if let Some(code) = &prompt.error_code {
-            answer = FirstPrompt::of(
-                serde_json::from_value(json!({"state":"let_go","reason":code}))
-                    .ok()
-                    .as_ref(),
-            );
+            result["firstPrompt"] = value;
         }
     }
-    let mut result = json!({ "schemaVersion": 1, "receipt": receipt });
-    if let Some(value) = answer.wire() {
-        result["firstPrompt"] = value;
-    }
+    result["receipt"] = json!(receipt);
     Ok(result)
 }
 
@@ -4480,6 +4502,7 @@ fn workflow_response(
         && let Some(fields) = value.as_object_mut()
     {
         fields.remove("firstPrompt");
+        fields.remove("settlement");
     }
     Ok(value)
 }
@@ -4745,7 +4768,15 @@ async fn dispatch_authorized(
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             let cause = AgentStartCauseV1::Request;
             boxed_operation(|| {
-                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+                let attendance = Attendance::Recorded;
+                apply_agent_spawn_in(
+                    state,
+                    &authority,
+                    body,
+                    UntrustedFolder::Ask,
+                    cause,
+                    attendance,
+                )
             })
             .await
         }
@@ -4869,6 +4900,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.at_rest.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | agent_runtime_session_lookup::LIST_OPERATION
@@ -5000,7 +5032,16 @@ async fn dispatch_authorized(
         "sessions.show" => {
             let body: SessionsShowBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "dure_session_query_invalid".to_string())?;
-            let mut result = boxed_operation(|| show_session(state, body)).await?;
+            let shown = boxed_operation(|| show_session(state, &body)).await;
+            if request.asks_first_prompt()
+                && shown.is_err()
+                && body.schema_version == 1
+                && let Some(workspace) = &body.workspace_id
+                && let Some(answer) = state.first_prompts.remembered(&body.session_id, workspace)
+            {
+                return Ok(answer);
+            }
+            let mut result = shown?;
             if request.asks_first_prompt()
                 && let Some(epoch) = result["session"]["terminal_epoch"].as_str()
                 && let Some(answer) = state.first_prompts.standing(epoch, None).wire()
@@ -5474,6 +5515,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
+        let asked_start = refusal_record::AskedStart::of(&request_operation, &request.body);
         let request_persistent = requests_persistent_connection(&request);
         if persistent && !request_persistent {
             return Ok(());
@@ -5524,6 +5566,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
+                if let Some(start) = asked_start {
+                    start.answered(&state, &dispatched);
+                }
                 backend_request_response(&state.descriptor, &request_id, dispatched)
             }
             Err(code) => json!({

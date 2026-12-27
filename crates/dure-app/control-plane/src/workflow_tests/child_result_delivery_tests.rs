@@ -1,3 +1,4 @@
+mod late_inputs;
 mod login_wait;
 mod stops;
 
@@ -2213,7 +2214,7 @@ async fn spawn_child_with_failed_prompt(
 }
 
 /// What the Host of a Claude child shows.
-fn report_claude_child(
+pub(super) fn report_claude_child(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     revision: &str,
@@ -4288,6 +4289,7 @@ async fn a_held_first_prompt_is_listed_and_only_loss_tells_the_parent_even_after
                 body.contains("Dure couldn't type it") && body.contains("dure send"),
                 "{body}"
             );
+            assert!(!body.contains("stopped on an error"), "{body}");
             state.phone_hub.shutdown().await;
             state.store.close().await;
             let (next, _, wakes, _) = reopen_fixture_service_state_with_prompt_observation(
@@ -4307,7 +4309,11 @@ async fn a_held_first_prompt_is_listed_and_only_loss_tells_the_parent_even_after
             assert!(wakes.requests().is_empty());
         }
         if !said.is_null() {
-            assert_eq!(listed["settlement"]["state"], "working", "{listed}");
+            assert_eq!(
+                listed["settlement"]["state"],
+                if lost { "launch_failed" } else { "working" },
+                "{listed}"
+            );
         }
     }
 }
@@ -4446,4 +4452,144 @@ async fn a_silent_first_prompt_host_does_not_delay_its_sibling() {
             && run["settlement"]["errorCode"] == "child_settlement_timeout"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn a_chat_parent_hears_one_first_prompt_loss_then_approval_turn_and_exit() {
+    second_send_sequence(true).await;
+}
+
+#[tokio::test]
+async fn an_inbox_parent_hears_one_first_prompt_loss_then_approval_turn_and_exit_after_restart() {
+    second_send_sequence(false).await;
+}
+
+async fn second_send_sequence(chat: bool) {
+    let (_root, mut state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    let mut inbox = None;
+    let mut lead = None;
+    let parent = if chat {
+        let (mut agent, provider) = chat_coordinator(&state).await;
+        agent
+            .commit(
+                &state,
+                vec![
+                    agent.message("lead-user", AgentTimelineMessageRoleV1::User, "Fix"),
+                    agent.lifecycle("lead-start", AgentTimelineLifecycleStateV1::TurnStarted),
+                ],
+            )
+            .await;
+        let id = agent.binding.agent_id.clone();
+        lead = Some((id.clone(), provider));
+        json!({"parentAgent":{"agentId":id}})
+    } else {
+        inbox = Some(prepare_exact_session_run(&state).await.0);
+        json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}})
+    };
+    let (child, authority, _repository) =
+        spawn_child_with_failed_prompt(&mut state, parent.clone()).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let mut pass = HostPass::default();
+    let before = prompts.requests().len();
+    for (revision, activity, attention, turns, expected) in [
+        ("3", "waiting", ("none", None), "0", 1),
+        ("4", "working", ("none", None), "0", 1),
+        (
+            "5",
+            "working",
+            ("approval_required", Some("approve")),
+            "0",
+            2,
+        ),
+        ("6", "working", ("none", None), "0", 2),
+        ("7", "waiting", ("none", None), "1", 3),
+    ] {
+        report_claude_child(&state, &authority, revision, attention, turns);
+        let path = state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id));
+        let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        session["agentRuntimeState"]["activity"] = json!(activity);
+        session["agentRuntimeState"]["fresh_prompt"] =
+            json!({"state":"let_go","reason":"write_failed"});
+        fs::write(path, session.to_string()).unwrap();
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        let mut status = json!({});
+        crate::agent_spawn_children::attach(&state, &child, &mut status, true, false).await;
+        let expected_state = match revision {
+            "3" => "launch_failed",
+            "5" => "approval_required",
+            "7" => "turn_completed",
+            _ => "working",
+        };
+        assert_eq!(status["firstPrompt"]["state"], "let_go");
+        assert_eq!(status["settlement"]["state"], expected_state, "{revision}");
+        if let Some((id, provider)) = &lead {
+            assert_eq!(provider.steered().len(), expected, "{revision}");
+            if revision == "6" {
+                assert!(
+                    crate::run_links::waits_for_a_child(&state, id)
+                        .await
+                        .unwrap()
+                );
+            }
+        } else {
+            assert_eq!(prompts.requests().len(), before + expected, "{revision}");
+            parent_reads_inbox(&state, inbox.as_ref().unwrap(), &format!("read-{revision}")).await;
+            if revision == "4" || revision == "6" {
+                assert!(
+                    !state.run_links.is_settled(&child.operation_id),
+                    "{revision}"
+                );
+            }
+        }
+    }
+    if let Some((_, provider)) = lead {
+        state.host_absences.record(&authority);
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(provider.steered().len(), 4);
+        assert_eq!(
+            provider
+                .steered()
+                .iter()
+                .filter(|s| s.contains("couldn't type"))
+                .count(),
+            1
+        );
+    } else {
+        state.phone_hub.shutdown().await;
+        state.store.close().await;
+        let (next, _, wakes, _) = reopen_fixture_service_state_with_prompt_observation(
+            &state,
+            state.store.database_path(),
+        )
+        .await;
+        next.host_absences.record(&authority);
+        child_result_delivery::tick(&next, &mut ChildResultDeliveries::new(&next))
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+        let id = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Session(serde_json::from_value(parent["parent"].clone()).unwrap()),
+            &format!("exited:{}", authority.terminal_epoch),
+        );
+        parent_message(&next, inbox.as_ref().unwrap(), &id).await;
+    }
 }

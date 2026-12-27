@@ -101,6 +101,7 @@ mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
 mod native_limit_dialog_tests;
+mod native_passing_fault_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
 mod orchestration_completion_tests;
@@ -113,6 +114,7 @@ mod phone_hub_seat_tests;
 mod phone_resume_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
+mod refused_start_tests;
 mod reread_tests;
 mod run_conversation_observation_tests;
 mod runtime_close_recovery_tests;
@@ -157,7 +159,16 @@ async fn apply_agent_spawn(
     body: agent_spawn_apply::AgentSpawnApplyBody,
 ) -> Result<Value, BackendDispatchError> {
     let cause = dure_app::AgentStartCauseV1::Request;
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+    let attendance = start_attendance::Attendance::Recorded;
+    apply_agent_spawn_in(
+        state,
+        authority,
+        body,
+        UntrustedFolder::Launch,
+        cause,
+        attendance,
+    )
+    .await
 }
 
 /// The process's own home, which only a QA runner's own may be written to: a

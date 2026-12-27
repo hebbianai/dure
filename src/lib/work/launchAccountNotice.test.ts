@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
 	describeLaunchAccount,
 	launchAccountNote,
+	launchAccountReset,
 } from "./launchAccountNotice";
-import { momentLabel } from "@/lib/ui/moment";
+import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import { t } from "@/lib/i18n";
 
 const accounts = [
@@ -108,6 +109,24 @@ describe("the account in New's start confirmation", () => {
 			selected: "Team", chosen: "Team",
 			suggestion: { from: "codex-work", id: "codex-home", name: "Home" },
 		});
+	});
+
+	it("says how much the account used first has left and when its week ends", () => {
+		const text = (resetsAtMs?: number) => {
+			const account = describeLaunchAccount({ reason: "first", leftPercent: 43, resetsAtMs }, "work", "home", "codex", accounts);
+			expect(launchAccountReset(account)).toBe(resetsAtMs);
+			const note = launchAccountNote(account, false, false);
+			expect(note.warning).toBeUndefined();
+			expect(note.whole?.every((part) => note.text?.includes(part))).toBe(true);
+			return note.text;
+		};
+		const inHours = (hours: number) => text(Date.now() + hours * 3_600_000 + 60_000);
+		const week = (time: string) => t("work.new.accountFirstWeek", { chosen: "Home", left: 43, time });
+		expect(text()).toBe(t("work.new.accountFirst", { chosen: "Home", left: 43 }));
+		expect(inHours(21)).toBe(week(compactDuration([[21, "hour"]])));
+		expect(inHours(47)).toBe(week(compactDuration([[47, "hour"]])));
+		expect(inHours(50)).toBe(week(compactDuration([[2, "day"]])));
+		expect(inHours(0)).toBe(week(compactDuration([[1, "hour"]])));
 	});
 
 	it("uses distinct IDs when names coincide and describes a replay without guessing a limit", () => {

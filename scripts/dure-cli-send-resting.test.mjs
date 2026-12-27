@@ -291,3 +291,10 @@ it("ends --track on a first prompt loss during the wake", async () => {
     process.exitCode = before;
   }
 });
+
+it("puts inbox tracking first and gives one follow-up for a held message in send help", async () => {
+  const { printed } = await command(["--help"]);
+  expect(printed).toMatch(/--track +Send through the inbox or Chat/);
+  expect(printed).toContain("follow the printed dure wait command");
+  expect(printed).not.toContain("let_go");
+});

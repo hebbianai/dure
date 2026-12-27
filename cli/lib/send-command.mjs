@@ -58,9 +58,8 @@ Options:
   --ignore-draft         Write over unsubmitted user input (Enter sends it with the text); a current
                          local session still holds it for an open question, prompt or dialog,
                          or what the user's Enter opened
-  --track                For a waking terminal with no inbox, follow its held first prompt.
-                         Send through the durable inbox, or a Chat agent's conversation; retain
-                         a private message tracking file
+  --track                Send through the inbox or Chat and keep a private tracking file.
+                         For a waking terminal without an inbox, wait for the first prompt.
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
@@ -123,9 +122,11 @@ Enter are one Host transaction, written only while the target has no such draft.
 waits up to --draft-wait for the draft to clear; if it remains the send fails with
 hmux_input_draft_pending and nothing written. The draft clears when the user submits it or
 erases every typed character with Backspace; input Dure cannot count (completion, history
-recall, a word erase) stays a draft until Enter. A message whose Enter the agent dropped,
-as Claude Code does while it reads pictures the message names, holds the guard as well. On
-macOS and Linux a current session presses Enter for it again after a few seconds. The guard also holds while the agent
+recall, a word erase) stays a draft until Enter. The message sent before yours holds the
+guard as well, until the agent has taken it: mostly at once, at most some seconds. If the
+agent dropped its Enter, as Claude Code does while it reads pictures the message names, a
+current session presses Enter for it again. A message that stands there even then shows in
+dure ls as waiting, and after five minutes the agent's lead hears of it. The guard also holds while the agent
 reports a question or approval prompt it has not moved past, shows a dialog its program
 reports open or a first-run question it asks before it starts, has not got past its start
 (as when its account is not signed in), or has not taken the brief it was started with, so a message never becomes the answer only the user should give and
