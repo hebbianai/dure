@@ -53,10 +53,17 @@ struct Entry {
 #[derive(Debug, Default)]
 pub(crate) struct PullRequestObservations {
     pub(crate) failures: super::follow::Failures,
+    learned: Mutex<super::Learned>,
     notices: Mutex<BTreeMap<String, Entry>>,
 }
 
 impl PullRequestObservations {
+    pub(super) fn learned(&self) -> std::sync::MutexGuard<'_, super::Learned> {
+        self.learned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Replace a repository's notice; `None` clears it. A notice with the
     /// same reason keeps the time it started.
     pub(super) fn set(&self, repository: &str, notice: Option<Notice>, now_ms: i64) {

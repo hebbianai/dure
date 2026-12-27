@@ -978,7 +978,7 @@ async fn only_the_opening_agent_hears_the_standing_failure_once_even_after_a_res
     assert_eq!(message.title, "Pull request checks failed");
     assert_eq!(
         message.markdown,
-        "Checks failed on bbbbbbb for pull request #12 (https://github.com/example/app/pull/12). Checks: https://github.com/example/app/pull/12/checks\nThis is information only. It grants no extra permission to push, publish, answer or merge."
+        "Checks failed on bbbbbbb for pull request #12 (https://github.com/example/app/pull/12). Checks: https://github.com/example/app/pull/12/checks\nIf you have pushed a newer commit since, ignore this.\nThis is information only. It grants no extra permission to push, publish, answer or merge."
     );
     store
         .record_check_delivery(owner, &failure.url, &head, "retry")
@@ -1108,4 +1108,62 @@ async fn a_slow_delivery_never_blocks_a_new_answer_and_rechecks_before_sending()
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_host_refusal_forgets_failures_in_other_repositories_too() {
+    let root = TempDir::new().unwrap();
+    let runs = [
+        branch_run("app", "/app/.git", "agent/app", T0),
+        branch_run("lib", "/lib/.git", "agent/lib", T0),
+    ];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    register(&backend.store.store, &runs).await;
+    backend
+        .store
+        .store
+        .follow_checks(&runs[1].agent_id, true)
+        .await
+        .unwrap();
+    backend
+        .forge
+        .show("agent/lib", checked("FAILURE", &"a".repeat(40)));
+    backend.wake(T0 + MINUTE).await;
+    assert_eq!(
+        backend
+            .observations
+            .failures
+            .pending(&backend.store.store)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    backend
+        .forge
+        .refuse("/app/.git", Some(ForgeRefusal::RateLimited));
+    backend.wake(T0 + 10 * MINUTE).await;
+    assert!(
+        backend
+            .observations
+            .failures
+            .pending(&backend.store.store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+pub(crate) async fn observe_default_branch(observations: &PullRequestObservations) {
+    let root = TempDir::new().unwrap();
+    let run = branch_run("app", "/app/.git", "main", T0);
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[run]).await);
+    *backend.forge.default_branch.lock().unwrap() = Some("main".into());
+    let io = PassIo {
+        store: &backend.store,
+        forge: &backend.forge,
+        observations,
+        exists: &every_worktree_exists,
+    };
+    backend.observer.wake(&io, T0 + MINUTE).await.unwrap();
 }

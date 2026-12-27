@@ -6777,6 +6777,9 @@ describe("dure runs follow-checks", () => {
     const request = f.requestBackend.getMockImplementation();
     f.requestBackend.mockImplementation(async (profile, wire) => {
       if (!wire.operation.startsWith("agent_runtime.follow_checks.")) return request(profile, wire);
+      if (wire.body.followChecks && (!f.entry.followChecks.branch || f.entry.followChecks.branch === "(detached)")) {
+        throw Object.assign(new Error("This agent has no branch to follow."), { code: "agent_follow_checks_no_branch" });
+      }
       if (wire.operation.endsWith(".set")) enabled = wire.body.followChecks;
       return { result: { schemaVersion: 1, agentId: f.entry.agentId, followChecks: enabled } };
     });
@@ -6802,10 +6805,12 @@ describe("dure runs follow-checks", () => {
   it.each([undefined, "(detached)"])("cannot follow a run without its own branch (%s)", async branch => {
     const f = following();
     f.entry.followChecks.branch = branch;
+    const status = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", f.entry.name]) });
+    expect(formatRunsCommand(status)).toContain("no branch of its own");
     const result = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", f.entry.name, "on"]) });
     expect(result.ok).toBe(false);
     expect(formatRunsCommand(result)).toContain("no branch to follow");
-    expect(operations(f)).not.toContain("agent_runtime.follow_checks.set");
+    expect(operations(f)).toContain("agent_runtime.follow_checks.set");
   });
 
   it("refuses an older backend without setting anything or changing show", async () => {

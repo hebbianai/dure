@@ -87,10 +87,11 @@ List and show add the pull requests the backend observed on each Run's own branc
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
 Follow-checks shows the agent's branch and open pull requests. It is off by default.
-On a run with its own branch, turn it on to tell the agent once per failing commit,
+On a branch other than the default, turn it on to tell the agent once per failing commit,
 including a failure that still stands. Dure waits for the next turn and wakes a
-resting agent. Off cancels waiting messages. Show says what was sent, what waits
-and when a person is needed (run.followChecks in --json). It grants no permissions.
+resting agent. Off or the end of the watch cancels waiting messages.
+Show says what was sent, what waits and when a person is needed (run.followChecks
+in --json). The message grants no permissions.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
@@ -531,7 +532,7 @@ export async function collectRunsCommand({
     }
     if (action === "follow-checks") {
       const { followChecks, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
-        branch: selected.followChecks?.branch, choice: opts.rest[2] });
+        choice: opts.rest[2] });
       if (error) return failure(error, owner());
       return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks };
     }

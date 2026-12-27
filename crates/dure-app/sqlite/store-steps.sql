@@ -2523,7 +2523,8 @@ CREATE TABLE IF NOT EXISTS pull_request_deliveries (
     agent_id TEXT NOT NULL,
     state TEXT NOT NULL,
     attempt INTEGER NOT NULL DEFAULT 0,
+    input_id TEXT,
     PRIMARY KEY (url, head_commit)
 );
 CREATE INDEX IF NOT EXISTS pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id);
-CREATE INDEX IF NOT EXISTS pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state = 'queued';
+CREATE INDEX IF NOT EXISTS pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state IN ('queued','withdrawing');

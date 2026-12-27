@@ -359,12 +359,14 @@ one line saying why.
 
 `dure runs follow-checks NAME` shows the agent, branch, open pull requests
 and whether Dure tells the agent about failed checks. It is off by default.
-The agent needs its own branch. Add `on` even before a pull request opens,
+The agent needs its own branch. Dure skips the repository's default branch
+once GitHub identifies it. Add `on` even before a pull request opens,
 or `off` to stop and cancel any message still waiting. Dure
 sends one message per failing commit on each open pull request, including
 a failure that still stands when you switch it on. A new commit, changed
-checks, a close or a merge cancels a waiting message. If Dure cancels it
-and the failure returns, Dure can send it again, even after a reopening.
+checks, a close, a merge or the end of the watch cancels a waiting message.
+If Dure cancels it and the failure returns, Dure can send it again, even
+after a reopening.
 A message you cancel stays cancelled. While GitHub cannot answer, Dure
 leaves queued messages in place and waits before sending anything new.
 The message waits for the next turn and wakes a resting agent. It grants

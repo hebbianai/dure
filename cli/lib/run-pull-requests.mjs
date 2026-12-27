@@ -77,12 +77,9 @@ export function pullRequestObservationLines(notices, nowMs) {
 
 export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
 
-export async function requestFollowChecks({ backend, requestBackend, agentId, branch, choice }) {
+export async function requestFollowChecks({ backend, requestBackend, agentId, choice }) {
   const error = backendCapabilityUnsupported(backend, FOLLOW_CHECKS, "tell an agent about failed checks");
   if (error) return { error };
-  if (choice === "on" && (!branch || branch === "(detached)")) {
-    return { error: { code: "agent_follow_checks_no_branch", message: "This agent has no branch to follow." } };
-  }
   const { result } = await requestBackend(backend.profile, {
     requestId: randomUUID(), requiredCapabilities: [FOLLOW_CHECKS],
     operation: `agent_runtime.follow_checks.${choice ? "set" : "get"}`,
@@ -98,8 +95,9 @@ export async function requestFollowChecks({ backend, requestBackend, agentId, br
 export function formatFollowChecks({ run, followChecks }, name) {
   const open = pullRequestsOf(run).filter((pr) => ["opened", "reopened"].includes(stateOf(pr)));
   const links = open.map((pr) => `#${pr.number} (${pr.url})`).join(", ");
-  return `${name}: follow checks ${followChecks ? "on" : "off"}, branch ${run?.followChecks?.branch ?? "unknown"}, ` +
-    (links || "no open pull request");
+  const branch = run?.followChecks?.branch;
+  const where = branch && branch !== "(detached)" ? `branch ${branch}` : "no branch of its own";
+  return `${name}: follow checks ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}`;
 }
 
 const DELIVERY = Object.freeze({

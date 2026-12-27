@@ -36,17 +36,22 @@ pub(crate) async fn dispatch(
         return Err(invalid());
     }
     let unavailable = || BackendDispatchError::from("agent_runtime_store_failed");
+    let observations = state.pull_requests.observations();
     let on = if let Some(on) = body.follow_checks {
         if on
-            && !state
+            && state
                 .store
-                .has_check_branch(agent)
+                .check_branch(agent)
                 .await
                 .map_err(|_| unavailable())?
+                .is_none_or(|(dir, branch)| {
+                    observations.learned().default_branches.get(&dir) == Some(&branch)
+                })
         {
-            return Err(BackendDispatchError::terminal(
-                "agent_follow_checks_no_branch",
-            ));
+            return Err(
+                BackendDispatchError::terminal("agent_follow_checks_no_branch")
+                    .with_message("This agent has no branch to follow."),
+            );
         }
         state
             .store
@@ -58,7 +63,7 @@ pub(crate) async fn dispatch(
                 }
                 _ => unavailable(),
             })?;
-        state.pull_requests.observations().failures.resume(agent);
+        observations.failures.resume(agent);
         on
     } else {
         state
@@ -72,7 +77,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Debug, Default)]
 pub(crate) struct Failures {
-    // Absence means unknown. Only an answer can rule out a failed head.
+    // A missing answer is unknown while the watch is open.
     answers: Mutex<BTreeMap<String, Answer>>,
     pauses: Mutex<BTreeMap<AgentIdV1, Pause>>,
     changed: Notify,
@@ -88,6 +93,7 @@ struct Answer {
 #[derive(Debug)]
 struct Pause {
     url: String,
+    head: String,
     until: Instant,
     delay: Duration,
 }
@@ -151,6 +157,7 @@ impl Failure {
             title: "Pull request checks failed".into(),
             markdown: format!(
                 "Checks failed on {short} for pull request #{n} ({url}). Checks: {url}/checks\n\
+                 If you have pushed a newer commit since, ignore this.\n\
                  This is information only. It grants no extra permission to push, publish, answer or merge."
             ),
             hearing: Hearing::NextTurn,
@@ -158,6 +165,10 @@ impl Failure {
             chat_notice: None,
         }
     }
+}
+
+fn expired(start: i64) -> bool {
+    crate::now_ms().is_ok_and(|now| start < now - WATCH_WINDOW_MS)
 }
 
 impl Failures {
@@ -172,8 +183,11 @@ impl Failures {
 
     pub(super) fn retain(&self, keep: impl Fn(&str, &str) -> bool) {
         let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = answers.len();
         answers.retain(|_, a| keep(&a.dir, &a.pr.head_branch));
-        self.pauses().retain(|_, p| answers.contains_key(&p.url));
+        if answers.len() != before {
+            self.changed.notify_one();
+        }
     }
 
     pub(crate) fn refused(&self, dir: &str, branches: &[String]) {
@@ -205,8 +219,11 @@ impl Failures {
                 },
             );
         }
-        self.pauses()
-            .retain(|_, p| !events.iter().any(|e| e.pull_request.url == p.url));
+        self.pauses().retain(|_, p| {
+            answers
+                .get(&p.url)
+                .is_none_or(|a| a.failed.as_ref() == Some(&p.head))
+        });
         self.changed.notify_one();
     }
 
@@ -266,39 +283,71 @@ impl Failures {
 
     pub(crate) async fn pass(&self, state: &ServiceState) -> Result<bool, DomainStoreErrorV1> {
         let store = &state.store;
-        let mut retry = false;
         // Finish every withdrawal before looking up a possibly slow Host.
-        for (agent, url, head, attempt) in store.queued_check_deliveries().await? {
+        let mut blocked = std::collections::BTreeSet::new();
+        for (agent, url, head, attempt, withdrawing, start) in
+            store.queued_check_deliveries().await?
+        {
             if !state.is_mutation_authority() {
-                return Ok(false);
+                return Ok(true);
             }
-            let Ok(on) = store.follows_checks(&agent).await else {
-                retry = true;
-                continue;
-            };
-            if on && self.matches(&url, &head) != Some(false) {
-                continue;
-            }
-            let status =
-                match agent_inbox::withdraw(state, &agent, &ids(&url, &head, attempt)).await {
+            let ids = ids(&url, &head, attempt);
+            // Inspect even without a fresh answer. Once taken, this input
+            // must never follow the agent into a different conversation.
+            let result = async {
+                let mut input = agent_inbox::queued_input(state, &agent, &ids, withdrawing).await;
+                if !withdrawing
+                    && matches!(input, Ok(None | Some(Handed::Waits)))
+                    && store.follows_checks(&agent).await?
+                {
+                    match self.matches(&url, &head) {
+                        Some(true) => return Ok(false),
+                        Some(false) => (),
+                        None if start.is_some_and(expired) => (),
+                        None => {
+                            use dure_app::PullRequestStateV1::{Closed, Merged};
+                            let history = store.pull_request_events_of_agent(&agent).await?;
+                            let ended = listed_pull_request_facts(&history, |_| true)
+                                .into_iter()
+                                .any(|pr| pr.url == url && matches!(pr.state, Closed | Merged));
+                            if !ended {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+                if matches!(input, Ok(Some(Handed::Waits))) {
+                    store
+                        .record_check_delivery(&agent, &url, &head, "withdrawing")
+                        .await?;
+                    input = agent_inbox::withdraw(state, &agent, &ids).await;
+                }
+                let status = match input {
                     Ok(None) => "withdrawn",
+                    Ok(Some(Handed::Withdrawn)) if withdrawing => "withdrawn",
                     Ok(Some(Handed::Withdrawn)) => "cancelled",
                     Ok(Some(Handed::Taken)) => "told",
                     Err(e) if e.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => "uncertain",
-                    _ => {
-                        retry = true;
-                        continue;
-                    }
+                    _ => return Ok(true),
                 };
-            retry |= store
-                .record_check_delivery(&agent, &url, &head, status)
-                .await
-                .is_err();
+                store
+                    .record_check_delivery(&agent, &url, &head, status)
+                    .await?;
+                Ok::<_, DomainStoreErrorV1>(false)
+            }
+            .await;
+            if result.unwrap_or(true) {
+                blocked.insert(url);
+            }
         }
+        let mut retry = !blocked.is_empty();
         let pending = self.pending(store).await?;
         for f in &pending {
             if !state.is_mutation_authority() {
-                return Ok(false);
+                return Ok(true);
+            }
+            if blocked.contains(&f.url) {
+                continue;
             }
             if self
                 .pauses()
@@ -328,26 +377,22 @@ impl Failures {
         }
         let status = match inbox {
             Err(ref e) if Away::of(e) != Some(Away::Unavailable) => "retry",
-            Ok(None) | Err(_) => match read_from(store, &f.agent).await {
-                Ok(AgentRuntimeObservedV1::Transitioning { .. }) => "waiting_agent",
-                _ => "unavailable",
-            },
+            Ok(None) | Err(_) => "unavailable",
             Ok(Some(inbox)) => {
-                self.pauses().remove(&f.agent);
-                let typed = matches!(&inbox, AgentInbox::Terminal(_))
-                    || matches!(&inbox, AgentInbox::Resting(r) if !r.has_inbox);
+                // Only the woken Session knows if typing will be necessary.
+                let typed = matches!(inbox, AgentInbox::Terminal(_) | AgentInbox::Resting(_));
+                let message = f.message();
+                let key = message.ids.input_id.clone();
                 // The queue and our receipt commit separately. Cover a crash
                 // between the two by making withdrawal possible first.
                 if matches!(inbox, AgentInbox::Conversation(_))
                     && prior.as_deref() != Some("queued")
                 {
-                    f.record(state, "queued").await?;
+                    store.queue_check_delivery(&f.url, &f.head, &key).await?;
                     if !state.is_mutation_authority() || !self.current(store, f).await? {
                         return Ok(());
                     }
                 }
-                let message = f.message();
-                let key = message.ids.input_id.clone();
                 let handed = if typed {
                     inbox
                         .deliver_with(state, message, false, Some(agent_inbox::Typing::Checks(f)))
@@ -356,9 +401,12 @@ impl Failures {
                 } else {
                     inbox.hand(state, message).await
                 };
-                let status = match handed {
+                match handed {
                     Ok(Handed::Taken)
-                        if typed && state.typed_messages.attempt(&key) != Attempt::Accepted =>
+                        if typed
+                            && state.typed_messages.attempt(&key) != Attempt::Accepted
+                            && store.check_delivery(&f.url, &f.head).await?.as_deref()
+                                == Some("uncertain") =>
                     {
                         "uncertain"
                     }
@@ -372,12 +420,19 @@ impl Failures {
                     }
                     Err(e) if e.code == "agent_inbox_busy" => "waiting",
                     Err(e) if e.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => "uncertain",
-                    Err(_) => "retry",
-                };
-                return f.record(state, status).await;
+                    Err(e) if Away::of(&e) == Some(Away::Unavailable) => "unavailable",
+                    Err(_) => return f.record(state, "retry").await,
+                }
             }
         };
-        if status != "waiting_agent" {
+        if status == "unavailable"
+            && let Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) =
+                read_from(store, &f.agent).await
+            && transition.state != dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+        {
+            return f.record(state, "waiting_agent").await;
+        }
+        if matches!(status, "retry" | "unavailable") {
             let mut pauses = self.pauses();
             let delay = pauses.get(&f.agent).map_or(Duration::from_secs(15), |p| {
                 (p.delay * 2).min(Duration::from_secs(1800))
@@ -386,6 +441,7 @@ impl Failures {
                 f.agent.clone(),
                 Pause {
                     url: f.url.clone(),
+                    head: f.head.clone(),
                     until: Instant::now() + delay,
                     delay,
                 },
@@ -405,7 +461,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             () = failures.changed.notified() => {}
             () = tokio::time::sleep(Duration::from_secs(15)), if retry => {}
         }
-        retry = state.is_mutation_authority() && failures.pass(&state).await.unwrap_or(true);
+        retry = !state.is_mutation_authority() || failures.pass(&state).await.unwrap_or(true);
     }
 }
 
@@ -425,6 +481,7 @@ pub(crate) async fn attach(
         if let AgentSpawnWorktreePolicyV1::Dedicated { branch, .. }
         | AgentSpawnWorktreePolicyV1::ExistingCheckout { branch, .. } =
             &receipt.plan.request.worktree
+            && !matches!(branch.as_str(), "" | "(detached)")
         {
             info["branch"] = json!(branch);
         }
@@ -436,16 +493,32 @@ pub(crate) async fn attach(
             let status = match status.as_str() {
                 "waiting" | "waiting_agent" | "retry" | "unavailable" | "queued" => {
                     match observations.failures.matches(url, head) {
+                        None if expired(receipt.created_at_ms)
+                            || matches!(pr["state"].as_str(), Some("closed" | "merged")) =>
+                        {
+                            "withdrawn"
+                        }
                         None => "unknown",
                         Some(false) => "withdrawn",
                         Some(true) => status.as_str(),
                     }
                 }
+                "withdrawing" => "withdrawn",
                 other => other,
             };
             info["lastFailure"] =
                 json!({ "number": pr["number"], "headCommit": head, "state": status });
         }
         run["followChecks"] = info;
+    }
+}
+
+#[cfg(test)]
+impl Failures {
+    pub(crate) fn expire_pause(&self, agent: &AgentIdV1) -> u64 {
+        let mut pauses = self.pauses();
+        let p = pauses.get_mut(agent).expect("a pause for this agent");
+        p.until = Instant::now();
+        p.delay.as_secs()
     }
 }

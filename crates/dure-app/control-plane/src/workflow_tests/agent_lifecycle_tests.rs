@@ -752,3 +752,42 @@ async fn sweep_does_nothing_without_mutation_authority() {
     );
     assert!(read_from(&state.store, worker).await.unwrap().is_removed());
 }
+
+#[tokio::test]
+async fn pull_request_attach_distinguishes_unknown_merged_expired_and_told() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["worker-ephemeral"]).await;
+    let agent = &lead.children[0].binding.agent_id;
+    let store = &state.store;
+    store.follow_checks(agent, true).await.unwrap();
+    let mut receipt = lead.runs[0].clone();
+    let url = "https://github.com/example/app/pull/12";
+    for delivery in ["waiting", "queued", "told"] {
+        store
+            .record_check_delivery(agent, url, &"a".repeat(40), delivery)
+            .await
+            .unwrap();
+        for (lifecycle, created, expected) in [
+            ("opened", now_ms().unwrap(), "unknown"),
+            ("merged", now_ms().unwrap(), "withdrawn"),
+            ("closed", now_ms().unwrap(), "withdrawn"),
+            ("opened", 1, "withdrawn"),
+        ] {
+            receipt.created_at_ms = created;
+            let mut runs = [json!({"pullRequests":[{"number":12,"url":url,"state":lifecycle}]})];
+            crate::pull_requests::follow::attach(
+                store,
+                state.pull_requests.observations(),
+                std::slice::from_ref(&receipt),
+                &mut runs,
+            )
+            .await;
+            assert_eq!(
+                runs[0]["followChecks"]["lastFailure"]["state"],
+                if delivery == "told" { "told" } else { expected },
+                "{delivery}, {lifecycle}, {created}"
+            );
+        }
+    }
+}

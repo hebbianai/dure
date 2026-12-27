@@ -454,6 +454,16 @@ pub(crate) async fn withdraw(
     agent_id: &dure_app::AgentIdV1,
     ids: &InboxMessageIds,
 ) -> Result<Option<Handed>, BackendDispatchError> {
+    queued_input(state, agent_id, ids, true).await
+}
+
+/// Inspect a queued input even if its sender is still waiting for fresh evidence.
+pub(crate) async fn queued_input(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+    cancel: bool,
+) -> Result<Option<Handed>, BackendDispatchError> {
     let conversations = &state.agent_conversations;
     let binding = conversations.service().binding_for_agent(agent_id).await;
     let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
@@ -466,10 +476,9 @@ pub(crate) async fn withdraw(
     let Some(kept) = kept_input(state, &session, &input).await? else {
         return Ok(None);
     };
-    match Handed::kept(state, agent_id, &kept).await? {
-        Handed::Withdrawn => return Ok(Some(Handed::Withdrawn)),
-        Handed::Taken => return Ok(Some(Handed::Taken)),
-        Handed::Waits => {}
+    let handed = Handed::kept(state, agent_id, &kept).await?;
+    if handed != Handed::Waits || !cancel {
+        return Ok(Some(handed));
     }
     let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
         schema_version: 1,

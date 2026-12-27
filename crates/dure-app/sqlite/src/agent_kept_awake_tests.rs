@@ -82,6 +82,16 @@ async fn a_finished_removal_deletes_the_choice_and_takes_none_after() {
         store.keep_agent_awake(&agent(id), true).await.unwrap();
         store.follow_checks(&agent(id), true).await.unwrap();
     }
+    for status in ["queued", "withdrawing", "waiting", "told", "uncertain"] {
+        store
+            .record_check_delivery(&agent("agent-a"), "pr", status, status)
+            .await
+            .unwrap();
+    }
+    store
+        .record_check_delivery(&agent("agent-b"), "pr", "other", "waiting")
+        .await
+        .unwrap();
     // The stopped close a removal leaves before its cleanup finishes; this
     // test reads no more of its record than whether it finished.
     sqlx::query(
@@ -96,6 +106,12 @@ async fn a_finished_removal_deletes_the_choice_and_takes_none_after() {
         .finish_agent_runtime_removal(&OperationIdV1::new("remove-a").unwrap(), 30)
         .await
         .unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT head_commit FROM pull_request_deliveries ORDER BY head_commit")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, ["other", "queued", "withdrawing"]);
     assert_eq!(kept(&store).await, (false, true));
     assert!(!store.follows_checks(&agent("agent-a")).await.unwrap());
     assert!(store.follows_checks(&agent("agent-b")).await.unwrap());

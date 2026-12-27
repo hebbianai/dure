@@ -40,7 +40,7 @@ mod forge;
 mod status;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod watch;
 
 use forge::{GhPullRequestForge, PullRequestForge};
@@ -165,7 +165,6 @@ pub(super) struct PullRequestObserver {
     events: Vec<PullRequestEventV1>,
     /// Where the next Run read starts; `None` before the first.
     next_read_ms: Option<i64>,
-    learned: Learned,
     schedules: BTreeMap<String, Schedule>,
     budget: cadence::HostBudget,
     /// The earliest scheduled ask, as of the last time the observer looked.
@@ -198,7 +197,7 @@ impl PullRequestObserver {
         let watches = watch::watches(
             self.runs.values(),
             &self.events,
-            &self.learned,
+            &io.observations.learned(),
             now_ms,
             io.exists,
         );
@@ -371,7 +370,8 @@ impl PullRequestObserver {
         let notice = match answer {
             Ok(answer) => {
                 if let Some(default) = &answer.default_branch {
-                    self.learned
+                    io.observations
+                        .learned()
                         .default_branches
                         .insert(watch.git_common_dir.clone(), default.clone());
                 }
@@ -438,10 +438,14 @@ impl PullRequestObserver {
                 None
             }
             Err(refusal) => {
-                io.observations
-                    .failures
-                    .refused(&watch.git_common_dir, query.branches());
                 let host_wide = self.budget.refused(refusal, now_ms);
+                if host_wide {
+                    io.observations.failures.retain(|_, _| false);
+                } else {
+                    io.observations
+                        .failures
+                        .refused(&watch.git_common_dir, query.branches());
+                }
                 let schedule = self
                     .schedules
                     .entry(watch.git_common_dir.clone())

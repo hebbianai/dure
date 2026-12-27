@@ -293,21 +293,27 @@ pub(crate) const CREATE_DELIVERIES: &str = "CREATE TABLE IF NOT EXISTS pull_requ
     agent_id TEXT NOT NULL,
     state TEXT NOT NULL,
     attempt INTEGER NOT NULL DEFAULT 0,
+    input_id TEXT,
     PRIMARY KEY (url, head_commit)
 )";
 pub(crate) const CREATE_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id)";
 
 pub(crate) const CREATE_QUEUED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
-    pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state = 'queued'";
+    pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state IN ('queued','withdrawing')";
 
 impl SqliteDomainStore {
-    pub async fn has_check_branch(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM agent_spawn_receipts WHERE planned_agent_id=?1
+    pub async fn check_branch(
+        &self,
+        agent: &AgentIdV1,
+    ) -> Result<Option<(String, String)>, DomainStoreErrorV1> {
+        sqlx::query_as(
+            "SELECT coalesce(json_extract(receipt_json,'$.checkoutRegistration.instance.gitCommonDir'),''),
+                    json_extract(receipt_json, '$.plan.request.worktree.branch') AS branch
+             FROM agent_spawn_receipts WHERE planned_agent_id=?1
              AND json_extract(receipt_json, '$.plan.request.worktree.kind') IN ('dedicated','existing_checkout')
-             AND json_extract(receipt_json, '$.plan.request.worktree.branch') NOT IN ('','(detached)'))",
-        ).bind(agent.as_str()).fetch_one(&self.pool).await.map_err(delivery_error)
+             AND branch NOT IN ('','(detached)')",
+        ).bind(agent.as_str()).fetch_optional(&self.pool).await.map_err(delivery_error)
     }
 
     pub async fn follow_checks(
@@ -350,7 +356,7 @@ impl SqliteDomainStore {
              WHERE f.agent_id = (
                SELECT json_extract(event_json, '$.subject.agentId') FROM pull_request_events
                WHERE event_id = 'pr.opened:' || ?1)
-             AND coalesce(d.state,'') NOT IN ('told','uncertain','cancelled')",
+             AND coalesce(d.state,'') NOT IN ('told','uncertain','cancelled','withdrawing')",
         )
         .bind(url)
         .bind(head)
@@ -392,7 +398,8 @@ impl SqliteDomainStore {
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT(url, head_commit) DO UPDATE SET state = excluded.state,
                attempt = attempt + (excluded.state = 'withdrawn')
              WHERE state <> excluded.state AND state NOT IN ('told','cancelled')
-             AND NOT (state='queued' AND excluded.state IN ('retry','unavailable','waiting_agent'))",
+             AND NOT (state='queued' AND excluded.state IN ('retry','unavailable','waiting_agent'))
+             AND (state<>'withdrawing' OR excluded.state IN ('told','uncertain','withdrawn'))",
         )
         .bind(url)
         .bind(head)
@@ -404,19 +411,31 @@ impl SqliteDomainStore {
         .map_err(delivery_error)
     }
 
+    /// Remember the input before handing it to Chat. A runtime move can
+    /// then identify exactly which deliveries it cancels in the queue.
+    pub async fn queue_check_delivery(
+        &self,
+        url: &str,
+        head: &str,
+        input: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("UPDATE pull_request_deliveries SET state='queued', input_id=?3
+            WHERE url=?1 AND head_commit=?2 AND state IN ('waiting','waiting_agent','retry','unavailable')")
+            .bind(url).bind(head).bind(input).execute(&self.pool).await.map(|_|()).map_err(delivery_error)
+    }
+
     pub async fn queued_check_deliveries(
         &self,
-    ) -> Result<Vec<(AgentIdV1, String, String, i64)>, DomainStoreErrorV1> {
-        let rows=sqlx::query_as::<_, (String, String, String,i64)>(
-            "SELECT agent_id,url,head_commit,attempt FROM pull_request_deliveries WHERE state='queued'",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(delivery_error)?;
+    ) -> Result<Vec<(AgentIdV1, String, String, i64, bool, Option<i64>)>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String, String, i64, bool, Option<i64>)>(
+            "SELECT d.agent_id, url, head_commit, attempt, d.state='withdrawing', r.created_at_ms
+             FROM pull_request_deliveries d LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id=d.agent_id
+             WHERE d.state IN ('queued','withdrawing')",
+        ).fetch_all(&self.pool).await.map_err(delivery_error)?;
         Ok(rows
             .into_iter()
-            .filter_map(|(id, url, head, attempt)| {
-                Some((AgentIdV1::new(id).ok()?, url, head, attempt))
+            .filter_map(|(id, url, head, attempt, cancel, start)| {
+                Some((AgentIdV1::new(id).ok()?, url, head, attempt, cancel, start))
             })
             .collect())
     }

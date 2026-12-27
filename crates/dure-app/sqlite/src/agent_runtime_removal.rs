@@ -195,14 +195,18 @@ impl crate::SqliteDomainStore {
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
-        sqlx::query(
+        for statement in [
             "DELETE FROM agents_following_checks WHERE agent_id =
-            (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
-        )
-        .bind(operation.as_str())
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))?;
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+            "DELETE FROM pull_request_deliveries WHERE state NOT IN ('queued','withdrawing') AND agent_id =
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+        ] {
+            sqlx::query(statement)
+                .bind(operation.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))?;
+        }
         crate::agent_start_names::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_last_starts::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_runtime_at_rest::forget_removed_on(&mut transaction, operation.as_str())

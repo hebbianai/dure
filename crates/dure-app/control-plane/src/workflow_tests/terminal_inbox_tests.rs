@@ -1398,10 +1398,9 @@ async fn pull_request_chat_cannot_follow_a_project_root_run() {
     wire.operation = "agent_runtime.follow_checks.set".into();
     wire.expected.required_capabilities = vec!["agent_runtime.follow_checks.v1".into()];
     wire.body = json!({"schemaVersion":1,"agentId":agent,"followChecks":true});
-    assert_eq!(
-        dispatch(&state, &wire).await.unwrap_err().code,
-        "agent_follow_checks_no_branch"
-    );
+    let error = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(error.code, "agent_follow_checks_no_branch");
+    assert_eq!(error.message, "This agent has no branch to follow.");
     assert!(!state.store.follows_checks(&agent).await.unwrap());
 }
 
@@ -1429,4 +1428,60 @@ async fn pull_request_busy_terminal_host_lookup_backs_off_until_runtime_change()
     crate::agent_runtime_changes::announce(&state, &agent).await;
     failures.pass(&state).await.unwrap();
     assert_eq!(prompts.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn pull_request_same_answers_and_refusals_keep_the_growing_pause() {
+    let (_root, _repo, state, agent, _, _) = terminal(vec![], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    let events = failed_checks(&state, &agent, "run").await;
+    let branches = [events[0].pull_request.head_branch.clone()];
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "1");
+    let failures = &state.pull_requests.observations().failures;
+    for seconds in [15, 30, 60, 120, 240, 480, 960, 1800, 1800] {
+        failures.pass(&state).await.unwrap();
+        assert_eq!(failures.expire_pause(&agent), seconds);
+        failures.replace("/work", &branches, &events);
+        if seconds > 15 {
+            failures.refused("/work", &branches);
+            failures.replace("/work", &branches, &events);
+        }
+    }
+    let mut changed = events;
+    changed[1].checks.as_mut().unwrap().head_commit = "b".repeat(40);
+    failures.replace("/work", &branches, &changed);
+    failures.pass(&state).await.unwrap();
+    assert_eq!(failures.expire_pause(&agent), 15);
+}
+
+#[tokio::test]
+async fn pull_request_failed_start_requires_repair_and_backs_off() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("check-repair", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    state.store.follow_checks(agent, true).await.unwrap();
+    failed_checks(&state, agent, "run").await;
+    *launcher.outcomes.lock().unwrap() = [LaunchOutcome::Reject("fixture_start_failed")].into();
+    let failures = &state.pull_requests.observations().failures;
+    for _ in 0..2 {
+        failures.pass(&state).await.unwrap();
+    }
+    assert_eq!(launcher.requests().len(), 1);
+    assert_eq!(
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("unavailable")
+    );
+    assert_eq!(failures.expire_pause(agent), 15);
 }

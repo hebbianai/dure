@@ -1533,3 +1533,210 @@ async fn pull_request_chat_a_person_cancelled_before_switching_off() {
     chat.check_pass().await;
     assert!(chat.check_queue().await.is_empty());
 }
+
+impl ChatAgent {
+    async fn checks_db(&self) -> sqlx::SqlitePool {
+        sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(self.state.store.database_path())
+                .foreign_keys(false),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+async fn check_queue_after_watch(merged: bool) {
+    let (mut chat, events) = sleeping_follower().await;
+    chat.check_pass().await;
+    assert_eq!(chat.check_queue().await.len(), 1);
+    if merged {
+        let pr = &events[0];
+        chat.state
+            .store
+            .record_pull_request_events(&[dure_app::PullRequestEventV1::observed(
+                dure_app::PullRequestEventKindV1::Merged,
+                pr.pull_request.clone(),
+                pr.subject.clone(),
+                3,
+                3,
+            )])
+            .await
+            .unwrap();
+    }
+    chat.restart_for_checks().await;
+    if !merged {
+        // Opening the store rebuilds the receipt projection from spawn events.
+        // Supply this Chat's missing Run after that rebuild.
+        let db = chat.checks_db().await;
+        sqlx::query("INSERT INTO agent_spawn_receipts (operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+            VALUES ('run','branch-run','plan','succeeded',1,?1,1,1)")
+            .bind(json!({"plan":{"agentId":chat.agent,"request":{"worktree":{"kind":"dedicated","branch":"agent/untrusted"}}}}).to_string())
+            .execute(&db).await.unwrap();
+        db.close().await;
+        assert_eq!(
+            chat.state.store.queued_check_deliveries().await.unwrap()[0].5,
+            Some(1)
+        );
+    }
+    chat.check_pass().await;
+    assert_eq!(chat.check_status().await, "withdrawn");
+    assert!(chat.check_queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_queued_at_merge_is_withdrawn_after_restart() {
+    check_queue_after_watch(true).await;
+}
+
+#[tokio::test]
+async fn pull_request_queued_when_the_watch_expires_is_withdrawn_after_restart() {
+    check_queue_after_watch(false).await;
+}
+
+#[tokio::test]
+async fn pull_request_taken_while_unknown_stays_told_when_the_conversation_changes() {
+    let (mut chat, events) = sleeping_follower().await;
+    chat.check_pass().await;
+    chat.restart_for_checks().await;
+    let mut answer = crate::workflow_tests::deliver_input_tests::reserve_for_withdrawal(
+        &chat.state,
+        &chat.binding,
+        false,
+    )
+    .await;
+    answer.state = dure_app::AgentTurnEffectStateV1::Accepted;
+    answer.provider_receipt = Some(json!({"accepted":true}));
+    chat.state
+        .store
+        .complete_agent_turn_effect_with_admission(
+            &answer,
+            Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(chat.check_queue().await.is_empty());
+    chat.check_pass().await;
+    assert_eq!(chat.check_status().await, "told");
+    // The next recipient has no record of the original conversation's input.
+    let db = chat.checks_db().await;
+    sqlx::query("DELETE FROM agent_interaction_sessions")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    let failures = &chat.state.pull_requests.observations().failures;
+    failures.replace(
+        "/work",
+        &[events[0].pull_request.head_branch.clone()],
+        &events,
+    );
+    assert!(
+        failures
+            .pending(&chat.state.store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn pull_request_cancellation_survives_losing_the_withdrawal_receipt() {
+    let (mut chat, events) = sleeping_follower().await;
+    chat.check_pass().await;
+    let before = chat.check_queue().await;
+    let db = chat.checks_db().await;
+    sqlx::query("CREATE TRIGGER lose_withdrawal BEFORE UPDATE ON pull_request_deliveries WHEN NEW.state='withdrawn' BEGIN SELECT RAISE(ABORT,'lost receipt'); END").execute(&db).await.unwrap();
+    chat.state
+        .store
+        .follow_checks(&chat.agent, false)
+        .await
+        .unwrap();
+    chat.check_pass().await;
+    assert!(chat.check_queue().await.is_empty());
+    sqlx::query("DROP TRIGGER lose_withdrawal")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    chat.restart_for_checks().await;
+    chat.state
+        .store
+        .follow_checks(&chat.agent, true)
+        .await
+        .unwrap();
+    chat.state.pull_requests.observations().failures.replace(
+        "/work",
+        &[events[0].pull_request.head_branch.clone()],
+        &events,
+    );
+    chat.check_pass().await;
+    let after = chat.check_queue().await;
+    assert_eq!(after.len(), 1);
+    assert_ne!(before, after);
+}
+
+#[tokio::test]
+async fn pull_request_startup_pass_waits_for_mutation_authority() {
+    let (chat, _) = sleeping_follower().await;
+    chat.check_pass().await;
+    chat.state
+        .store
+        .follow_checks(&chat.agent, false)
+        .await
+        .unwrap();
+    let state = Arc::new(chat.state);
+    let mut next = state.descriptor.clone();
+    next.generation = random_generation().unwrap();
+    write_descriptor(&state.canonical_descriptor_path, &next).unwrap();
+    tokio::time::pause();
+    let worker = tokio::spawn(crate::pull_requests::follow::run_loop(state.clone()));
+    tokio::task::yield_now().await;
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        while !state
+            .store
+            .queued_check_deliveries()
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn pull_request_cannot_follow_the_default_branch_known_to_the_observer() {
+    let chat = chat_agent().await;
+    let db = chat.checks_db().await;
+    sqlx::query("INSERT INTO agent_spawn_receipts (operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+            VALUES ('run','branch-run','plan','succeeded',1,?1,1,1)")
+        .bind(json!({"plan":{"agentId":chat.agent,"request":{"worktree":{"kind":"existing_checkout","branch":"main"}}},
+            "checkoutRegistration":{"instance":{"gitCommonDir":"/app/.git"}}}).to_string())
+        .execute(&db).await.unwrap();
+    db.close().await;
+    crate::pull_requests::tests::observe_default_branch(chat.state.pull_requests.observations())
+        .await;
+    let mut wire = orchestration_backend_request(
+        &chat.state,
+        "agent_runtime.follow_checks.set",
+        "",
+        Value::Null,
+    );
+    wire.operation = "agent_runtime.follow_checks.set".into();
+    wire.expected.required_capabilities = vec!["agent_runtime.follow_checks.v1".into()];
+    wire.body = json!({"schemaVersion":1,"agentId":chat.agent,"followChecks":true});
+    let error = dispatch(&chat.state, &wire).await.unwrap_err();
+    assert_eq!(error.code, "agent_follow_checks_no_branch");
+    assert_eq!(error.message, "This agent has no branch to follow.");
+    assert!(!chat.state.store.follows_checks(&chat.agent).await.unwrap());
+}
