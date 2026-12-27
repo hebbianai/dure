@@ -635,7 +635,9 @@ describe("a failed turn's actions", () => {
 	});
 
 	it("offer no second Go on once the person pressed it in Work", () => {
-		const value = failedSession(failedTurns({ reason: "provider_error" }));
+		const failed = failedSession(failedTurns({ reason: "provider_error" }));
+		// Work remembers the press by its agent and failure.
+		const value = { ...failed, draftIdentity: { ...failed.draftIdentity, agentId: "told-in-work" } };
 		render(<AgentChatSurface session={value} />);
 		expect(button(t("agents.chat.recovery.goOn"))).toBeTruthy();
 		const agent = { id: value.draftIdentity.agentId } as Agent;
