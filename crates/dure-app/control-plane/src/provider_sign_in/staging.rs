@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use dure_private_files::{
     Entry, assert_owner_directory, create_private_directory, create_private_file,
 };
-use dure_provider_profile::sign_in::codex_file_settings;
+use dure_provider_profile::sign_in::{CodexSignIn, codex_sign_in};
 use hmux_client::ProviderStateEnvironment;
 use tokio::process::Command;
 
@@ -33,6 +33,14 @@ pub(super) struct Stage {
     folder: File,
 }
 
+fn settings(account: &Path) -> io::Result<CodexSignIn> {
+    #[cfg(test)]
+    let system = account.join("etc/codex");
+    #[cfg(not(test))]
+    let system = dure_provider_profile::sign_in::codex_system_directory();
+    codex_sign_in(account, &system)
+}
+
 impl Stage {
     pub(super) fn prepare(
         environment: &ProviderStateEnvironment,
@@ -46,7 +54,7 @@ impl Stage {
                 .get("CODEX_HOME")
                 .ok_or_else(unavailable)?,
         );
-        let Some(settings) = codex_file_settings(&account).map_err(|_| unavailable())? else {
+        let CodexSignIn::File(settings) = settings(&account).map_err(|_| unavailable())? else {
             return Ok(None);
         };
         let lock = lock_account(&account).map_err(|error| {
@@ -158,7 +166,7 @@ impl Stage {
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.sync_all()?;
         check_destination(&self.account)?;
-        if codex_file_settings(&self.account)?.is_none() {
+        if !matches!(settings(&self.account)?, CodexSignIn::File(_)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         #[cfg(windows)]

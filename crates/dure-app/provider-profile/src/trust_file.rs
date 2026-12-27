@@ -17,28 +17,20 @@ use super::{
     require_owned_real_directory,
 };
 
-/// The provider may have recorded a drive path without the verbatim
-/// prefix that Rust adds when resolving it. Only use the ordinary spelling
-/// if Windows resolves it to exactly the same canonical path.
-pub(crate) fn folder_names(canonical: &Path) -> impl Iterator<Item = &str> {
-    let names = canonical.to_str().into_iter();
-    #[cfg(windows)]
-    let names = names.chain(
-        canonical
-            .to_str()
-            .and_then(|path| path.strip_prefix(r"\\?\"))
-            .filter(|name| {
-                let ordinary = Path::new(name);
-                ordinary.is_absolute() && ordinary.canonicalize().ok().as_deref() == Some(canonical)
-            }),
-    );
-    names
+/// Use the same spelling as the provider and Git, including when the
+/// caller supplied the verbatim drive path returned by Rust on Windows.
+pub(crate) fn folder_key(folder: &str) -> &str {
+    dunce::simplified(Path::new(folder))
+        .to_str()
+        .unwrap_or(folder)
 }
 
+/// Whether `folder` is spelled as it really is. Windows compares paths without
+/// regard to the drive's case or the kind of slash, and the providers don't.
 pub(crate) fn is_canonical(folder: &Path) -> bool {
-    folder.canonicalize().is_ok_and(|canonical| {
-        folder == canonical || folder_names(&canonical).any(|name| Path::new(name) == folder)
-    })
+    let folder = dunce::simplified(folder);
+    dunce::canonicalize(folder)
+        .is_ok_and(|real| real == folder && (cfg!(unix) || real.as_os_str() == folder.as_os_str()))
 }
 
 /// How long a write waits for another's to the same settings.
@@ -127,14 +119,20 @@ impl TrustFile<'_> {
         self.edit_locked(before_publish, change)
     }
 
+    pub(crate) fn owned_folder(self) -> Result<std::path::PathBuf, String> {
+        let folder = self
+            .path
+            .parent()
+            .ok_or_else(|| format!("{} have no folder", self.name))?;
+        require_owned_real_directory(folder, "settings folder")
+    }
+
     /// Keeps other writers out until it is dropped. All settings in one folder
     /// share a lock across file replacements.
     pub(crate) fn lock(self, lock_wait: Duration) -> Result<File, String> {
         let name = self.name;
-        let folder = self.path.parent().ok_or(format!("{name} have no folder"))?;
-        let lock =
-            crate::platform::trust_lock(&require_owned_real_directory(folder, "settings folder")?)
-                .map_err(|error| error.to_string())?;
+        let lock = crate::platform::trust_lock(&self.owned_folder()?)
+            .map_err(|error| error.to_string())?;
         lock_until(&lock, Instant::now() + lock_wait)
             .map_err(|error| format!("{name} are in use: {error}"))?;
         Ok(lock)

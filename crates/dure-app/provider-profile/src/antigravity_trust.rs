@@ -30,6 +30,7 @@ pub(crate) fn workspace_trusted(settings: &Path, workspace: &Path) -> Result<boo
 
 /// Whether agy's settings list exactly this text.
 pub(crate) fn lists(settings: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     match read(settings)? {
         Some(document) => Ok(trusted_folders(&document)?.contains(&folder)),
         None if settings.is_symlink() => Err("agy settings are a link to nothing".into()),
@@ -251,7 +252,7 @@ fn home_is_gone(settings: &Path) -> bool {
 /// One file may be named through a link to the home it is in.
 fn same_file(one: &Path, other: &Path) -> bool {
     one == other
-        || matches!((one.canonicalize(), other.canonicalize()), (Ok(one), Ok(other)) if one == other)
+        || matches!((dunce::canonicalize(one), dunce::canonicalize(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// Takes back each entry Dure added whose source the person no longer trusts in
@@ -272,6 +273,12 @@ fn prune_claims(
     let refused: Vec<String> = claims
         .iter()
         .filter_map(|claim| {
+            // A ledger brought over from Unix can name a registered account.
+            // Only edit settings in the homes available to this launch.
+            #[cfg(windows)]
+            if !homes.iter().any(|home| same_file(home, &claim.settings)) {
+                return None;
+            }
             let error = settle(ledger, &claims, claim, homes, lock_wait).err()?;
             Some(format!("{}: {error}", claim.settings.display()))
         })
@@ -321,6 +328,7 @@ fn settle(
 
 /// Makes every entry with this text the person's: they chose the folder in Dure.
 pub(crate) fn release(dure_home: &Path, folder: &str) -> Result<(), String> {
+    let folder = crate::trust_file::folder_key(folder);
     TrustLedger::existing(dure_home)?.map_or(Ok(()), |ledger| ledger.release(folder))
 }
 
@@ -359,6 +367,7 @@ pub(crate) fn require_only_the_user_can_replace(worktree: &Path) -> Result<(), S
 /// Adds `folder`, which the person chose as a project, to the folders agy
 /// trusts, and says whether it wrote.
 pub(crate) fn trust_folder(settings: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     settings_file(settings).edit(|document| {
         if trusted_folders(document)?.contains(&folder) {
             return Ok(false);
@@ -369,6 +378,7 @@ pub(crate) fn trust_folder(settings: &Path, folder: &str) -> Result<bool, String
 
 /// Takes out the person's answer for `folder` that Dure wrote.
 pub(crate) fn untrust_folder(settings: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     remove_folder(settings, folder, LOCK_WAIT)
 }
 
@@ -422,17 +432,13 @@ fn trusted_folders(document: &Value) -> Result<Vec<&str>, String> {
 }
 
 fn resolved(folder: &Path) -> Result<PathBuf, String> {
-    folder
-        .canonicalize()
-        .map_err(|_| "workspace is unavailable".to_string())
+    dunce::canonicalize(folder).map_err(|_| "workspace is unavailable".to_string())
 }
 
 /// A recorded folder as the file system names it now; one that no longer
 /// exists keeps its recorded spelling.
 fn canonical(path: &str) -> PathBuf {
-    Path::new(path)
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from(path))
+    dunce::canonicalize(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path))
 }
 
 #[cfg(test)]
@@ -532,7 +538,7 @@ mod tests {
     /// A repository and a linked worktree's folder, and agy's settings with
     /// `trusted` in them, as agy itself lays them out.
     struct Home {
-        _root: tempfile::TempDir,
+        _root: crate::TrustRoot,
         dure_home: PathBuf,
         repository: PathBuf,
         worktree: PathBuf,
@@ -541,11 +547,11 @@ mod tests {
 
     impl Home {
         fn trusting(trusted: impl FnOnce(&Path) -> PathBuf) -> Self {
-            let root = tempfile::tempdir().unwrap();
-            let base = root.path().canonicalize().unwrap();
-            let repository = base.join("parent/project");
-            let worktree = repository.join(".worktrees/task");
-            std::fs::create_dir_all(&repository).unwrap();
+            let root = crate::TrustRoot::new().unwrap();
+            let base = dunce::canonicalize(root.path()).unwrap();
+            let repository = base.join("parent").join("project");
+            let worktree = repository.join(".worktrees").join("task");
+            crate::platform::private_folders(&repository).unwrap();
             git(&repository, &["init", "--quiet"]);
             git(
                 &repository,
@@ -576,7 +582,7 @@ mod tests {
         }
 
         fn trusting_the_repository() -> Self {
-            Self::trusting(|base| base.join("parent/project"))
+            Self::trusting(|base| base.join("parent").join("project"))
         }
 
         fn carry(&self) -> Result<bool, String> {
@@ -586,7 +592,7 @@ mod tests {
         fn carry_to(&self, worktree: &Path) -> Result<bool, String> {
             carry_repository_trust(
                 &self.settings,
-                &[],
+                std::slice::from_ref(&self.settings),
                 &self.dure_home,
                 &self.repository,
                 worktree,
@@ -601,7 +607,7 @@ mod tests {
         }
 
         fn prune(&self) -> Result<(), String> {
-            prune_worktree_trust(&self.dure_home, &[])
+            prune_worktree_trust(&self.dure_home, std::slice::from_ref(&self.settings))
         }
 
         fn claims(&self) -> usize {
@@ -871,7 +877,7 @@ mod tests {
         let theirs = serde_json::json!({ "trustedWorkspaces": [home.repository, home.worktree] });
         let refused = carry_with_hook(
             &home.settings,
-            &[],
+            std::slice::from_ref(&home.settings),
             &home.dure_home,
             &home.repository,
             &home.worktree,
@@ -891,7 +897,7 @@ mod tests {
         let before = home.text();
         let refused = carry_with_hook(
             &home.settings,
-            &[],
+            std::slice::from_ref(&home.settings),
             &home.dure_home,
             &home.repository,
             &home.worktree,
@@ -1035,7 +1041,7 @@ mod tests {
         let wait = Duration::from_millis(50);
         let refused = carry_with_hook(
             &home.settings,
-            &[],
+            std::slice::from_ref(&home.settings),
             &home.dure_home,
             &home.repository,
             &home.worktree,
@@ -1053,7 +1059,7 @@ mod tests {
         let theirs = r#"{"trustedWorkspaces":[],"colorScheme":"dark"}"#;
         let refused = carry_with_hook(
             &home.settings,
-            &[],
+            std::slice::from_ref(&home.settings),
             &home.dure_home,
             &home.repository,
             &home.worktree,

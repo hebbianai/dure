@@ -590,7 +590,7 @@ async fn retained_close_reopens_the_source_and_preserves_exact_attempt_history()
             schema_version: 1,
             operation_id: first.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 120,
         })
         .await
@@ -1013,7 +1013,7 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_close() {
             schema_version: 1,
             operation_id: intent.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 120,
         })
         .await
@@ -1096,7 +1096,7 @@ async fn verify_migrated_closes(version: i64) {
     for advance in [
         None,
         Some(AgentRuntimeCloseAdvanceV1::Stopped),
-        Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+        Some(AgentRuntimeCloseAdvanceV1::source_retained(None)),
     ] {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
@@ -1107,7 +1107,9 @@ async fn verify_migrated_closes(version: i64) {
             schema_version: 1,
             operation_id: intent.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: advance.unwrap_or(AgentRuntimeCloseAdvanceV1::Stopped),
+            advance: advance
+                .clone()
+                .unwrap_or(AgentRuntimeCloseAdvanceV1::Stopped),
             advanced_at_ms: 120,
         };
         let original = match advance {
@@ -1140,7 +1142,7 @@ async fn verify_migrated_closes(version: i64) {
             Some(original)
         );
         assert_eq!(migrated.resting_turn_at_close(id).await.unwrap(), None);
-        if advance != Some(AgentRuntimeCloseAdvanceV1::SourceRetained) {
+        if advance != Some(AgentRuntimeCloseAdvanceV1::source_retained(None)) {
             let turn = crate::RestingTurn {
                 turn: "turn_completed:interaction-1:turn-3".into(),
                 heard_turn: None,

@@ -12,8 +12,8 @@ struct Homes {
 impl Homes {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap().join("home");
-        let project = home.join("code/project");
+        let home = dunce::canonicalize(root.path()).unwrap().join("home");
+        let project = home.join("code").join("project");
         std::fs::create_dir_all(&project).unwrap();
         Self {
             _root: root,
@@ -32,7 +32,16 @@ impl Homes {
     }
 
     fn trust(&self, folder: &Path) -> Result<(), String> {
-        trust_project(&self.home.join(".dure"), &self.home, folder)
+        let app = self.home.join(".dure");
+        let result = trust_project(&app, &self.home, folder);
+        #[cfg(windows)]
+        if app.join("accounts").is_dir() {
+            assert_eq!(result, Err(platform::multiple_accounts()));
+            // Exercise the shared edit and locking rules on the supplied fixtures.
+            let accounts = account_folders(&app.join("accounts"))?;
+            return trust_project_in_homes(&app, &self.home, folder.to_str().unwrap(), &accounts);
+        }
+        result
     }
 }
 
@@ -58,7 +67,8 @@ fn a_chosen_project_is_recorded_in_every_home_that_has_a_record() {
 
     let project = homes.project.to_str().unwrap();
     let mut expected = claude;
-    expected["projects"][project] = json!({"hasTrustDialogAccepted": true});
+    expected["projects"][crate::claude_shared_state::project_key(project)] =
+        json!({"hasTrustDialogAccepted": true});
     for file in &state {
         assert_eq!(read(file), expected);
     }
@@ -88,7 +98,7 @@ fn a_chosen_project_is_recorded_in_every_home_that_has_a_record() {
 fn a_folder_claude_opens_without_asking_is_not_recorded_again() {
     let homes = Homes::new();
     let parent = homes.project.parent().unwrap().to_str().unwrap();
-    let state = json!({"projects": {parent: {"hasTrustDialogAccepted": true}}});
+    let state = json!({"projects": {crate::claude_shared_state::project_key(parent): {"hasTrustDialogAccepted": true}}});
     let file = homes.put(".claude.json", &state);
     homes.trust(&homes.project).unwrap();
     assert_eq!(read(&file), state);
@@ -158,22 +168,60 @@ impl Homes {
 
     fn on(&self, account: &str, provider: &str, folder: &Path) -> Result<bool, String> {
         let (root, dure_home) = (self.home.join(account), self.home.join(".dure"));
-        carry_account_trust(provider, &root, &dure_home, &self.home, folder)
+        let result = carry_account_trust(provider, &root, &dure_home, &self.home, folder);
+        #[cfg(unix)]
+        return result;
+        #[cfg(windows)]
+        {
+            assert_eq!(result, Err(platform::multiple_accounts()));
+            // Exercise the copy rules directly on the isolated settings.
+            antigravity_trust::carry_account_trust(
+                &root.join(AGY),
+                &self.agy_files(),
+                &dure_home,
+                folder,
+            )
+        }
     }
 
     fn carry_repository(&self, root: &Path, worktree: &Path) -> Result<bool, String> {
         let dure_home = self.home.join(".dure");
         let (home, project) = (&self.home, &self.project);
-        carry_repository_trust("antigravity", root, &dure_home, home, project, worktree)
+        let result =
+            carry_repository_trust("antigravity", root, &dure_home, home, project, worktree);
+        #[cfg(unix)]
+        return result;
+        #[cfg(windows)]
+        {
+            assert_eq!(result, Err(platform::multiple_accounts()));
+            antigravity_trust::carry_repository_trust(
+                &root.join(AGY),
+                &self.agy_files(),
+                &dure_home,
+                project,
+                worktree,
+            )
+        }
+    }
+
+    #[cfg(windows)]
+    fn agy_files(&self) -> Vec<PathBuf> {
+        ["", WORK, SPARE]
+            .into_iter()
+            .map(|root| self.home.join(root).join(AGY))
+            .collect()
     }
 
     fn prune(&self) -> Result<(), String> {
-        prune_worktree_trust(&self.home.join(".dure"), &self.home)
+        #[cfg(unix)]
+        return prune_worktree_trust(&self.home.join(".dure"), &self.home);
+        #[cfg(windows)]
+        antigravity_trust::prune_worktree_trust(&self.home.join(".dure"), &self.agy_files())
     }
 
     /// The project as a repository, with a linked worktree in it.
     fn worktree(&self) -> PathBuf {
-        let worktree = self.project.join(".worktrees/task");
+        let worktree = self.project.join(".worktrees").join("task");
         for arguments in [
             &["init", "--quiet"][..],
             &["commit", "--quiet", "--allow-empty", "-m", "one"],
@@ -212,7 +260,6 @@ fn chmod(folder: &Path, mode: u32) {
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
     let homes = Homes::new();
@@ -227,6 +274,7 @@ fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
         |provider, worktree: &Path| repository_to_trust(provider, &homes.home, project, worktree);
     let main = Some(homes.project.clone());
     // Others can put a folder there, which agy's copied trust would then cover.
+    #[cfg(unix)]
     for (mode, agy) in [(0o700, &main), (0o775, &None)] {
         chmod(&shared, mode);
         assert_eq!(asked("antigravity", &inside), main);
@@ -234,6 +282,9 @@ fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
         assert_eq!(asked("claude", &outside), main);
         assert_eq!(asked("codex", &outside), main);
     }
+    assert_eq!(asked("claude", &inside), main);
+    assert_eq!(asked("antigravity", &inside), main);
+    assert_eq!(asked("codex", &outside), main);
     assert_eq!(asked("cursor", &inside), None);
     assert_eq!(asked("claude", project), None);
     // A repository that is the home folder, or holds it.
@@ -241,6 +292,11 @@ fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
     std::fs::create_dir(&within).unwrap();
     for home in [project, &within] {
         assert_eq!(repository_to_trust("claude", home, project, &inside), None);
+        #[cfg(windows)]
+        assert_eq!(
+            repository_to_trust("claude", &home.canonicalize().unwrap(), project, &inside),
+            None
+        );
     }
 }
 
@@ -297,6 +353,18 @@ fn set_trusted(settings: &Path, folders: &[&Path]) {
     };
     document["trustedWorkspaces"] = json!(folders);
     std::fs::write(settings, document.to_string()).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn pruning_the_default_login_leaves_an_old_account_copy_alone() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    let [own, _, spare] = homes.agy(&[project], &[]);
+    assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+    set_trusted(&own, &[]);
+    prune_worktree_trust(&homes.home.join(".dure"), &homes.home).unwrap();
+    assert_eq!(trusted(&spare), json!([project]));
 }
 
 #[test]

@@ -501,7 +501,9 @@ pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError
     if !owner_only_regular(&before, MAX_PROFILE_CATALOG_BYTES) {
         return Err(DureBackendTransportError::new(
             "backend_transport_profile_untrusted",
-            "the backend profile catalog is not an owner-only regular file",
+            before
+                .way_out()
+                .unwrap_or("the backend profile catalog is not an owner-only regular file"),
         ));
     }
     let before = FileState::of(&before);

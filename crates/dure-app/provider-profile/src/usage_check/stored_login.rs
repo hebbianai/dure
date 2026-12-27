@@ -68,7 +68,7 @@ pub fn read_credential_file(path: &Path) -> Result<Option<Vec<u8>>, StoredLoginU
     use std::io::Read as _;
     let max_bytes = MAX_CREDENTIAL_BYTES as u64;
     let metadata = match std::fs::symlink_metadata(path) {
-        Ok(entry) => entry,
+        Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(StoredLoginUnreadable),
     };

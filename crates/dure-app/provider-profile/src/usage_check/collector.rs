@@ -754,14 +754,15 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let Some(home) = self.dure_home.person_home() else {
             return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
         };
-        let context = match R::prepare(&home).await {
+        let home = dunce::simplified(&home);
+        let context = match R::prepare(home).await {
             Ok(context) => context,
             Err(code) => return self.record_all_failures(&accounts, code),
         };
         // Each read waits for one of the slots, then for its turn to start.
         let slots = tokio::sync::Semaphore::new(READS_AT_ONCE);
         let next_start = AsyncMutex::new(tokio::time::Instant::now());
-        let (slots, next_start, context, home) = (&slots, &next_start, &context, &home);
+        let (slots, next_start, context) = (&slots, &next_start, &context);
         let reads = accounts.iter().map(|account| {
             Box::pin(async move {
                 // Never closed.
@@ -1054,7 +1055,7 @@ pub fn validate_accounts<R: AccountUsageReader>(
             (None, None) if !R::READS_DEFAULT_LOGIN => {
                 return Err("account_usage_default_login_unread".to_string());
             }
-            (None, None) => Some(R::default_directory(Path::new(home))),
+            (None, None) => Some(R::default_directory(dunce::simplified(Path::new(home)))),
             (Some(credential_id), Some(directory)) => crate::resolve_account_profile_directory(
                 R::PROVIDER,
                 home,
@@ -1172,6 +1173,8 @@ fn persist_cache<T: Serialize>(home: &dyn UsageHome, path: &Path, cache: &T) -> 
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| "account_usage_cache_write_failed".to_string())?;
+        #[cfg(windows)]
+        drop(file);
         std::fs::rename(&temporary, path)
             .map_err(|_| "account_usage_cache_publish_failed".to_string())?;
         #[cfg(unix)]

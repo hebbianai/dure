@@ -1,9 +1,7 @@
-use dure_private_files::Entry;
+use dure_private_files::{Entry, FileId};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -24,33 +22,19 @@ const MAX_PATH_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileSnapshot {
-    device: u64,
-    inode: u128,
+    id: FileId,
     size: u64,
-    #[cfg(unix)]
-    times: (i64, i64, i64, i64),
-    #[cfg(windows)]
-    times: (u64, i64),
+    written: (i64, i64),
+    changed: (i64, i64),
 }
 
 impl FileSnapshot {
     fn from(entry: &Entry) -> Self {
-        #[cfg(windows)]
-        use std::os::windows::fs::MetadataExt;
-        let metadata = entry.metadata();
         Self {
-            device: entry.id().volume,
-            inode: entry.id().file,
-            size: metadata.len(),
-            #[cfg(unix)]
-            times: (
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-            ),
-            #[cfg(windows)]
-            times: (metadata.last_write_time(), entry.changed_unix_ms()),
+            id: entry.id(),
+            size: entry.metadata().len(),
+            written: entry.written(),
+            changed: entry.changed(),
         }
     }
 }
@@ -424,9 +408,9 @@ fn identity(prefix: &str, snapshot: FileSnapshot) -> String {
     let mut hash = Sha256::new();
     hash.update(prefix.as_bytes());
     hash.update([0]);
-    hash.update(snapshot.device.to_string().as_bytes());
+    hash.update(snapshot.id.volume.to_string().as_bytes());
     hash.update([0]);
-    hash.update(snapshot.inode.to_string().as_bytes());
+    hash.update(snapshot.id.file.to_string().as_bytes());
     let digest = format!("{:x}", hash.finalize());
     format!("{prefix}_{}", &digest[..32])
 }

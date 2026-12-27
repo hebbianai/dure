@@ -5,23 +5,14 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::json;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::time::{Duration, Instant};
 
 use super::*;
-use crate::local_stream::{LocalListener, first_line};
+use crate::local_stream::LocalListener;
 use crate::test_support::{
-    local_profile, ssh_selected, write_catalog, write_ssh_reference_fixture,
+    for_everyone, local_profile, ssh_selected, write_catalog, write_ssh_reference_fixture,
 };
-
-fn for_everyone(path: &Path) {
-    let output = Command::new("icacls")
-        .arg(path)
-        .args(["/grant", "*S-1-1-0:R"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
 
 fn junction(at: &Path, to: &Path) {
     let output = Command::new("cmd")
@@ -50,12 +41,12 @@ async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
 
     let listener = LocalListener::bind(&address).unwrap();
     let backend = async {
-        let accepted = listener.accept().await.unwrap();
-        let mut stream = accepted.check().await.unwrap();
-        let mut request = Vec::new();
-        first_line(&mut stream, &mut request, 100).await.unwrap();
-        stream.write_all(b"answer\n").await.unwrap();
-        String::from_utf8(request).unwrap()
+        let stream = listener.accept().await.unwrap().check().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request = String::new();
+        stream.read_line(&mut request).await.unwrap();
+        stream.get_mut().write_all(b"answer\n").await.unwrap();
+        request
     };
     let client = async {
         let connected = PersistentConnection::connect(&selected, &config, deadline).await;
@@ -154,30 +145,81 @@ async fn a_server_is_refused_with_the_reason() {
     assert!(refused.message().contains("can't connect to servers"));
 }
 
-/// Dure's command line reads the same file through Node.
-#[test]
-fn a_files_state_has_the_numbers_node_gives_for_it() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("program");
-    std::fs::write(&path, "content").unwrap();
-    let state = crate::FileState::of(&dure_private_files::Entry::at(&path).unwrap());
-    let read = "const s = require('fs').statSync(process.argv[1], { bigint: true }); \
-        console.log([s.dev, s.ino, s.size, s.mtimeNs / 1000000000n, s.mtimeNs % 1000000000n].join(' '))";
-    let node = std::process::Command::new("node")
-        .args(["-e", read])
-        .arg(&path)
+/// Gives `path` to the Administrators group, as a program running as
+/// administrator can leave it.
+fn for_administrators(path: &Path) {
+    let output = Command::new("icacls")
+        .arg(path)
+        .args(["/setowner", "*S-1-5-32-544"])
         .output()
         .unwrap();
-    let node = String::from_utf8(node.stdout).unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn a_file_an_administrators_program_left_is_taken_back_or_the_way_out_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    write_catalog(root.path(), local_profile(Path::new(r"\\.\pipe\dure-test")));
+    write_ssh_reference_fixture(root.path());
+    let record = root
+        .path()
+        .join(profile_removals::PROFILE_REMOVALS_DIRECTORY);
+    dure_private_files::create_private_directory(&record).unwrap();
+    let profiles = root.path().join("backend-profiles.json");
+    let references = root.path().join(ssh_references::CATALOG_FILE);
+    let ours = |path: &Path| {
+        dure_private_files::Entry::at(path)
+            .unwrap()
+            .is_this_accounts()
+    };
+    for path in [&profiles, &references, &record] {
+        for_administrators(path);
+        assert!(!ours(path));
+    }
+    read_catalog(root.path()).unwrap();
+    ssh_references::read_catalog(&references).unwrap().unwrap();
+    profile_removals::profile_removals(root.path()).unwrap();
+    for path in [&profiles, &references, &record] {
+        assert!(ours(path), "{}", path.display());
+    }
+
+    // Changing its owner would change what the other name stands for.
+    for path in [&profiles, &references] {
+        std::fs::hard_link(path, path.with_extension("second")).unwrap();
+        for_administrators(path);
+    }
+    let refused = read_catalog(root.path()).unwrap_err();
+    assert_eq!(refused.code(), "backend_transport_profile_untrusted");
+    assert!(refused.message().contains("Properties"), "{refused:?}");
+    let refused = ssh_references::read_catalog(&references).unwrap_err();
+    assert_eq!(refused.code(), "backend_transport_reference_unavailable");
+    assert!(refused.message().contains("Properties"), "{refused:?}");
+}
+
+#[test]
+fn a_files_state_counts_from_1970_and_sees_a_rename_and_a_new_access_list() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("file");
+    std::fs::write(&path, "12345").unwrap();
+    let state = |path: &Path| FileState::of(&dure_private_files::Entry::at(path).unwrap());
+    let first = state(&path);
+    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let written = written.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(first.size, 5);
+    assert_eq!(first.modified_seconds, written.as_secs() as i64);
     assert_eq!(
-        node.trim(),
-        format!(
-            "{} {} {} {} {}",
-            state.device,
-            state.inode,
-            state.size,
-            state.modified_seconds,
-            state.modified_nanoseconds
-        )
+        first.modified_nanoseconds,
+        i64::from(written.subsec_nanos())
     );
+    assert!(first.device <= u64::from(u32::MAX) && first.inode != 0);
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let renamed = root.path().join("renamed");
+    std::fs::rename(&path, &renamed).unwrap();
+    let second = state(&renamed);
+    assert_ne!(second, first);
+    assert!(first.same_content(&second));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    for_everyone(&renamed);
+    assert_ne!(state(&renamed), second);
 }

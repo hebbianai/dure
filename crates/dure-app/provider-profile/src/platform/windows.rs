@@ -172,49 +172,34 @@ pub(crate) fn cache_stamp(path: &Path) -> io::Result<CacheStamp> {
     Entry::at(path).map(|entry| FileGeneration::of(&entry))
 }
 
-// The ledger has two u64 fields. FileId is opaque and can hold a 128-bit
-// file number in addition to its volume. Keep a 128-bit fingerprint of both.
-// A changed representation invalidates old claims on the next inspection.
+/// The ledger has two u64 fields, and a file's identity here needs three. They
+/// hold a fingerprint of it.
 pub(crate) fn ledger_id(entry: &Entry) -> (u64, u64) {
     use sha2::{Digest, Sha256};
-    use std::hash::{Hash, Hasher};
-
-    #[derive(Default)]
-    struct Fingerprint(Sha256);
-    impl Hasher for Fingerprint {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
-        }
-
-        fn finish(&self) -> u64 {
-            word(&self.0.clone().finalize()[..8])
-        }
-    }
-    fn word(bytes: &[u8]) -> u64 {
-        bytes
-            .iter()
-            .fold(0, |value, &byte| (value << 8) | u64::from(byte))
-    }
-    let mut fingerprint = Fingerprint::default();
-    entry.id().hash(&mut fingerprint);
-    let digest = fingerprint.0.finalize();
-    (word(&digest[..8]), word(&digest[8..16]))
+    let id = entry.id();
+    let mut hash = Sha256::new();
+    hash.update(id.volume.to_be_bytes());
+    hash.update(id.file.to_be_bytes());
+    let digest = hash.finalize();
+    let word = |at: usize| u64::from_be_bytes(std::array::from_fn(|byte| digest[at + byte]));
+    (word(0), word(8))
 }
 
-/// Windows manages the path to the user's profile. Folders below that
-/// boundary must themselves keep other users out. Outside a profile, check
+/// Windows manages the path to the user's profile and owns the profile itself.
+/// Nobody else may write to it or to the folders below it. Outside a profile, check
 /// all the way to the root and fail closed on an unverified ancestor.
 pub(crate) fn profile_root() -> Option<PathBuf> {
     let profile = PathBuf::from(std::env::var_os("USERPROFILE")?);
-    profile.canonicalize().ok()
+    dunce::canonicalize(profile).ok()
 }
 
-pub(crate) fn safe_parent(folder: &Path, above: usize) -> io::Result<bool> {
+pub(crate) fn safe_parent(folder: &Path, _above: usize) -> io::Result<bool> {
     let entry = Entry::at(folder)?;
     Ok(!entry.is_link()
         && entry.metadata().is_dir()
-        && (entry.owner_only()
-            || (above > 0 && entry.is_the_systems() && profile_root().as_deref() == Some(folder))))
+        && !entry.others_may_write()
+        && (entry.is_this_accounts()
+            || (entry.is_the_systems() && profile_root().as_deref() == Some(folder))))
 }
 
 pub(crate) fn private_folders(path: &Path) -> io::Result<()> {

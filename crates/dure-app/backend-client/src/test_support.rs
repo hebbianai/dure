@@ -30,6 +30,24 @@ pub fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
     file.sync_all().unwrap();
 }
 
+/// Lets every account read `path`.
+pub fn for_everyone(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
 /// Writes the shared SSH reference catalog (`testdata/ssh-reference-catalog.json`,
 /// which the CLI's tests read too) under `root`, with its material files, and
 /// returns each placeholder's path.
@@ -226,13 +244,8 @@ pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
                 path: PathBuf::from("/tmp/dure-known-hosts"),
                 digest: [0; 32],
                 state: FileState {
-                    device: 1,
-                    inode: 2,
                     size: 3,
-                    modified_seconds: 4,
-                    modified_nanoseconds: 5,
-                    changed_seconds: 6,
-                    changed_nanoseconds: 7,
+                    ..FileState::of(&dure_private_files::Entry::at(&std::env::temp_dir()).unwrap())
                 },
             },
             identity_file: None,

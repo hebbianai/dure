@@ -239,10 +239,18 @@ fn renewal_environment(
                     .any(|key| super::launch::same_name(key, name))
         })
         .collect();
-    environment.extend(selection.values().clone());
+    environment.extend(selection.values().iter().map(|(key, value)| {
+        (
+            key.clone(),
+            dunce::simplified(Path::new(value))
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }));
     environment.insert(
         "HOME".into(),
-        home.to_str()
+        dunce::simplified(home)
+            .to_str()
             .ok_or("claude_usage_renewal_home_invalid")?
             .into(),
     );
@@ -263,10 +271,10 @@ async fn run_renewal(
     directory: &Path,
     timeout: Duration,
 ) -> Result<RenewalRun, &'static str> {
-    let mut command = hebbian_bounded_process::CommandSpec::new(executable);
+    let mut command = hebbian_bounded_process::CommandSpec::new(dunce::simplified(executable));
     command
         .args(RENEWAL_COMMAND)
-        .current_dir(directory)
+        .current_dir(dunce::simplified(directory))
         .clear_env()
         .on_output_limit(hebbian_bounded_process::OutputLimitAction::CloseStream);
     for (name, value) in environment {
@@ -367,10 +375,11 @@ fn selects_login(environment: &[OsString], selected: Option<&Path>, home: &Path)
             Some((*name, PathBuf::from(value)))
         })
         .collect();
-    let same = |left: &Path, right: &Path| match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
-    };
+    let same =
+        |left: &Path, right: &Path| match (dunce::canonicalize(left), dunce::canonicalize(right)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => dunce::simplified(left) == dunce::simplified(right),
+        };
     let login = selected
         .map(Path::to_path_buf)
         .unwrap_or_else(default_directory);

@@ -43,9 +43,8 @@ pub(crate) struct ProjectRoots {
 
 impl ProjectRoots {
     pub(crate) fn locate(cwd: &Path) -> Result<Self, String> {
-        let directory = cwd
-            .canonicalize()
-            .map_err(|_| error("project directory is unavailable"))?;
+        let directory =
+            dunce::canonicalize(cwd).map_err(|_| error("project directory is unavailable"))?;
         if !directory.is_dir() {
             return Err(error("project must be a directory"));
         }
@@ -297,8 +296,7 @@ mod tests {
         let path = Path::new(&composed);
         assert_eq!(
             path.parent().unwrap(),
-            root.path()
-                .canonicalize()
+            dunce::canonicalize(root.path())
                 .unwrap()
                 .join(COMPOSITIONS_DIRECTORY)
         );

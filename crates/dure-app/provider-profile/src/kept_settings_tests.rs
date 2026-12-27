@@ -1445,7 +1445,7 @@ fn a_decision_stays_with_its_hook_or_goes() {
             }
         };
         let prefix = |folder: &Path| {
-            let folder = std::fs::canonicalize(folder).unwrap();
+            let folder = dunce::canonicalize(folder).unwrap();
             format!("{}:stop:", folder.join(name).display())
         };
         let decide = |folder: &Path, at: usize, hash: &str| {

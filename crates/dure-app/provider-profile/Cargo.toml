@@ -9,6 +9,7 @@ description = "Native provider credential profile projection for Dure"
 
 [dependencies]
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
+dunce = "1.0.5"
 dure-app = { path = ".." }
 dure-git-checkout = { path = "../git-checkout" }
 dure-private-files = { path = "../private-files" }

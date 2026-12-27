@@ -53,9 +53,22 @@ impl Accounts {
         self.copy_chosen(&chosen)
     }
 
+    fn copy_settings(
+        &self,
+        work: &Path,
+        personal: &Path,
+        chosen: &[ChosenServer],
+    ) -> Result<Vec<CopiedServer>, String> {
+        #[cfg(unix)]
+        return self.servers().copy(work, personal, chosen);
+        // The public Windows entry point refuses even before it reads settings.
+        #[cfg(windows)]
+        self.servers().copy_settings(work, personal, chosen)
+    }
+
     fn copy_chosen(&self, chosen: &[ChosenServer]) -> Vec<(String, CopyOutcome)> {
         let [work, personal] = ["work", "personal"].map(|name| self.folder(name));
-        let copied = self.servers().copy(&work, &personal, chosen).unwrap();
+        let copied = self.copy_settings(&work, &personal, chosen).unwrap();
         copied.into_iter().map(|it| (it.name, it.outcome)).collect()
     }
 
@@ -512,8 +525,7 @@ fn a_file_with_a_mistake_is_left_alone() {
     for error in [
         accounts.servers().list(&work, None).unwrap_err(),
         accounts
-            .servers()
-            .copy(&work, &personal, &chosen)
+            .copy_settings(&work, &personal, &chosen)
             .unwrap_err(),
     ] {
         assert!(error.starts_with("credential_overlay_"), "{error}");

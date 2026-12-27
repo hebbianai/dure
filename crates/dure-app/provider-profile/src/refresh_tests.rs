@@ -39,7 +39,7 @@ fn repeated_profile_preparation_preserves_unchanged_spawn_files() {
                 provider_state_environment(
                     provider,
                     home.to_str().unwrap(),
-                    account.canonicalize().unwrap(),
+                    dunce::canonicalize(&account).unwrap(),
                 )
                 .unwrap()
             }

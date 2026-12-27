@@ -98,7 +98,10 @@ fn read_once(root: &Path) -> Result<Option<Vec<ProfileRemoval>>, DureBackendTran
         Err(_) => return Err(unreadable()),
     };
     if !entry.metadata().is_dir() || !entry.owner_only() {
-        return Err(unreadable());
+        let refused = unreadable();
+        return Err(entry.way_out().map_or(refused.clone(), |why| {
+            DureBackendTransportError::new(refused.code(), why)
+        }));
     }
     let mut removals = Vec::new();
     for entry in std::fs::read_dir(&path).map_err(|_| unreadable())? {
@@ -205,22 +208,15 @@ fn remove_file_or_link(path: &Path) -> Result<(), DureBackendTransportError> {
 }
 
 fn sync(directory: &Path) -> Result<(), DureBackendTransportError> {
-    #[cfg(unix)]
-    return std::fs::File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|_| unwritable());
-    // Windows keeps a folder's names in its own journal and syncs no folder.
-    #[cfg(windows)]
-    {
-        let _ = directory;
-        Ok(())
-    }
+    dure_private_files::sync_folder(directory).map_err(|_| unwritable())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_owner_file;
     use serde_json::Value;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
     /// Cases the CLI's `backend-profile-removals.mjs` is held to as well.
@@ -238,16 +234,14 @@ mod tests {
     /// The directory, made as the CLI makes it.
     fn made(root: &Path) -> PathBuf {
         let path = directory(root);
-        std::fs::create_dir(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
         path
     }
 
     /// A removal recorded as the CLI records one.
     fn record(root: &Path, removal: &ProfileRemoval) {
         let path = directory(root).join(removal.file_name());
-        std::fs::write(&path, serde_json::to_vec(removal).unwrap()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_owner_file(&path, &serde_json::to_vec(removal).unwrap(), false);
     }
 
     #[test]
@@ -279,6 +273,8 @@ mod tests {
         }
     }
 
+    // On Windows an access list says who may open it: `windows_tests`.
+    #[cfg(unix)]
     #[test]
     fn no_directory_is_none_and_one_another_account_could_write_is_unreadable() {
         let root = tempfile::tempdir().unwrap();
@@ -328,6 +324,8 @@ mod tests {
         assert_eq!(profile_removals(root.path()).unwrap().len(), 2);
     }
 
+    // On Windows an access list says who may open it: `windows_tests`.
+    #[cfg(unix)]
     #[test]
     fn reset_empties_a_record_that_cant_be_read_and_makes_it_owner_only() {
         let root = tempfile::tempdir().unwrap();

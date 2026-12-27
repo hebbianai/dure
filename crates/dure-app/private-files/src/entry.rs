@@ -211,20 +211,39 @@ impl Entry {
         }
     }
 
-    /// When it last changed in any way, its access included, in milliseconds
-    /// from 1970 on, as the file system stamped it: that clock can lag behind
-    /// `SystemTime::now`.
+    /// When it last changed in any way, its access included, in seconds from
+    /// 1970 on and nanoseconds, as the file system stamped it: that clock can
+    /// lag behind `SystemTime::now`.
     #[must_use]
-    pub fn changed_unix_ms(&self) -> i64 {
+    pub fn changed(&self) -> (i64, i64) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            self.metadata.ctime() * 1000 + self.metadata.ctime_nsec() / 1_000_000
+            (self.metadata.ctime(), self.metadata.ctime_nsec())
+        }
+        #[cfg(windows)]
+        since_1970(self.facts.changed)
+    }
+
+    /// [`Self::changed`] in milliseconds.
+    #[must_use]
+    pub fn changed_unix_ms(&self) -> i64 {
+        let (seconds, nanoseconds) = self.changed();
+        seconds * 1000 + nanoseconds / 1_000_000
+    }
+
+    /// When its content was last written, in the same form.
+    #[must_use]
+    pub fn written(&self) -> (i64, i64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.mtime(), self.metadata.mtime_nsec())
         }
         #[cfg(windows)]
         {
-            const MILLISECONDS_TO_1970: i64 = 11_644_473_600_000;
-            self.facts.changed / 10_000 - MILLISECONDS_TO_1970
+            use std::os::windows::fs::MetadataExt as _;
+            since_1970(self.metadata.last_write_time() as i64)
         }
     }
 
@@ -241,6 +260,19 @@ impl Entry {
         }
         #[cfg(windows)]
         self.facts.others_may_write
+    }
+
+    /// The device and the file in the numbers Node's `stat` gives for them. On
+    /// Windows they are shorter than [`Self::id`], which tells files apart.
+    #[must_use]
+    pub fn node_id(&self) -> (u64, u64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.dev(), self.metadata.ino())
+        }
+        #[cfg(windows)]
+        (self.facts.volume & u64::from(u32::MAX), self.facts.index)
     }
 
     /// Whether this account itself owns it and nobody else may open it: no
@@ -294,6 +326,31 @@ impl Entry {
                 "its drive can't keep other accounts out; use a folder on a drive formatted with NTFS",
             )
         }
+    }
+}
+
+/// Windows counts in steps of 100 nanoseconds from the year 1601 on.
+#[cfg(windows)]
+fn since_1970(steps: i64) -> (i64, i64) {
+    const STEPS: i64 = 10_000_000;
+    const SECONDS_TO_1970: i64 = 11_644_473_600;
+    (
+        steps.div_euclid(STEPS) - SECONDS_TO_1970,
+        steps.rem_euclid(STEPS) * 100,
+    )
+}
+
+/// Makes the names in `folder` last through a power cut.
+///
+/// # Errors
+/// The system's, and on Windows `PermissionDenied` when `folder` is a link.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return File::open(folder)?.sync_all();
+    #[cfg(windows)]
+    {
+        // Windows syncs what is open for writing.
+        open_without_following(folder, OpenOptions::new().write(true))?.sync_all()
     }
 }
 

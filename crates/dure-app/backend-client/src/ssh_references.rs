@@ -174,6 +174,15 @@ pub fn unavailable() -> DureBackendTransportError {
     )
 }
 
+/// [`unavailable`], with what the person can do about `entry` where there is
+/// something.
+fn unavailable_for(entry: &KeptEntry) -> DureBackendTransportError {
+    let refused = unavailable();
+    entry.way_out().map_or(refused.clone(), |why| {
+        DureBackendTransportError::new(refused.code(), why)
+    })
+}
+
 /// A profile whose pinned copy of host keys is gone, or holds none: Dure
 /// stopped trusting every key it pinned, or it was never pinned again after
 /// a refused refresh (#2232).
@@ -305,6 +314,13 @@ fn write_snapshot(
     let path = root.join(name);
     let mut file = create_private_file(&path).map_err(|_| unavailable())?;
     file.write_all(source).map_err(|_| unavailable())?;
+    // `ssh` reads it, whatever this process takes away from new files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| unavailable())?;
+    }
     let written = KeptEntry::of(&file).map_err(|_| unavailable())?;
     if !owner_only_regular(&written, MAX_MATERIAL_BYTES)
         || written.metadata().len() != source.len() as u64
@@ -463,7 +479,7 @@ pub(crate) fn read_catalog_with_hook(
         Err(_) => return Err(unavailable()),
     };
     if !owner_only_regular(&path_before, MAX_SSH_REFERENCE_CATALOG_BYTES) {
-        return Err(unavailable());
+        return Err(unavailable_for(&path_before));
     }
     let mut file =
         open_without_following(path, OpenOptions::new().read(true)).map_err(|_| unavailable())?;

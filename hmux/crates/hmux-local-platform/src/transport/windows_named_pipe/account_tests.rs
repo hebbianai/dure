@@ -156,7 +156,8 @@ param([string]$Base, [string]$Ours, [string]$Theirs)
 $ErrorActionPreference = "Stop"
 # It starts programs as another account, and two that ask it to at once while
 # it is stopped can fail.
-while ((Get-Service seclogon).Status -ne "Running") {
+for ($tries = 0; (Get-Service seclogon).Status -ne "Running"; $tries++) {
+  if ($tries -ge 300) { throw "the service seclogon does not start" }
   Start-Service seclogon -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 100
 }
@@ -315,7 +316,8 @@ param([string]$Base, [string]$Test)
 $ErrorActionPreference = "Stop"
 # It starts programs as another account, and two that ask it to at once while
 # it is stopped can fail.
-while ((Get-Service seclogon).Status -ne "Running") {
+for ($tries = 0; (Get-Service seclogon).Status -ne "Running"; $tries++) {
+  if ($tries -ge 300) { throw "the service seclogon does not start" }
   Start-Service seclogon -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 100
 }

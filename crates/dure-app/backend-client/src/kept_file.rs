@@ -1,62 +1,39 @@
 //! What tells a file only this account can open from another one, or from what
 //! it was before: for files that are read once and acted on later.
 
-use dure_private_files::Entry;
+use dure_private_files::{Entry, FileId};
 
-/// One state of one file, in the numbers Node gives for it: Dure's command
-/// line compares them with its own.
+/// One state of one file. All but `id` are the numbers Node gives for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileState {
+    /// What tells it from every other file. On Windows `device` and `inode`
+    /// are too short for that.
+    pub(crate) id: FileId,
     pub device: u64,
     pub inode: u64,
     pub size: u64,
     pub modified_seconds: i64,
     pub modified_nanoseconds: i64,
-    /// When its content, name or access last changed. On Windows, where only
-    /// the content's time is at hand, the same as `modified_*`.
+    /// When its content, name or access last changed.
     pub changed_seconds: i64,
     pub changed_nanoseconds: i64,
 }
 
 impl FileState {
-    #[cfg(unix)]
     #[must_use]
     pub fn of(entry: &Entry) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-        let metadata = entry.metadata();
+        let (device, inode) = entry.node_id();
+        let (modified_seconds, modified_nanoseconds) = entry.written();
+        let (changed_seconds, changed_nanoseconds) = entry.changed();
         Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            size: metadata.len(),
-            modified_seconds: metadata.mtime(),
-            modified_nanoseconds: metadata.mtime_nsec(),
-            changed_seconds: metadata.ctime(),
-            changed_nanoseconds: metadata.ctime_nsec(),
-        }
-    }
-
-    #[cfg(windows)]
-    #[must_use]
-    pub fn of(entry: &Entry) -> Self {
-        use std::os::windows::fs::MetadataExt as _;
-        /// Windows counts in steps of 100 nanoseconds.
-        const STEPS: u64 = 10_000_000;
-        /// And from the year 1601 on.
-        const SECONDS_TO_1970: i64 = 11_644_473_600;
-        let (id, metadata) = (entry.id(), entry.metadata());
-        let written = metadata.last_write_time();
-        let seconds = (written / STEPS) as i64 - SECONDS_TO_1970;
-        let nanoseconds = (written % STEPS * 100) as i64;
-        Self {
-            // The serial number Windows shows for a drive. Node knows no more.
-            device: id.volume & u64::from(u32::MAX),
-            // NTFS numbers its files in the lower half alone.
-            inode: (id.file as u64) ^ ((id.file >> 64) as u64),
-            size: metadata.len(),
-            modified_seconds: seconds,
-            modified_nanoseconds: nanoseconds,
-            changed_seconds: seconds,
-            changed_nanoseconds: nanoseconds,
+            id: entry.id(),
+            device,
+            inode,
+            size: entry.metadata().len(),
+            modified_seconds,
+            modified_nanoseconds,
+            changed_seconds,
+            changed_nanoseconds,
         }
     }
 

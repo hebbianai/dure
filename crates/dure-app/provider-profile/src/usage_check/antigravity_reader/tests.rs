@@ -194,16 +194,24 @@ fn agy_reads_the_account_s_folder_and_none_of_the_other_logins() {
 /// agy never starts on an account whose login another user could read,
 /// nor on one without a login: each check stops before the run, which
 /// would have failed to start the missing program.
-#[cfg(unix)]
 #[test]
 fn agy_never_runs_on_an_exposed_login_or_on_none() {
-    use std::os::unix::fs::PermissionsExt;
+    // Lets others read the file, or nobody.
+    let readable = |path: &Path, others: bool| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if others { 0o644 } else { 0o600 };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(windows)]
+        crate::windows_tests::others(path, others.then_some("R"));
+    };
     let home = tempfile::tempdir().unwrap();
     let account = home.path().join("antigravity-work");
     let login = account.join(".gemini/antigravity-cli");
-    std::fs::create_dir_all(&login).unwrap();
     for directory in [&account, &account.join(".gemini"), &login] {
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     assert_eq!(
         read_account(&agy(), home.path(), &account),
@@ -211,21 +219,22 @@ fn agy_never_runs_on_an_exposed_login_or_on_none() {
     );
     let token = login.join("antigravity-oauth-token-unified");
     let session = login.join("antigravity-oauth-token-unified-session");
+    for file in [&token, &session] {
+        dure_private_files::create_private_file(file).unwrap();
+    }
     std::fs::write(&token, b"fixture").unwrap();
-    std::fs::write(&session, b"").unwrap();
-    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o600)).unwrap();
+    readable(&token, true);
+    readable(&session, false);
     assert_eq!(
         read_account(&agy(), home.path(), &account),
         Err("antigravity_usage_login_exposed".into())
     );
-    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    readable(&token, false);
     assert_eq!(
         read_account(&agy(), home.path(), &account),
         Err("antigravity_usage_spawn_failed".into())
     );
-    let workspace = std::fs::metadata(account.join(USAGE_WORKSPACE)).unwrap();
-    assert_eq!(workspace.permissions().mode() & 0o777, 0o700);
+    dure_private_files::assert_owner_directory(&account.join(USAGE_WORKSPACE)).unwrap();
 }
 
 #[cfg(unix)]

@@ -51,6 +51,9 @@ pub struct EntryFacts {
     /// Its volume and its number there: the same for two names of one file.
     pub volume: u64,
     pub file: u128,
+    /// The 64-bit number that older programs know it by. NTFS has the same in
+    /// `file`, and other drives may give one number to two files.
+    pub index: u64,
     /// How many names it has.
     pub links: u32,
     pub owner: PathOwner,
@@ -170,6 +173,7 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
     Ok(EntryFacts {
         volume,
         file: number,
+        index: super::file_index(&information),
         links: information.nNumberOfLinks,
         owner: owner_of(path, security.owner)?,
         access: if !access_lists {

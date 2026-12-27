@@ -1677,11 +1677,11 @@ describe("public CI workflow wiring", () => {
   it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
     // CI builds these tests without debug info. On the 3-core macOS runner that
-    // took the dure crate's unit-test build from 251 s to 147 s (#1598). Panic
+    // took the dure crate's unit-test build from 251 s to 147 s (#1598), before
+    // the local build stopped at line tables of the app's own crate. Panic
     // messages keep their file and line; only backtraces lose line numbers
-    // (docs/maintainers/ci.md says how to get them back). The local gate keeps
-    // full debug info for a person's debugger. The presence crate's tests run
-    // here because the app's build compiles it anyway.
+    // (docs/maintainers/ci.md says how to get them back). The presence crate's
+    // tests run here because the app's build compiles it anyway.
     const desktopTests =
       "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
     // CI builds only the unit tests. For the program and the examples Cargo
@@ -2314,6 +2314,7 @@ describe("public CI change planning", () => {
       ["src-tauri/src/forge.rs", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["src-tauri/tauri.conf.json", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       // Hmux and the app core link it, too.
       ["crates/hebbian-process-sampler/src/os.rs", ["runDesktopChecks"], all],
       ["hmux/crates/hmux-client/src/lib.rs", ["runHmuxChecks"], all],

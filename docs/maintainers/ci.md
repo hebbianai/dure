@@ -181,9 +181,9 @@ They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
-verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
-about 100 seconds; a failing test still names its file and line. For a backtrace with
-line numbers, run the test on a Mac with full debug info:
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info;
+a failing test still names its file and line. For a backtrace with
+line numbers in the app's own code, run the test on a Mac:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
 In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
@@ -258,9 +258,33 @@ release's own commit. The release doesn't wait for it, and it takes no Mac: the
 checkout helpers come from the release's Linux supply, and the terminal core
 proof from the newest nightly Windows build with the same recipe. It publishes
 nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
+A release run that made a draft of a branch, which is never published, gets no
+build.
 If the recipe changed since the last night, the run fails; start it again after
 the next one with `gh workflow run windows-release.yml -f tag=vX.Y.Z`. It also
 fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
+
+Signing is prepared and off. The job `sign` takes the tested installer, has
+Microsoft's Azure Artifact Signing sign every program in it and the installer
+itself, and checks each signature. It uploads the result for 3 days and publishes
+nothing. Before the repository variable `WINDOWS_SIGNING` is set to `on`, a
+maintainer creates, in this order:
+
+1. in this repository, the environment `windows-release`, as `macos-release` is set
+   up: open to `main` only, with a required reviewer and without administrator
+   bypass. It comes first, and stays as long as the next step's credential exists:
+   GitHub makes a missing environment by itself, without any protection, and then
+   anybody who can push a branch could sign;
+2. in Azure, a signing account with a public trust certificate profile, and an app
+   registration without a password. Its role is `Artifact Signing Certificate
+   Profile Signer` on that profile only. Its federated credential has the subject
+   `repo:hebbianai@212116736/dure@1316923296:environment:windows-release`;
+3. in the environment, the variables `AZURE_SIGNING_ENDPOINT`,
+   `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`, `AZURE_CLIENT_ID` and
+   `AZURE_TENANT_ID`. None of them is a secret.
+
+Approve a signing within 3 days: the installer is gone after that, and the Windows
+builds of later releases wait until then.
 
 ## Dependency advisories
 

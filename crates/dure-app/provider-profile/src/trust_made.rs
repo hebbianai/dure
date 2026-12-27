@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::trust_grants::{claude_lock, target, write_entry};
 use crate::trust_ledger::TrustLedger;
 use crate::{
-    account_folders, antigravity_trust, keeps_workspace_trust,
-    prepare_provider_default_profile_state,
+    antigravity_trust, keeps_workspace_trust, prepare_provider_default_profile_state,
+    shared_accounts,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,6 +66,7 @@ pub fn trust_made_folder(
         return Ok(false);
     }
     let (record, settings) = target(dure_home, platform_home, provider, account)?;
+    let folder = dunce::simplified(folder);
     let entry = folder
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
@@ -136,13 +137,11 @@ pub fn settle_made_trust(
     folder: &Path,
 ) -> Result<(), String> {
     // By either name: the folder's own, or one a link took over since.
-    let canonical = folder.canonicalize().ok();
+    let folder = dunce::simplified(folder);
+    let canonical = dunce::canonicalize(folder).ok();
     let names = |row: &MadeFolder| {
-        let made = Path::new(&row.folder);
-        folder == made
-            || canonical.as_deref().is_some_and(|path| {
-                crate::trust_file::folder_names(path).any(|name| Path::new(name) == made)
-            })
+        let made = dunce::simplified(Path::new(&row.folder));
+        folder == made || canonical.as_deref() == Some(made)
     };
     if !TrustLedger::peek_made(dure_home).iter().any(names) {
         return Ok(());
@@ -190,10 +189,7 @@ fn settle(
     // Claude's accounts share what is trusted in one of them, also once that one
     // was removed. The copies in agy's accounts are claims of their own.
     let files = if record.carry.is_none() {
-        record.files(
-            platform_home,
-            &account_folders(&dure_home.join("accounts"))?,
-        )
+        record.files(platform_home, &shared_accounts(dure_home)?)
     } else {
         vec![settings]
     };

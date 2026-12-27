@@ -23,8 +23,12 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned())),
     );
+    #[cfg(unix)]
     let home = Path::new("/home/qa");
-    let profile = "/home/qa/.dure/accounts/claude-work";
+    #[cfg(windows)]
+    let home = Path::new(r"C:\Users\qa");
+    let directory = home.join(".dure").join("accounts").join("claude-work");
+    let profile = directory.to_str().unwrap();
     let registered = ProviderStateEnvironment::from_mutations(
         BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_owned(), profile.to_owned()),
@@ -39,7 +43,7 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
         value(&environment, "CLAUDE_CONFIG_DIR").as_deref(),
         Some(profile)
     );
-    assert_eq!(value(&environment, "HOME").as_deref(), Some("/home/qa"));
+    assert_eq!(value(&environment, "HOME").as_deref(), home.to_str());
     assert_eq!(
         value(&environment, "PATH").as_deref(),
         Some("/opt/claude/bin:/usr/bin")
@@ -312,7 +316,7 @@ impl Launches for FakeLaunch {
 async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     type Reader = ClaudeUsage<FakeHost>;
     let root = tempfile::tempdir().unwrap();
-    let home = &root.path().canonicalize().unwrap();
+    let home = root.path();
     let directory = home.join(".dure/accounts/claude-work");
     std::fs::create_dir_all(&directory).unwrap();
     let account = UsageAccount {
@@ -388,10 +392,24 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     assert!(!Reader::login_in_use(home, &account, &directory).await);
 
     // A renewal runs the `claude` the host found, on the account's login.
-    let renewal = Reader::prepare_renewal(home, &account, &directory)
-        .await
-        .unwrap();
+    let renewal = Reader::prepare_renewal(home, &account, &directory).await;
+    #[cfg(unix)]
+    let renewal = renewal.unwrap();
+    #[cfg(windows)]
+    let renewal = {
+        assert_eq!(renewal.err(), Some("claude_usage_renewal_profile_invalid"));
+        let own = UsageAccount {
+            credential_id: None,
+            directory: Some(home.join(".claude")),
+        };
+        Reader::prepare_renewal(home, &own, &home.join(".claude"))
+            .await
+            .unwrap()
+    };
     assert_eq!(renewal.executable, Path::new("/opt/claude/bin/claude"));
+    #[cfg(windows)]
+    assert!(!renewal.environment.contains_key("CLAUDE_CONFIG_DIR"));
+    #[cfg(unix)]
     assert_eq!(
         renewal
             .environment

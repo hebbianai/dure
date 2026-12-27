@@ -219,7 +219,7 @@ fn is_socket(_path: &std::ffi::OsStr) -> bool {
     false
 }
 
-/// Refuses every server on Windows, before anything is read or started for it.
+/// Refuses every server on Windows, before anything is started for it.
 pub(crate) fn servers_supported() -> Result<(), DureBackendTransportError> {
     if cfg!(windows) {
         return Err(DureBackendTransportError::new(
