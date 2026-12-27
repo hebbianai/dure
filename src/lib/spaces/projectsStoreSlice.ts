@@ -10,17 +10,17 @@ import { reorder } from "@/lib/persistence/storeCollections";
 import {
 	createLocalProject,
 	inspectLocalProject,
-	type ProjectTrustRefusal,
 	projectAtPath,
 	repositoryOriginFacts,
 	trustAddedServerProject,
+	type UntrustedProject,
 } from "@/lib/spaces/projectAdd";
 import type { Project, SshHostConfig } from "@/types";
 
 export interface AddedServerProject {
 	readonly project: Project;
 	/** Why the server didn't take that the person trusts it, or null. */
-	readonly untrusted: ProjectTrustRefusal | null;
+	readonly untrusted: UntrustedProject | null;
 }
 
 export interface ProjectsStoreSlice {

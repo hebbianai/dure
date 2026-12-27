@@ -242,7 +242,7 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 
 	// The project stays where the answer isn't taken, and it is said why.
 	const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-	for (const [code, untrusted] of [
+	for (const [code, reason] of [
 		["folder_trust_other_app", "other_app"],
 		["folder_trust_folder_shared", "shared_folder"],
 		["folder_trust_home_folder", "home_folder"],
@@ -254,7 +254,7 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 		trustServerProjectsMock.mockRejectedValueOnce({ code, message: "refused" });
 		expect(await host.state.addServerProject("box", "/srv/repo")).toEqual({
 			project: registered,
-			untrusted,
+			untrusted: { reason, profileId: "box-backend" },
 		});
 	}
 	logged.mockRestore();

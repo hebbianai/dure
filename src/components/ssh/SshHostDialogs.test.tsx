@@ -28,6 +28,7 @@ vi.mock("./useSshHostDialogsState", () => ({
 }));
 
 import { t } from "@/lib/i18n";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { AddRemoteProjectDialog } from "./SshHostDialogs";
 
 function deferred<T>() {
@@ -229,20 +230,39 @@ it("can retry project registration without reloading a valid listing", async () 
 it("says why a server didn't take the trust, and goes on with the project (#4448)", async () => {
 	mocks.invoke.mockResolvedValue(listing("/srv/cedar"));
 	const project = { id: "chosen", path: "/srv/cedar" };
-	mocks.addServerProject.mockResolvedValue({ project, untrusted: "shared_folder" });
+	mocks.addServerProject.mockResolvedValue({ project, untrusted: { reason: "shared_folder", profileId: "box" } });
 	const onResolved = vi.fn();
 	const onClose = vi.fn();
 	render(<AddRemoteProjectDialog hostId="windows" onClose={onClose} onResolved={onResolved} />);
 	await tick();
 	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }));
 	await tick();
-	expect(screen.getByText(t("ssh.projectUntrusted.asksFirst"))).toBeTruthy();
+	expect(screen.getByText(t("ssh.projectUntrusted.asksEach"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("ssh.projectUntrusted.openServers") })).toBeNull();
 	expect(screen.getByText(t("ssh.projectUntrusted.sharedFolder", { server: "Windows" }))).toBeTruthy();
-	expect(screen.getByText("/srv/cedar")).toBeTruthy();
+	expect(screen.getByRole("dialog").textContent).toContain("/srv/cedar");
 	expect(onClose).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
 	expect(onResolved).toHaveBeenCalledWith(project);
 	expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it("leads to the server's row in Settings where that is the next step (#4448)", async () => {
+	mocks.invoke.mockResolvedValue(listing("/srv/cedar"));
+	const untrusted = { reason: "older_server", profileId: "box" };
+	mocks.addServerProject.mockResolvedValue({ project: { id: "chosen", path: "/srv/cedar" }, untrusted });
+	const onClose = vi.fn();
+	const opened = vi.fn();
+	const stop = onOpenSettings(opened);
+	render(<AddRemoteProjectDialog hostId="windows" onClose={onClose} />);
+	await tick();
+	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }));
+	await tick();
+	expect(screen.getByText(t("ssh.projectUntrusted.asksFirst"))).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectUntrusted.openServers") }));
+	expect(onClose).toHaveBeenCalledTimes(1);
+	expect(opened).toHaveBeenCalledExactlyOnceWith("backends", { server: "box" });
+	stop();
 });
 
 it("says whether the chosen folder itself holds a repository", async () => {

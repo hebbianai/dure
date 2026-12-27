@@ -217,6 +217,12 @@ export type ProjectTrustRefusal =
 	| "home_folder"
 	| "failed";
 
+export interface UntrustedProject {
+	readonly reason: ProjectTrustRefusal;
+	/** The server's Dure backend, where it is known. */
+	readonly profileId?: string;
+}
+
 const TRUST_REFUSALS: Readonly<Record<string, ProjectTrustRefusal>> = {
 	folder_trust_folder_shared: "shared_folder",
 	folder_trust_home_folder: "home_folder",
@@ -239,14 +245,16 @@ function trustRefusal(cause: unknown): ProjectTrustRefusal {
 export async function trustAddedServerProject(
 	project: Project,
 	hosts: readonly SshHostConfig[],
-): Promise<ProjectTrustRefusal | null> {
+): Promise<UntrustedProject | null> {
 	if (project.sshHostId === undefined) return null;
+	let profileId: string | undefined;
 	try {
 		const backend = await resolveSshHostDureBackendRouteAuthority(project.sshHostId, hosts);
-		if (backend) await trustServerProjects(backend.profileId, [project.path]);
+		profileId = backend?.profileId;
+		if (profileId) await trustServerProjects(profileId, [project.path]);
 		return null;
 	} catch (error) {
 		console.error("[project trust]", project.sshHostId, error);
-		return trustRefusal(error);
+		return { reason: trustRefusal(error), profileId };
 	}
 }

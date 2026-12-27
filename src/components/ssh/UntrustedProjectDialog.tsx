@@ -1,4 +1,5 @@
-import { ConfirmationButton } from "@/components/ui/button";
+import { FilePath } from "@/components/common/FilePath";
+import { Button, ConfirmationButton } from "@/components/ui/button";
 import {
 	Dialog,
 	DialogContent,
@@ -8,7 +9,14 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { t } from "@/lib/i18n";
-import type { ProjectTrustRefusal } from "@/lib/spaces/projectAdd";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
+import type { ProjectTrustRefusal, UntrustedProject } from "@/lib/spaces/projectAdd";
+import { visiblePath } from "@/lib/ui/visibleText";
+
+/** An answer there counts for that folder alone, not for its worktrees. */
+const ASKED_IN_EACH_WORKTREE: ReadonlySet<ProjectTrustRefusal> = new Set(["shared_folder", "home_folder"]);
+/** What the server's row in Settings can put right. */
+const MENDED_IN_SETTINGS: ReadonlySet<ProjectTrustRefusal> = new Set(["unconfirmed_server", "older_server"]);
 
 function reasonText(reason: ProjectTrustRefusal, server: string): string {
 	switch (reason) {
@@ -21,23 +29,23 @@ function reasonText(reason: ProjectTrustRefusal, server: string): string {
 		case "home_folder":
 			return t("ssh.projectUntrusted.homeFolder");
 		case "unconfirmed_server":
-			return t("ssh.projectUntrusted.unconfirmedServer", { server, page: t("settings.nav.servers") });
+			return t("ssh.projectUntrusted.unconfirmedServer", { server });
 		case "failed":
 			return t("ssh.projectUntrusted.failed", { server });
 	}
 }
 
 /** The project was added, but the server didn't take that the person trusts its
- * folder (#4448): what that means for the first agent there, and why. */
+ * folder (#4448): what that means for the agents there, and why. */
 export function UntrustedProjectDialog({
 	server,
 	folder,
-	reason,
+	untrusted: { reason, profileId },
 	onDone,
 }: {
 	server: string;
 	folder: string;
-	reason: ProjectTrustRefusal;
+	untrusted: UntrustedProject;
 	onDone: () => void;
 }) {
 	return (
@@ -45,13 +53,32 @@ export function UntrustedProjectDialog({
 			<DialogContent dismiss="none" className="sm:max-w-md">
 				<DialogHeader>
 					<DialogTitle>{t("ssh.projectUntrusted.title")}</DialogTitle>
-					<DialogDescription>{t("ssh.projectUntrusted.asksFirst")}</DialogDescription>
+					<DialogDescription>
+						{t(
+							ASKED_IN_EACH_WORKTREE.has(reason)
+								? "ssh.projectUntrusted.asksEach"
+								: "ssh.projectUntrusted.asksFirst",
+						)}
+					</DialogDescription>
 				</DialogHeader>
 				<div className="grid min-w-0 gap-2 text-xs">
-					<p className="break-all font-mono text-muted-foreground">{folder}</p>
+					<p>
+						<FilePath path={visiblePath(folder)} className="text-xs text-muted-foreground" />
+					</p>
 					<p>{reasonText(reason, server)}</p>
 				</div>
 				<DialogFooter>
+					{MENDED_IN_SETTINGS.has(reason) && (
+						<Button
+							variant="outline"
+							onClick={() => {
+								onDone();
+								openSettingsPage("backends", { server: profileId });
+							}}
+						>
+							{t("ssh.projectUntrusted.openServers")}
+						</Button>
+					)}
 					<ConfirmationButton onClick={onDone}>{t("common.done")}</ConfirmationButton>
 				</DialogFooter>
 			</DialogContent>
