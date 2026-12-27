@@ -98,7 +98,9 @@ export function SignInTerminalFooter({
 				</ErrorText>
 			) : (
 				<p className="min-w-0 flex-1 text-xs text-muted-foreground">
-					{t(setup ? "agents.signIn.terminal.closeAfterSetup" : "agents.signIn.terminal.closesWhenFinished")}
+					{setup
+						? t("agents.signIn.terminal.closeAfterSetup", { button: t("common.done") })
+						: t("agents.signIn.terminal.closesWhenFinished")}
 				</p>
 			)}
 			<div className="flex shrink-0 items-center gap-2">

@@ -728,7 +728,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.local.failed.cliMissing": "O Dure não consegue executar o {provider} neste computador. Verifique se ele está instalado.",
 	"agents.signIn.local.failed.refused": "Não foi possível fazer login no {provider}.",
 	"agents.signIn.terminal.closesWhenFinished": "Fecha automaticamente ao concluir.",
-	"agents.signIn.terminal.closeAfterSetup": "Depois de responder às perguntas, feche esta janela.",
+	"agents.signIn.terminal.closeAfterSetup": "Depois de responder às perguntas, escolha {button}.",
 	"agents.signIn.terminal.exitedWithCode": "Encerrado com o código {code}.",
 	"agents.signIn.terminal.exitedFailed": "O comando foi encerrado inesperadamente.",
 	"agents.accountSharing.title": "Trocar para {account} e manter a conversa?",

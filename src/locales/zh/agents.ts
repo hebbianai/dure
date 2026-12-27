@@ -729,7 +729,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.local.failed.cliMissing": "无法在这台电脑上运行 {provider}。请检查是否已安装。",
 	"agents.signIn.local.failed.refused": "无法登录 {provider}。",
 	"agents.signIn.terminal.closesWhenFinished": "完成后会自动关闭。",
-	"agents.signIn.terminal.closeAfterSetup": "回答完问题后，请关闭此窗口。",
+	"agents.signIn.terminal.closeAfterSetup": "回答完问题后，请选择“{button}”。",
 	"agents.signIn.terminal.exitedWithCode": "已退出（退出码 {code}）。",
 	"agents.signIn.terminal.exitedFailed": "命令意外退出。",
 	"agents.accountSharing.title": "切换到 {account} 并保留对话？",

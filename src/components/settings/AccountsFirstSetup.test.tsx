@@ -108,7 +108,7 @@ it.each(["exit", "close"])("opens just this login without a task and rereads set
 	fireEvent.click(button);
 	await screen.findByText("Exit agy");
 	const dialog = within(screen.getByRole("dialog"));
-	expect(dialog.getByText("Once you have answered the questions, close this window.")).toBeTruthy();
+	expect(dialog.getByText("When you've answered its questions, choose Done.")).toBeTruthy();
 	expect(dialog.queryByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeNull();
 	expect(dialog.getByRole("button", { name: t("common.done") })).toBeTruthy();
 	expect(mocks.setup).toHaveBeenCalledExactlyOnceWith(account.dir);
@@ -118,6 +118,19 @@ it.each(["exit", "close"])("opens just this login without a task and rereads set
 	fireEvent.click(screen.getByText(end === "exit" ? "Exit agy" : t("common.done")));
 	await waitFor(() => expect(screen.queryByRole("button", { name: finish })).toBeNull());
 	expect(screen.queryByText(note)).toBeNull();
+});
+
+it("keeps the line and the button when setup is still open after Done", async () => {
+	render(<AccountsPage />);
+	fireEvent.click(await screen.findByRole("button", { name: /Finish setup.*Work/ }));
+	await screen.findByText("Exit agy");
+	const reads = mocks.get.mock.calls.length;
+	fireEvent.click(screen.getByText(t("common.done")));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	await waitFor(() => expect(mocks.get.mock.calls.length).toBeGreaterThan(reads));
+	expect(await screen.findByRole("button", { name: /Finish setup.*Work/ })).toBeTruthy();
+	expect(screen.getByText(note)).toBeTruthy();
+	expect(mocks.error).not.toHaveBeenCalled();
 });
 
 it.each([false, undefined])("keeps a completed or unknown setup quiet (%s)", async (status) => {
@@ -197,6 +210,6 @@ it("names sign-in on the default setup button when the login is unknown", async 
 	fireEvent.click(button);
 	await screen.findByText("Exit agy");
 	expect(mocks.shell).toHaveBeenCalledExactlyOnceWith({ commandLine: "agy" });
-	expect(screen.getByText("Once you have answered the questions, close this window.")).toBeTruthy();
+	expect(screen.getByText("When you've answered its questions, choose Done.")).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
 });
