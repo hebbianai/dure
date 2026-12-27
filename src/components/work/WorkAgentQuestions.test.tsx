@@ -201,19 +201,11 @@ describe("a terminal agent's questions on one card", () => {
 		hostSays(all);
 		render(conversation());
 		const open = () =>
-			screen.queryAllByText(
-				(_, element) =>
-					element?.tagName === "SPAN" &&
-					[
-						t("agents.chat.questionOpenOrWrite"),
-						t("agents.chat.answerPlaceholder"),
-					].some((words) => element.textContent === words),
-			).length;
+			screen.queryAllByText(t("agents.chat.questionOpenOrWrite")).length;
 		expect(open()).toBe(0);
 		fireEvent.click(option("SQLite"));
-		expect(open()).toBe(2);
+		expect(open()).toBe(1);
 		fireEvent.click(option("Tests"));
-		write(ownWords()[2], "Dure");
 		expect(open()).toBe(0);
 	});
 

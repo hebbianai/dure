@@ -175,13 +175,14 @@ function PendingQuestionForm({
 					<fieldset key={question.id} className="space-y-2">
 						<legend className="text-[13px] leading-5 font-medium text-foreground">
 							<PendingQuestionHeading question={question} />
-							{marksOpen && !answered[questionIndex] && (
+							{marksOpen &&
+								// A question that is only written says so at its field.
+								question.options.length > 0 &&
+								!answered[questionIndex] && (
 								<span className="block text-[11px] font-normal text-muted-foreground">
-									{question.options.length === 0
-										? t("agents.chat.answerPlaceholder")
-										: question.allowOther
-											? t("agents.chat.questionOpenOrWrite")
-											: t("agents.chat.questionOpen")}
+									{question.allowOther
+										? t("agents.chat.questionOpenOrWrite")
+										: t("agents.chat.questionOpen")}
 								</span>
 							)}
 						</legend>
