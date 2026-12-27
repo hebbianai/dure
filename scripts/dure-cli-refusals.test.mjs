@@ -99,7 +99,28 @@ describe("counting refused starts", () => {
     const counted = await records.count();
     expect(counted).toMatchObject({ blockedActions: 2, uncertainOutcomes: 2 });
     expect(counted.rows.map((row) => row.firstReason).sort()).toEqual(["agent_spawn_prompt_behind_login", "prompt_not_ready"]);
-    expect(counted.reliability).toEqual({ eligible: 3, confirmedMistakes: 0, needsReview: 1, rate: null });
+    expect(counted.reliability).toEqual({ eligible: 4, confirmedMistakes: 0, needsReview: 1, rate: null });
+  });
+
+  it("names the check that stopped a start after the person's answer", async () => {
+    const records = store();
+    const waited = [failed("agent_spawn_waiting_for_folder_trust"), retry];
+    records.start("answered", "retry_required", [...waited, failed("claude_credential_unavailable")]);
+    const counted = await records.count();
+    expect(counted.rows).toMatchObject([{ firstReason: "claude_credential_unavailable", rawRefusals: 1, nextTry: tries({ notObserved: 1 }) }]);
+    expect(counted.reliability).toMatchObject({ eligible: 1, needsReview: 1 });
+  });
+
+  it("takes a discarded start for no refusal, and a discarded preview for no start", async () => {
+    const records = store();
+    const discarded = [prepared, failed("agent_spawn_discarded"), { kind: "terminated", outcome: "failed", error_code: "agent_spawn_discarded" }];
+    records.start("preview", "failed", discarded);
+    expect(await records.count()).toMatchObject({ blockedActions: 0, reliability: { eligible: 0 } });
+    records.start("begun", "failed", [prepared, { kind: "stage_committed", attempt: 1 }, ...discarded]);
+    records.start("refused", "failed", [failed("workspace_git_timeout"), retry, ...discarded]);
+    expect(await records.count()).toMatchObject({
+      blockedActions: 1, rawRefusals: 1, nextTry: tries({ unknown: 1 }), reliability: { eligible: 2, needsReview: 1 },
+    });
   });
 });
 
@@ -127,6 +148,16 @@ describe("counting refused moves, restarts and sleeps", () => {
     records.transition("before", "superseded", { at: NOW - 31 * DAY, record: { targetFailure: WRITER, supersededByOperationId: "after" } });
     records.transition("after", "repair_required", { record: { targetFailure: WRITER, predecessorOperationId: "before" } });
     expect(await records.count()).toMatchObject({ blockedActions: 0, sleep: { rawRefusals: 0 }, reliability: { eligible: 1 } });
+  });
+
+  it("counts an account move that replaces a failed wake as a request of its own", async () => {
+    const records = store();
+    records.transition("wake", "superseded", { to: "secret-a", record: {
+      deferredTarget: { state: "requested" }, targetFailure: WRITER, supersededByOperationId: "move" } });
+    records.transition("move", "repair_required", { record: { targetFailure: WRITER, predecessorOperationId: "wake" } });
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ refused: 1, notObserved: 1 }) });
+    expect(counted.reliability).toMatchObject({ eligible: 1, needsReview: 1 });
   });
 
   it("counts a kept sleep once while its source, activity and reason stay, and a failed wake as a reopen", async () => {

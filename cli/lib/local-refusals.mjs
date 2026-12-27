@@ -1,17 +1,18 @@
 // Counts the actions a check stopped on this computer, and what came of the
-// next try, from the records a backend already keeps (#2891). Read-only: it
-// starts no backend, changes no store and sends nothing. The result holds only
+// next try, from the records a backend already keeps (#2891). It starts no
+// backend, writes no record and sends nothing. The result holds only
 // counts and codes, never an agent, an account, an ID, a path or message text.
 import { existsSync } from "node:fs";
 import { hasTable, inSnapshot, openStoreReadOnly, readTransitionRecord } from "./backend-records.mjs";
+import { waitsForPerson } from "./run-startup-gate.mjs";
 
 const WINDOW_DAYS = 30;
 const DAY_MS = 86_400_000;
 const TEXT_ROWS = 8;
 /** The form of every code a backend records as a reason (`is_reason_code`). */
 const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
-/** Dure waits for the person's own answer: a sign-in, folder trust, a mode. */
-const WAITS_FOR_PERSON = /^agent_spawn_(?:prompt_behind|waiting_for)_/u;
+/** What discarding a start writes as its last stage's failure (agent_spawn_discard.rs): no check stopped it. */
+const DISCARDED = "agent_spawn_discarded";
 /** What the records can't say yet, so that nobody takes the counts for all. */
 const GAPS = [
   // A start stopped before its first stage looks like a preview; a refused
@@ -29,24 +30,31 @@ function reasonCode(...candidates) {
   return candidates.find((value) => typeof value === "string" && REASON_CODE.test(value)) ?? "unknown";
 }
 
-/** One start as an action, from its journal's outcomes in order. */
+/** One start as an action, from its journal's outcomes in order, or `null` when nobody asked for it. */
 function readStart(state, outcomes) {
-  const failures = outcomes.filter((event) => event.kind === "stage_failed");
+  // Discarding a preview also prepares its first stage: nobody asked for that start.
+  if (outcomes.length > 0 && outcomes.every((event) => event.error_code === DISCARDED)) return null;
+  const failures = outcomes.filter((event) => event.kind === "stage_failed" && event.error_code !== DISCARDED);
   // The backend's own rule (`prompt_write_is_uncertain`): text may have
   // reached the terminal, so nobody can say the start was refused.
   const refused = failures.filter((event) => (
-    event.stage !== "prompt_delivery" || event.may_have_written === 0 || WAITS_FOR_PERSON.test(event.error_code)
+    event.stage !== "prompt_delivery" || event.may_have_written === 0 || waitsForPerson(event.error_code)
   ));
-  const start = { operation: "start", counted: true, refusals: 0 };
-  const [first] = failures;
-  if (!first) return { ...start, uncertain: state === "prompt_delivery_uncertain" || state === "manual_intervention_required" };
-  if (!refused.includes(first)) return { ...start, uncertain: true };
+  const start = { operation: "start", eligible: true, review: false, refusals: 0 };
+  if (refused.length === 0) {
+    return { ...start, uncertain: failures.length > 0 || ["prompt_delivery_uncertain", "manual_intervention_required"].includes(state) };
+  }
+  // A wait for the person's answer is no mistake, and a check may still stop the start after it.
+  const blocked = refused.filter((event) => !waitsForPerson(event.error_code));
+  const counted = blocked.length > 0 ? blocked : refused;
+  const [first] = counted;
+  const after = outcomes.slice(outcomes.indexOf(first) + 1);
+  const next = after.find((event) => failures.includes(event));
   let nextTry = "notObserved";
-  if (failures.length > 1) nextTry = refused.includes(failures[1]) ? "refused" : "unknown";
+  if (next) nextTry = refused.includes(next) ? "refused" : "unknown";
   else if (state === "succeeded") nextTry = "succeeded";
-  else if (outcomes.some((event) => event.kind === "retry_authorized")) nextTry = "unknown";
-  const waited = WAITS_FOR_PERSON.test(first.error_code);
-  return { ...start, counted: !waited, refusals: refused.length, reason: reasonCode(first.error_code), nextTry };
+  else if (after.some((event) => event.kind === "retry_authorized")) nextTry = "unknown";
+  return { ...start, review: blocked.length > 0, refusals: counted.length, reason: reasonCode(first.error_code), nextTry };
 }
 
 function readStarts(store, sinceMs) {
@@ -62,11 +70,11 @@ function readStarts(store, sinceMs) {
       SELECT operation_id, sequence, body_json AS body, body_json ->> '$.kind' AS kind
       FROM agent_spawn_events WHERE recorded_at_ms >= ? AND json_valid(body_json)
     )
-    WHERE kind IN ('stage_failed', 'retry_authorized')
+    WHERE kind IN ('stage_committed', 'stage_failed', 'retry_authorized')
     ORDER BY operation_id, sequence
   `).all(sinceMs);
   for (const event of events) outcomes.get(event.operation_id)?.push(event);
-  return receipts.map((receipt) => readStart(receipt.state, outcomes.get(receipt.operation_id)));
+  return receipts.map((receipt) => readStart(receipt.state, outcomes.get(receipt.operation_id))).filter(Boolean);
 }
 
 function transitionOperation({ record, intent, movesAccount }) {
@@ -99,25 +107,27 @@ function readTransition(row) {
 /** Account moves, restarts and wakes as actions: a retry the records link to a refused try belongs to its action. */
 function transitionActions(transitions) {
   const byId = new Map(transitions.map((transition) => [transition.id, transition]));
+  // An account move that replaces a failed wake or restart is also a request of its own.
+  const retries = (later, earlier) => earlier.refused && !(later.operation === "account_move" && earlier.operation !== "account_move");
   const actions = [];
   for (const first of transitions) {
     if (first.operation === "sleep") continue;
-    // The link only makes a retry when the earlier try was refused. An
-    // earlier try that isn't here began before the window, or can't be read.
-    if (first.predecessor && (byId.get(first.predecessor)?.refused ?? true)) continue;
+    // An earlier try that isn't here began before the window, or can't be read.
+    const earlier = byId.get(first.predecessor);
+    if (first.predecessor && (!earlier || retries(first, earlier))) continue;
     const tries = [first];
-    for (let next = first; next?.refused && next.successor;) {
-      next = byId.get(next.successor);
-      if (!next || tries.includes(next)) break;
+    for (let next = byId.get(first.successor); next && !tries.includes(next) && retries(next, tries.at(-1));) {
       tries.push(next);
+      next = byId.get(next.successor);
     }
-    const [, second] = tries;
+    const second = byId.get(first.successor);
     let nextTry = first.successor ? "unknown" : "notObserved";
     if (second?.refused) nextTry = "refused";
     else if (second?.state === "committed") nextTry = "succeeded";
     actions.push({
       operation: first.operation,
-      counted: first.operation === "account_move",
+      eligible: first.operation === "account_move",
+      review: first.operation === "account_move" && first.refused,
       refusals: first.refused ? tries.filter((item) => item.refused).length : 0,
       reason: first.reason,
       nextTry,
@@ -164,9 +174,9 @@ function summarize({ actions, sleeps, unreadable }) {
     },
     // Only reviewed evidence can call a block a mistake, so there is no rate yet.
     reliability: {
-      eligible: actions.filter((action) => action.counted).length,
+      eligible: actions.filter((action) => action.eligible).length,
       confirmedMistakes: 0,
-      needsReview: blocked.filter((action) => action.counted).length,
+      needsReview: blocked.filter((action) => action.review).length,
       rate: null,
     },
   };
@@ -198,7 +208,9 @@ export async function inspectLocalRefusals({ storePath, now = Date.now(), timeou
   } catch (error) {
     // SQLITE_BUSY and SQLITE_LOCKED, with their extended codes.
     if ([5, 6].includes(error?.errcode & 0xff)) return unavailable("store_locked");
-    return unavailable(error?.code === "ERR_UNKNOWN_BUILTIN_MODULE" ? "sqlite_unavailable" : "store_unreadable");
+    // This Node has no SQLite, or one that can't take the read-only URI yet.
+    const noSqlite = ["ERR_UNKNOWN_BUILTIN_MODULE", "ERR_INVALID_ARG_TYPE"].includes(error?.code);
+    return unavailable(noSqlite ? "sqlite_unavailable" : "store_unreadable");
   } finally {
     store?.close();
   }
