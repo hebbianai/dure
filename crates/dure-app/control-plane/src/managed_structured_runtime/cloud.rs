@@ -14,6 +14,14 @@ pub(crate) async fn environments(
     }
 }
 
+/// Whether `provider` can stop a turn it runs in the cloud.
+pub(crate) fn stops(provider: &ProviderIdV1) -> bool {
+    match provider.as_str() {
+        "claude" => crate::claude_structured_runtime::cloud::STOPS,
+        _ => true,
+    }
+}
+
 pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {
         "cloud_runtime_unsupported" => Some("Update Dure to run agents in the cloud."),
