@@ -147,6 +147,8 @@ import {
   type TerminalPanelParams,
 } from "@/components/panels/TerminalPanel";
 import { setLang } from "@/lib/i18n";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { hmuxSessionMetadataFixture } from "@/test/agentFixtures";
 import {
   acceptRemoteHmuxAttachReceipt,
   beginRemoteHmuxPaneTransition,
@@ -810,6 +812,11 @@ describe("TerminalPanel", () => {
     hmuxStandaloneBinding("ended-shell", "workspace"),
     hmuxManagedBinding("ended-shell", "dure-local-shells-v1"),
   ])("tells that a $runtime shell ended by itself", (binding) => {
+    const { workspaceId } = binding;
+    const key = hmuxSessionMetadataKey(workspaceId, "ended-shell");
+    useStore.setState({
+      hmuxSessionMetadata: hmuxSessionMetadataFixture({ sessionId: "ended-shell", workspaceId }),
+    });
     render(<TerminalPanel {...panelProps({ sessionId: "ended-shell", binding })} />);
     // Closing, converting or upgrading a terminal makes its Host end it, and
     // an attach to a session that is long over says no exit code.
@@ -825,6 +832,8 @@ describe("TerminalPanel", () => {
     expect(mocks.notifyTerminalEvent.mock.calls).toEqual([
       ["ended-shell", "exited", "This terminal ended", "terminal-ended:ended-shell"],
     ]);
+    // The header and the Spaces row read it from here.
+    expect(useStore.getState().hmuxSessionMetadata[key]?.lifecycle).toBe("exited");
   });
 
   // A remote standalone shell is bound to its SSH host; its title must name

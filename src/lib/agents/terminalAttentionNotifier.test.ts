@@ -160,7 +160,7 @@ describe("a free terminal whose program needs the person", () => {
 		useStore.setState({ notifyPrefs: { ...prefs, agentExited: true } });
 		await end();
 		expect(mocks.systemNotify).toHaveBeenCalledWith(
-			"api",
+			"Terminal · api",
 			"Ended",
 			expect.objectContaining({ eventId: "end-a" }),
 		);

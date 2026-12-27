@@ -379,8 +379,8 @@ function alertPane(
   );
 }
 
-/** One notification about a free terminal, titled as its row in Spaces with
- * its folder. A session no pane shows has nothing to open and tells nothing. */
+/** One notification about a free terminal, titled by its agent, else as a
+ * terminal, with its folder. A session no pane shows has nothing to open and tells nothing. */
 export async function notifyTerminalEvent(
   sessionId: string,
   kind: Exclude<AgentNotificationKind, "message">,
@@ -396,8 +396,8 @@ export async function notifyTerminalEvent(
     eventId,
     terminal: {
       title: agentNotificationTitle({
-        name: shellPaneTitle(session),
-        ...(session.provider ? { project: pathBasename(session.cwd) } : {}),
+        name: session.provider ? shellPaneTitle(session) : t("common.terminal"),
+        project: pathBasename(session.cwd),
       }),
       pane: alertPane(st.activeSpaceId, mounted, candidates),
     },

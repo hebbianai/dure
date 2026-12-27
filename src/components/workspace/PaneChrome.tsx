@@ -59,6 +59,7 @@ import {
   paneHealthChipTitle,
 } from "@/lib/workspace/pane/paneHealthDetail";
 import { PROVIDERS, type Agent } from "@/types";
+import { isExitedHmuxSession } from "@/lib/agents/agentRuntimeLiveness";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
@@ -440,6 +441,12 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         agentExited && !hmuxHealth?.recovery,
       )
     : null;
+  // An agent's pane says it in its content; a plain terminal only stops.
+  const terminalEnded =
+    component === "terminal" &&
+    !healthChip &&
+    hmuxSessionMetadata !== undefined &&
+    isExitedHmuxSession(hmuxSessionMetadata);
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
     component,
@@ -624,6 +631,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             description={t("agents.progress.unconfirmedDescription")} />
         )}
       <ProgramStatusBadge runtime={sessionAgentRuntimeState} />
+      {terminalEnded && <SessionStatusBadge status={t("common.exited")} />}
       <HeldPromptsBadge
         runtime={sessionAgentRuntimeState}
         paneId={paneRuntimeId}

@@ -1699,6 +1699,22 @@ describe("PaneChrome", () => {
     );
   });
 
+  it("says that a terminal ended, and nothing while it runs", () => {
+    const sessionId = "managed-shell-ended";
+    const workspaceId = "dure-local-shells-v1";
+    const session = hmuxSessionMetadataFixture({ sessionId, workspaceId });
+    useStore.setState({ hmuxSessionMetadata: session });
+    renderPane(`term:${sessionId}`, {
+      sessionId,
+      cwd: "/repo",
+      binding: hmuxManagedBinding(sessionId, workspaceId),
+    });
+    expect(screen.queryByText(t("common.exited"))).toBeNull();
+    const [summary] = Object.values(session);
+    act(() => useStore.getState().setHmuxSessionMetadata({ ...summary, lifecycle: "exited" }));
+    expect(screen.getByText(t("common.exited"))).toBeTruthy();
+  });
+
   it("never offers local promotion on a remote standalone shell", () => {
     const sessionId = "remote-codex";
     useStore.setState({
