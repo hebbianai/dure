@@ -43,8 +43,10 @@ function gitHub({
       parents: [{ sha: SOURCE_SHA }],
       commit: { message: versionCommitMessage("v1.2.3", "100").trim() },
     },
-    "git/ref/tags/v1.2.2": { object: { type: "commit", sha: "e".repeat(40) } },
-    [`commits/${"e".repeat(40)}`]: { parents: [{ sha: "f".repeat(40) }], commit: { message: "release: v1.2.2" } },
+    ...Object.fromEntries(
+      ["v1.2.2", "v1.2.4"].map((tag) => [`git/ref/tags/${tag}`, { object: { type: "commit", sha: "e".repeat(40) } }]),
+    ),
+    [`commits/${"e".repeat(40)}`]: { parents: [{ sha: "f".repeat(40) }], commit: { message: "release: another" } },
     [`compare/${SOURCE_SHA}...main`]: { status: source, base_commit: { sha: SOURCE_SHA } },
     [`compare/${"f".repeat(40)}...${SOURCE_SHA}`]: { status: "behind", base_commit: { sha: "f".repeat(40) } },
     "releases?per_page=100&page=1": published.map((tag_name) => ({ tag_name, draft: false })),
@@ -110,12 +112,12 @@ describe("the inputs of a release's Windows build", () => {
     expect(find({ others }, { tag: "v1.2.3" })).toEqual(found);
   });
 
-  it("skip a draft that can't be published, also when its files are gone", () => {
+  it("skip a draft of a branch, also when its files are gone", () => {
     for (const supply of [{}, { expired: true }]) {
       expect(find({ source: "diverged", supply })).toEqual({ skip: expect.stringContaining("not in main's history") });
     }
-    // Its source is older than what people already have.
-    expect(find({ published: ["v1.2.2"] })).toEqual({ skip: expect.stringContaining("the published v1.2.2") });
+    // Not a release of main that runs again after a later one was published.
+    expect(find({ published: ["v1.2.4"] })).toMatchObject({ tag: "v1.2.3" });
     // Whoever names such a tag by hand is told why.
     expect(() => find({ source: "diverged" }, { tag: "v1.2.3" })).toThrow("not in main's history");
   });
@@ -128,8 +130,8 @@ describe("the inputs of a release's Windows build", () => {
     };
     const asked = { repository, workflowSha: WORKFLOW_SHA };
     expect(() => windowsReleaseInputs({ api: broken, ...asked, releaseRun: "100" })).toThrow("HTTP 502");
-    const garbled = (route) => (route.includes("releases?") ? { message: "?" } : api(route));
-    expect(() => windowsReleaseInputs({ api: garbled, ...asked, releaseRun: "100" })).toThrow("release_listing_invalid");
+    const garbled = (route) => (route.includes("...main") ? { message: "?" } : api(route));
+    expect(() => windowsReleaseInputs({ api: garbled, ...asked, releaseRun: "100" })).toThrow();
     expect(() => windowsReleaseInputs({ api, ...asked, releaseRun: "101" })).toThrow("No release tag names the run 101");
   });
 

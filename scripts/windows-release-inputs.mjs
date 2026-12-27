@@ -13,9 +13,9 @@
 // and says what to do. Only a scheduled run's proof is used: a dispatched run can
 // build any commit it is given.
 //
-// A release run can also make a draft that never reaches people, to test a branch
-// for example. After such a run there is nothing to build: this says so and names
-// no release. The check is the one that publishing a draft makes.
+// A release run can also make a draft of a branch, which is never published. After
+// such a run there is nothing to build: this says so and names no release. The
+// check is the one that publishing makes.
 import { appendFileSync } from "node:fs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { releaseSourceChecks } from "./lib/release-source-checks.mjs";
@@ -75,7 +75,7 @@ function nightlyProof({ api, repository, sha }) {
 /**
  * The release that `releaseRun` (a run ID) or `tag` names, and its build inputs.
  * `api(route)` reads GitHub's REST API; `workflowSha` is the commit this runs from.
- * For the run of a draft that can't be published it is `{ skip }`, the reason.
+ * For the run of a branch's draft it is `{ skip }`, the reason.
  */
 export function windowsReleaseInputs({ api, repository, workflowSha, releaseRun, tag }) {
   if (tag ? !isReleaseTag(tag) : !/^[1-9]\d*$/.test(releaseRun ?? "")) {
@@ -86,12 +86,12 @@ export function windowsReleaseInputs({ api, repository, workflowSha, releaseRun,
   if (type !== "commit") throw new Error(`${release} is not a tag on a commit.`);
   const source = api(`repos/${repository}/commits/${sha}`).parents[0].sha;
   try {
-    // Right after its run a release is still a draft. One that is named by its
-    // tag may be older than the newest published one.
-    releaseSourceChecks({ api, repository }).requirePublishableSource(release, source, { draft: !tag });
+    // Not as a draft, which would also have to contain the newest published
+    // release: this can run again after a later one is out.
+    releaseSourceChecks({ api, repository }).requirePublishableSource(release, source, { draft: false });
   } catch (error) {
-    // Only these two refusals: an unreadable answer must not skip a release.
-    if (tag || !/^release_source_(outside_main|lacks_published):/.test(error.message)) throw error;
+    // Only this refusal: an unreadable answer must not skip a release.
+    if (tag || !error.message.startsWith("release_source_outside_main:")) throw error;
     return { skip: error.message };
   }
   const helpers = releaseSupply({ api, repository, workflowSha, tag: release });
@@ -126,7 +126,7 @@ if (import.meta.main) {
     });
     if (!inputs.skip) appendFileSync(GITHUB_OUTPUT, Object.entries(inputs).map(([name, value]) => `${name}=${value}\n`).join(""));
     const message = inputs.skip
-      ? `Builds nothing, because this draft can't be published. ${inputs.skip}`
+      ? `Builds nothing: only a release of main gets a Windows build. ${inputs.skip}`
       : `Builds and tests the Windows installer of ${inputs.tag} (${inputs.sha}). It is not signed, and nothing is published.`;
     console.log(message);
     if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `${message}\n`);
