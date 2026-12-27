@@ -56,6 +56,8 @@ use terminal_state_protocol::{
 #[path = "support/held_shell.rs"]
 mod held_shell;
 use held_shell::held_shell;
+#[path = "standalone_smoke/question_wait.rs"]
+mod question_wait;
 #[path = "../../hmux-host/src/terminal_replay/view_projection/random_output.rs"]
 mod random_output;
 #[path = "support/smoke_waits.rs"]
@@ -8478,29 +8480,27 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
 
     // Completion without attention detail preserves the episode and reaches
     // subscribers as a counter increment even though the triple is unchanged.
+    let completion = AgentStateReport {
+        approval_request: None,
+        question_request: None,
+        progress: None,
+        identity_only: false,
+        activity: hmux_client::AgentRuntimeActivity::Waiting,
+        attention: hmux_client::AgentRuntimeAttention::None,
+        turn_completed: true,
+        turn_completion_id: Some("turn-0199aaaa-bbbb-7ac2".into()),
+        causality: None,
+        working_ttl_ms: None,
+        conversation_identity: None,
+        expected_observation: None,
+        background_work: false,
+        scheduled_only: false,
+        startup_gate: None,
+        turn_failure: None,
+        resolved_startup_gate: None,
+    };
     let completed = session
-        .report_agent_state(
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: true,
-                turn_completion_id: Some("turn-0199aaaa-bbbb-7ac2".into()),
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-            None,
-        )
+        .report_agent_state(completion.clone(), None)
         .unwrap();
     assert_eq!(
         completed,
@@ -8511,30 +8511,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
     assert_eq!(counted.turn_completed_count, "1");
     assert_eq!(counted.attention_id, projected.attention_id);
 
-    let duplicate_completion = session
-        .report_agent_state(
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: true,
-                turn_completion_id: Some("turn-0199aaaa-bbbb-7ac2".into()),
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-            None,
-        )
-        .unwrap();
+    let duplicate_completion = session.report_agent_state(completion, None).unwrap();
     assert_eq!(duplicate_completion, AgentStateReportOutcome::NoOp);
 
     // The same report without a completion is a receipt-visible no-op.

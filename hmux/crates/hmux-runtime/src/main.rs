@@ -9,8 +9,12 @@ mod direct_launch;
 mod held_fresh_prompt;
 mod input_receipt;
 mod input_transaction;
+#[cfg(any(unix, windows))]
+mod managed_question_wait;
 mod provider_exit;
 mod provider_start;
+#[cfg(any(unix, windows))]
+mod question_wait;
 mod structured_upstream;
 mod terminal_geometry;
 
