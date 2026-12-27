@@ -8,16 +8,49 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
-const calls = vi.hoisted(() => ({ session: vi.fn<() => unknown>(), place: vi.fn(async () => true) }));
+const calls = vi.hoisted(() => ({
+	session: vi.fn<() => unknown>(),
+	place: vi.fn(async () => true),
+	move: vi.fn<AccountMove>(),
+	logins: vi.fn<(profileId?: string) => unknown>(),
+}));
+vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
+	useBackendLogins: (profileId?: string) => calls.logins(profileId),
+}));
+vi.mock("@/lib/agents/agentCredentialPort", () => ({
+	agentCredentialPort: () => ({ switch: calls.move, applyPending: vi.fn(), cancelPending: vi.fn() }),
+}));
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	usageRecent: vi.fn(async () => ({ claudeLogins: usage, codexLogins: [], codexAccounts: [], claude: {}, codex: {} })),
+}));
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({ useAgentChatSession: () => calls.session() }));
 vi.mock("@/components/work/useWorkSignInBesideSide", () => ({ useWorkSignInBesideSide: () => ({ open: calls.place }) }));
 vi.mock("@/components/work/WorkSignInPanel", () => ({ WorkSignInPanel: () => null }));
+
+type AccountMove = ReturnType<typeof import("@/lib/agents/agentCredentialPort").agentCredentialPort>["switch"];
+
+const unread = { registry: undefined, loading: false, failed: false, observing: false, retry: () => {} };
+
+/** What this computer read of its Claude accounts. */
+let usage: unknown[] = [];
+const read = (credentialId: string, usedPercent: number) => ({
+	credentialId,
+	usage: {
+		capturedAtMs: Date.now(),
+		source: "check",
+		fiveHour: { usedPercent, resetsAtMs: null },
+		weekly: { usedPercent, resetsAtMs: null },
+	},
+});
 
 const agent = agentFixture({
 	id: "chatty",
@@ -38,10 +71,10 @@ const resend = vi.fn(async () => {});
 
 /** The conversation of a live Chat agent whose last turn failed, for
  * `reason` where its session holds one. */
-function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionView> = {}, shown = agent, workBeside = false) {
+function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionView> = {}, shown = agent, workBeside = false, createdAtMs = 5) {
 	const fixture = chatComposerSessionFixture("claude");
 	const latestFailure = reason
-		? { itemId: "failed-1", createdAtMs: 5, reason, userInput: "Review the login" }
+		? { itemId: "failed-1", createdAtMs, reason, userInput: "Review the login" }
 		: null;
 	calls.session.mockReturnValue({
 		...fixture,
@@ -52,7 +85,7 @@ function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionVie
 	useAgentAttention.setState({ displayStates: { chatty: "error" } });
 	return render(
 		<WorkConversationArea rowKey="row" sideOpen={workBeside} openWork={workBeside ? undefined : openWork}>
-			<WorkAgentAsks agent={shown} workBeside={workBeside} line={<p>the line</p>} />
+			<WorkAgentAsks agent={shown} line={<p>the line</p>} />
 		</WorkConversationArea>,
 	);
 }
@@ -76,6 +109,7 @@ function lostConnection(fixture: AgentChatSessionView) {
 const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole("button", { name })));
 
 beforeEach(() => {
+	calls.logins.mockReturnValue(unread);
 	useStore.setState({
 		projects: [{ id: "p-api", name: "api", path: "/app", kind: "local" }] as never,
 		agents: [agent],
@@ -87,6 +121,7 @@ afterEach(() => {
 	useStore.setState({ projects: [], agents: [], accounts: [], sshHosts: [] });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useWorkSideStore.setState({ byRow: new Map() });
+	usage = [];
 	vi.clearAllMocks();
 });
 
@@ -136,13 +171,89 @@ it("sends the message again after a lost connection, as the pane does", async ()
 	expect(resend).toHaveBeenCalledOnce();
 });
 
-it("keeps the reason alone while the agent's work shows the ways on beside it", () => {
-	failed("authentication_failed", {}, agent, true);
-	expect(screen.getByRole("status").textContent).toBe(t("agents.chat.turnFailure.authenticationFailed"));
-	expect(screen.queryAllByRole("button")).toEqual([]);
-	cleanup();
+it("keeps its buttons while the agent's work shows beside, without the way to that work", () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	const ways = [t("agents.chat.recovery.signInTo", { account: "Team" }), t("agents.chat.recovery.chooseAccount")];
 	failed("authentication_failed");
-	expect(screen.getAllByRole("button")).toHaveLength(3);
+	expect(names()).toEqual([...ways, t("work.conversation.showWork")]);
+	cleanup();
+	failed("authentication_failed", {}, agent, true);
+	expect(names()).toEqual(ways);
+});
+
+/** Another account of this computer, beside the agent's own at its limit. */
+function anotherAccount(usedPercent = 20) {
+	useStore.setState({
+		accounts: [
+			{ id: "acc-team", provider: "claude", name: "Team", dir: "/accounts/claude-team" },
+			{ id: "acc-spare", provider: "claude", name: "Spare", dir: "/accounts/claude-spare" },
+		],
+	});
+	usage = [read("acc-team", 100), read("acc-spare", usedPercent)];
+}
+const toSpare = t("agents.chat.recovery.switchTo", { name: "Spare" });
+
+it.each([
+	{ beside: false, failedAtMs: 1_001 },
+	{ beside: true, failedAtMs: 1_002 },
+])("switches to the account with room in one press, with the work beside: $beside", async ({ beside, failedAtMs }) => {
+	let finish = (_: Awaited<ReturnType<AccountMove>>) => {};
+	calls.move.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+	anotherAccount();
+	failed("usage_limit", {}, agent, beside, failedAtMs);
+	await act(async () => void fireEvent.click(await screen.findByRole("button", { name: toSpare })));
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-spare");
+	// It says so, and offers no second change.
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	expect(useWorkSideStore.getState().byRow.get("row")).toBeUndefined();
+	// The pane answers the same failure no second time.
+	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result.kind).toBe("pending");
+	await act(async () => finish({ kind: "completed", conversationId: "thread", runtime: { continuesTurnStoppedBy: "usage_limit" } } as never));
+	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result).toEqual({ kind: "completed", continues: true });
+});
+
+it("switches an agent on a server to an account of that server", async () => {
+	calls.move.mockReturnValue(new Promise(() => {}));
+	useStore.setState({
+		projects: [{ id: "p-api", name: "api", path: "/app", kind: "ssh", sshHostId: "h-1" }] as never,
+		sshHosts: [{ id: "h-1", name: "build-box", host: "build-box", user: "me", port: 22 }] as never,
+	});
+	anotherAccount();
+	calls.logins.mockImplementation((profileId) => profileId !== "build-box" ? unread : {
+		...unread,
+		registry: {
+			profiles: ["acc-team", "claude-server"].map((referenceId) => ({
+				schemaVersion: 1, providerId: "claude", referenceId, credentialGeneration: `generation-${referenceId}`,
+			})),
+			policy: null,
+			logins: new Map(),
+		},
+	});
+	failed("usage_limit", {}, { ...agent, interactionProfile: { ...agent.interactionProfile, backendProfileId: "build-box" } as never }, true, 1_003);
+	const button = await screen.findByRole("button", { name: t("agents.chat.recovery.switchTo", { name: "server" }) });
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	await act(async () => void fireEvent.click(button));
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("claude-server");
+});
+
+it("leaves the choice to the account menu where no other account has room", async () => {
+	anotherAccount(100);
+	failed("usage_limit", {}, agent, true, 1_004);
+	await act(async () => {});
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	await press(t("agents.chat.recovery.chooseAccount"));
+	expect(useWorkSideStore.getState().byRow.get("row")).toMatchObject({ open: true, tab: "about" });
+});
+
+it("says why a press didn't move the agent, and leaves the choice to the account menu", async () => {
+	calls.move.mockRejectedValue(new Error("the new account's folder is locked"));
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 1_005);
+	await act(async () => void fireEvent.click(await screen.findByRole("button", { name: toSpare })));
+	expect(await screen.findByText("the new account's folder is locked")).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
 });
 
 it("says that its account is being changed instead of offering another change", () => {
@@ -165,9 +276,9 @@ it("says why a message was not sent again, and offers no second try while its co
 	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 });
 
-it("shows the pane's own notice, not an older failure, while a message waits for the agent to start", () => {
+it.each([false, true])("shows the pane's own notice, not an older failure, while a message waits for the agent to start, with the work beside: %s", (beside) => {
 	const wait = { attentionId: "wait-1", kind: "resume" } as never;
-	failed("usage_limit", { runtimeWait: wait });
+	failed("usage_limit", { runtimeWait: wait }, agent, beside);
 	expect(screen.queryByText(t("agents.chat.turnFailure.usageLimit"))).toBeNull();
 	expect(screen.getByRole("button", { name: t("agents.chat.resumeSession") })).toBeTruthy();
 });

@@ -377,31 +377,16 @@ export function StructuredAgentPanel({
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
             : undefined;
-		return (
-			targetProviderId
-				? switchCredential(agent.id, accountId, { targetProviderId })
-				: kept !== undefined
-					? switchCredential(agent.id, kept, { keepCurrentLogin: true })
-					: switchCredential(agent.id, accountId)
-		)
-			.then((result) => {
-				// Manual toolbar/CLI recovery consumes the same failed attempt.
-				// Only an actual completed transition can clear its shared error.
-				if (result.kind === "completed" && recoveryAttempt) {
-					usageLimitHandoffState.settle(recoveryAttempt, {
-						kind: "completed",
-						continues: result.runtime?.continuesTurnStoppedBy !== undefined,
-					});
-				}
-				return result;
-			})
+		// Manual toolbar/CLI recovery consumes the same failed attempt.
+		return usageLimitHandoffState
+			.settleBy(recoveryAttempt, () =>
+				targetProviderId
+					? switchCredential(agent.id, accountId, { targetProviderId })
+					: kept !== undefined
+						? switchCredential(agent.id, kept, { keepCurrentLogin: true })
+						: switchCredential(agent.id, accountId),
+			)
 			.catch(async (error: unknown) => {
-				if (recoveryAttempt) {
-					usageLimitHandoffState.settle(recoveryAttempt, {
-						kind: "failed",
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
 				// A switch to another provider can't end by keeping this login.
 				const underWay = isSwitchUnderWay(error);
 				const keepsCurrent =

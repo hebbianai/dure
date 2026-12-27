@@ -1,10 +1,8 @@
+import { useCallback, useRef, useState } from "react";
 import {
-	useCallback,
-	useEffect,
-	useRef,
-	useState,
-	useSyncExternalStore,
-} from "react";
+	type ProviderMoveOffer,
+	useUsageLimitDecision,
+} from "@/components/agents/chat/useUsageLimitDecision";
 import type {
 	RecoveryHold,
 	RecoveryObservation,
@@ -16,28 +14,11 @@ import {
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import {
-	stoppedAtLimit,
-	type TurnFailureReason,
-} from "@/lib/agents/chat/turnFailureReason";
-import {
-	DEFAULT_FRESH_WITHIN_SEC,
-	decideUsageLimitHandoff,
-	observationAfterReportedLimit,
-	type UsageLimitHandoffDecision,
-} from "@/lib/agents/usageLimitHandoffPolicy";
+import type { UsageLimitHandoffDecision } from "@/lib/agents/usageLimitHandoffPolicy";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
-import { usageRecent } from "@/lib/ipc";
 import { dureBackendRefusedForGood } from "@/lib/ipc/dureBackend";
-import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
-
-const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
-	"usage_limit",
-	"rate_limit",
-	"authentication_failed",
-]);
 
 /** Why recovery kept the conversation on its account, as the handoff's error
  * says it. */
@@ -46,11 +27,6 @@ const HELD_HANDOFF_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	unlisted: "agents.recovery.heldUnlisted",
 	other_organization: "agents.recovery.heldOtherOrganization",
 };
-
-/** Accounts the provider itself reported at their limit, keyed
- * `<provider>:<credentialId>`, valued by when. Outranks an older poll so a
- * pane never hops back onto the account it just left. */
-const reportedLimitAtSec = new Map<string, number>();
 
 export type UsageLimitHandoffView =
 	| { readonly kind: "none" }
@@ -71,17 +47,6 @@ export type UsageLimitHandoffView =
 			readonly atMs: number;
 			readonly decision?: UsageLimitHandoffDecision;
 	  };
-
-/** Another provider's login a stop at the limit can go on with, as the same
- * agent (#2857): offered only when no account of the agent's own provider
- * has room. */
-export interface ProviderMoveOffer {
-	readonly provider: Provider;
-	readonly targetCredentialId: string;
-	readonly targetName: string;
-	/** The person pressed it and its receipt hasn't come back yet. */
-	readonly moving?: true;
-}
 
 /** The person's press on a move, kept for the failure it answered: while it
  * moves, and why it didn't once it failed. */
@@ -155,124 +120,23 @@ export function useUsageLimitHandoff({
 		| undefined;
 	readonly requestProviderMove: () => Promise<void>;
 } {
-	useSyncExternalStore(
-		usageLimitHandoffState.subscribe,
-		usageLimitHandoffState.revision,
-		usageLimitHandoffState.revision,
-	);
-	const [decision, setDecision] = useState<UsageLimitHandoffDecision>();
-	const [move, setMove] = useState<ProviderMoveOffer>();
 	const [press, setPress] = useState<ProviderMovePress>();
 	const switchRef = useRef(performAccountSwitch);
 	switchRef.current = performAccountSwitch;
 	const moveToRef = useRef(moveTo);
 	moveToRef.current = moveTo;
-	const poolRef = useRef(pool);
-	poolRef.current = pool;
 	const failureRef = useRef(failure);
 	failureRef.current = failure;
-	const credentialFailure =
-		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
-	const episode = credentialFailure
-		? usageLimitHandoffState.read(agentId, credentialFailure.createdAtMs)
-		: undefined;
+	const { credentialFailure, episode, decision, move, clear } =
+		useUsageLimitDecision({
+			agentId,
+			provider,
+			currentCredentialId,
+			pool,
+			failure,
+			moveTo,
+		});
 	const handled = episode !== undefined && episode.result.kind !== "failed";
-	const failureItemId = handled ? undefined : credentialFailure?.itemId;
-	const failureReason = credentialFailure?.reason;
-	const failureCreatedAtMs = credentialFailure?.createdAtMs;
-	const poolKey = pool.map((account) => account.id).join(",");
-	const moveProvider = moveTo?.provider;
-	const movePoolKey = moveTo?.pool.map((account) => account.id).join(",");
-
-	useEffect(() => {
-		// A new episode (or none) invalidates the previous decision at once,
-		// so the banner never offers the account the pane is already on.
-		setDecision(undefined);
-		setMove(undefined);
-		if (failureItemId === undefined || failureReason === undefined) return;
-		if (
-			currentCredentialId !== undefined &&
-			failureCreatedAtMs !== undefined &&
-			stoppedAtLimit(failureReason)
-		) {
-			// An actual limit failure outranks an older usage reading.
-			reportedLimitAtSec.set(
-				`${provider}:${currentCredentialId}`,
-				failureCreatedAtMs / 1000,
-			);
-		}
-		let current = true;
-		void usageRecent(5)
-			.catch(() => undefined)
-			.then((report) => {
-				if (!current) return;
-				const nowSec = Date.now() / 1000;
-				const currentPool = poolRef.current;
-				const observations = accountUsageObservations(
-					provider,
-					report,
-					currentPool,
-					nowSec,
-				).map((observation) => {
-					const reportedAt = reportedLimitAtSec.get(
-						`${provider}:${observation.credentialId}`,
-					);
-					return reportedAt !== undefined &&
-						nowSec - reportedAt <= DEFAULT_FRESH_WITHIN_SEC
-						? observationAfterReportedLimit(observation, reportedAt)
-						: observation;
-				});
-				const next = decideUsageLimitHandoff({
-					currentCredentialId,
-					pool: currentPool,
-					observations,
-					nowSec,
-				});
-				setDecision(next);
-				// Every account of this provider at its limit: the same choice
-				// among the other provider's logins, none of them current.
-				const other = moveToRef.current;
-				if (next.kind !== "refused" || !other || !stoppedAtLimit(failureReason))
-					return;
-				const across = decideUsageLimitHandoff({
-					currentCredentialId: undefined,
-					pool: other.pool,
-					observations: accountUsageObservations(
-						other.provider,
-						report,
-						other.pool,
-						nowSec,
-					),
-					nowSec,
-				});
-				if (across.kind === "handoff") {
-					setMove({
-						provider: other.provider,
-						targetCredentialId: across.targetCredentialId,
-						targetName: across.targetName,
-					});
-				}
-			})
-			.catch(() => {
-				if (current) {
-					setDecision(undefined);
-					setMove(undefined);
-				}
-			});
-		return () => {
-			current = false;
-		};
-	}, [
-		agentId,
-		provider,
-		currentCredentialId,
-		poolKey,
-		failureItemId,
-		failureReason,
-		failureCreatedAtMs,
-		moveProvider,
-		movePoolKey,
-	]);
 
 	/** Answers the latest failure once, by `perform`: the episode records
 	 * how, so no other move answers it again. */
@@ -284,24 +148,10 @@ export function useUsageLimitHandoff({
 			if (!attempt) {
 				throw new Error("handoff_already_performed");
 			}
-			try {
-				const result = await perform();
-				if (result.kind === "completed")
-					usageLimitHandoffState.settle(attempt, {
-						kind: "completed",
-						continues: result.runtime?.continuesTurnStoppedBy !== undefined,
-					});
-				setDecision(undefined);
-				setMove(undefined);
-			} catch (error) {
-				usageLimitHandoffState.settle(attempt, {
-					kind: "failed",
-					error: error instanceof Error ? error.message : String(error),
-				});
-				throw error;
-			}
+			await usageLimitHandoffState.settleBy(attempt, perform);
+			clear();
 		},
-		[agentId],
+		[agentId, clear],
 	);
 
 	const requestHandoff = useCallback(async () => {

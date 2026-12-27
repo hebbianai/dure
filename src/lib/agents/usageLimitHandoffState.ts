@@ -1,3 +1,5 @@
+import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+
 type HandoffResult =
 	| { readonly kind: "pending" }
 	/** `continues`: the switch's receipt says the new account goes on with the
@@ -62,5 +64,29 @@ export const usageLimitHandoffState = {
 		if (episodes.get(attempt.agentId)?.attempt !== attempt) return;
 		episodes.set(attempt.agentId, { attempt, result });
 		publish();
+	},
+	/** Runs an account move and records how it answered the attempt. Only a
+	 * transition that completed answers it; without an attempt the move runs
+	 * alone. */
+	async settleBy(
+		attempt: HandoffAttempt | undefined,
+		perform: () => Promise<AgentCredentialTransitionResult>,
+	): Promise<AgentCredentialTransitionResult> {
+		if (!attempt) return perform();
+		try {
+			const result = await perform();
+			if (result.kind === "completed")
+				this.settle(attempt, {
+					kind: "completed",
+					continues: result.runtime?.continuesTurnStoppedBy !== undefined,
+				});
+			return result;
+		} catch (error) {
+			this.settle(attempt, {
+				kind: "failed",
+				error: error instanceof Error ? error.message : String(error),
+			});
+			throw error;
+		}
 	},
 };

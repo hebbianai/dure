@@ -84,6 +84,21 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
 });
 
+it("doesn't offer an account that is signed out", async () => {
+	const props = input();
+	const pool = props.pool.map((account) => ({
+		...account,
+		reading: { signedIn: false, usage: null },
+	}));
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool }));
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "refused", code: "no_other_account" },
+		}),
+	);
+});
+
 it("leaves the failed turn open when the completed switch doesn't say it continues it", async () => {
 	const props = input(
 		vi.fn().mockResolvedValue({ kind: "completed", conversationId: "thread" }),

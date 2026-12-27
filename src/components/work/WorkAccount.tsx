@@ -1,18 +1,12 @@
-import { useContext, useMemo, useState } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
-import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
+import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
-import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
-import { signInTitle } from "@/lib/agents/chat/chatSignIn";
-import { providerLoginCmd } from "@/lib/agents/providers";
-import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type { LaunchAccountNotice } from "@/lib/work/launchAccountNotice";
-import type { AccountProfile, Agent } from "@/types";
+import type { Agent } from "@/types";
 
 interface WorkAccountProps {
 	agent: Agent;
@@ -42,31 +36,7 @@ function AccountName({ agent }: { agent: Agent }) {
 }
 
 function AccountSwitch({ agent, model, suggestion }: WorkAccountProps) {
-	const profile = agentManagerBackendProfileId(agent);
-	const [transitioning, setTransitioning] = useState(false);
-	const moves = useMemo(() => agentCredentialPort(agent.id, profile), [agent.id, profile]);
-	// The account a failed switch was moving to signs in beside the
-	// conversation, not in a Space (#4173).
-	const openSignIn = useContext(WorkSignInPlace);
-	const port = {
-		...moves,
-		...(openSignIn && {
-			signIn: (account: AccountProfile) => void openSignIn({
-				action: { kind: "command", command: providerLoginCmd(agent.provider, account) },
-				label: signInTitle(agent.provider, account.name),
-				onSignedIn: () => noteProviderSignedIn(agent.provider, account),
-			}),
-		}),
-	};
-	const account = useAgentAccountSwitch({
-		agent,
-		binding: isHmuxPaneBinding(agent.runtimeBinding)
-			? agent.runtimeBinding
-			: undefined,
-		port,
-		transitioning,
-		setTransitioning,
-	});
+	const account = useWorkAccountSwitch(agent);
 	if (!account.switcher) return suggestion ? null : <AccountName agent={agent} />;
 	return (
 		<>
