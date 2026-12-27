@@ -486,8 +486,8 @@ impl ClientError {
                 code: TRANSPORT_CLOSED_CODE,
                 ..
             } => RetryDirective::Reconnect,
-            // A Host that closed before it answered the Hello attached
-            // nothing, so a fresh attach repeats nothing.
+            // A Host that closed before it answered the Hello gave this client
+            // nothing to lose, so a fresh attach is safe.
             Self::UnexpectedFrame {
                 expected: "hello_ack",
                 actual,
