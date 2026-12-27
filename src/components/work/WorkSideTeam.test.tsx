@@ -17,6 +17,7 @@ import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerCh
 import { listOf, t } from "@/lib/i18n";
 import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
@@ -97,6 +98,13 @@ vi.mock("@/components/work/WorkConversation", () => ({
 	WorkConversation: () => <div data-testid="work-session" />,
 }));
 
+// The person's conversations with their agents, as the direct list holds them.
+const direct = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	useDirectConversations: () => ({ rows: direct.rows, unread: 0, asking: 0, sources: [], more: false }),
+}));
+
 const project: Project = {
 	id: "proj-dure",
 	name: "dure",
@@ -158,6 +166,7 @@ const workerDone: Agent = {
 
 describe("WorkSideTeam", () => {
 	beforeEach(() => {
+		direct.rows = [];
 		workTeamGithubCache.clear();
 		mocks.readWorkClaims.mockReset();
 		mocks.ghIssueSummaries.mockReset();
@@ -242,6 +251,41 @@ describe("WorkSideTeam", () => {
 			t("work.side.tab.files"),
 			t("work.side.tab.about"),
 		]);
+	});
+
+	it("says of a worker that nobody knows whether it has the person's message, as its row in the list does (#4301)", async () => {
+		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
+		mocks.ghIssueSummaries.mockResolvedValue(new Map());
+		mocks.agentPullRequest.mockResolvedValue({ kind: "none" });
+		direct.rows = [
+			{
+				key: `${LOCAL_BACKEND_PROFILE}\n${workerB.id}`,
+				source: { profile: LOCAL_BACKEND_PROFILE },
+				conversation: "cnv-bench",
+				kind: "dm",
+				with: [{ principal: "prn-bench", kind: "agent", agentId: workerB.id, name: workerB.name }],
+				newest: { seq: 2, atMs: Date.now() - 60_000, author: "prn-reader", text: "Run the benchmark again.", files: 0 },
+				// Words of the agent's wait unread too: the row still says why it waits.
+				unread: 1,
+				asking: 0,
+				lastReadSeq: 1,
+				messagesUnconfirmed: true,
+			},
+		];
+		render(
+			<TooltipProvider>
+				<WorkSideTeam agent={lead} />
+			</TooltipProvider>,
+		);
+		await act(async () => {});
+		const words = await screen.findByText(t("work.conversations.deliveryUnconfirmed"));
+		const row = words.closest("li");
+		expect(row?.textContent).toContain(workerB.name);
+		// The person's own message is not a request's words.
+		expect(screen.queryByText("Run the benchmark again.")).toBeNull();
+		// It stands with what waits for the person, not with what is in progress.
+		const waits = screen.getByText(t("work.side.team.waitsForYou")).closest("section");
+		expect(waits?.contains(row ?? null)).toBe(true);
 	});
 
 	it("reads the claims again once this computer's backend is up (#4418)", async () => {
@@ -497,6 +541,7 @@ describe("WorkSideTeam across computers", () => {
 		screen.getByRole("button", { name: title }).closest("li");
 
 	beforeEach(() => {
+		direct.rows = [];
 		workTeamGithubCache.clear();
 		mocks.readWorkClaims.mockReset();
 		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });

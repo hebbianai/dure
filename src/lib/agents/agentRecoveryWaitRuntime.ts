@@ -189,7 +189,7 @@ export function mergeRecoveryWaits(
 	const held: Record<string, RecoveryHold> = {};
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, RecoveryLimitReached> = {};
-	const chatLimits: Record<string, number> = {};
+	const chatLimits: Record<string, RecoveryLimitReached> = {};
 	const faults: Record<string, RecoveryFault> = {};
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
@@ -229,7 +229,7 @@ export function mergeRecoveryWaits(
 		);
 		if (limit) limitsReached[agentId] = limit;
 		const chat = report.lists.chatLimitsReached?.find((entry) => entry.agentId === agentId);
-		if (chat) chatLimits[agentId] = chat.resetsAtMs;
+		if (chat) chatLimits[agentId] = chat;
 	}
 	// A server can offer a group without any of its agents in this window.
 	const limitMoves = recoveryWaitProfiles(state).flatMap((profile) => {

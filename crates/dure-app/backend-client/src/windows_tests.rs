@@ -229,6 +229,64 @@ fn a_files_state_counts_from_1970_and_sees_a_rename_and_a_new_access_list() {
     assert_ne!(state(&renamed), second);
 }
 
+/// Node writes down which Claude program it checked, and Rust compares that with
+/// what it is about to start.
+#[test]
+fn a_files_state_is_what_node_says_of_it() {
+    const NODE: &str = r#"
+        const fs = require("node:fs");
+        const s = 1000000000n;
+        for (const file of process.argv.slice(1)) {
+            const open = fs.openSync(file, "r");
+            const options = { bigint: true };
+            for (const t of [fs.lstatSync(file, options), fs.statSync(file, options), fs.fstatSync(open, options)])
+                console.log([t.dev, t.ino, t.size, t.mtimeNs / s, t.mtimeNs % s, t.ctimeNs / s, t.ctimeNs % s].join(" "));
+            fs.closeSync(open);
+        }"#;
+    let root = tempfile::tempdir().unwrap();
+    let [plain, aged, first, renamed] =
+        ["plain", "aged", "first", "Renamed \u{fc}"].map(|name| root.path().join(name));
+    std::fs::write(&plain, "12345").unwrap();
+    std::fs::write(&first, "abc").unwrap();
+    std::fs::rename(&first, &renamed).unwrap();
+    // Its two times must differ, or a mix-up would not show.
+    std::fs::write(&aged, "1234567").unwrap();
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_001_250);
+    let file = std::fs::File::options().write(true).open(&aged).unwrap();
+    file.set_modified(long_ago).unwrap();
+    drop(file);
+
+    let files = [plain, aged, renamed];
+    let said = std::process::Command::new("node")
+        .args(["-e", NODE])
+        .args(&files)
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{said:?}");
+    let ours = files.iter().flat_map(|path| {
+        let state = FileState::of(&dure_private_files::Entry::at(path).unwrap());
+        let line = format!(
+            "{} {} {} {} {} {} {}",
+            state.device,
+            state.inode,
+            state.size,
+            state.modified_seconds,
+            state.modified_nanoseconds,
+            state.changed_seconds,
+            state.changed_nanoseconds,
+        );
+        // As `lstat`, `stat` and `fstat` give it.
+        std::iter::repeat_n(line, 3)
+    });
+    assert_eq!(
+        String::from_utf8(said.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ours.collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn only_a_pipe_a_backend_can_have_is_this_computers() {
     let taken = |endpoint: serde_json::Value| {

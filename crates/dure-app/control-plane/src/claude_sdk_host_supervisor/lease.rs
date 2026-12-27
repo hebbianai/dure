@@ -1,14 +1,16 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use hmux_client::{
     LocalProcessGenerationStatus, ProcessDescriptor, probe_local_process_generation,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::backend_runtime_root::endpoint_in;
 
 #[derive(Debug)]
 pub struct ClaudeSdkHostSupervisorError {
@@ -208,6 +210,10 @@ pub(super) struct HostLaunchLock {
 
 impl HostLaunchLock {
     pub fn acquire(root: &Path) -> Result<Self, ClaudeSdkHostSupervisorError> {
+        #[cfg(windows)]
+        let file = crate::private_record::open_private_lock(&root.join("host-launch.lock"))
+            .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_launch_lock_unavailable"))?;
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -218,8 +224,7 @@ impl HostLaunchLock {
             .open(root.join("host-launch.lock"))
             .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_launch_lock_unavailable"))?;
         owner_file(&file)?;
-        // SAFETY: the descriptor stays owned until this guard is dropped.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        if fs2::FileExt::lock_exclusive(&file).is_err() {
             return Err(ClaudeSdkHostSupervisorError::contract(
                 "host_launch_lock_unavailable",
             ));
@@ -255,11 +260,17 @@ impl HostLaunchLock {
         record: &str,
         address_root: &Path,
     ) -> Result<Option<PublishedHost>, ClaudeSdkHostSupervisorError> {
-        let file = match OpenOptions::new()
+        #[cfg(unix)]
+        let opened = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(self.root.join(record))
-        {
+            .open(self.root.join(record));
+        #[cfg(windows)]
+        let opened = dure_private_files::open_without_following(
+            &self.root.join(record),
+            OpenOptions::new().read(true),
+        );
+        let file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => {
@@ -289,7 +300,7 @@ impl HostLaunchLock {
             || !name.strip_prefix("ch.").is_some_and(|token| {
                 token.len() == 16 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
-            || host.endpoint != address_root.join(name).join("host.sock")
+            || host.endpoint != endpoint_in(address_root, name, "host.sock")
             || host.capability.len() != 64
             || !host.capability.bytes().all(|byte| byte.is_ascii_hexdigit())
             || !super::safe_token(&host.host_generation)
@@ -307,18 +318,14 @@ impl HostLaunchLock {
         let staging = self
             .root
             .join(format!(".{record}.{}.tmp", super::random_hex::<8>()?));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staging)
+        let mut file = dure_private_files::create_private_file(&staging)
             .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_lease_publish_failed"))?;
         let result = (|| {
             serde_json::to_writer(&mut file, host).map_err(std::io::Error::other)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
-            fs::rename(&staging, self.root.join(record))?;
-            File::open(&self.root)?.sync_all()
+            crate::private_record::replace(&staging, &self.root.join(record))?;
+            crate::private_record::sync_directory(&self.root)
         })();
         if result.is_err() {
             let _ = fs::remove_file(&staging);
@@ -338,14 +345,9 @@ impl HostLaunchLock {
 }
 
 fn owner_file(file: &File) -> Result<(), ClaudeSdkHostSupervisorError> {
-    let metadata = file
-        .metadata()
+    let entry = dure_private_files::Entry::of(file)
         .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_lease_unreadable"))?;
-    // SAFETY: geteuid only reads the caller's effective user identity.
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
+    if !crate::private_record::private_file(&entry) {
         return Err(ClaudeSdkHostSupervisorError::contract("host_lease_unsafe"));
     }
     Ok(())
@@ -362,7 +364,7 @@ mod tests {
         PublishedHost::new(
             ClaudeSdkHostLease {
                 capability: "a".repeat(64),
-                endpoint: runtime_directory.join("host.sock"),
+                endpoint: endpoint_in(root, "ch.0123456789abcdef", "host.sock"),
                 host_generation: "independent-host-generation".into(),
                 process_id: process.process_id,
             },
@@ -386,6 +388,7 @@ mod tests {
         assert!(!format!("{:?}", adopted.lease()).contains(&"a".repeat(64)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn unsafe_or_retargeted_lease_never_becomes_an_adopted_handle() {
         let root = tempfile::tempdir().unwrap();
@@ -396,6 +399,7 @@ mod tests {
                 .is_err()
         );
         let path = root.path().join(RECORD);
+        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(lock.read(RECORD, root.path()).is_err());
         fs::remove_file(&path).unwrap();

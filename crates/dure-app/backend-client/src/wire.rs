@@ -97,6 +97,19 @@ pub fn declared_input_origin(
     })
 }
 
+/// Optional New inputs are negotiated in addition to the start operation.
+/// Applying the concrete choice never asks the host to select again.
+pub fn launch_choice_capability(operation: &str, body: &Value) -> Option<&'static str> {
+    if operation != "agent_spawn.start" {
+        return None;
+    }
+    if body["providerId"] == "auto" {
+        return Some("agent_spawn.provider_choice.v1");
+    }
+    body.get("accountChoice")
+        .map(|_| launch_account_capability(body))
+}
+
 /// The additional capability for an account-aware start. An older backend
 /// can take the original exact login without this preview input. Only v3 may
 /// take another account while the selected one has room, and says why.
@@ -333,6 +346,28 @@ mod tests {
     use super::*;
     use crate::test_support::{response_for, ssh_selected};
     use crate::{PERSISTENT_CAPABILITY, ProfileEndpoint, read_bounded_line};
+
+    #[test]
+    fn only_the_automatic_preparation_requests_provider_choice() {
+        let start = "agent_spawn.start";
+        let preview = json!({"providerId":"auto","prepareOnly":true});
+        assert_eq!(
+            launch_choice_capability(start, &preview),
+            Some("agent_spawn.provider_choice.v1")
+        );
+        assert_eq!(
+            launch_choice_capability("agent_spawn.status", &preview),
+            None
+        );
+        let mut exact =
+            json!({"providerId":"claude","executionProfile":{"kind":"provider_default"}});
+        assert_eq!(launch_choice_capability(start, &exact), None);
+        exact["accountChoice"] = json!("app_selected");
+        assert_eq!(
+            launch_choice_capability(start, &exact),
+            Some(launch_account_capability(&exact))
+        );
+    }
 
     #[test]
     fn malformed_and_miscorrelated_responses_fail_closed() {
