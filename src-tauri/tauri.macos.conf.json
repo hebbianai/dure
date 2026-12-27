@@ -31,7 +31,8 @@
         "applicationFolderPosition": { "x": 500, "y": 200 }
       },
       "files": {
-        "Resources/resources/dure-cli": "resources/dure-cli"
+        "Resources/resources/dure-cli": "resources/dure-cli",
+        "Resources/resources/permission-test": "resources/permission-test"
       }
     },
     "targets": [

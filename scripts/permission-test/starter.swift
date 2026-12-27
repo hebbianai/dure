@@ -1,0 +1,151 @@
+// The window of the permission test of #4060, never released. It has an ID of
+// its own and stands for the Dure app: it starts three session programs through
+// launchd and one the way Dure starts sessions today, and shows their results.
+import AppKit
+import Darwin
+
+let sessions = 3
+/// Known only to the window that started it; it ends by itself after an hour.
+var todaySession: pid_t = 0
+let labels = (1...sessions).map { "io.hebbian.ade.permission-test.session-\($0)" }
+let home = FileManager.default.homeDirectoryForCurrentUser
+let folder = home.appendingPathComponent("Library/Application Support/Dure permission test")
+let results = folder.appendingPathComponent("results.txt")
+let app = Bundle.main.bundleURL
+let program = app.appendingPathComponent("Contents/Resources/Dure.app/Contents/MacOS/Dure")
+let today = app.appendingPathComponent("Contents/Resources/session-today")
+
+@discardableResult
+func run(_ tool: String, _ arguments: [String]) -> Int32 {
+	let process = Process()
+	process.executableURL = URL(fileURLWithPath: tool)
+	process.arguments = arguments
+	process.standardError = FileHandle.nullDevice
+	do { try process.run() } catch { return -1 }
+	process.waitUntilExit()
+	return process.terminationStatus
+}
+
+func note(_ text: String) {
+	guard let file = try? FileHandle(forWritingTo: results) else { return }
+	file.seekToEndOfFile()
+	let time = DateFormatter()
+	time.dateFormat = "HH:mm:ss"
+	file.write("\(time.string(from: Date())) window: \(text)\n".data(using: .utf8)!)
+	try? file.close()
+}
+
+final class Window: NSObject, NSApplicationDelegate {
+	let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 460), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+	let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 360))
+	var shown = ""
+
+	func applicationDidFinishLaunching(_ notification: Notification) {
+		window.title = "Dure permission test"
+		let scroll = NSScrollView(frame: NSRect(x: 20, y: 70, width: 720, height: 370))
+		text.isEditable = false
+		text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+		scroll.documentView = text
+		scroll.hasVerticalScroller = true
+		window.contentView!.addSubview(scroll)
+		let buttons: [(String, Selector)] = [
+			("Start", #selector(start)), ("Quit like an update", #selector(quitLikeAnUpdate)),
+			("Quit", #selector(quit)), ("Copy results", #selector(copyResults)), ("Clean up", #selector(cleanUp)),
+		]
+		for (index, (title, action)) in buttons.enumerated() {
+			let button = NSButton(title: title, target: self, action: action)
+			button.frame = NSRect(x: 20 + index * 145, y: 20, width: 140, height: 32)
+			window.contentView!.addSubview(button)
+		}
+		window.center()
+		window.makeKeyAndOrderFront(nil)
+		NSApp.activate(ignoringOtherApps: true)
+		Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in self.show() }
+		show()
+	}
+
+	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+	func show() {
+		let now = (try? String(contentsOf: results, encoding: .utf8)) ?? "Press Start."
+		if now == shown { return }
+		shown = now
+		text.string = now
+		text.scrollToEndOfDocument(nil)
+	}
+
+	func say(_ words: String) {
+		let alert = NSAlert()
+		alert.messageText = words
+		alert.runModal()
+	}
+
+	@objc func start() {
+		if FileManager.default.fileExists(atPath: results.path) { return say("The test already runs. Press Clean up to begin again.") }
+		if app.path.contains("/AppTranslocation/") { return say("Move this app to the Applications folder first, then open it there.") }
+		do {
+			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+			try Data().write(to: results)
+			for label in labels {
+				let job: [String: Any] = [
+					"Label": label, "ProgramArguments": [program.path], "RunAtLoad": true,
+					"AssociatedBundleIdentifiers": ["io.hebbian.ade"],
+				]
+				let file = folder.appendingPathComponent("\(label).plist")
+				try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: file)
+				let code = run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", file.path])
+				note("started \(label.suffix(9)) through launchd (\(code))")
+			}
+		} catch { return say("The test could not start: \(error.localizedDescription)") }
+		// As the Dure app starts a session today: a session leader of its own, and still the app's.
+		var attributes: posix_spawnattr_t?
+		posix_spawnattr_init(&attributes)
+		posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+		var child: pid_t = 0
+		var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(today.path), nil]
+		let failed = posix_spawn(&child, today.path, nil, &attributes, &arguments, [nil])
+		if failed == 0 { todaySession = child }
+		note(failed == 0 ? "started one session as Dure does today" : "the session as of today did not start (\(failed))")
+	}
+
+	/// Puts another copy of this app in its place and ends in the same moment.
+	@objc func quitLikeAnUpdate() {
+		let files = FileManager.default
+		let fresh = app.deletingLastPathComponent().appendingPathComponent(".Dure permission test new.app")
+		let old = folder.appendingPathComponent("replaced.app")
+		do {
+			try files.copyItem(at: app, to: fresh)
+			try files.moveItem(at: app, to: old)
+			try files.moveItem(at: fresh, to: app)
+		} catch { return say("The app could not be replaced: \(error.localizedDescription)") }
+		note("replaced and quit, as an update does")
+		exit(0)
+	}
+
+	@objc func quit() {
+		note("quit")
+		exit(0)
+	}
+
+	@objc func copyResults() {
+		NSPasteboard.general.clearContents()
+		NSPasteboard.general.setString(shown, forType: .string)
+	}
+
+	@objc func cleanUp() {
+		for label in labels { run("/bin/launchctl", ["bootout", "gui/\(getuid())/\(label)"]) }
+		if todaySession > 0 { kill(todaySession, SIGTERM) }
+		let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+		// Otherwise macOS could open this copy when something asks for Dure.
+		for place in [app, folder.appendingPathComponent("replaced.app")] {
+			run(register, ["-u", place.appendingPathComponent("Contents/Resources/Dure.app").path])
+		}
+		try? FileManager.default.removeItem(at: folder)
+		say("Cleaned up. Quit this app and put it in the Trash.")
+	}
+}
+
+let delegate = Window()
+NSApplication.shared.setActivationPolicy(.regular)
+NSApplication.shared.delegate = delegate
+NSApplication.shared.run()
