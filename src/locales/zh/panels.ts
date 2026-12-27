@@ -157,6 +157,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.draftNotRestored": "已保留此文件的未保存编辑，但无法读取：{error}",
 	"panels.fileViewer.draftTooLarge": "这个未保存的编辑太大，关闭文件或 Dure 重启后无法保留。请保存文件。",
 	"panels.fileViewer.editSource": "编辑源代码",
+	"panels.fileViewer.showSource": "查看源代码",
 	"panels.fileViewer.editVersion": "你未保存的编辑",
 	"panels.fileViewer.fileGone": "这个文件已不在了——可能已被移动或删除",
 	"panels.fileViewer.htmlScriptsBlocked": "此预览不运行脚本——交互内容可能无法使用",

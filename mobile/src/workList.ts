@@ -19,6 +19,7 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
+	readerMessageUnanswered,
 	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
@@ -34,9 +35,9 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
-import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
+import { type RowAgentAway, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
-import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
+import { needsPersonOnWork, unansweredBy } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, quietSince, type WorkFinishFacts } from "@/lib/work/finishedAgents";
 import { changeRow, leadsFirst, noChoices, organizeWorkRows, rowChoices, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
@@ -211,7 +212,7 @@ function workList(
 	}
 	const projectOfAgent = new Map<string, string>();
 	const talked = recentList(said);
-	const messageWaits = messageWaitsOn(talked.map((talk) => talk.row));
+	const unanswered = unansweredBy(talked.map((talk) => talk.row));
 	const agents = listed.map(({ view, id, profile }): WorkAgent => {
 		const manager = managerNodeOf(view);
 		const lead = manager === undefined ? undefined : localLead.get(agentKey(profile, manager)) ?? anyLead.get(manager);
@@ -225,7 +226,7 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === agentKey(profile, id) ? {} : { lead }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
+			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, unanswered.has(id)),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			...(view.restingSinceMs === undefined ? {} : { restingSince: view.restingSinceMs }),
@@ -388,7 +389,7 @@ export function workRowState(view: HomeRow): AgentDisplayState {
  * agent no listing names, as an unreachable computer's names none, the
  * computer that keeps it. A row with no conversation says what ended it as
  * before. */
-export function workItemAway(item: WorkItem): WorkItemAway | undefined {
+export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 	const talk = item.talk;
 	if (!talk) return undefined;
 	const view = item.view;
@@ -407,16 +408,14 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 		{
 			words: true,
 			messageWaits,
+			unanswered: readerMessageUnanswered(talk.row),
 			wordsWait: waitsForPerson(talk.row),
 			unreachable: !(view ? view.row.source.reachable : talk.source.reachable),
 			exitedAlone: exitedOnItsOwn(view?.need),
 		},
 	);
-	return now?.kind === "responding" ? undefined : now;
+	return now && "messageWaits" in now ? now : undefined;
 }
-
-/** An agent that isn't running or can't be reached, as its row says it. */
-export type WorkItemAway = Exclude<RowAgentNow, { kind: "responding" }>;
 
 /** The paired computer whose list or conversations hold the row. */
 export function workItemComputer(item: WorkItem): string | undefined {

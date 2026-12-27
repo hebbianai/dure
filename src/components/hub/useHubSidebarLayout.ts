@@ -38,7 +38,7 @@
 
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import { readerMessageWaits } from "@/lib/team/recentConversations";
+import { readerMessageUnanswered } from "@/lib/team/recentConversations";
 import { agentNow } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
@@ -239,7 +239,7 @@ export function useHubSidebarLayoutForSpaces(
 			const now = agentNow(displayState, {
 				runtime,
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
-				askedAtMs: row && readerMessageWaits(row) ? row.newest.atMs : undefined,
+				askedAtMs: row && readerMessageUnanswered(row) ? row.newest.atMs : undefined,
 				activityAtMs: sessionActivity[agent.sessionId]?.at,
 			});
 			return { displayState, now };

@@ -157,6 +157,7 @@ export const panelsEnglishTranslations: Record<string, string> = {
 	"panels.fileViewer.draftNotRestored": "Dure kept an unsaved edit of this file, but couldn't read it: {error}",
 	"panels.fileViewer.draftTooLarge": "This unsaved edit is too large to keep if you close the file or Dure restarts. Save the file.",
 	"panels.fileViewer.editSource": "Edit source",
+	"panels.fileViewer.showSource": "Show source",
 	"panels.fileViewer.editVersion": "Your unsaved edit",
 	"panels.fileViewer.fileGone": "This file isn't there any more — it may have been moved or deleted",
 	"panels.fileViewer.htmlScriptsBlocked": "Scripts don't run in this preview, so interactive parts may not work",

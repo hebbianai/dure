@@ -98,9 +98,12 @@ pub fn declared_input_origin(
 }
 
 /// The additional capability for an account-aware start. An older backend
-/// can take the original exact login without this preview input.
+/// can take the original exact login without this preview input. Only v3 may
+/// take another account while the selected one has room, and says why.
 pub fn launch_account_capability(body: &Value) -> &'static str {
-    if body["worktree"]["kind"] == "cloud"
+    if body["accountChoice"] == "automatic" {
+        "agent_spawn.account_choice.v3"
+    } else if body["worktree"]["kind"] == "cloud"
         || body["executionProfile"]["kind"] != "credential_reference"
     {
         "agent_spawn.account_choice.v2"

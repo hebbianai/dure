@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   integrationDetailsOf,
   parseAgentEnvironmentReport,
+  refreshCommandsOf,
   skillDetailsOf,
 } from "./agentEnvironment";
 
@@ -259,6 +260,27 @@ describe("dure-skills doctor contract", () => {
     });
 
     expect(report.dependencies.some((dependency) => dependency.id === "dure-skills")).toBe(false);
+  });
+
+  it.each([
+    ["dure skills refresh --global", ["dure skills refresh --global"]],
+    [null, []],
+    ["dure skills refresh --global && dure", []],
+  ])("lets the updater run only the owned skills refresh, not %j", (refreshCommand, commands) => {
+    const report = parseAgentEnvironmentReport({
+      code: 0,
+      stdout: reportWith({
+        id: "dure-skills",
+        label: "Dure skills",
+        ok: false,
+        fixCommand: "dure skills install --global",
+        updateCommand: "dure skills update --all --global",
+        refreshCommand,
+        details: [skillDetail("claude", "dure-cli", "outdated")],
+      }),
+    });
+
+    expect(refreshCommandsOf(report)).toEqual(commands);
   });
 
   it("drops dure-skills when a per-detail command does not match its own name/provider", () => {

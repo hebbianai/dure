@@ -116,6 +116,7 @@ import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./
 import {
   installSkill,
   inspectSkills,
+  refreshSkills,
   providerTargets,
   removeSkill,
 } from "./lib/skill-install.mjs";
@@ -2792,28 +2793,10 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  // Every shipped skill (cli/skills/<name>) on every present provider, via
-  // the same inspectSkills() cmdSkills' `status` uses. dure-orchestration is
-  // deliberately excluded: inspectSkills reports it in `external`, but this
-  // report already carries it under the orchestration-integration dependency
-  // above, with richer per-provider evidence — reporting it twice here would
-  // give one fact two owners that can disagree.
-  const skillsInspection = inspectSkills({ home: homedir() });
-  const skillDetails = skillsInspection.skills.map((skill) => ({
-    provider: skill.provider,
-    name: skill.name,
-    state: skill.state,
-    target: skill.target,
-    // Task 5's settings-page parser (src/lib/agents/agentEnvironment.ts)
-    // compares these verbatim — `--global --provider <p>` in that exact
-    // order — and silently drops the whole dependency if a single detail's
-    // command does not match. Never reorder or reword these.
-    fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
-    updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
-  }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }, { skillsDependency }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
     import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
+    import("./lib/skills-dependency.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
@@ -2825,14 +2808,7 @@ async function cmdEnvironmentDoctor(opts) {
       claudeChatRuntime.claudeChatRuntimeDependency(
         await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
       ),
-      {
-        id: "dure-skills",
-        label: "Dure skills",
-        ok: skillDetails.every((detail) => detail.state === "current"),
-        fixCommand: "dure skills install --global",
-        updateCommand: "dure skills update --all --global",
-        details: skillDetails,
-      },
+      skillsDependency({ home: homedir() }),
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
       lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
     ],
@@ -2990,10 +2966,10 @@ function formatSkillsStatusLines(inspection) {
 }
 
 function cmdSkills(opts) {
-  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3128,8 +3104,12 @@ function cmdSkills(opts) {
       }
       for (const name of names) {
         try {
-          const { target } = installSkill({ name, provider, createProviderHome: resolved.explicit });
-          process.stdout.write(`\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`);
+          const { target, keptFrom } = installSkill({ name, provider, createProviderHome: resolved.explicit });
+          process.stdout.write(
+            keptFrom
+              ? `  ${provider}: kept '${name}' from the newer Dure ${keptFrom}\n`
+              : `\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`,
+          );
         } catch (error) {
           failed = true;
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
@@ -3209,6 +3189,18 @@ function cmdSkills(opts) {
       }
     }
     if (failed) process.exitCode = 1;
+    return;
+  }
+  if (sub === "refresh") {
+    if (!opts.global || opts.all || opts.provider) return skillUsageError(usage);
+    for (const { name, provider, state, reason } of refreshSkills()) {
+      if (state === "failed") {
+        process.exitCode = 1;
+        process.stderr.write(`${name} (${provider}): refresh failed — ${reason}\n`);
+      } else {
+        process.stdout.write(`\x1b[32m✓\x1b[0m ${name} (${provider}): refreshed\n`);
+      }
+    }
     return;
   }
   if (sub === "remove") {

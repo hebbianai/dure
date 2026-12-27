@@ -157,7 +157,16 @@ async fn apply_agent_spawn(
     body: agent_spawn_apply::AgentSpawnApplyBody,
 ) -> Result<Value, BackendDispatchError> {
     let cause = dure_app::AgentStartCauseV1::Request;
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+    let attendance = start_attendance::Attendance::Recorded;
+    apply_agent_spawn_in(
+        state,
+        authority,
+        body,
+        UntrustedFolder::Launch,
+        cause,
+        attendance,
+    )
+    .await
 }
 
 /// The process's own home, which only a QA runner's own may be written to: a
@@ -1773,6 +1782,7 @@ async fn fixture_with_source_launch_authority(
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        schedule_review: Default::default(),
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -2080,6 +2090,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        schedule_review: Default::default(),
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
