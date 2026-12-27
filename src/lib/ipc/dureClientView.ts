@@ -371,6 +371,8 @@ function mapBackendError(error: unknown): ClientViewTransportError {
 	}
 	if (
 		code.startsWith("backend_transport_") ||
+		// Its start failed so far, which a later attempt can end (#4418).
+		code.startsWith("backend_reconcile_") ||
 		code === "backend_busy" ||
 		code === "backend_request_deadline_exceeded"
 	) {
