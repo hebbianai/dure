@@ -16,9 +16,11 @@ export function useWorkFailedTurnSwitch(
 	agent: Agent,
 	failure: LatestTurnFailure | undefined,
 	/** What the backend's own recovery does about the failure. */
-	observed?: RecoveryObservation | null,
+	observed: RecoveryObservation | null | undefined,
+	/** The model the agent runs, none while it isn't known. */
+	model: string | null,
 ): {
-	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered">;
+	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limitedModel">;
 	/** Why the last press didn't move it, or that its switch waits. */
 	readonly note?: string;
 	/** What the switch asks before it goes on. */
@@ -30,10 +32,11 @@ export function useWorkFailedTurnSwitch(
 		failure?.createdAtMs,
 	);
 	const accounts = switcher?.accounts ?? [];
-	const { decision, episode } = useUsageLimitDecision({
+	const { decision, episode, limitedModel } = useUsageLimitDecision({
 		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
+		model,
 		pool: accounts,
 		failure,
 	});
@@ -74,6 +77,7 @@ export function useWorkFailedTurnSwitch(
 				},
 			}),
 			...(transitioning && { answered: true }),
+			...(limitedModel && { limitedModel }),
 		},
 		...(note && !confirmation && !transitioning && { note }),
 		confirmation,

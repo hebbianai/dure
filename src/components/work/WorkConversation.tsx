@@ -1,7 +1,7 @@
 import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
 import { Button } from "@/components/ui/button";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
@@ -30,7 +30,8 @@ import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structur
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
-import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { useWorkLimitedModel, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -178,7 +179,14 @@ function WorkChatConversation({
 	// input alike, so the column offers its Resume and sign-in too. The
 	// account menu belongs to the Agent's pane.
 	const signIn = useWorkAgentSignIn(agent);
-	const recovery = useWorkTurnRecovery(agent, session.page?.latestFailure?.createdAtMs);
+	const latestFailure = session.page?.latestFailure;
+	const rows = session.page?.rows;
+	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
+	const limitedModel = useWorkLimitedModel(agent, failure, launch?.loaded ? launch.model : null);
+	const recovery = {
+		...useWorkTurnRecovery(agent, failure?.createdAtMs),
+		...(limitedModel && { limitedModel }),
+	};
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
 		canChooseAccount: false,

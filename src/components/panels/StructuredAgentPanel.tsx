@@ -434,6 +434,7 @@ export function StructuredAgentPanel({
 		providerMove,
 		providerMoveFailure,
 		requestProviderMove,
+		limitedModel,
 	} = useUsageLimitHandoff({
 		agentId: agent.id,
 		provider: agent.provider,
@@ -441,6 +442,7 @@ export function StructuredAgentPanel({
 		held,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
+		model: launchSelection.loaded ? launchSelection.model : null,
 		pool: accountPool,
 		failure: turnFailure,
 		performAccountSwitch,
@@ -564,6 +566,7 @@ export function StructuredAgentPanel({
 						signInDirectory:
 							signIn?.kind === "backend" ? signIn.directory : null,
 						answered: handoffView.kind === "handled" && handoffView.answered,
+						...(limitedModel && { limitedModel }),
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,

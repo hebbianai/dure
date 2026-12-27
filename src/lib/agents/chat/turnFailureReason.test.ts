@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+	limitedToModel,
+	modelNamedInLimit,
 	parseTurnFailureReason,
 	presentTurnFailure,
 	type TurnFailureCause,
@@ -133,6 +135,33 @@ describe("presentTurnFailure", () => {
 			copy: "agents.chat.turnFailure.authenticationFailed",
 			detail: words,
 			recoveries: ["sign_in", "switch_account"],
+		});
+	});
+});
+
+describe("a limit of one model (#4493)", () => {
+	it("is read from the provider's words only where they name a model", () => {
+		expect(modelNamedInLimit("You've hit your Opus limit · resets Dec 29 at 6pm")).toBe("Opus");
+		for (const words of [
+			"You've hit your weekly limit · resets Dec 29 at 6pm",
+			"You've hit your session limit",
+			"API Error: 429",
+			null,
+			undefined,
+		]) {
+			expect(modelNamedInLimit(words)).toBeUndefined();
+		}
+	});
+
+	it("names the model and offers another one after the account", () => {
+		const words = "You've hit your Opus limit";
+		expect(
+			limitedToModel(presentTurnFailure("usage_limit", cause("rate_limit", 429, words)), "Opus"),
+		).toEqual({
+			copy: "agents.chat.turnFailure.modelLimit",
+			vars: { model: "Opus" },
+			detail: words,
+			recoveries: ["switch_account", "choose_model"],
 		});
 	});
 });

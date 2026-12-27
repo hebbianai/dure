@@ -32,6 +32,7 @@ import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
 	useChatRecoveryMove,
+	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
@@ -450,9 +451,10 @@ function TurnFooter({
 	 * what to do next. */
 	actionable: boolean;
 }) {
-	const move = useChatRecoveryMove(
-		turn.state === "failed" ? turn.failure?.itemId : undefined,
-	);
+	const failed = turn.state === "failed" ? turn.failure : undefined;
+	const move = useChatRecoveryMove(failed?.itemId);
+	const latest = useLatestTurnFailure(failed);
+	const failure = actionable ? latest : failed;
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say.
 	const outcome =
@@ -465,7 +467,6 @@ function TurnFooter({
 			: null;
 	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
-	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
 		<div
 			data-agent-turn-footer
@@ -483,7 +484,7 @@ function TurnFooter({
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
 					{failure
-						? t(failure.copy)
+						? t(failure.copy, failure.vars)
 						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}

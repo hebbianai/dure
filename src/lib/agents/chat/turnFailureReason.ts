@@ -70,6 +70,8 @@ export type TurnFailureRecovery =
  * provider's own words beneath it, and the recoveries it justifies. */
 export interface TurnFailurePresentation {
 	readonly copy: string;
+	/** What the sentence names. */
+	readonly vars?: Record<string, string>;
 	readonly detail: TurnFailureDetail | null;
 	readonly recoveries: readonly TurnFailureRecovery[];
 }
@@ -201,6 +203,31 @@ export function presentTurnFailure(
 			: undefined;
 	const { copy, recoveries } = refined ?? REASON_COPY[reason];
 	return { copy, detail: causeDetail(cause, reason, copy), recoveries };
+}
+
+/** A limit of one model, as its sentence and ways on: another model goes on
+ * with the same account (#4493). */
+export function limitedToModel(
+	failure: TurnFailurePresentation,
+	model: string,
+): TurnFailurePresentation {
+	return {
+		...failure,
+		copy: "agents.chat.turnFailure.modelLimit",
+		vars: { model },
+		recoveries: [...failure.recoveries, "choose_model"],
+	};
+}
+
+/** The model a provider's own limit message names, for a limit no usage
+ * reading shows yet. As the backend reads it: a model's name is capitalized,
+ * and a limit over every model ("weekly", "session") is not. */
+export function modelNamedInLimit(
+	words: TurnFailureDetail | null | undefined,
+): string | undefined {
+	return typeof words === "string"
+		? /^\s*You've hit your (\p{Lu}.*?) limit/u.exec(words)?.[1]
+		: undefined;
 }
 
 /** Store-derived current failure, independent of the displayed row window. */

@@ -8,6 +8,7 @@ import {
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
+	modelNamedInLimit,
 	stoppedAtLimit,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
@@ -82,6 +83,7 @@ export function useUsageLimitDecision({
 	agentId,
 	provider,
 	currentCredentialId,
+	model,
 	pool,
 	failure,
 	moveTo,
@@ -89,6 +91,8 @@ export function useUsageLimitDecision({
 	readonly agentId: string;
 	readonly provider: Provider;
 	readonly currentCredentialId: string | undefined;
+	/** The model the agent runs, none while it isn't known. */
+	readonly model: string | null | undefined;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
 	/** The provider this agent can go on with and its logins; none where it
@@ -100,6 +104,8 @@ export function useUsageLimitDecision({
 }) {
 	const [decision, setDecision] = useState<UsageLimitHandoffDecision>();
 	const [move, setMove] = useState<ProviderMoveOffer>();
+	// Kept for its failure: the sentence stays while the agent moves on.
+	const [observedLimit, setObservedLimit] = useState<{ itemId: string; model: string }>();
 	const signedIn = signedInAccounts(pool);
 	const poolRef = useRef(signedIn);
 	poolRef.current = signedIn;
@@ -146,6 +152,7 @@ export function useUsageLimitDecision({
 					report,
 					currentPool,
 					nowSec,
+					model,
 				).map((observation) => {
 					const reportedAt = reportedLimitAtSec.get(
 						`${provider}:${observation.credentialId}`,
@@ -155,6 +162,10 @@ export function useUsageLimitDecision({
 						? observationAfterReportedLimit(observation, reportedAt)
 						: observation;
 				});
+				const limited = observations.find(
+					({ credentialId }) => credentialId === currentCredentialId,
+				)?.modelLimit;
+				if (limited) setObservedLimit({ itemId: failureItemId, model: limited });
 				const next = decideUsageLimitHandoff({
 					currentCredentialId,
 					pool: currentPool,
@@ -199,6 +210,7 @@ export function useUsageLimitDecision({
 		agentId,
 		provider,
 		currentCredentialId,
+		model,
 		poolKey,
 		failureItemId,
 		failureReason,
@@ -212,5 +224,19 @@ export function useUsageLimitDecision({
 		setDecision(undefined);
 		setMove(undefined);
 	}, []);
-	return { credentialFailure, episode, decision, move, clear };
+	const limitedModel =
+		credentialFailure && stoppedAtLimit(credentialFailure.reason)
+			? observedLimit?.itemId === credentialFailure.itemId
+				? observedLimit.model
+				: modelNamedInLimit(credentialFailure.cause?.words)
+			: undefined;
+	return {
+		credentialFailure,
+		episode,
+		decision,
+		move,
+		/** The one model whose own limit the failed turn reached. */
+		limitedModel,
+		clear,
+	};
 }

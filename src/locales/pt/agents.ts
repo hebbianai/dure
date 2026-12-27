@@ -255,6 +255,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.lifecycle.turn_completed": "Turno concluído",
 	"agents.chat.lifecycle.turn_failed": "Falha no turno",
 	"agents.chat.turnFailure.usageLimit": "Falha no turno: esta conta atingiu o limite de uso.",
+	"agents.chat.turnFailure.modelLimit": "Falha no turno: esta conta atingiu o limite do {model}. Os outros modelos ainda estão disponíveis.",
 	"agents.chat.turnFailure.rateLimit": "Falha no turno: o provedor está limitando as solicitações desta conta.",
 	"agents.chat.turnFailure.authenticationFailed": "Falha no turno: o login desta conta não é mais válido.",
 	"agents.chat.turnFailure.contextWindowExceeded": "Falha no turno: a conversa excede a janela de contexto do modelo.",

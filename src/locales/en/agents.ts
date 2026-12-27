@@ -257,6 +257,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.lifecycle.turn_completed": "Turn completed",
 	"agents.chat.lifecycle.turn_failed": "Turn failed",
 	"agents.chat.turnFailure.usageLimit": "Turn failed: this account has reached its usage limit.",
+	"agents.chat.turnFailure.modelLimit": "Turn failed: this account has reached its {model} limit. Other models still have room.",
 	"agents.chat.turnFailure.rateLimit": "Turn failed: the provider is rate limiting this account.",
 	"agents.chat.turnFailure.authenticationFailed": "Turn failed: this account's sign-in is no longer valid.",
 	"agents.chat.turnFailure.contextWindowExceeded": "Turn failed: the conversation exceeds the model's context window.",

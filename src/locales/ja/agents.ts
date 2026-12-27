@@ -256,6 +256,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.lifecycle.turn_completed": "ターン完了",
 	"agents.chat.lifecycle.turn_failed": "ターン失敗",
 	"agents.chat.turnFailure.usageLimit": "ターン失敗: このアカウントは使用量の上限に達しました。",
+	"agents.chat.turnFailure.modelLimit": "ターン失敗: このアカウントは {model} の使用量の上限に達しました。ほかのモデルはまだ使えます。",
 	"agents.chat.turnFailure.rateLimit": "ターン失敗: プロバイダーがこのアカウントのリクエストを制限しています。",
 	"agents.chat.turnFailure.authenticationFailed": "ターン失敗: このアカウントのサインインは無効になりました。",
 	"agents.chat.turnFailure.contextWindowExceeded": "ターン失敗: 会話がモデルのコンテキストウィンドウを超えています。",

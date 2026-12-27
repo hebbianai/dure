@@ -32,7 +32,7 @@ import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { limitedToModel, presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -157,9 +157,10 @@ function ChatAgentFailedTurn({
 	const failure = session.activeTurn
 		? undefined
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
-	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery);
+	const { disabled, launch, launchSelection } = useWorkChatComposerInputs(agent, session);
+	const model = launch?.loaded ? launch.model : null;
+	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
 	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
-	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);
 	if (exit)
@@ -174,7 +175,8 @@ function ChatAgentFailedTurn({
 			</AsksPlace>
 		);
 	if (!failure) return line;
-	const presentation = presentTurnFailure(failure.reason, failure.cause);
+	const said = presentTurnFailure(failure.reason, failure.cause);
+	const presentation = recovery.limitedModel ? limitedToModel(said, recovery.limitedModel) : said;
 	const closed = disabled || launchSelection?.presentation.switching === true;
 	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
 	return (
