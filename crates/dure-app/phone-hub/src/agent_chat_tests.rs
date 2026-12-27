@@ -398,7 +398,7 @@ thread_local! {
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
     let permission = PAIRED.with_borrow(Clone::clone);
-    answer_request(sink, |_| route, &request, &permission)
+    answer_request(sink, |_| route, &request, &permission, false)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -505,7 +505,8 @@ fn other_requests_are_not_chat_requests() {
             None,
             |_| BoxRoute::Local,
             &HubRequest::Catalog,
-            &crate::permission::PhonePermission::always()
+            &crate::permission::PhonePermission::always(),
+            false
         )
         .is_none()
     );
@@ -591,7 +592,7 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
     let held: BTreeSet<AgentClientMessageIdV1> =
         BTreeSet::from([serde_json::from_value(json!("notice-5")).unwrap()]);
-    let items = project(&chat_binding, *shown_page, &held).items;
+    let items = project(&chat_binding, *shown_page, &held, false).items;
     let message = |sequence: u64, text: &str, notice: AgentChatItemNotice| AgentChatItem::Message {
         sequence,
         role: AgentChatRole::User,
@@ -698,7 +699,7 @@ fn a_queued_remote_message_crosses_with_its_notice() {
     let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
         panic!("a page")
     };
-    let timeline = project(&chat_binding, *page, &BTreeSet::new());
+    let timeline = project(&chat_binding, *page, &BTreeSet::new(), false);
     assert_eq!(timeline.queued.len(), 2);
     assert_eq!(timeline.queued[0].preview, "run the tests");
     assert_eq!(timeline.queued[0].notice, None);
@@ -760,7 +761,7 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
             let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
                 panic!("a page")
             };
-            project(&chat_binding, *page, &BTreeSet::new())
+            project(&chat_binding, *page, &BTreeSet::new(), false)
         };
         let steered = shown(json!([notice]), json!([]));
         let mut unconfirmed = row(
@@ -844,7 +845,7 @@ fn a_follow_up_refused_as_a_steer_crosses_once() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new())
+        project(&chat_binding, *page, &BTreeSet::new(), false)
     };
     let running = Some("running-turn");
     let began = at(
@@ -1095,19 +1096,23 @@ fn backend_with_page(
 
 #[test]
 fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
-    for (resumable, next) in [
-        (true, "Check the thread in Codex before asking again."),
-        (false, "Start a new agent to go on."),
+    let cause = "Dure restarted while the turn was running.";
+    for (lost, next) in [
+        (
+            dure_app::CodexCloudContactLostV1::new(cause, true),
+            " Check the thread in Codex before asking again.",
+        ),
+        (
+            dure_app::CodexCloudContactLostV1::new(cause, false),
+            " Dure can't continue this thread. Start a new agent to go on.",
+        ),
+        (dure_app::CodexCloudContactLostV1::followed(cause), ""),
     ] {
-        client_loss_crosses(resumable, next);
+        client_loss_crosses(&lost, next);
     }
 }
 
-fn client_loss_crosses(resumable: bool, next: &str) {
-    let lost = dure_app::CodexCloudContactLostV1::new(
-        "Dure restarted while the turn was running.",
-        resumable,
-    );
+fn client_loss_crosses(lost: &dure_app::CodexCloudContactLostV1, next: &str) {
     let mut read = page(false);
     read["page"]["binding"]["providerId"] = json!("codex");
     read["page"]["rows"] = json!([
@@ -1119,17 +1124,17 @@ fn client_loss_crosses(resumable: bool, next: &str) {
             10,
             "message-a",
             json!({"type":"lifecycle","state":"session_exited",
-            "detail":serde_json::to_string(&lost).unwrap()})
+            "detail":serde_json::to_string(lost).unwrap()})
         ),
     ]);
     let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
-    let timeline = project(&page.binding.clone(), page, &BTreeSet::new());
+    let timeline = project(&page.binding.clone(), page, &BTreeSet::new(), false);
     assert!(timeline.latest_failure.is_none());
     assert!(
         matches!(timeline.items.as_slice(), [
         AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
         AgentChatItem::Error { sequence: 10, message: shown, .. }
-    ] if *shown == format!("{} {}", dure_app::CODEX_CLOUD_CONTACT_LOST, lost.next_step()) && shown.ends_with(next)),
+    ] if *shown == format!("{}{next}", dure_app::CODEX_CLOUD_CONTACT_LOST)),
         "{:?}",
         timeline.items
     );
@@ -1327,7 +1332,7 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new()).latest_failure
+        project(&chat_binding, *page, &BTreeSet::new(), false).latest_failure
     };
     let failure = |user_input: Option<&str>| {
         Some(AgentChatLatestFailure {
@@ -1447,7 +1452,7 @@ fn a_message_queued_again_crosses_once() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new())
+        project(&chat_binding, *page, &BTreeSet::new(), false)
     };
     let ended = AgentChatItem::Status {
         sequence: 4,
@@ -1568,7 +1573,7 @@ fn messages_of_one_cut_turn_queued_again_cross_once() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new()).items
+        project(&chat_binding, *page, &BTreeSet::new(), false).items
     };
     let ended = AgentChatItem::Status {
         sequence: 5,
@@ -1680,7 +1685,7 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new())
+        project(&chat_binding, *page, &BTreeSet::new(), false)
     };
     let crossed = |rows: Vec<Value>| projected(rows, Value::Null).items;
     let message = |text: &str| AgentChatItem::Message {
@@ -2971,6 +2976,111 @@ fn answered(body: &Value) -> Result<Value, BackendFailure> {
     }}))
 }
 
+/// Read the negotiated card and answer it through the same entry point as dispatch.
+fn file_approval(diff: &'static str, visible: bool, proof: bool) {
+    let backend = Scripted::new(move |operation, body| {
+        let mut binding = binding();
+        binding["providerId"] = json!("codex");
+        match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion":1, "binding":binding})),
+            "agent_conversation.read" => {
+                let mut read = page(true);
+                read["page"]["binding"] = binding;
+                read["page"]["pendingRequests"][0]["request"]["payload"] = json!({
+                    "presentation":{"whole":true,"files":[{"path":"a","change":"update"}]},
+                    "input":{"changes":[{"path":"a","kind":{"type":"update"},"diff":diff}]},
+                    "providerRequest":{"method":"item/fileChange/requestApproval"}
+                });
+                Ok(json!({"schemaVersion":1, "read":read}))
+            }
+            "agent_conversation.answer_pending" => answered(body),
+            other => panic!("unexpected {other}"),
+        }
+    });
+    let chats = chats(&backend);
+    let serve = |request| {
+        answer_request(
+            Some(&chats),
+            |_| BoxRoute::Local,
+            &request,
+            &crate::permission::PhonePermission::always(),
+            true,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let timeline = serve(HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: None,
+    });
+    let card = &shown(read_timeline(&mut timeline.as_slice()).unwrap()).pending[0];
+    let AgentChatPendingKind::Permission {
+        files,
+        whole_with_files,
+        whole,
+        summary,
+        ..
+    } = &card.kind
+    else {
+        panic!("expected a file approval")
+    };
+    assert_eq!(files[0].diff.as_deref(), visible.then_some(diff));
+    assert!(!whole);
+    assert_eq!(*whole_with_files, visible);
+    assert_eq!(
+        summary
+            .as_deref()
+            .is_some_and(|s| s.contains("\"changes\"")),
+        !visible
+    );
+    let frame = serve(HubRequest::AgentChatAnswerV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        action_id: "answer-1".into(),
+        request_id: card.request_id.clone(),
+        answer: AgentChatAnswer::Permission {
+            allow: true,
+            shown: Some(AllowShown {
+                scope: "once".into(),
+                files: true,
+                diffs: proof,
+                partial: false,
+                rule: None,
+            }),
+        },
+    });
+    let result = read_action(&mut frame.as_slice()).unwrap();
+    let writes = backend.bodies_of("agent_conversation.answer_pending");
+    if visible && proof {
+        assert_eq!(result.state, AgentChatActionState::Done);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["answer"], json!({"decision":"allow"}));
+    } else {
+        assert_eq!(
+            result.reason,
+            Some(AgentChatRefusalReason::AnswerOnComputer)
+        );
+        assert!(writes.is_empty());
+    }
+}
+
+#[test]
+fn chat_diffs_can_be_allowed_after_a_blank_context_line() {
+    file_approval("@@ -1,2 +1,2 @@\n \n-old\n+new\n", true, true);
+}
+
+#[test]
+fn chat_diffs_refuse_a_paths_only_proof_for_a_tabbed_change() {
+    file_approval("@@ -1 +1 @@\n-old\n+\tnew\n", true, false);
+}
+
+#[test]
+fn chat_diffs_refuse_allow_even_with_a_proof_when_the_diff_was_withheld() {
+    file_approval("@@ -1 +1 @@\n-old\n+new \n", false, true);
+}
+
 #[test]
 fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     let backend = backend(true, |operation, body| match operation {
@@ -3016,6 +3126,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         }),
     ] {
         let refused = allow(shown);
@@ -3044,6 +3155,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
         partial: false,
         rule: None,
         files: false,
+        diffs: false,
     }));
     assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
     assert_eq!(
@@ -3388,6 +3500,7 @@ fn a_removed_phone_writes_nothing_to_a_chat() {
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         });
         answer(
             &chats,

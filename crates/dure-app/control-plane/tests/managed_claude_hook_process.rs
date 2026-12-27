@@ -58,7 +58,7 @@ import json, sys, time
 assert sys.argv[1:] == ["--no-autostart", "internal-hmux-managed-agent-state-report"], sys.argv
 size = int.from_bytes(sys.stdin.buffer.read(4), "big")
 request = json.loads(sys.stdin.buffer.read(size))
-open({record}, "a").write(request["claudeHook"]["event"]["hook_event_name"] + "\n")
+open({record}, "a").write(request["claudeHook"]["event"].get("hook_event_name", "<missing>") + "\n")
 time.sleep({delay})
 body = {answer}.encode()
 sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
@@ -85,6 +85,14 @@ fn run_hook(runtime: Runtime, hold_input: bool) -> Run {
 }
 
 fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -> Run {
+    let report = serde_json::json!({
+        "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
+        "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
+    });
+    run_raw_hook(runtime, hold_input, report.to_string().as_bytes())
+}
+
+fn run_raw_hook(runtime: Runtime, hold_input: bool, report: &[u8]) -> Run {
     let scope = tempfile::tempdir().unwrap();
     let (home, dure) = (scope.path().join("home"), scope.path().join("dure"));
     for directory in [&home, &dure] {
@@ -127,11 +135,7 @@ fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -
     let held = if hold_input {
         Some(input)
     } else {
-        let report = serde_json::json!({
-            "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
-            "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
-        });
-        input.write_all(report.to_string().as_bytes()).unwrap();
+        input.write_all(report).unwrap();
         // Closing stdin ends the event, as Claude does.
         drop(input);
         None
@@ -175,6 +179,47 @@ fn assert_failed(run: &Run, code: &str) {
         stderr(&run.output)
     );
     assert!(run.elapsed < CLAUDE_HOOK_TIMEOUT, "{:?}", run.elapsed);
+}
+
+#[test]
+fn invalid_input_still_fails_with_the_lost_report_diagnostic() {
+    let mut oversized =
+        br#"{"hook_event_name":"PermissionRequest","tool_name":"Write","tool_input":{"content":""#
+            .to_vec();
+    let suffix = br#""}}"#;
+    oversized.resize(8 * 1024 * 1024 + 1 - suffix.len(), b'x');
+    oversized.extend_from_slice(suffix);
+    for (name, raw) in [
+        ("empty", b"".as_slice()),
+        ("invalid", b"{"),
+        ("cut off", br#"{"hook_event_name":"PermissionRequest","#),
+        ("unquoted", b"PreCompact"),
+        ("oversized", oversized.as_slice()),
+    ] {
+        let run = run_raw_hook(ANSWERING, false, raw);
+        assert_eq!(run.output.status.code(), Some(1), "{name}");
+        assert_eq!(
+            stderr(&run.output),
+            "dure-control-plane: managed_hook_input_invalid\n",
+            "{name}"
+        );
+        assert!(
+            run.output.stdout.is_empty() && run.reported.is_empty(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_nameless_object_still_reaches_the_broker() {
+    let run = run_raw_hook(
+        ANSWERING,
+        false,
+        br#"{"session_id":"fixture-conversation"}"#,
+    );
+    assert_eq!(run.reported, ["<missing>"]);
+    assert_eq!(run.output.status.code(), Some(0));
+    assert!(run.output.stdout.is_empty() && run.output.stderr.is_empty());
 }
 
 #[test]
@@ -391,5 +436,195 @@ fn a_hook_with_nothing_to_wait_for_ends_with_its_report() {
         assert!(output.status.success(), "{}", stderr(&output));
         assert!(output.stdout.is_empty(), "{answer}: {event}");
         assert_eq!(runs.len(), 1, "{answer}: {event}");
+    }
+}
+
+#[path = "../../../../src-tauri/src/managed_hook_rendering.rs"]
+mod managed_hook_rendering;
+
+#[test]
+fn existing_claude_settings_still_load_without_pre_compact() {
+    let mut settings = dure_app::claude_managed_hook_settings_v1("/managed/hook.sh");
+    let hook = settings["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("PreCompact")
+        .unwrap();
+    assert!(
+        hook[0]["hooks"][0]["timeout"].as_u64().unwrap() * 1000
+            > dure_app::CLAUDE_PRE_COMPACT_SEARCH_MS_V1
+    );
+    let old = dure_provider_profile::claude_settings::read(&settings.to_string()).unwrap();
+    assert_eq!(old["hooks"], settings["hooks"]);
+}
+
+#[test]
+fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
+    use serde_json::json;
+    let instruction = include_str!("../../resources/claude-compact-instruction.txt").trim();
+    assert!(!instruction.is_empty() && instruction.chars().count() < 10_000);
+    let summary = |n| {
+        json!({"type":"user", "sessionId":"current", "isCompactSummary":true,
+        "message":{"role":"user", "content":"가".repeat(n)}})
+        .to_string()
+    };
+    let long = summary(100_001);
+    let exact = summary(100_000);
+    let old = format!("{long}\n{exact}\n");
+    let broken =
+        format!("{long}\n{{\"isCompactSummary\":true,}}\nordinary\n{{\"isCompactSummary\":");
+    let sidechain = format!(
+        "{long}\n{}",
+        r#"{"type":"user","isCompactSummary":true,"isSidechain":true,"message":{"content":"short"}}"#
+    );
+    let invalid_text = format!(
+        "{long}\n{}",
+        r#"{"type":"user","isCompactSummary":true,"message":{"content":"\ud83d"}}"#
+    );
+    let invalid_long = long.replace("가\"", r#"\ud83d""#);
+    // Put the middle of the key exactly one part from EOF.
+    let split = format!(
+        "{long}\n{}",
+        "x".repeat(1024 * 1024 - (long.len() - long.find("isCompactSummary").unwrap() - 5) - 1)
+    );
+    let other = long.replace("current", "other");
+    let tail = format!(
+        "{long}\n{}\n",
+        json!({"type":"assistant","message":{"content":"y".repeat(80_000)}})
+    );
+    let blocks = json!({"type":"user","isCompactSummary":true,"message":{"content":[
+        {"type":"text","text":"👋".repeat(100_001)}]}})
+    .to_string();
+    let cases = [
+        ("automatic", long.as_str(), json!({}), true),
+        (
+            "manual",
+            &tail,
+            json!({"trigger":"manual","custom_instructions":""}),
+            true,
+        ),
+        ("blocks", &blocks, json!({}), true),
+        ("exact", &exact, json!({}), false),
+        ("latest", &old, json!({}), false),
+        (
+            "own words",
+            &long,
+            json!({"custom_instructions":"keep this"}),
+            false,
+        ),
+        ("spaces", &long, json!({"custom_instructions":" "}), false),
+        (
+            "invalid instructions",
+            &long,
+            json!({"custom_instructions":false}),
+            false,
+        ),
+        ("child", &long, json!({"agent_id":"sub"}), false),
+        ("other session", &other, json!({}), false),
+        (
+            "no flag",
+            r#"{"type":"user","message":{"content":"ordinary"}}"#,
+            json!({}),
+            false,
+        ),
+        ("damaged and partial lines", &broken, json!({}), true),
+        ("split key", &split, json!({}), true),
+        ("missing instructions", &long, json!({}), false),
+        ("broken input", &long, json!({}), false),
+        ("unknown trigger", &long, json!({"trigger":"other"}), false),
+        ("unreadable newest summary", &invalid_text, json!({}), false),
+        ("unreadable long summary", &invalid_long, json!({}), false),
+        ("child summary", &sidechain, json!({}), true),
+        (
+            "unreadable",
+            "",
+            json!({"transcript_path":"/nonexistent/record"}),
+            false,
+        ),
+        ("without Host", &long, json!({}), true),
+    ];
+    let scope = tempfile::tempdir().unwrap();
+    let root = scope.path();
+    let transcript = root.join("current.jsonl");
+    let runtime = root.join("hmux-runtime");
+    write_fixture_executable(&runtime, "#!/bin/sh\ntouch broker-started\n");
+    let hook = root.join("managed-claude-hook.py");
+    let rendered =
+        managed_hook_rendering::render_managed_provider_hook_script(runtime.to_str().unwrap())
+            .unwrap();
+    write_fixture_executable(&hook, rendered);
+    for (case, record, extra, ask) in cases {
+        std::fs::write(&transcript, record).unwrap();
+        let mut event = json!({"hook_event_name":"PreCompact","session_id":"current","trigger":"auto",
+            "custom_instructions":null, "transcript_path":transcript});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        if case == "missing instructions" {
+            event.as_object_mut().unwrap().remove("custom_instructions");
+        }
+        let input = if case == "broken input" {
+            r#"{"hook_event_name":"PreCompact","#.to_owned()
+        } else {
+            event.to_string()
+        };
+        for form in ["native", "python", "remote"] {
+            let mut command = if form == "native" {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+                command.arg("managed-claude-hook");
+                command
+            } else {
+                let mut command = if form == "remote" {
+                    Command::new(&hook)
+                } else {
+                    let mut python = Command::new("python3");
+                    python.arg(&hook);
+                    python
+                };
+                command.args(["claude", "--managed-direct", "--terminal-events"]);
+                command
+            };
+            command.env_clear();
+            if case != "without Host" {
+                command
+                    .envs(FENCE)
+                    .env("DURE_HMUX_RUNTIME_EXECUTABLE", &runtime);
+            }
+            let mut child = command
+                .env("HOME", root)
+                .env("DURE_HOME", root)
+                .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(0), "{case} {form}");
+            assert!(
+                output.stderr.is_empty(),
+                "{case} {form}: {}",
+                stderr(&output)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                if ask {
+                    format!("{instruction}\n")
+                } else {
+                    String::new()
+                },
+                "{case} {form}"
+            );
+            assert!(!root.join("broker-started").exists(), "{case} {form}");
+        }
     }
 }

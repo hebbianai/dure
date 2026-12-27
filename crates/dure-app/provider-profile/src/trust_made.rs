@@ -4,7 +4,8 @@
 //! is nothing to ask them about. The ledger keeps which directory it was made
 //! for: the entry goes with the agent or the folder, and never returns.
 
-use std::os::unix::fs::MetadataExt;
+use crate::platform::ledger_id;
+use dure_private_files::Entry;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -12,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::trust_grants::{claude_lock, target, write_entry};
 use crate::trust_ledger::TrustLedger;
 use crate::{
-    account_folders, antigravity_trust, keeps_workspace_trust,
-    prepare_provider_default_profile_state,
+    antigravity_trust, keeps_workspace_trust, prepare_provider_default_profile_state,
+    shared_accounts,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -39,9 +40,11 @@ impl MadeFolder {
     /// Whether the entry still names the directory Dure made. One that can't be
     /// looked at now may.
     fn is_there(&self) -> bool {
-        match std::fs::symlink_metadata(&self.folder) {
+        match Entry::at(Path::new(&self.folder)) {
             Ok(folder) => {
-                folder.is_dir() && (folder.dev(), folder.ino()) == (self.device, self.inode)
+                folder.metadata().is_dir()
+                    && !folder.is_link()
+                    && ledger_id(&folder) == (self.device, self.inode)
             }
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         }
@@ -63,14 +66,18 @@ pub fn trust_made_folder(
         return Ok(false);
     }
     let (record, settings) = target(dure_home, platform_home, provider, account)?;
+    let folder = dunce::simplified(folder);
     let entry = folder
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
-    let made = std::fs::symlink_metadata(folder).map_err(|error| error.to_string())?;
-    let private = made.is_dir()
-        && made.uid() == unsafe { libc::geteuid() }
-        && made.mode() & 0o777 == 0o700
-        && folder.canonicalize().ok().as_deref() == Some(folder);
+    let made = Entry::at(folder).map_err(|error| error.to_string())?;
+    let private = made.metadata().is_dir()
+        && !made.is_link()
+        && made.owner_only()
+        && crate::trust_file::is_canonical(folder);
+    // Owner-only also includes 0500. A made folder must have exactly 0700.
+    #[cfg(unix)]
+    let private = private && std::os::unix::fs::MetadataExt::mode(made.metadata()) & 0o777 == 0o700;
     if !private {
         return Err("the folder is not the private one Dure made".into());
     }
@@ -81,13 +88,14 @@ pub fn trust_made_folder(
     if (record.read)(&settings, folder)? {
         return Ok(false);
     }
+    let (device, inode) = ledger_id(&made);
     let row = MadeFolder {
         agent: agent.into(),
         provider: provider.into(),
         account: account.map(str::to_string),
         folder: entry.into(),
-        device: made.dev(),
-        inode: made.ino(),
+        device,
+        inode,
         ended: false,
         later: serde_json::Map::new(),
     };
@@ -129,9 +137,10 @@ pub fn settle_made_trust(
     folder: &Path,
 ) -> Result<(), String> {
     // By either name: the folder's own, or one a link took over since.
-    let canonical = folder.canonicalize().ok();
+    let folder = dunce::simplified(folder);
+    let canonical = dunce::canonicalize(folder).ok();
     let names = |row: &MadeFolder| {
-        let made = Path::new(&row.folder);
+        let made = dunce::simplified(Path::new(&row.folder));
         folder == made || canonical.as_deref() == Some(made)
     };
     if !TrustLedger::peek_made(dure_home).iter().any(names) {
@@ -180,10 +189,7 @@ fn settle(
     // Claude's accounts share what is trusted in one of them, also once that one
     // was removed. The copies in agy's accounts are claims of their own.
     let files = if record.carry.is_none() {
-        record.files(
-            platform_home,
-            &account_folders(&dure_home.join("accounts"))?,
-        )
+        record.files(platform_home, &shared_accounts(dure_home)?)
     } else {
         vec![settings]
     };

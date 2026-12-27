@@ -167,3 +167,22 @@ pub struct AntigravityUsageBucket {
 pub struct AntigravityUsageReading {
     pub buckets: Vec<AntigravityUsageBucket>,
 }
+
+/// What Grok Build's check read: the use of the plan of the person's own
+/// login, and whose plan it is.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrokUsageReading {
+    /// The login's email, when the program named it in the same check.
+    pub email: Option<String>,
+    /// The plan's name, as the program shows it.
+    pub plan: Option<String>,
+    /// How often the plan's allowance starts over, such as `weekly`.
+    pub period: Option<String>,
+    /// Always present in a successful reading.
+    pub used_percent: Option<f64>,
+    /// Epoch seconds; `None` when the program reports no reset.
+    pub resets_at: Option<u64>,
+    /// The account goes on past its plan without a limit, paid by use.
+    pub unlimited_past_plan: bool,
+}

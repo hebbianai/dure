@@ -795,6 +795,7 @@ fn with_scan<T>(
     limits: &Limits,
     read: impl FnOnce(&Scan) -> T,
 ) -> Option<T> {
+    let conversation_file = dunce::simplified(conversation_file);
     let mut scans = scans().lock().ok()?;
     if scans.len() >= MAX_SCANS && !scans.contains_key(conversation_file) {
         scans.clear();
@@ -1313,6 +1314,7 @@ fn tallies() -> &'static Mutex<HashMap<PathBuf, Tally>> {
 /// most `max_bytes` more of the file per call; `None` until the whole file
 /// has been counted, so a partial sum is never shown.
 fn output_tokens(transcript: &Path, max_bytes: u64) -> Option<u64> {
+    let transcript = dunce::simplified(transcript);
     let mut file = fs::File::open(transcript).ok()?;
     let length = file.metadata().ok().filter(fs::Metadata::is_file)?.len();
     let mut tallies = tallies().lock().ok()?;

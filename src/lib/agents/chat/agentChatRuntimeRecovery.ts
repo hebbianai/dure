@@ -16,6 +16,7 @@ import {
 	observedProviderExit,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 import { resumeLoginRefusal } from "@/lib/agents/ownLoginCause";
+import { FOLDER_GONE } from "@/lib/agents/startStepWords";
 import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
@@ -173,6 +174,11 @@ function refusalOf(error: unknown): AgentChatRefusal {
 	const message = agentChatErrorMessage(error);
 	if (!(error instanceof DureBackendRequestError))
 		return { code: message, message };
+	if (
+		dureBackendRefused(error, "agent_conversation_request_invalid") &&
+		error.details?.reasonCode === FOLDER_GONE
+	)
+		return { code: error.code, message, folderGone: true };
 	const login = resumeLoginRefusal(
 		error.details?.reasonCode,
 		error.details?.reasonCheck,

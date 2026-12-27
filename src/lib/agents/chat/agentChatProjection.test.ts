@@ -1161,6 +1161,36 @@ describe("agent chat projection", () => {
 		expect(state({ ...lost, kind: "other" })).toMatchObject({ state: "interrupted" });
 	});
 
+	it("says of a lost cloud turn whether the answer Dure asked for came (#4436)", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const detail = { kind: "codex_cloud_contact_lost", reason: "Lost", cause: "Restarted", resumable: true, followed: true };
+		const exit = lifecycleRow(3, "session_exited", ids, JSON.stringify(detail));
+		const id = `cloud-answer-${exit.item.itemId}`;
+		const queued = (sequence: number, state: "queued" | "dispatched" | "canceled", clientMessageId = id) => {
+			const one = row(sequence);
+			one.item = { ...one.item, turnId: null, clientMessageId, body: { type: "queued_input", state } };
+			return one;
+		};
+		const asked = { turnId: "turn-2", clientMessageId: id };
+		const became = (...after: AgentTimelineRowV1[]) =>
+			projectAgentChatTranscript([
+				lifecycleRow(1, "session_ready"),
+				lifecycleRow(2, "turn_started", ids),
+				exit,
+				lifecycleRow(4, "session_ready", ids),
+				...after,
+			]).flatMap((block) => (block.kind === "row" && block.row.timeline.item.itemId === exit.item.itemId ? [block.row.lostAnswer] : []));
+		const runs = [queued(5, "queued"), queued(6, "dispatched"), lifecycleRow(7, "turn_started", asked)];
+		expect(became()).toEqual([undefined]);
+		expect(became(queued(5, "queued"))).toEqual([undefined]);
+		expect(became(...runs)).toEqual([undefined]);
+		expect(became(...runs, lifecycleRow(8, "turn_completed", asked))).toEqual(["arrived"]);
+		expect(became(...runs, lifecycleRow(8, "turn_completed", asked), lifecycleRow(9, "turn_started", { turnId: "turn-3", clientMessageId: "message-3" }))).toEqual(["arrived"]);
+		expect(became(...runs, lifecycleRow(8, "turn_failed", asked))).toEqual(["missed"]);
+		expect(became(queued(5, "queued"), queued(6, "canceled"))).toEqual(["missed"]);
+		expect(became(lifecycleRow(5, "turn_started", { turnId: "turn-3", clientMessageId: "message-3" }))).toEqual(["missed"]);
+	});
+
 	it("shows where a cloud turn's changes are below that turn", () => {
 		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
 		const result = row(4);
