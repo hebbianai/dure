@@ -353,14 +353,33 @@ fn the_next_message_waits_until_the_line_let_the_last_one_go() {
 
 /// During a turn Claude 2.1.358 queues the message, and its empty prompt then
 /// shows a hint in a grey of its own, with the first letter in reverse video.
+fn hint(replay: &mut TerminalReplay) {
+    draws(
+        replay,
+        b"\x1b[28;3H\x1b[7mP\x1b[27m\x1b[38;5;240mress up to edit queued messages\x1b[39m\x1b[28;3H",
+    );
+}
+
+/// What the person types over that hint is theirs, not a message left there.
+#[test]
+fn a_draft_typed_at_the_hint_is_not_reported_as_a_waiting_message() {
+    let mut replay = at_its_prompt(WORKING);
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, LEFT);
+    shows(&mut replay, EMPTY);
+    hint(&mut replay);
+    replay.record_controller_key_input();
+    types(&mut replay, "2");
+    shows(&mut replay, &["2"]);
+    replay
+        .expire_agent_runtime_state(Instant::now() + LONG)
+        .unwrap();
+    assert!(!replay.message_left_on_line());
+    assert!(!replay.held_agent_prompts.holds_any());
+}
+
 #[test]
 fn a_hint_at_the_empty_prompt_says_the_message_was_taken() {
-    let hint = |replay: &mut TerminalReplay| {
-        draws(
-            replay,
-            b"\x1b[28;3H\x1b[7mP\x1b[27m\x1b[38;5;240mress up to edit queued messages\x1b[39m\x1b[28;3H",
-        );
-    };
     let mut replay = at_its_prompt(WORKING);
     for message in ["Compare these.", "Then report the result."] {
         submits(&mut replay, SubmitWrite::Admitted);

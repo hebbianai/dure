@@ -1927,7 +1927,7 @@ pub(crate) fn result_message(
         // each one sent again joins them. A plain guarded send is refused
         // and kept nowhere. Dure never sends or clears a person's text.
         ChildOutcomeV1::HeldPrompts => format!(
-            "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. If that text is a message you sent, the agent never took it, and `dure enter {name} --ignore-draft` submits it once nothing else stands there. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
+            "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. The exception is a message you sent that still stands there: the agent never took it, and `dure enter {name} --ignore-draft` submits it once nothing else stands there. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
         ),
         ChildOutcomeV1::TurnCompleted | ChildOutcomeV1::Error => match limit {
             // Work sent before the reset starts a turn that stops the same way.
@@ -2736,7 +2736,7 @@ mod tests {
         assert_eq!(
             body,
             "Your child Run **fix-12** has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal.\n\
-             \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. If that text is a message you sent, the agent never took it, and `dure enter fix-12 --ignore-draft` submits it once nothing else stands there. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
+             \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. The exception is a message you sent that still stands there: the agent never took it, and `dure enter fix-12 --ignore-draft` submits it once nothing else stands there. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
              Agent `agent-1` · Run `operation-1` · outcome `held_prompts`.\n"
         );
     }

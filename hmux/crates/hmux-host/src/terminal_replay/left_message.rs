@@ -156,11 +156,12 @@ impl TerminalReplay {
     }
 
     /// A key reached the program: the Host writes no Enter for the message. At
-    /// a prompt that shows empty, the text that follows is the person's, not
-    /// the message, so the Host stops following it.
+    /// a prompt that shows empty, or only a hint, the text that follows is the
+    /// person's, not the message, so the Host stops following it. So is a
+    /// queued message that key brings back to edit.
     pub(super) fn leave_sent_message_to_person(&mut self) {
         self.sent_message
-            .take_if(|sent| sent.line == Some(MessageLine::Empty));
+            .take_if(|sent| matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint)));
         if let Some(sent) = &mut self.sent_message {
             sent.enter = HostEnter::Spent;
         }
