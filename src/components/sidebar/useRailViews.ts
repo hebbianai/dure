@@ -1,70 +1,43 @@
-// The rail's one store touchpoint for which views it shows (#2847): it reads
-// each view's signals, places every view through lib/sidebar/railViews and
-// writes the marks. ActivityRail only renders what this returns.
-import { useEffect, useMemo, useState } from "react";
+// The rail's one store touchpoint for which views it shows (#2847, #4620): it
+// reads each view's signals, places every view through lib/sidebar/railViews
+// and writes explicit pin/hide marks. ActivityRail only renders what this returns.
+import { useMemo } from "react";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
-import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { usePluginsEnabled } from "@/lib/plugins/usePluginPermissionWorkspace";
 import { pluginWorkspaceContext } from "@/lib/plugins/pluginWorkspace";
 import {
-	GITHUB_PLUGIN_ID,
-	RAIL_VIEWS,
+	RAIL_VIEWS_EXPLICIT_VERSION,
 	type RailViewId,
 	type RailViewPlace,
 	railView,
 	railViewAvailable,
-	railViewMarksKeptForContent,
 	railViewPlace,
+	railViewRule,
 	withRailViewMark,
 } from "@/lib/sidebar/railViews";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
-async function hasSchedule(): Promise<boolean> {
-	return (await createScheduleClient().list()).schedules.length > 0;
-}
-
-/** Asks, while `asking`, whether a view whose items live on the backend has
- * one: once now, and again each time the window comes back, since items come
- * while the app runs (such as a schedule an agent made). A failed
- * read finds nothing: the view stays in "More". */
-function useFound(asking: boolean, find: () => Promise<boolean>): boolean {
-	const [found, setFound] = useState(false);
-	useEffect(() => {
-		if (!asking) return;
-		let current = true;
-		const ask = () => {
-			Promise.resolve()
-				.then(find)
-				.then(
-					(value) => {
-						if (current && value) setFound(true);
-					},
-					() => undefined,
-				);
-		};
-		ask();
-		window.addEventListener("focus", ask);
-		return () => {
-			current = false;
-			window.removeEventListener("focus", ask);
-		};
-	}, [asking, find]);
-	return found;
-}
-
 function markRailView(key: string, mark: "shown" | "hidden") {
 	const state = useStore.getState();
-	if (state.uiPrefs.railViews[key] === mark) return;
-	state.setUiPrefs({ railViews: withRailViewMark(state.uiPrefs.railViews, key, mark) });
+	if (
+		state.uiPrefs.railViews[key] === mark &&
+		state.uiPrefs.railViewsVersion === RAIL_VIEWS_EXPLICIT_VERSION
+	) {
+		return;
+	}
+	state.setUiPrefs({
+		railViews: withRailViewMark(state.uiPrefs.railViews, key, mark),
+		railViewsVersion: RAIL_VIEWS_EXPLICIT_VERSION,
+	});
 }
 
-/** The plugin views a person can see here: GitHub's, which needs no turning
- * on, and any other once its plugin is turned on for this local workspace.
- * The rail, "More" and search read this one gate; it grants no access. */
+/** The plugin views a person can see here: any contributed plugin view once its
+ * plugin is turned on for this local workspace. The rail, "More" and search
+ * read this one gate; it grants no access. */
 export function usePluginViewsShown(
 	containers: readonly DurePluginViewContainer[],
 ): DurePluginViewContainer[] {
@@ -75,17 +48,12 @@ export function usePluginViewsShown(
 		return workspace?.source === "local" ? workspace.root : null;
 	}, [focus, projects]);
 	const enabled = usePluginsEnabled(
-		containers
-			.map((contribution) => contribution.plugin.manifest.id)
-			.filter((id) => id !== GITHUB_PLUGIN_ID),
+		containers.map((contribution) => contribution.plugin.manifest.id),
 		workspaceRoot,
 	);
 	return useMemo(
 		() =>
-			containers.filter(
-				({ plugin }) =>
-					plugin.manifest.id === GITHUB_PLUGIN_ID || enabled.has(plugin.manifest.id),
-			),
+			containers.filter(({ plugin }) => enabled.has(plugin.manifest.id)),
 		[containers, enabled],
 	);
 }
@@ -94,7 +62,7 @@ export interface RailViewsProjection {
 	place: (id: RailViewId) => RailViewPlace;
 	/** The plugin views the person can see, those placed at `place`. */
 	plugins: (place: RailViewPlace) => DurePluginViewContainer[];
-	/** Keeps a view's icon on the rail: a view id or a plugin view's key. */
+	/** Explicitly pins a view's icon onto the rail: a view id or a plugin view's key. */
 	keep: (key: string) => void;
 	hide: (key: string) => void;
 }
@@ -111,7 +79,6 @@ export function useRailViews({
 	const shownPlugins = usePluginViewsShown(pluginContainers);
 	const mode = useInterfaceMode();
 	const channels = useChannelsTabShown();
-	// The main window alone keeps views for content.
 	const main = isMainWindow();
 	const available = (id: RailViewId) => {
 		const view = railView(id);
@@ -120,51 +87,24 @@ export function useRailViews({
 			railViewAvailable(view, { mode, teamSpace: channels, mainWindow: main })
 		);
 	};
-	const asking = (id: RailViewId) => main && available(id) && !marks[id];
-	const server = useStore((state) => state.sshHosts.length > 0);
-	const schedule = useFound(asking("automations"), hasSchedule);
-	const content: Partial<Record<RailViewId, boolean>> = {
-		channels,
-		ssh: server,
-		automations: schedule,
-		// A plugin the person added, not one that comes with Dure.
-		extension: pluginContainers.some(
-			(contribution) => contribution.plugin.distribution === "installed",
-		),
-	};
-	const keptForContent = RAIL_VIEWS.filter(
-		(view) => view.rule === "content" && available(view.id) && content[view.id],
-	)
-		.map((view) => view.id)
-		.join(" ");
-	useEffect(() => {
-		if (!main || !keptForContent) return;
-		const state = useStore.getState();
-		const next = railViewMarksKeptForContent(
-			state.uiPrefs.railViews,
-			keptForContent.split(" "),
-		);
-		if (next) state.setUiPrefs({ railViews: next });
-	}, [main, keptForContent]);
 	return {
 		place: (id) => {
 			const view = railView(id);
 			return view
-				? railViewPlace(view.rule, marks[id], {
+				? railViewPlace(railViewRule(view, main), marks[id], {
 						available: available(id),
-						content: content[id],
 						waiting: waiting.has(id),
 					})
 				: "none";
 		},
-		// GitHub's view starts in "More"; another plugin's, on the rail.
+		// Plugin views start in "More" until explicitly pinned.
 		plugins: (place) =>
 			shownPlugins.filter(
 				(contribution) =>
 					railViewPlace(
-						contribution.plugin.manifest.id === GITHUB_PLUGIN_ID ? "more" : "content",
+						"more",
 						marks[pluginSidebarContainerKey(contribution)],
-						{ available: true, content: true },
+						{ available: true },
 					) === place,
 			),
 		keep: (key) => markRailView(key, "shown"),

@@ -62,10 +62,20 @@ struct Stream {
     cover: usize,
 }
 
+/// A message that says the turn failed, if nothing follows it in the turn.
+struct Failure {
+    update: Value,
+    context: TurnContext,
+    replayed: bool,
+}
+
 /// The agent's updates, as a sequence of timeline changes.
 pub(super) struct Projection {
     session: String,
     open: Option<Stream>,
+    /// Kept off the timeline until the turn goes on, which makes it text, or
+    /// ends with it.
+    failure: Option<Failure>,
     /// How many streams each message has had. A message the agent resumes
     /// after a tool goes on in a new row, numbered the same way when a
     /// reattach reads its turn again.
@@ -81,6 +91,7 @@ impl Projection {
         Self {
             session: session.to_owned(),
             open: None,
+            failure: None,
             segments: BTreeMap::new(),
             held: timeline
                 .rows
@@ -110,28 +121,43 @@ impl Projection {
             return Ok(Vec::new());
         }
         let update = &params["update"];
-        Ok(match update.get("sessionUpdate").and_then(Value::as_str) {
-            Some("agent_message_chunk") => self.chunk(
-                update,
-                AgentTimelineTextKindV1::Assistant,
-                context,
-                replayed,
-                at,
-            )?,
-            Some("agent_thought_chunk") => self.chunk(
-                update,
-                AgentTimelineTextKindV1::Reasoning,
-                context,
-                replayed,
-                at,
-            )?,
-            Some("tool_call" | "tool_call_update") => {
-                let mut changes = self.finish(at);
-                changes.extend(self.tool(update, context, at)?);
-                changes
+        let shown = update.get("sessionUpdate").and_then(Value::as_str);
+        let mut changes = match shown {
+            // A replay leaves out empty chunks, so the live stream does too.
+            Some("agent_message_chunk" | "agent_thought_chunk") if chunk_text(update).is_none() => {
+                return Ok(Vec::new());
+            }
+            Some(
+                "agent_message_chunk"
+                | "agent_thought_chunk"
+                | "tool_call"
+                | "tool_call_update"
+                | "plan",
+            ) => self.release_failure(at)?,
+            _ => return Ok(Vec::new()),
+        };
+        match shown {
+            Some("agent_message_chunk") => {
+                if let Some(context) = context
+                    && failure_words(update).is_some()
+                    && self.opens_message(update)
+                {
+                    self.failure = Some(Failure {
+                        update: update.clone(),
+                        context: context.clone(),
+                        replayed,
+                    });
+                } else {
+                    let kind = AgentTimelineTextKindV1::Assistant;
+                    changes.extend(self.chunk(update, kind, context, replayed, at)?);
+                }
+            }
+            Some("agent_thought_chunk") => {
+                let kind = AgentTimelineTextKindV1::Reasoning;
+                changes.extend(self.chunk(update, kind, context, replayed, at)?);
             }
             Some("plan") => {
-                let mut changes = self.finish(at);
+                changes.extend(self.finish(at));
                 let entries = update.get("entries").cloned().unwrap_or_else(|| json!([]));
                 let turn = context.map_or("", |turn| turn.client_message_id.as_str());
                 let key = format!("plan:{turn}:{}", digest(&entries.to_string()));
@@ -139,10 +165,41 @@ impl Projection {
                     value: json!({ "steps": entries }),
                 };
                 changes.push(Change::Row(item(&self.session, &key, context, body, at)?));
-                changes
             }
-            _ => Vec::new(),
-        })
+            _ => {
+                changes.extend(self.finish(at));
+                changes.extend(self.tool(update, context, at)?);
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Whether `update` starts a message, which it names.
+    fn opens_message(&self, update: &Value) -> bool {
+        update
+            .get("messageId")
+            .and_then(Value::as_str)
+            .is_some_and(|message| {
+                !self.segments.contains_key(message)
+                    && self
+                        .open
+                        .as_ref()
+                        .is_none_or(|open| open.message != message)
+            })
+    }
+
+    /// Shows the message kept as the turn's failure as the text it was.
+    fn release_failure(&mut self, at: i64) -> Result<Vec<Change>, Error> {
+        let Some(failure) = self.failure.take() else {
+            return Ok(Vec::new());
+        };
+        self.chunk(
+            &failure.update,
+            AgentTimelineTextKindV1::Assistant,
+            Some(&failure.context),
+            failure.replayed,
+            at,
+        )
     }
 
     /// A replay is over: what comes now is new.
@@ -150,7 +207,10 @@ impl Projection {
         if let Some(open) = &mut self.open {
             open.cover = 0;
         }
-        self.live.clear();
+        // A kept failure that becomes text may be text the store holds.
+        if self.failure.is_none() {
+            self.live.clear();
+        }
     }
 
     /// Ends the open stream, whose text becomes its row.
@@ -171,10 +231,22 @@ impl Projection {
         )]
     }
 
-    /// Ends a turn: its open text and the tools it left running.
-    pub(super) fn end_turn(&mut self, at: i64) -> Vec<Change> {
+    /// Ends a turn: its open text and the tools it left running. Returns the
+    /// words of the failure that ended a turn the agent answered as
+    /// `finished`.
+    pub(super) fn end_turn(
+        &mut self,
+        finished: bool,
+        at: i64,
+    ) -> Result<(Vec<Change>, Option<String>), Error> {
         self.tools.clear();
-        self.finish(at)
+        let words = self
+            .failure
+            .take_if(|_| finished)
+            .and_then(|failure| failure_words(&failure.update).map(str::to_owned));
+        let mut changes = self.release_failure(at)?;
+        changes.extend(self.finish(at));
+        Ok((changes, words))
     }
 
     fn chunk(
@@ -185,12 +257,7 @@ impl Projection {
         replayed: bool,
         at: i64,
     ) -> Result<Vec<Change>, Error> {
-        // A replay leaves out empty chunks, so the live stream does too.
-        let Some(text) = update
-            .pointer("/content/text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-        else {
+        let Some(text) = chunk_text(update) else {
             return Ok(Vec::new());
         };
         // An agent that names no message writes one per turn and kind.
@@ -346,18 +413,80 @@ impl Projection {
     }
 }
 
-/// How a turn ended, from its `session/prompt` answer, and the error row a
-/// failure adds: the reason as its code and the agent's own words.
+/// The text of a message or thought chunk that has any.
+fn chunk_text(update: &Value) -> Option<&str> {
+    let text = update.pointer("/content/text")?.as_str()?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// What a message says of the failure that ended its turn. agy 1.6.4 answers
+/// such a turn's prompt with `end_turn`, as any other's, and types the failure
+/// nowhere: it writes a last message, whole in one chunk, of a warning sign
+/// and the words on a line of their own (#1925).
+fn failure_words(update: &Value) -> Option<&str> {
+    let words = chunk_text(update)?
+        .strip_prefix("\n⚠ ")?
+        .strip_suffix('\n')?
+        .trim();
+    (!words.is_empty()).then_some(words)
+}
+
+/// agy's sentence for a used-up quota, which it says of the model that ran.
+const MODEL_QUOTA_WORDS: &str = "You have exhausted your quota on this model.";
+
+/// Why a turn that ended with `words` failed, and what to show of them. agy
+/// 1.6.4 types no limit, so its two ways to word one are read here: its own
+/// sentence for a quota the provider typed as used up, and the provider's
+/// refusal inside agy's wording, of which the provider's message is shown.
+/// Any other words are a failure (#1925).
+fn failure_reason(words: &str) -> (AgentTurnFailureReasonV1, &str) {
+    if words == MODEL_QUOTA_WORDS {
+        return (AgentTurnFailureReasonV1::UsageLimit, words);
+    }
+    let refused = words
+        .split_once("Error 429, Message: ")
+        .and_then(|(_, rest)| rest.split_once(", Status: RESOURCE_EXHAUSTED"))
+        .filter(|(message, _)| !message.trim().is_empty());
+    match refused {
+        Some((message, _)) => {
+            let used_up = ["usage limit reached", "quota reached"]
+                .iter()
+                .any(|limit| message.contains(limit));
+            let reason = if used_up {
+                AgentTurnFailureReasonV1::UsageLimit
+            } else {
+                AgentTurnFailureReasonV1::from_http_status(Some(429))
+            };
+            (reason, message)
+        }
+        None => (AgentTurnFailureReasonV1::ProviderError, words),
+    }
+}
+
+/// How a turn ended, from its `session/prompt` answer and the `failure` its
+/// last message told, and the rows a failure adds, each with its name: for a
+/// quota of the model that ran, that cause, and an error with the reason as
+/// its code and the agent's own words.
 pub(super) fn turn_end(
     answer: &Result<Value, JsonRpcSocketClientError>,
-) -> (TurnBoundary, Option<AgentTimelineItemBodyV1>) {
+    failure: Option<String>,
+) -> (TurnBoundary, Vec<(&'static str, AgentTimelineItemBodyV1)>) {
     let failed = |reason: AgentTurnFailureReasonV1, message: &str| {
+        let cause = (message == MODEL_QUOTA_WORDS).then(|| {
+            let cause = AgentTurnFailureCauseV1 {
+                error: Some(AGENT_MODEL_QUOTA_CAUSE_V1.into()),
+                status: None,
+                required_runtime_version: None,
+            };
+            ("cause", cause.into_body("provider.antigravity"))
+        });
+        let error = AgentTimelineItemBodyV1::Error {
+            code: reason.as_token().into(),
+            message: message.into(),
+        };
         (
             TurnBoundary::Failed(reason),
-            Some(AgentTimelineItemBodyV1::Error {
-                code: reason.as_token().into(),
-                message: message.into(),
-            }),
+            cause.into_iter().chain([("error", error)]).collect(),
         )
     };
     let reason = match answer {
@@ -374,8 +503,14 @@ pub(super) fn turn_end(
         Ok(result) => result.get("stopReason").and_then(Value::as_str),
     };
     let stopped = match reason {
-        Some("end_turn") => return (TurnBoundary::Completed, None),
-        Some("cancelled") => return (TurnBoundary::Canceled, None),
+        Some("end_turn") => match failure {
+            Some(words) => {
+                let (reason, words) = failure_reason(&words);
+                return failed(reason, words);
+            }
+            None => return (TurnBoundary::Completed, Vec::new()),
+        },
+        Some("cancelled") => return (TurnBoundary::Canceled, Vec::new()),
         Some("max_tokens") => "The model reached its output limit before it finished.".into(),
         Some("max_turn_requests") => {
             "The agent made as many model requests as one turn allows.".into()

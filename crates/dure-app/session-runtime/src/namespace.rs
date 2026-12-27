@@ -32,7 +32,12 @@ pub fn canonical_namespace_path(root: &Path) -> io::Result<PathBuf> {
                 .parent()
                 .filter(|path| !path.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
-            Ok(canonical_namespace_path(parent)?.join(name))
+            let parent = canonical_namespace_path(parent)?;
+            // Windows reports a name below a file as missing.
+            if parent.metadata().is_ok_and(|found| !found.is_dir()) {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            Ok(parent.join(name))
         }
         Err(error) => Err(error),
     }

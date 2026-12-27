@@ -597,6 +597,8 @@ pub struct TerminalReplay {
     synchronized_update: synchronized_update::SynchronizedUpdate,
     /// When the Host last read output of the program.
     last_output_at: Option<Instant>,
+    // A compaction keeps the underlying turn and prevents idle stops.
+    compaction: Option<agent_runtime::Compaction>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
@@ -1039,6 +1041,7 @@ impl TerminalReplay {
             program_status: Default::default(),
             synchronized_update: Default::default(),
             last_output_at: None,
+            compaction: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
@@ -1481,6 +1484,9 @@ impl TerminalReplay {
             conversation_id: observation.conversation_id,
             source: observation.source,
         };
+        if self.provider_conversation_identity.is_some() {
+            self.finish_compaction();
+        }
         self.provider_conversation_identity = Some(projection.clone());
         Ok(Some(projection))
     }
@@ -1600,10 +1606,11 @@ impl TerminalReplay {
         // A held or in-flight fresh brief owns the terminal reservation before
         // any other agent prompt, so an inbox wake that becomes eligible on
         // the same report waits for the brief instead of spending its one
-        // attempt.
+        // attempt. Nor does a prompt go in before the program has taken the
+        // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && !target.is_fresh()
-            && self.fresh_prompt_on_its_way(now)
+            && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))
         {
             return AgentPromptAdmission::Pending;
         }
@@ -1791,6 +1798,13 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
+        self.observe_compaction(&report, now);
+        if report.compaction.is_some() && report.activity == AgentRuntimeActivity::Waiting {
+            // Hook boundaries carry no turn evidence. Retain the original
+            // work id and working lease, even for SessionStart.
+            self.remember_report_causality(&report);
+            return self.publish_compaction(now);
+        }
         // Taken as delivered: the program says the same within milliseconds,
         // long before an identified completion settles.
         let review_ended = if delivered {
@@ -1859,11 +1873,12 @@ impl TerminalReplay {
                 self.provider_prompt = ProviderPrompt::default();
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 // Its approval's dialog takes no answer from outside any more.
-                let input_projection = if released || self.offered_dialog_changes(now) {
-                    self.republish_presentation(now)?.or(input_projection)
-                } else {
-                    input_projection
-                };
+                let input_projection =
+                    if released || self.compaction_changed() || self.offered_dialog_changes(now) {
+                        self.republish_presentation(now)?.or(input_projection)
+                    } else {
+                        input_projection
+                    };
                 return Ok(input_projection
                     .or(review_ended)
                     .map_or(AgentStateReportFold::NoOp, |projection| {
@@ -2063,11 +2078,12 @@ impl TerminalReplay {
             && self.acknowledge_provider_report(reports_turn, !report_only_names_a_gate);
         // Only now does the Host follow the prompt the report shows, so only
         // now can it say whether its dialog takes an answer.
-        let projection = if released || self.offered_dialog_changes(now) {
-            self.republish_presentation(now)?.or(projection)
-        } else {
-            projection
-        };
+        let projection =
+            if released || self.compaction_changed() || self.offered_dialog_changes(now) {
+                self.republish_presentation(now)?.or(projection)
+            } else {
+                projection
+            };
         if projection.is_some() {
             if let Some(completion_id) = completion_id {
                 self.accepted_turn_completions.remember(&completion_id);
@@ -2111,6 +2127,8 @@ impl TerminalReplay {
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
+        // Bound a lost end, without expiring the turn or its working lease.
+        self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
         // the Host's time-based steps go on.
         if let Some(pending) = self
@@ -2145,6 +2163,9 @@ impl TerminalReplay {
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
         self.settle_sent_message(now);
+        if let Some(projection) = self.hold_left_message(now)? {
+            return Ok(Some(projection));
+        }
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
@@ -2234,7 +2255,7 @@ impl TerminalReplay {
                 && self.causal_identity_matches(&report))
             .then(|| report.causality.as_ref().map(|incoming| incoming.sequence))
             .flatten();
-            let fold = if observation_matches {
+            let mut fold = if observation_matches {
                 self.fold_overtaken_report(report, now)?
             } else {
                 AgentStateReportFold::NoOp
@@ -2246,6 +2267,11 @@ impl TerminalReplay {
                 (identity_sequence, conversation_identity)
             {
                 let changed = self.observe_provider_conversation_identity(identity)?;
+                if changed.is_some()
+                    && let Some(state) = self.republish_presentation(now)?
+                {
+                    fold = AgentStateReportFold::Applied(Box::new(state));
+                }
                 self.conversation_identity_sequence =
                     self.conversation_identity_sequence.max(Some(sequence));
                 (
@@ -2286,6 +2312,7 @@ impl TerminalReplay {
         let previous_controller_input = self.pending_controller_input;
         let previous_person_enter = self.person_enter.clone();
         let previous_interrupt_requested = self.interrupt_requested;
+        let previous_compaction = self.compaction;
         let previous_working_deadline = self.working_deadline;
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
@@ -2333,6 +2360,7 @@ impl TerminalReplay {
             self.pending_controller_input = previous_controller_input;
             self.person_enter = previous_person_enter;
             self.interrupt_requested = previous_interrupt_requested;
+            self.compaction = previous_compaction;
             self.working_deadline = previous_working_deadline;
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
@@ -2590,6 +2618,7 @@ impl TerminalReplay {
             activity: observation.activity,
             attention: observation.attention,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,

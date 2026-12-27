@@ -4,6 +4,7 @@ import { t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { waitsForPerson } from "@/lib/agents/needsPerson";
 import { supportsStandaloneManagedPromotion } from "@/lib/sessions/managed/managedProviderCapabilities";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { Project, Provider } from "@/types";
 
 export type HmuxManagedPromotionAvailability =
@@ -34,6 +35,15 @@ function ownsCwd(projectPath: string, cwd: string): boolean {
   return target === root || target.startsWith(`${root}/`);
 }
 
+/** Whether a session can change between Work and a plain terminal on this
+ * computer. It needs the provider's own folder and process list, which Dure
+ * doesn't read on Windows yet. */
+export function hmuxSessionsConvertHere(
+  platform = detectDesktopPlatform(),
+): boolean {
+  return platform !== "windows";
+}
+
 /**
  * Cheap, read-only Spaces/PaneChrome hint. The conversion inspection remains
  * authoritative and repeats every identity/cwd/process fence before mutation.
@@ -46,6 +56,7 @@ export function hmuxManagedPromotionAvailability(
   projects: readonly Project[],
 ): HmuxManagedPromotionAvailability {
   if (
+    !hmuxSessionsConvertHere() ||
     candidate.kind !== "term" ||
     candidate.hostId ||
     !isHmuxProviderSessionSourceIdentity({

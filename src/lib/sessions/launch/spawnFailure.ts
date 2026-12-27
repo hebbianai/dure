@@ -11,6 +11,7 @@
  * standing in the person's way.
  */
 
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import type { SpawnReceipt } from "@/lib/ipc/spawn";
 
 export function spawnFailureMessage(receipt: SpawnReceipt): string {
@@ -24,5 +25,6 @@ export function spawnFailureMessage(receipt: SpawnReceipt): string {
 				: latest,
 		undefined,
 	);
-	return failed?.error?.message ?? receipt.state;
+	const message = failed?.error?.message ?? receipt.state;
+	return serverSignInNeeded(message) ?? message;
 }

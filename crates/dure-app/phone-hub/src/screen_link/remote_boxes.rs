@@ -8,23 +8,24 @@
 //! [`Answers::remote_rows`](super::screen::Answers::remote_rows).
 
 use super::hub::{HubLink, Unanswered};
+use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest};
 use crate::attach::{copy_gateway, other_host_not_opened};
-use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
+use crate::host::{GatewayError, ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::own_boxes::{KnownBoxes, OwnBoxes, OwnReach, PersonsSsh};
 use crate::permission::{Asks, PhonePermission};
 use crate::remote_rows::RemoteRows;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
+use dure_hub_protocol::attach::Failure;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::prompt_image::{self, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader};
 use dure_hub_protocol::session_file::{self, SessionFileResult};
 use hmux_client::transport::{FrameWriter, TransportError, TransportInterrupt};
 use std::io::{self, Write as _};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -70,7 +71,7 @@ impl ScreenBoxes {
         host: &RemoteHost,
         writable: bool,
         permission: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, GatewayError> {
         let (answer, stream) = self
             .link
             .ask(
@@ -89,11 +90,14 @@ impl ScreenBoxes {
             )
             .map_err(unanswered)?;
         match answer {
-            RemoteAttachAnswer::Refused { detail } => Err(detail),
+            RemoteAttachAnswer::Refused { detail, code } => Err(GatewayError {
+                detail,
+                failure: code,
+            }),
             RemoteAttachAnswer::Opened => stream
                 .stay_open()
                 .and_then(|(socket, open)| RemoteGateway::over(socket, open))
-                .map_err(|error| error.to_string()),
+                .map_err(|error| error.to_string().into()),
         }
     }
 }
@@ -168,10 +172,10 @@ impl RemoteBoxes for ScreenBoxes {
         host: &RemoteHost,
         writable: bool,
         permission: &PhonePermission,
-    ) -> Result<RemoteGateway, crate::host::GatewayError> {
-        self.open(host, writable, permission)
-            .inspect_err(|why| other_host_not_opened(permission, None, why))
-            .map_err(Into::into)
+    ) -> Result<RemoteGateway, GatewayError> {
+        self.open(host, writable, permission).inspect_err(|why| {
+            other_host_not_opened(permission, why.failure.map(Failure::code), &why.detail);
+        })
     }
 }
 
@@ -260,7 +264,7 @@ impl RemoteBoxes for HubBoxes {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+    ) -> Result<RemoteGateway, GatewayError> {
         if self.screen.link.attached() {
             return self.screen.gateway(host, writable, asked);
         }
@@ -280,7 +284,7 @@ impl RemoteBoxes for HubBoxes {
 /// gives. `paste` is given the host's id and the session as the hub sent
 /// them, to re-check against the screen's own Hosts and rows.
 pub fn answer_paste(
-    stream: UnixStream,
+    stream: LinkStream,
     paste: impl FnOnce(
         &str,
         &PasteTarget,
@@ -316,8 +320,8 @@ pub fn answer_paste(
 /// Answer one remote Attach: `open` the gateway of the box in the time the hub
 /// gives, then copy its frames until either side ends.
 pub fn answer_attach(
-    stream: UnixStream,
-    open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, String>,
+    stream: LinkStream,
+    open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, GatewayError>,
 ) {
     let Some((request, mut stream)) = read_question::<RemoteAttachRequest>(stream) else {
         return;
@@ -326,10 +330,16 @@ pub fn answer_attach(
     let permission = stream.permission();
     let (answer, gateway) = match open(&request.host_id, request.writable, within, &permission) {
         Ok(gateway) => (RemoteAttachAnswer::Opened, Some(gateway)),
-        Err(detail) => (RemoteAttachAnswer::Refused { detail }, None),
+        Err(error) => (
+            RemoteAttachAnswer::Refused {
+                detail: String::new(),
+                code: error.failure,
+            },
+            None,
+        ),
     };
     let told = frame::encode(&answer, wire::MAX_REQUEST_BYTES)
-        .is_ok_and(|framed| stream.write_all(&framed).is_ok());
+        .is_ok_and(|framed| permission.holds() && stream.write_all(&framed).is_ok());
     let (true, Some(gateway)) = (told, gateway) else {
         return;
     };
@@ -348,7 +358,7 @@ pub fn answer_attach(
 
 impl RemoteGateway {
     /// A gateway whose frames `socket` carries. `held` is dropped with it.
-    pub(crate) fn over(socket: UnixStream, held: impl Send + Sync + 'static) -> io::Result<Self> {
+    pub(crate) fn over(socket: LinkStream, held: impl Send + Sync + 'static) -> io::Result<Self> {
         Ok(Self {
             reader: Box::new(socket.try_clone()?),
             writer: Box::new(SocketWriter(socket.try_clone()?)),
@@ -360,7 +370,7 @@ impl RemoteGateway {
     }
 }
 
-struct SocketWriter(UnixStream);
+struct SocketWriter(LinkStream);
 
 impl FrameWriter for SocketWriter {
     fn write_frame(&mut self, encoded: &[u8]) -> Result<(), TransportError> {
@@ -387,7 +397,7 @@ impl FrameWriter for SocketWriter {
 }
 
 struct SocketEnd<T> {
-    socket: UnixStream,
+    socket: LinkStream,
     _held: T,
 }
 

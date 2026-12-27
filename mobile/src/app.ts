@@ -119,7 +119,7 @@ import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerC
 import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
-import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
+import { type ChatController, type ChatViewOptions, chatSession, createChatView } from "./chatView";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
@@ -836,7 +836,8 @@ export function startApp(root: HTMLElement): () => void {
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
-      open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card) } });
+      open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
+      switchAccount: ({ view: { row } }) => accountSwitch(row), modelOffer: (card) => home.modelOffer(card), faultChoices: () => home.faultChoices } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   let pendingHubAttach: number | undefined;
@@ -881,7 +882,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -2098,15 +2099,8 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where a paired computer said it can switch this session's account
     // (#287) — an older computer never says so, and is never asked.
-    const accounts = accountHub(row.sessionId, Object.values(state.hubSessions));
-    if (accounts) {
-      items.push({
-        id: "account",
-        label: t("account.action"),
-        icon: iconKey,
-        run: () => void openAccountSheet(row.sessionId, accounts.hubId, row.title),
-      });
-    }
+    const switchAccount = accountSwitch(row);
+    if (switchAccount) items.push({ id: "account", label: t("account.action"), icon: iconKey, run: switchAccount });
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
     for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
       items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
@@ -2223,6 +2217,12 @@ export function startApp(root: HTMLElement): () => void {
     const sheet = state.accountSheet;
     if (!sheet || sheet.sessionId !== sessionId) return;
     setState({ accountSheet: next(sheet) });
+  }
+
+  /** Opens a session's account switch, or nothing where no computer offers it. */
+  function accountSwitch({ sessionId, title }: { sessionId: string; title: string }): (() => void) | undefined {
+    const hub = accountHub(sessionId, Object.values(state.hubSessions));
+    return hub && (() => void openAccountSheet(sessionId, hub.hubId, title));
   }
 
   /** The sheet first, then the question, so a slow computer still shows the press landed. */
@@ -3889,7 +3889,7 @@ export function startApp(root: HTMLElement): () => void {
     chat?.dispose();
     const created = createChatView({
       queueKey: key,
-      terminalEpoch: screenState.session.terminal_epoch,
+      ...chatSession(screenState.session),
       ...chatChannel(screenState, key),
       copyText,
       openTerminal: () => switchSessionView("terminal"),

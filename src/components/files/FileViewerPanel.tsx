@@ -1,4 +1,5 @@
 import type { FileTarget } from "@/lib/files/fileTarget";
+import { pathBasename } from "@/lib/files/paths";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
@@ -17,7 +18,7 @@ import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { HtmlFileBody } from "@/components/files/HtmlFileBody";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { MarkdownFileImage } from "@/components/files/MarkdownFileImage";
-import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
+import { MarkdownFileCodeBlock } from "@/components/files/MarkdownFileCodeBlock";
 import { OpenExternallyButton } from "@/components/files/OpenExternallyButton";
 import { PdfFileBody } from "@/components/files/PdfFileBody";
 import { hasRenderedView, isHtmlFileName } from "@/lib/files/htmlPreview";
@@ -237,7 +238,7 @@ function CandidatePicker({
   candidates: string[];
   onPick: (path: string) => void;
 }) {
-  const name = missingPath.split("/").pop() ?? missingPath;
+  const name = pathBasename(missingPath);
   return (
     <div className="h-full overflow-auto px-4 py-4">
       <p className="text-xs text-muted-foreground">
@@ -265,7 +266,7 @@ function MarkdownFileBody({ content, document }: { content: string; document: Fi
   // Renderer functions are React component types; keep them stable so loaded images survive re-renders.
   const components = useMemo<Components>(
     () => ({
-      pre: MarkdownCodeBlock,
+      pre: MarkdownFileCodeBlock,
       img: ({ src, alt, title }) => (
         <MarkdownFileImage
           document={{ path, source, hostId, sessionId }}

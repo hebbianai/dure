@@ -8,7 +8,8 @@
 //! off when the host refuses ([`cadence`]). What the host shows becomes
 //! observed events ([`derive`]), recorded once each in the store.
 //! A repository the observer can't ask about has a notice that
-//! `dure runs list` shows ([`status`]); nothing reaches an agent's session.
+//! `dure runs list` shows ([`status`]). [`follow`] hands failed checks to
+//! the opening Agent's inbox when asked, independently of this observer.
 //!
 //! The observer runs only on the backend that holds mutation authority, with
 //! the app open or not. It sleeps until its next scheduled ask, or until a Run
@@ -22,8 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
-    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1, PullRequestEventV1,
-    listed_pull_request_facts,
+    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1,
+    PullRequestEventKindV1, PullRequestEventV1, listed_pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
@@ -34,11 +35,12 @@ use crate::ServiceState;
 
 mod cadence;
 mod derive;
+pub(crate) mod follow;
 mod forge;
 mod status;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod watch;
 
 use forge::{GhPullRequestForge, PullRequestForge};
@@ -104,6 +106,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             // takes over.
             if observer.take().is_some() {
                 service.observations.retain(|_| false);
+                service.observations.failures.retain(|_, _| false);
             }
             AUTHORITY_CHECK
         };
@@ -158,11 +161,10 @@ pub(super) struct PassIo<'a> {
 pub(super) struct PullRequestObserver {
     /// The watch window's branch Runs, by Run.
     runs: BTreeMap<OperationIdV1, BranchRunV1>,
-    /// Every event recorded for those Runs.
+    /// Lifecycle history and the last checks per pull request.
     events: Vec<PullRequestEventV1>,
     /// Where the next Run read starts; `None` before the first.
     next_read_ms: Option<i64>,
-    learned: Learned,
     schedules: BTreeMap<String, Schedule>,
     budget: cadence::HostBudget,
     /// The earliest scheduled ask, as of the last time the observer looked.
@@ -195,7 +197,7 @@ impl PullRequestObserver {
         let watches = watch::watches(
             self.runs.values(),
             &self.events,
-            &self.learned,
+            &io.observations.learned(),
             now_ms,
             io.exists,
         );
@@ -206,6 +208,11 @@ impl PullRequestObserver {
         };
         self.schedules.retain(|repository, _| watched(repository));
         io.observations.retain(watched);
+        io.observations.failures.retain(|dir, branch| {
+            watches.iter().any(|watch| {
+                watch.git_common_dir == dir && watch.branches.iter().any(|b| b.branch == branch)
+            })
+        });
         if self.budget.held(now_ms).is_none() {
             let mut due: Vec<&RepositoryWatch> = watches
                 .iter()
@@ -273,11 +280,16 @@ impl PullRequestObserver {
         self.runs.retain(|_, run| run.started_at_ms >= window_start);
         if self.runs.len() != known {
             changed = true;
-            // Keep the whole history of each URL still in the watch window.
+            // Keep the whole history of each URL a Run in the watch window owns.
+            // Checks alone own none: the opening is then derived again, for a
+            // Run that is still watched.
             let urls: std::collections::BTreeSet<_> = self
                 .events
                 .iter()
-                .filter(|event| self.runs.contains_key(&event.subject.run))
+                .filter(|event| {
+                    event.kind != PullRequestEventKindV1::Checks
+                        && self.runs.contains_key(&event.subject.run)
+                })
                 .map(|event| event.pull_request.url.clone())
                 .collect();
             self.events
@@ -296,6 +308,11 @@ impl PullRequestObserver {
 
     fn remember(&mut self, events: impl IntoIterator<Item = PullRequestEventV1>) {
         for event in events {
+            if event.checks.is_some() {
+                self.events.retain(|known| {
+                    known.checks.is_none() || known.pull_request.url != event.pull_request.url
+                });
+            }
             if !self
                 .events
                 .iter()
@@ -353,7 +370,8 @@ impl PullRequestObserver {
         let notice = match answer {
             Ok(answer) => {
                 if let Some(default) = &answer.default_branch {
-                    self.learned
+                    io.observations
+                        .learned()
                         .default_branches
                         .insert(watch.git_common_dir.clone(), default.clone());
                 }
@@ -372,8 +390,24 @@ impl PullRequestObserver {
                         ));
                     }
                 }
-                io.store.record_pull_request_events(&events).await?;
-                self.remember(events);
+                let recorded = io.store.record_pull_request_events(&events).await;
+                // Use this answer, including repeated rollups and branches
+                // without checks. Neither is in the appended events.
+                io.observations
+                    .failures
+                    .replace(&watch.git_common_dir, query.branches(), &events);
+                // Even a failed write must invalidate an obsolete head.
+                let recorded = recorded?;
+                // An expired Run may already own an opening in the store.
+                // Keep this Run's lifecycle evidence for the watch, but only
+                // update checks when the store accepted a change.
+                self.remember(
+                    events
+                        .iter()
+                        .filter(|event| event.checks.is_none())
+                        .chain(recorded.into_iter().filter(|event| event.checks.is_some()))
+                        .cloned(),
+                );
                 self.budget.answered(answer.rate_limit.as_ref(), now_ms);
                 io.observations.clear_host_wide();
                 let schedule = self
@@ -405,6 +439,13 @@ impl PullRequestObserver {
             }
             Err(refusal) => {
                 let host_wide = self.budget.refused(refusal, now_ms);
+                if host_wide {
+                    io.observations.failures.retain(|_, _| false);
+                } else {
+                    io.observations
+                        .failures
+                        .refused(&watch.git_common_dir, query.branches());
+                }
                 let schedule = self
                     .schedules
                     .entry(watch.git_common_dir.clone())
@@ -425,7 +466,7 @@ impl PullRequestObserver {
     }
 }
 
-/// Attach each Run's pull requests with their states and host times.
+/// Attach each Run's pull requests with their states, times and latest checks.
 /// Omit the field if the events cannot be read.
 pub(crate) async fn attach_to_runs(
     store: &SqliteDomainStore,

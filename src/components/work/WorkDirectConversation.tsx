@@ -1,8 +1,9 @@
+import { AgentLoadInMainConversation } from "@/components/agents/chat/AgentLoadLine";
+import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
-import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { launchAccountNote } from "@/lib/work/launchAccountNotice";
+import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -60,6 +61,7 @@ import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
+import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
@@ -330,6 +332,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				)}
 			</section>
 			{agent && side?.open && (
+				<AgentLoadInMainConversation value={!!row.direct}>
 				<WorkSide
 					key={row.key}
 					rowKey={row.key}
@@ -357,6 +360,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
 				/>
+				</AgentLoadInMainConversation>
 			)}
 		</WorkConversationArea>
 	);
@@ -779,13 +783,12 @@ function DirectTimeline({
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
 		!(messages ?? []).some((message) =>
-			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
+			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
-	const account = startedHere ? started.accountNotice : undefined;
-	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
-	const notice = startedHere && account && launchAccountNote(
-		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
+	const notice = startedHere && startNote(
+		started, (messages ?? []).some((message) => message.seq > started.seq), expired,
 	);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
@@ -841,20 +844,12 @@ function DirectTimeline({
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && (
-				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-					{t("work.new.started", { name: name || started.name, place: started.place })}
-					{notice && (
-						<div className="mt-1">
-							<span role="status">
-								{notice.text}
-								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
-							</span>{" "}
-							{notice.suggestion && row.agent?.app && (
-								<WorkAccount agent={row.agent.app} suggestion={notice.suggestion} />
-							)}
-						</div>
-					)}
-				</div>
+				<WorkStartedBanner
+					started={started}
+					name={name}
+					agent={row.agent?.app}
+					notice={notice || undefined}
+				/>
 			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
@@ -863,6 +858,11 @@ function DirectTimeline({
 				<KeptClear className="flex flex-col">
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
+					{!failedStart && row.agent && (
+						<div className="px-2 @2xl/chat:px-3">
+							<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
+						</div>
+					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}
 					{!failedStart?.folderDeclined && (
 						<TeamComposer

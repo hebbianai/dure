@@ -318,6 +318,13 @@ describe("remote Hmux broker boundary", () => {
 				session: { sessionId: expected.sessionId },
 			},
 		});
+		const older = {
+			...current,
+			receipt: { ...current.receipt, settingsNotKept: true },
+		};
+		expect(
+			parseRemoteHmuxManagedCreateAdvanceResolutionV1(older, expected),
+		).toMatchObject({ receipt: { settingsNotKept: true } });
 		const advanced = {
 			state: "advanced",
 			receipt: {
@@ -454,6 +461,14 @@ describe("remote Hmux broker boundary", () => {
 		expect(isRemoteHmuxManagedRehostReceiptV1(rehostReceipt, expected)).toBe(
 			true,
 		);
+		for (const settingsNotKept of [true, "yes"]) {
+			expect(
+				isRemoteHmuxManagedRehostReceiptV1(
+					{ ...rehostReceipt, settingsNotKept },
+					expected,
+				),
+			).toBe(settingsNotKept === true);
+		}
 		expect(
 			isRemoteHmuxManagedRehostReceiptV1(
 				{ ...rehostReceipt, launchReference: "../other" },

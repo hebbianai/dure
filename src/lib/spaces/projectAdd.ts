@@ -4,7 +4,7 @@
  */
 
 import { nanoid } from "nanoid";
-import { pathBasename, withoutTrailingSlash } from "@/lib/files/paths";
+import { pathBasename, pathKey } from "@/lib/files/paths";
 import {
 	trustProjectFolder,
 	gitExecLocal,
@@ -12,7 +12,7 @@ import {
 	inspectLocalDirectory,
 } from "@/lib/ipc";
 import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
-import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
+import { readServerProjectTrust, trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
 import { goesByOtherApp, unpinnedServer } from "@/lib/settings/serverPhones";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
@@ -72,10 +72,10 @@ export function projectAtPath(
 	path: string,
 	sshHostId?: string,
 ): Project | undefined {
-	const normalized = withoutTrailingSlash(path);
+	const key = pathKey(path);
 	return projects.find(
 		(project) =>
-			withoutTrailingSlash(project.path) === normalized &&
+			pathKey(project.path) === key &&
 			(sshHostId
 				? project.kind === "ssh" && project.sshHostId === sshHostId
 				: project.kind === "local"),
@@ -242,6 +242,17 @@ function trustRefusal(cause: unknown): ProjectTrustRefusal {
 	return (typeof code === "string" ? TRUST_REFUSALS[code] : undefined) ?? "failed";
 }
 
+/** Whether nothing was left to record: every provider on the server trusts the
+ * folder already. Not where it can't be asked. */
+async function alreadyTrusted(profileId: string, folder: string): Promise<boolean> {
+	try {
+		return (await readServerProjectTrust(profileId, [folder])).trusted.includes(folder);
+	} catch (error) {
+		console.error("[project trust]", profileId, error);
+		return false;
+	}
+}
+
 /**
  * The person added `project`, on a server: its backend is told that they trust
  * the folder, as `createLocalProject` does here. A server without a Dure backend
@@ -261,6 +272,7 @@ export async function trustAddedServerProject(
 		return null;
 	} catch (error) {
 		console.error("[project trust]", project.sshHostId, error);
+		if (profileId && (await alreadyTrusted(profileId, project.path))) return null;
 		return { reason: trustRefusal(error), profileId };
 	}
 }

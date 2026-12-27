@@ -16,7 +16,8 @@ use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
 use dure_hub_protocol::folder_question::{
-    FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
+    FolderAnswer, FolderAnswerOutcome, FolderQuestionServer, HubFolderAnswerResult,
+    HubFolderQuestion,
 };
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
@@ -26,7 +27,7 @@ use dure_hub_protocol::ssh_key_ask::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -153,9 +154,12 @@ impl Published for Recorded {
     }
 
     fn folder_questions(&self, questions: Vec<HubFolderQuestion>) {
-        let starts: Vec<&str> = questions
+        let starts: Vec<String> = questions
             .iter()
-            .map(|question| question.operation_id.as_str())
+            .map(|question| match &question.server {
+                Some(server) => format!("{}@{}", question.operation_id, server.name),
+                None => question.operation_id.clone(),
+            })
             .collect();
         self.add(format!("folders {}", starts.join(",")));
     }
@@ -656,6 +660,7 @@ fn folder_question(operation_id: &str) -> HubFolderQuestion {
         asked_by: None,
         schedule: None,
         account_gone: false,
+        server: None,
     }
 }
 
@@ -691,9 +696,28 @@ fn each_attachment_is_told_the_starts_that_wait_for_a_folder() {
     drop(first);
     told(&["left"]);
 
-    desktop.publish_folder_questions(&questions, vec![folder_question("start-2")]);
+    let on_server = HubFolderQuestion {
+        server: Some(FolderQuestionServer {
+            id: "ssh-build-box".into(),
+            name: "build-box".into(),
+        }),
+        ..folder_question("start-3")
+    };
+    let both = vec![on_server, folder_question("start-2")];
+    desktop.publish_folder_questions(&questions, both.clone());
     let _second = attach();
-    told(&["folders start-2"]);
+    told(&["folders start-2,start-3@build-box"]);
+
+    // A hub from before servers' questions reads only the computer's own.
+    let (questions, on_servers) = crate::folder_questions::by_place(both);
+    let sent = serde_json::to_value(wire::FromScreen::FolderQuestions {
+        questions,
+        on_servers,
+    })
+    .unwrap();
+    let older = sent["questions"].as_array().unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0]["operation_id"], "start-2");
 }
 
 /// A screen that trusts the folder of each answer, and records them.
@@ -732,6 +756,7 @@ fn a_phones_folder_answer_is_answered_by_the_screen() {
         folder: "/Users/dev/outside".into(),
         provider_id: "claude".into(),
         account: None,
+        server: Some("ssh-build-box".into()),
         trust: true,
     };
     let phone = AnsweringPhone {

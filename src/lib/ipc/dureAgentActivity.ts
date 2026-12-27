@@ -9,12 +9,18 @@ import {
 	type DureBackendFeedV1,
 	subscribeDureBackendFeed,
 } from "@/lib/ipc/dureBackendFeed";
+import {
+	parseTurnFailureReason,
+	type TurnFailureCause,
+	type TurnFailureReason,
+} from "@/lib/agents/chat/turnFailureReason";
 import { hasOnlyKeys, asRecord as record } from "@/lib/payloadGuards";
 
 const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
 /** A closed value a `wait` may carry: its kind, code or check. */
 const WAIT_TOKEN = /^[a-z0-9_]{1,128}$/;
+const VERSION = /^[A-Za-z0-9.+-]{1,64}$/;
 
 /** What a prompt that waits on a person waits on (#3475): `kind` is
  * `login` (the session's own login), `resume` or `person`, or a kind this
@@ -24,6 +30,13 @@ export interface DureAgentActivityWaitV1 {
 	kind: string;
 	code?: string;
 	check?: string;
+}
+
+/** Why a turn failed: Dure's reason, and what the provider reported of it
+ * where the backend knows that. Its words never come this way. */
+interface DureAgentActivityFailureV1 {
+	reason: TurnFailureReason;
+	cause?: TurnFailureCause;
 }
 
 /** One chat Agent's state as its backend reads it from the committed
@@ -39,6 +52,7 @@ export interface DureAgentActivityV1 {
 	/** When that request began (Unix ms), from a backend that sends the
 	 * feed's since form. */
 	attentionSinceUnixMs?: number;
+	compactingSinceUnixMs?: number;
 	timelineEpoch: string;
 	/** The newest finished turn's row (decimal); grows exactly when a turn
 	 * finishes. */
@@ -46,6 +60,9 @@ export interface DureAgentActivityV1 {
 	/** What the prompt that waits on a person waits on, from a backend that
 	 * sends the feed's wait form. A record without it waits on nobody. */
 	wait?: DureAgentActivityWaitV1;
+	/** Why the turn `attentionId` names failed, from a backend that sends the
+	 * feed's failure form. */
+	turnFailure?: DureAgentActivityFailureV1;
 }
 
 export type DureAgentActivityEventV1 =
@@ -78,6 +95,21 @@ function parseWait(value: unknown): DureAgentActivityWaitV1 | undefined {
 	};
 }
 
+/** A record's `turnFailure`, read as leniently: a reason this app has no
+ * words for is a failure whose reason nobody knows. */
+function parseFailure(value: unknown): DureAgentActivityFailureV1 | undefined {
+	const failure = record(value);
+	const reason = typeof failure?.reason === "string" ? parseTurnFailureReason(failure.reason) : undefined;
+	if (!failure || !reason) return undefined;
+	const error = waitToken(failure.error) ? failure.error : null;
+	const status = Number.isSafeInteger(failure.status) ? (failure.status as number) : null;
+	const version = failure.requiredRuntimeVersion;
+	const requiredRuntimeVersion = typeof version === "string" && VERSION.test(version) ? version : null;
+	return error === null && status === null && requiredRuntimeVersion === null
+		? { reason }
+		: { reason, cause: { error, status, words: null, requiredRuntimeVersion } };
+}
+
 function contractError() {
 	return new DureBackendRequestError(
 		"agent_activity_response_invalid",
@@ -100,8 +132,10 @@ export function parseDureAgentActivityV1(
 			"attention",
 			"attentionId",
 			"attentionSinceUnixMs",
+			"compactingSinceUnixMs",
 			"timelineEpoch",
 			"turnCompletedSequence",
+			"turnFailure",
 			"wait",
 		]) ||
 		!domainId(candidate.agentId) ||
@@ -127,6 +161,7 @@ export function parseDureAgentActivityV1(
 		return undefined;
 	}
 	const wait = parseWait(candidate.wait);
+	const turnFailure = candidate.attention === "error" ? parseFailure(candidate.turnFailure) : undefined;
 	return {
 		agentId: candidate.agentId,
 		interactionSessionId: candidate.interactionSessionId,
@@ -139,9 +174,13 @@ export function parseDureAgentActivityV1(
 		...(Number.isSafeInteger(candidate.attentionSinceUnixMs) && {
 			attentionSinceUnixMs: candidate.attentionSinceUnixMs as number,
 		}),
+		...(candidate.lifecycle === "running" && candidate.attention === "none" && Number.isSafeInteger(candidate.compactingSinceUnixMs) && {
+			compactingSinceUnixMs: candidate.compactingSinceUnixMs as number,
+		}),
 		timelineEpoch: candidate.timelineEpoch,
 		turnCompletedSequence: candidate.turnCompletedSequence,
 		...(wait && { wait }),
+		...(turnFailure && { turnFailure }),
 	};
 }
 

@@ -271,6 +271,93 @@ pub(super) async fn projected(
     Ok(held.map(|held| Box::new(AgentRuntimeAtRestProjectionV1::at(&held, now))))
 }
 
+/// What holds the change `body`'s Agent keeps, by a look at its source now:
+/// the busy reason, with the work its provider's records name, as a refusal
+/// says them (#2961). It only reads: it asks for no change, so it never ends
+/// work and never starts an Agent. Without a reason nothing it can name holds
+/// the change: none waits, the Agent rests or has ended, or can't be read.
+pub(crate) async fn holding(
+    state: &ServiceState,
+    body: AgentRuntimeInspectBodyV1,
+) -> Result<serde_json::Value, String> {
+    if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
+        return Err("agent_runtime_projection_inspect_request_invalid".into());
+    }
+    let (change, observed) = {
+        let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+        (
+            held(state, &body.agent_id).await?,
+            crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?,
+        )
+    };
+    let now = clock_at_least(0)?;
+    // The session is asked without the lock: a try at its Agent's rest
+    // finds the lock free.
+    let refusal = match (change, observed) {
+        (
+            Some(change),
+            crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+                selection,
+                authority,
+            },
+        ) if change.waits_at(now) => holds(state, &selection, &authority, &change).await,
+        _ => None,
+    };
+    let mut answer =
+        serde_json::json!({ "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 });
+    if let Some(refusal) = refusal.filter(|refusal| waits_on(refusal_reason(refusal))) {
+        answer["reasonCode"] = refusal_reason(&refusal).into();
+        if let Some(work) = refusal
+            .details
+            .as_ref()
+            .and_then(|details| details.get("backgroundWork"))
+        {
+            answer["backgroundWork"] = work.clone();
+        }
+    }
+    Ok(answer)
+}
+
+/// The busy refusal `change` would get from `source` now, if any.
+async fn holds(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+    change: &AgentRuntimeAtRestChangeV1,
+) -> Option<crate::BackendDispatchError> {
+    let native = match authority {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            return refuse_busy_structured_source(state, source, binding)
+                .await
+                .err();
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => authority,
+    };
+    let inspection = inspect_native_source(state, source, native).await.ok()?;
+    if inspection.is_exited_exact() {
+        return None;
+    }
+    let conversation = authority.provider_conversation_ref();
+    // Prompts scheduled for later hold only a move into Chat, unless text
+    // that was not sent stands beside them.
+    let moves = change.choice.still_moves_from(source.interaction_profile);
+    let busy = if inspection.is_stop_boundary() {
+        if inspection.is_settled_on_error() {
+            recorded_running_work(state, source, &inspection, conversation).await
+        } else {
+            None
+        }
+    } else if inspection.managed_stop_scheduled_work_fence().is_ok() {
+        None
+    } else {
+        Some(source_busy_refusal(state, source, &inspection, conversation).await)
+    };
+    match busy {
+        None if moves => scheduled_work(state, source, &inspection, conversation).await,
+        busy => busy,
+    }
+}
+
 /// The `atRest` field of a transition request: it applies when its Agent
 /// rests instead of being refused while it is busy.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -476,7 +563,9 @@ pub(crate) async fn ask(
             error => store_error(error),
         })?;
     let chat = kept.source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol;
-    state.at_rest.watch(&agent_id, chat);
+    state
+        .at_rest
+        .watch(&agent_id, chat, Some(change.deadline_ms));
     crate::agent_runtime_changes::announce(state, &agent_id).await;
     // Work its turn left can hold a move into Chat where a terminal's change
     // goes ahead: over prompts scheduled for later, or at its account's
@@ -607,6 +696,9 @@ pub(crate) async fn try_locked(state: &ServiceState, agent_id: &AgentIdV1, look:
     if watched || !matches!(tried, Tried::Nothing | Tried::Waits) {
         crate::agent_runtime_changes::announce(state, agent_id).await;
     }
+    if !waits_on {
+        tell_ended_if_needed(state, agent_id).await;
+    }
     tried
 }
 
@@ -700,7 +792,9 @@ async fn look_locked(
     else {
         return Ok(Tried::Waits);
     };
-    state.at_rest.watch(agent_id, is_chat(&authority));
+    state
+        .at_rest
+        .watch(agent_id, is_chat(&authority), Some(change.deadline_ms));
     match &*authority {
         // A terminal Agent is tried when a Host reading showed it at rest.
         AgentRuntimeBindingAuthorityV1::NativeCli { .. } if look == Look::Settle => {
@@ -953,6 +1047,95 @@ async fn end(
         .await
         .map_err(store_error)?;
     Ok(Tried::Ended)
+}
+
+/// Deterministic inbox message IDs for one ended waiting change, so a
+/// restarted backend never delivers a duplicate message.
+fn ended_notice_ids(change_id: &str) -> crate::agent_inbox::InboxMessageIds {
+    let mut hash = Sha256::new();
+    hash.update(b"dure-at-rest-ended/v1\0");
+    hash.update(change_id.as_bytes());
+    let digest: String = hash.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    crate::agent_inbox::InboxMessageIds {
+        interaction_id: format!("message.account-switch-ended.{digest}"),
+        input_id: format!("account-switch-ended-{digest}"),
+    }
+}
+
+fn ended_account_switch_message(
+    change: &AgentRuntimeAtRestChangeV1,
+    account: &str,
+    cause: &str,
+) -> crate::agent_inbox::InboxMessage {
+    let (title, markdown) = if cause == dure_app::AGENT_RUNTIME_AT_REST_DEADLINE_PASSED {
+        let deadline = chrono::DateTime::from_timestamp_millis(change.deadline_ms)
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_else(|| change.deadline_ms.to_string());
+        (
+            "Scheduled account switch timed out".to_owned(),
+            format!(
+                "Your scheduled account switch to `{account}` did not happen before its deadline \
+                ({deadline}) because the session did not become idle in time. Nothing was \
+                switched; this session is still running on its previous account."
+            ),
+        )
+    } else {
+        (
+            "Scheduled account switch ended".to_owned(),
+            format!(
+                "Your scheduled account switch to `{account}` could not be applied ({cause}). \
+                Nothing was switched; this session is still running on its previous account."
+            ),
+        )
+    };
+    crate::agent_inbox::InboxMessage {
+        ids: ended_notice_ids(&change.change_id),
+        title,
+        markdown,
+        from: None,
+        hearing: crate::agent_inbox::Hearing::NextStep,
+        chat_notice: None,
+    }
+}
+
+/// Tells the Agent in its inbox once when an account switch it kept ended
+/// without applying (deadline passed or a recorded cause), so a scheduled
+/// switch never vanishes silently (#4644). An Agent that can't receive yet
+/// (such as while restarting back onto its previous account) is tried again
+/// on the next tick.
+async fn tell_ended_if_needed(state: &ServiceState, agent_id: &AgentIdV1) {
+    let Ok(Some(change)) = held(state, agent_id).await else {
+        return;
+    };
+    let Some(account_pick) = &change.choice.account else {
+        return;
+    };
+    let Ok(now) = clock_at_least(0) else {
+        return;
+    };
+    let Some(cause) = change.cause_at(now) else {
+        return;
+    };
+    if state.at_rest.was_notified(&change.change_id) {
+        return;
+    }
+    let account = account_pick.id.as_deref().unwrap_or("default");
+    let message = ended_account_switch_message(&change, account, cause);
+    let recipient = crate::child_result_delivery::ChildParent::Agent {
+        agent_id: change.agent_id.clone(),
+        session: None,
+    };
+    let settled = match crate::agent_inbox::AgentInbox::of(state, &recipient).await {
+        Ok(None) => true,
+        Ok(Some(inbox)) => inbox.deliver(state, message).await.is_ok(),
+        Err(_) => false,
+    };
+    if settled {
+        state.at_rest.mark_notified(&change.change_id);
+    }
 }
 
 /// The target did not start after the source stopped, and nobody watches:

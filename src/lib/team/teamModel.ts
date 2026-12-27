@@ -435,6 +435,11 @@ export interface TeamMessage {
 	notDelivered?: readonly TeamNotDelivered[];
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
+	/** It is a newer version of an earlier message: `first` is the oldest
+	 * version, whose number every later one names. */
+	replaces?: { first: number };
+	/** The version sent after it, which may have been deleted since. */
+	replacedBy?: number;
 }
 
 /** Someone in a conversation besides the one who asks. */
@@ -468,6 +473,13 @@ export interface TeamRecentConversation {
 	with: readonly TeamParty[];
 	/** The person took back their queued messages in this conversation. */
 	messagesWithdrawn?: true;
+	/** Its agent has all the person wrote since its last answer, besides what
+	 * they took back. Older backends don't say. */
+	messagesReceived?: true;
+	/** Nobody knows whether its agent has something the person wrote since it
+	 * last wrote, and did not take back (#4301). Neither of the two above is
+	 * said then. Older backends don't say. */
+	messagesUnconfirmed?: true;
 	newest: {
 		seq: number;
 		atMs: number;

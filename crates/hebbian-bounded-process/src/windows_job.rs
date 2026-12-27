@@ -36,11 +36,21 @@ impl WindowsJob {
                 "Job already exists",
             ));
         }
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        Ok(job)
+    }
+
+    /// Lets what is still in the Job run on once its last handle closes.
+    pub fn release(&self) -> io::Result<()> {
+        self.limit(0)
+    }
+
+    fn limit(&self, flags: u32) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
         let configured = unsafe {
             SetInformationJobObject(
-                job.0.as_raw_handle(),
+                self.0.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast::<c_void>(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -49,7 +59,7 @@ impl WindowsJob {
         if configured == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(job)
+        Ok(())
     }
 
     /// Opens the existing kernel object; absence never creates a replacement.

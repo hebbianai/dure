@@ -937,6 +937,38 @@ describe("exact runtime account switch", () => {
       expectedSourceRevision: 1, targetExecutionProfile });
   });
 
+  // An agent stopped at one group's limit goes on with another model (#4621).
+  const switchModel = async (input) => {
+    const calls = [];
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "terminal"], requestId: "model-1", ...input,
+      resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result: receipt }; } });
+    return { report, calls };
+  };
+
+  it.each([
+    [{ model: "gemini-4-neon" }, { model: "gemini-4-neon" }],
+    [{ model: "gemini-4-neon", effort: "low" }, { model: "gemini-4-neon", effort: "low" }],
+  ])("asks once for exactly what %j names, so a replay sends the same request", async (input, targetLaunchSelection) => {
+    const { report, calls } = await switchModel(input);
+    expect(report).toMatchObject({ ok: true, requestId: "model-1" });
+    expect(calls.map(({ operation, body }) => [operation, body])).toEqual([["agent_runtime.transition",
+      { schemaVersion: 1, agentId: "agent-1", targetInteractionProfile: "native_cli", targetLaunchSelection }]]);
+  });
+
+  it.each([
+    { model: "" }, { model: "two words" }, { model: "gemini-4-neon", effort: "" },
+    // Alone it would take the model back to the default.
+    { effort: "low" },
+    { args: ["get", "agent-1"], model: "gemini-4-neon" },
+    { args: ["switch", "agent-1", "chat"], model: "gemini-4-neon", provider: "codex", account: "codex-work",
+      credentialGeneration: "gen-1", expectedRevision: 1 },
+  ])("refuses a model or effort it can't pass on before transport: %j", async (input) => {
+    const { report, calls } = await switchModel(input);
+    expect(report).toMatchObject({ ok: false, error: { code: "runtime_command_invalid" } });
+    expect(calls).toEqual([]);
+  });
+
   // A Chat goes on with another provider on one of its logins (#2857).
   const codexMove = (providerId = "codex") => {
     const targetExecutionProfile = { kind: "credential_reference", reference_id: "codex-work", credential_generation: "gen-1" };

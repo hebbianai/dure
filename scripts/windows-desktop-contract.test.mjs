@@ -44,6 +44,45 @@ describe("Windows desktop configuration boundary", () => {
       "downloadBootstrapper",
     );
   });
+
+  // An update leaves what the new version no longer ships, and Tauri's
+  // uninstaller deletes only its own version's files (#4747).
+  test("the uninstaller removes every shipped file, also once a later version drops it", () => {
+    const hooks = "src-tauri/windows/installer-hooks.nsh";
+    // What the installer's own hooks delete doesn't count.
+    const uninstalling = [
+      ...read(hooks).matchAll(/^!macro NSIS_HOOK_(?:PRE|POST)UNINSTALL$[^]*?^!macroend$/gm),
+    ].join("\n");
+    const paths = (command) =>
+      [...uninstalling.matchAll(new RegExp(`^ *${command} "\\$INSTDIR(.*)"$`, "gm"))].map(
+        ([, file]) => file.slice(1).replaceAll("\\", "/"),
+      );
+    const folders = paths("RMDir /r");
+    const files = paths("Delete");
+    const emptied = paths("RMDir");
+
+    const retired = ["plugins/beads/"];
+    const shipped = ["src-tauri/tauri.conf.json", "src-tauri/tauri.windows.conf.json"].flatMap(
+      (config) => {
+        const { externalBin, resources } = json(config).bundle;
+        return [
+          ...externalBin.map((program) => `${path.posix.basename(program)}.exe`),
+          ...Object.values(resources),
+        ];
+      },
+    );
+    const removed = (target) =>
+      folders.some((folder) => `${target}/`.startsWith(`${folder}/`)) ||
+      files.some((file) => path.posix.matchesGlob(target, file));
+    expect(
+      [...retired, ...shipped].filter((target) => !removed(target)),
+      `Add these to ${hooks}, and never take a line out there: a retired resource is still on the machine of everybody who updated from a version that had it`,
+    ).toEqual([]);
+
+    // The person's own files can be beside Dure's, so what holds them goes only when empty.
+    expect(folders.filter((folder) => !/^(plugins|resources)\/[\w-]+$/.test(folder))).toEqual([]);
+    expect(emptied).toEqual(["plugins", "resources", ""]);
+  });
 });
 
 describe("Windows desktop build gate", () => {
@@ -272,6 +311,21 @@ describe("Windows desktop build gate", () => {
 
     expect(attachmentUses("src-tauri/src/windows.rs")).toEqual(
       attachmentUses("src-tauri/src/lib.rs"),
+    );
+  });
+
+  test("registers the same desktop notification commands as the other desktops", () => {
+    const notificationUses = (shell) =>
+      [
+        ...new Set(
+          read(shell).match(
+            /\b(?:desktop_notification|notification_withdrawal)::notification_\w+/g,
+          ),
+        ),
+      ].sort();
+
+    expect(notificationUses("src-tauri/src/windows.rs")).toEqual(
+      notificationUses("src-tauri/src/lib.rs"),
     );
   });
 

@@ -8,9 +8,12 @@ fn write_override(folder: &Path, endpoint: &str) {
 /// Written as a person would, whatever the test runner's umask: only this
 /// account may change it.
 fn write_file(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
 }
 
 fn send_url(folder: &Path) -> Result<String, &'static str> {
@@ -125,6 +128,7 @@ fn an_override_that_cannot_be_used_turns_alerts_off_instead_of_falling_back() {
 /// It decides where phone tokens go, so only a file this account wrote and
 /// no other may change is taken: anything else turns alerts off, and is
 /// never read as a missing file.
+#[cfg(unix)]
 #[test]
 fn an_override_this_account_alone_does_not_control_turns_alerts_off() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};

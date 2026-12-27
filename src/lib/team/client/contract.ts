@@ -9,7 +9,7 @@ import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { readPersonalMessagePage } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
 import { readFound, type TeamSearch } from "@/lib/team/client/searchContract";
-import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { readAnswers, readVersion, readAsk } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
@@ -326,6 +326,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(notDelivered.length ? { notDelivered } : {}),
 		...(ask ? { ask } : {}),
 		...(answers ? { answers } : {}),
+		...readVersion(doc),
 	};
 }
 

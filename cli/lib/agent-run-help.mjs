@@ -12,7 +12,7 @@ export const RUN_HELP = `dure run — backend-owned Run + optional connected-cli
 Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] [--push | --no-push] | --worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -66,6 +66,12 @@ the project choice with *. Use --env NAME or the complete published configuratio
 its scope. Omit --env to reuse the last successful choice for this project and login. Use
 --env default to return to Default. Follow up with dure send, dure read and dure runs.
 Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.
+--cloud-if-possible lets Dure choose: the cloud of the Run's provider when it can run the task, and
+otherwise this computer, as without the option. One line says which and why. Dure goes by what it
+can check: the project is on GitHub with everything pushed, the cloud was used for it before (Codex)
+or is ready for it (Claude), an account has room, and no option needs a computer. It doesn't judge
+the task, so leave the option out when the work needs this computer's apps, devices, services,
+logins or system. Dure decides once, before the start, and a retry with the same key keeps the place.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, in plain words if you like: "Phone messages" gets the handle
@@ -104,6 +110,11 @@ Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or reques
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
 working headlessly: do not start it again; presentation.error.message gives the command that opens its pane.
+4 the start was made but waits, mostly for a person: at sign-in, a folder-trust prompt, Claude's
+Code Mode question or Codex's question about hooks. Do not start another agent for the task:
+summary.error (and startWait) says what it waited for and what to do. The receipt keeps that answer,
+so follow the agent with dure runs show, and send the task or run the command again only where
+summary.error says so.
 ${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
@@ -121,7 +132,8 @@ in one short Message: what happened, the pull requests its answer names and the 
 first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it
 in its Session's inbox and is woken; a Chat parent gets it as its next input.
 --notify chooses which of those reach the parent: all (default), attention (everything but
-finished turns) or none. all and attention need a parent; dure runs notify CHILD MODE changes it later.
+finished turns and the stop of a resting child) or none. all and attention need a parent;
+dure runs notify CHILD MODE changes it later.
 --ephemeral opts the Agent into automatic cleanup once all observed PRs for it merge and it is
 idle past the grace period (default 30m); workspaces, worktrees and conversation history are kept.
 dure runs lifecycle AGENT [ephemeral|persistent] inspects or changes it later.

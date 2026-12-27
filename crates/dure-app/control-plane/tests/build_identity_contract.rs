@@ -98,6 +98,10 @@ fn runtime_lifecycle_is_fully_advertised() {
         // The activity feed's records say what a prompt waiting on a person
         // waits on, for a subscriber that asks (#3475).
         "agent_conversation.activity.wait.v1",
+        // The form that also dates a live compaction (#4421).
+        "agent_conversation.activity.compaction.v1",
+        // And the one that says why a turn failed (#4550).
+        "agent_conversation.activity.failure.v1",
         "agent_conversation.inspect_input.wait.v1",
         // And when an open request began (#4149).
         "agent_conversation.activity.since.v1",

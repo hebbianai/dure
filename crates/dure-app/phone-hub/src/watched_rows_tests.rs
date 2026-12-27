@@ -2,7 +2,7 @@
 //! S4, #1993).
 
 use super::*;
-use crate::host::remote_box_tests::{REMOTE_BOX, rows_of, sessions_reaching};
+use crate::host::remote_box_fixtures::{REMOTE_BOX, rows_of, sessions_reaching};
 use crate::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
 use crate::layout::{RemoteHost, SessionPlacement, SidebarLayout};
 use crate::server::{CatalogSource as _, LocalSessions};
@@ -167,11 +167,28 @@ fn a_reading_fills_the_rows_state_and_activity_with_no_screen() {
     let served = rows.served("a", T0).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("waiting"));
     assert_eq!(served.activity_at, None, "a first reading dates nothing");
+    let mut manual = idle(0);
+    manual.compacting_since_unix_ms = Some(T0);
+    rows.read("b", 1, manual, T0);
+    let served = rows.served("b", T0).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.compacting_since_ms, Some(T0));
 
     rows.read("a", 2, working(0), T0 + 5_000);
     let served = rows.served("a", T0 + 5_000).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, Some(T0 + 5_000));
+    let mut compacting = working(0);
+    compacting.compacting_since_unix_ms = Some(T0 + 6_000);
+    rows.read("a", 3, compacting, T0 + 6_000);
+    let served = rows.served("a", T0 + 6_000).unwrap();
+    assert_eq!(served.compacting_since_ms, Some(T0 + 6_000));
+    assert_eq!(served.activity_at, Some(T0 + 5_000));
+    rows.read("a", 4, working(0), T0 + 7_000);
+    assert_eq!(
+        rows.served("a", T0 + 7_000).unwrap().compacting_since_ms,
+        None
+    );
 }
 
 /// The flags beside the state are the rule's, as a screen would publish
@@ -383,6 +400,94 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
 
     rows.rows.keep_only(&BTreeSet::new());
     assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 55_000), 0);
+}
+
+/// An agent that waits to go on after a passing fault reads waiting, with why
+/// it was cut off and, unless it waits for the provider, when it goes on
+/// (#4529). A wait listed for one that finished a turn since says nothing.
+#[test]
+fn a_wait_after_a_passing_fault_is_served_as_a_quiet_row() {
+    let rows = Rows::new();
+    rows.read("a", 1, cut_off(), T0);
+    let waits = |continues_at_ms| Recovery {
+        fault_waits: [(
+            agent("a"),
+            FaultWait {
+                fault: SessionRecoveryFault {
+                    cause: Some("overloaded".into()),
+                    attempt_id: None,
+                },
+                continues_at_ms,
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    let serve = |recovery: &Recovery| {
+        let shown = rows.served_with("a", T0, recovery).unwrap();
+        let cause = shown.recovery_fault.map(|fault| fault.cause.unwrap());
+        (shown.display_state.unwrap(), shown.continues_at_ms, cause)
+    };
+    let timed = waits(Some(T0 + 15_000));
+    let overloaded = Some("overloaded".to_owned());
+    assert_eq!(
+        serve(&timed),
+        ("waiting".into(), Some(T0 + 15_000), overloaded.clone())
+    );
+    assert_eq!(serve(&waits(None)), ("waiting".into(), None, overloaded));
+
+    rows.read("a", 2, idle(1), T0);
+    assert_eq!(serve(&timed), ("waiting".into(), None, None));
+}
+
+/// A failed turn waits for what recovery says of it only where recovery was
+/// read and can tell its provider's faults apart; what it said then holds.
+#[test]
+fn a_failed_turn_is_an_error_once_recovery_says_so() {
+    let rows = Rows::new();
+    rows.read("a", 1, cut_off(), T0);
+    rows.read("a", 1, cut_off(), T0 + 50_000);
+    let state = |provider: &str, now_ms: u64, over: Option<Option<bool>>| {
+        let recovery = Recovery {
+            faults_over: over.map(|over| {
+                let over = over.map(|went_on| {
+                    let over = row_state::FaultOver {
+                        terminal_epoch: EPOCH.into(),
+                        attention_id: "attention-1".into(),
+                        went_on,
+                    };
+                    (agent("a"), over)
+                });
+                over.into_iter().collect()
+            }),
+            ..Recovery::default()
+        };
+        let mut listed = vec![row("a")];
+        listed[0].provider_id = provider.into();
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows
+            .serve(&mut listed, &screen, now_ms, true, &recovery, None);
+        listed
+            .remove(0)
+            .presentation
+            .unwrap()
+            .display_state
+            .unwrap()
+    };
+    let (soon, late) = (T0 + 1_000, T0 + 50_000);
+    assert_eq!(state("claude", soon, Some(None)), "waiting");
+    assert_eq!(state("claude", late, Some(None)), "error");
+    assert_eq!(state("codex", soon, Some(None)), "error");
+    assert_eq!(state("claude", soon, None), "error");
+    assert_eq!(state("claude", soon, Some(Some(false))), "error");
+    assert_eq!(state("claude", late, Some(Some(true))), "waiting");
+}
+
+/// A turn that settled on a provider error.
+fn cut_off() -> Reading {
+    let mut failed = reading(EPOCH, "waiting", "error", 0);
+    failed.turn_failure = Some(hmux_session_protocol::AgentTurnFailure::ProviderError);
+    failed
 }
 
 /// When recovery continues the agent after its usage limit resets is served
@@ -1466,6 +1571,7 @@ fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession
 fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
     row_state::ChatActivity {
         attention_since_ms: None,
+        compacting_since_ms: None,
         interaction_session_id: "conversation-1".into(),
         timeline_epoch: "epoch-1".into(),
         lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
@@ -1473,6 +1579,7 @@ fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
         attention: attention.into(),
         attention_id: (attention != "none").then(|| "request-1".into()),
         turn_completed_sequence: "0".into(),
+        cloud_turn_unconfirmed: false,
     }
 }
 
@@ -1582,6 +1689,14 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, Some(T0));
 
+    let mut compacting = chat_activity("working", "none");
+    compacting.compacting_since_ms = Some(T0 + 1_000);
+    rows.rows.chat_read("chat-a", &compacting, Some(T0));
+    let served = rows
+        .chat_served("chat-a", true, &Recovery::default())
+        .unwrap();
+    assert_eq!(served.compacting_since_ms, Some(T0 + 1_000));
+
     rows.rows.chat_read(
         "chat-a",
         &chat_activity("waiting", "approval_required"),
@@ -1638,6 +1753,117 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     exited.lifecycle = hmux_session_protocol::AgentRuntimeLifecycle::Exited;
     rows.rows.chat_read("chat-a", &exited, Some(T0 + 6_000));
     assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
+}
+
+/// A chat agent its usage limit stopped says when that limit resets, only
+/// beside the failure (#4588): not once it goes on, nor what an earlier
+/// screen said. One that rests after it says so with no reading of it.
+#[test]
+fn a_chat_agents_row_says_when_the_limit_that_stopped_it_resets() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let resets = |at| Recovery {
+        limit_resets_at_ms: [("chat-a".to_owned(), at)].into(),
+        ..Recovery::default()
+    };
+    let says = |state: &str, at| Some((state.to_owned(), at));
+    let served = |presentation: Option<SessionPresentation>, recovery: &Recovery| {
+        let mut listed = vec![chat_session("chat-a")];
+        listed[0].presentation = presentation;
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows
+            .serve_chats(&mut listed, &screen, true, recovery, None);
+        let shown = listed.remove(0).presentation?;
+        Some((shown.display_state?, shown.limit_resets_at_ms))
+    };
+    let kept = || SessionPresentation {
+        limit_resets_at_ms: Some(1),
+        ..SessionPresentation::default()
+    };
+    let reads = |activity, attention| {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+    };
+
+    reads("waiting", "error");
+    assert_eq!(served(None, &resets(T0)), says("error", Some(T0)));
+    assert_eq!(
+        served(Some(kept()), &Recovery::default()),
+        says("error", None)
+    );
+    reads("working", "none");
+    assert_eq!(served(Some(kept()), &resets(T0)), says("working", None));
+
+    rows.rows.chat_left("chat-a");
+    let rests = |state: &str| {
+        Some(SessionPresentation {
+            display_state: Some(state.into()),
+            resting_since_ms: Some(T0),
+            ..kept()
+        })
+    };
+    assert_eq!(served(rests("error"), &resets(T0)), says("error", Some(T0)));
+    assert_eq!(served(rests("exited"), &resets(T0)), says("exited", None));
+    rows.layout.publish(seating(&["chat-a"]));
+    assert_eq!(
+        served(rests("error"), &resets(T0)),
+        says("error", Some(1)),
+        "a row the screen holds is the screen's"
+    );
+}
+
+/// The backend's word on an unconfirmed cloud turn stands beside what the
+/// screen shows of a row, which it doesn't change, until the turn is settled
+/// (#4607). An agent of another backend is not this one's to speak of.
+#[test]
+fn a_row_says_that_its_cloud_turn_is_unconfirmed_until_it_is_settled() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    rows.layout.publish(seating(&["held"]));
+    let ended = |unconfirmed| row_state::ChatActivity {
+        lifecycle: AgentRuntimeLifecycle::Exited,
+        cloud_turn_unconfirmed: unconfirmed,
+        ..chat_activity("waiting", "none")
+    };
+    let screen = SessionPresentation {
+        display_state: Some("exited".into()),
+        activity_at: Some(T0),
+        ..SessionPresentation::default()
+    };
+    let told = SessionPresentation {
+        cloud_turn_unconfirmed: Some(true),
+        ..screen.clone()
+    };
+    let shows = |agent: &str, states, runs_on: Option<&str>| {
+        let mut listed = vec![chat_session(agent)];
+        listed[0].runs_on = runs_on.map(str::to_owned);
+        listed[0].presentation = Some(screen.clone());
+        let (_, held) = rows.layout.get_with_screen();
+        let recovery = Recovery::default();
+        rows.rows
+            .serve_chats(&mut listed, &held, states, &recovery, None);
+        listed.remove(0).presentation.unwrap()
+    };
+    for agent in ["held", "unheld"] {
+        rows.rows.chat_read(agent, &ended(true), Some(T0));
+        assert_eq!(shows(agent, true, None), told, "{agent}");
+        assert_eq!(shows(agent, false, None), screen, "no states");
+        assert_eq!(shows(agent, true, Some("build")), screen, "elsewhere");
+        rows.rows.chat_read(agent, &ended(false), Some(T0));
+        assert_eq!(shows(agent, true, None), screen, "settled");
+    }
+
+    let unconfirmed = || rows.rows.chat_read("held", &ended(true), Some(T0));
+    unconfirmed();
+    rows.rows.chat_left("held");
+    assert_eq!(shows("held", true, None), screen, "it left");
+    unconfirmed();
+    rows.rows.chat_listed(&BTreeSet::from(["other".to_owned()]));
+    assert_eq!(shows("held", true, None), screen, "no longer listed");
+    unconfirmed();
+    rows.rows.chat_leaves(Writer::Rows);
+    rows.rows.chat_joins(Writer::Rows);
+    assert_eq!(shows("held", true, None), screen, "the feed ended");
 }
 
 /// A chat row is served only while a feed writes it, in a build with

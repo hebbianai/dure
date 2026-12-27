@@ -5,22 +5,26 @@ use std::error::Error;
 #[cfg(unix)]
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::ErrorKind;
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use dure_app::{
     required_plugin_native_physical_targets, AgentNativePluginCliInvocationV2, PhysicalTargetKeyV2,
-    PluginApplyStepV2, PluginNativePhysicalTargetBindingV2, PluginNativePhysicalTargetDigestV2,
-    PluginNativePhysicalTargetRoleV2,
+    PluginApplyStepV2, PluginNativePhysicalTargetBindingV2, PluginNativePhysicalTargetRoleV2,
 };
 #[cfg(unix)]
 use dure_app::{
     AgentNativePluginCliArgumentV2, AgentNativePluginCliEnvironmentV2,
     AgentNativePluginCliWorkingDirectoryV2, AgentNativePluginExecutableV2,
+    PluginNativePhysicalTargetDigestV2,
 };
+#[cfg(unix)]
 use hmac::{Hmac, Mac};
+#[cfg(unix)]
 use sha2::Sha256;
 
 #[cfg(unix)]
@@ -41,12 +45,17 @@ use hebbian_bounded_process::{UnixBoundCommandFailure, UnixDirectoryAnchor};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 
+#[cfg(unix)]
 type HmacSha256 = Hmac<Sha256>;
+#[cfg(unix)]
 const AUTHORITY_KEY_FILE: &str = "plugin-native-target-authority-v1.key";
+#[cfg(unix)]
 const AUTHORITY_LOCK_FILE: &str = "plugin-native-target-authority-v1.lock";
 
 #[derive(Clone)]
 pub struct PluginNativeTargetBindingAuthority {
+    // Other systems get no authority (`UnsupportedPlatform`).
+    #[cfg_attr(not(unix), allow(dead_code))]
     secret: [u8; 32],
 }
 
@@ -55,7 +64,7 @@ impl PluginNativeTargetBindingAuthority {
         open_or_create_authority(control_root)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn for_test(secret: [u8; 32]) -> Self {
         Self { secret }
     }
@@ -116,6 +125,7 @@ impl LeasedPhysicalTarget {
 }
 
 pub(crate) struct PreparedBoundPluginNativeCliCommand<'a> {
+    #[cfg_attr(not(unix), allow(dead_code))]
     prepared: PreparedPluginNativeCliCommand,
     #[cfg(target_os = "macos")]
     _executable_anchor: File,
@@ -143,7 +153,7 @@ enum UnixPluginNativeDescriptorRoute {
 }
 
 impl PreparedBoundPluginNativeCliCommand<'_> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn command(&self) -> &hebbian_bounded_process::CommandSpec {
         self.prepared.command()
     }
@@ -285,7 +295,9 @@ impl PluginNativeTargetLeases {
         for target in self.targets.values() {
             match fs2::FileExt::try_lock_exclusive(&target.directory) {
                 Ok(()) => directories.push(&target.directory),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                Err(error)
+                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                {
                     for directory in directories.iter().rev() {
                         let _ = fs2::FileExt::unlock(*directory);
                     }
@@ -813,7 +825,7 @@ fn stable_package_root_route(
     Ok(route)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn stable_package_root_route(
     _package_root: &Path,
     _package_root_lease: &File,
@@ -1176,6 +1188,7 @@ fn binding_from_metadata(
     Err(PluginNativeTargetBindingHostError::UnsupportedPlatform)
 }
 
+#[cfg(unix)]
 fn hmac_digest(
     secret: &[u8; 32],
     domain: &[u8],

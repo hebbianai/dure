@@ -12,6 +12,7 @@ import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
+import { SwitchNowLeaves } from "@/components/agents/SwitchNowLeaves";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import {
@@ -34,6 +35,7 @@ import {
 	targetSignedOutFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
+import type { BackgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import type { PendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
@@ -44,6 +46,9 @@ import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 interface AgentCredentialSwitcherProps {
 	agentId?: string;
+	/** The agent's own session on this computer, whose background work the
+	 * menu names where a waiting switch can be made now. */
+	workSession?: BackgroundWorkSession | null;
 	model?: string | null;
 	provider: Provider;
 	accounts: readonly AccountChoice[];
@@ -103,6 +108,7 @@ interface AgentCredentialSwitcherProps {
 
 export function AgentCredentialSwitcher({
 	agentId,
+	workSession,
 	model,
 	provider,
 	accounts,
@@ -352,10 +358,19 @@ export function AgentCredentialSwitcher({
 							{t("agents.account.switchFailedReselect")}
 						</DropdownMenuLabel>
 					)}
-					<DropdownMenuItem disabled={mutationDisabled} onSelect={onApplyNow}>
-						<Zap />
-						<span className="text-xs">
-							{t("agents.account.interruptAndSwitchNow")}
+					<DropdownMenuItem
+						className="items-start"
+						disabled={mutationDisabled}
+						onSelect={onApplyNow}
+					>
+						<span className="flex h-[1lh] shrink-0 items-center text-xs">
+							<Zap />
+						</span>
+						<span className="flex min-w-0 flex-col">
+							<span className="text-xs">
+								{t("agents.account.interruptAndSwitchNow")}
+							</span>
+							{workSession && <SwitchNowLeaves session={workSession} />}
 						</span>
 					</DropdownMenuItem>
 					<DropdownMenuItem disabled={mutationDisabled} onSelect={onCancel}>
@@ -378,12 +393,20 @@ export function AgentCredentialSwitcher({
 					</DropdownMenuItem>
 					{PROVIDERS[provider].credentialFiles.length > 0 && (
 						<DropdownMenuItem
+							className="items-start"
 							disabled={mutationDisabled}
 							onSelect={() => hostActions.copy(hostActions.account)}
 						>
-							<Upload />
-							<span className="text-xs">
-								{t("agents.account.copyLocalToHost")}
+							<span className="flex h-[1lh] shrink-0 items-center text-xs">
+								<Upload />
+							</span>
+							<span className="flex min-w-0 flex-col whitespace-normal">
+								<span className="text-xs">
+									{t("agents.account.copyLocalToHost")}
+								</span>
+								<span className="text-meta text-muted-foreground">
+									{t("agents.serverSignIn.shared")}
+								</span>
 							</span>
 						</DropdownMenuItem>
 					)}

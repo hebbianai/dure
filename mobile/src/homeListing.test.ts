@@ -1,7 +1,7 @@
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { describe, expect, it, vi } from "vitest";
-import { agentWay, createHomeListing, leadingTalk, type StartedTalk, startedTalk } from "./homeListing";
+import { agentWay, createHomeListing, launchOf, leadingTalk, type StartedTalk, startedTalk } from "./homeListing";
 import type { HomeRow } from "./homeProjection";
 import type { NewResult } from "./newAgent";
 import { personalCommands } from "./personalCommands";
@@ -76,6 +76,7 @@ it.each([
 	const result = {
 		receipt: { state: "prompt_delivery_uncertain", plan: { agentId: "agent-1", request: { agentName: "Build" } } },
 		conversation: { conversation: "cnv-old", seq: 3 },
+		accountNotice: { reason: "planned", name: "Home" },
 	} as unknown as NewResult;
 	try {
 		const started = home.started(id, result);
@@ -86,6 +87,8 @@ it.each([
 				row: { conversation: "cnv-old", with: [{ agentId: "agent-1", name: "Build" }] },
 			});
 		else await expect(started).rejects.toThrow("could not be read yet");
+		// Kept for whenever the conversation opens, not only right after New.
+		if (found) expect(launchOf(recentKey(id, "cnv-old"))).toEqual({ seq: 3, notice: { reason: "planned", name: "Home" } });
 		expect(command).toHaveBeenCalledExactlyOnceWith(id, { do: "open", agentId: "agent-1" });
 	} finally {
 		home.dispose();

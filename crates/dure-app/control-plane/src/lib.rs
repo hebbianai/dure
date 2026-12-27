@@ -14,6 +14,7 @@ pub mod acp_connection_driver;
 mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
+mod agent_compaction;
 pub mod agent_conversation;
 mod agent_conversation_activity;
 pub mod agent_conversation_api;
@@ -60,6 +61,7 @@ mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 use folder_questions::UntrustedFolder;
+use start_attendance::Attendance;
 mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
@@ -71,10 +73,15 @@ mod agent_spawn_support;
 mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
+#[cfg(unix)]
+mod backend_runtime_root;
+#[cfg(windows)]
+#[path = "backend_runtime_root_windows.rs"]
 mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
 mod browser_service;
+mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
@@ -95,6 +102,11 @@ mod first_prompt;
 mod fixture_executable;
 mod folder_questions;
 mod generation_lock;
+#[cfg(unix)]
+mod held_process;
+#[cfg(windows)]
+#[path = "held_process_windows.rs"]
+mod held_process;
 mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
@@ -137,6 +149,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+pub mod person_home;
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -155,6 +168,7 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+mod refusal_record;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
@@ -180,6 +194,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod signed_folder_trust;
+mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -246,9 +261,10 @@ use dure_app_sqlite::{
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
     SqliteDomainStore, orchestration_session_identity,
 };
+use dure_backend_client::FileState;
 use dure_private_files::{
-    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
-    owner_only,
+    Entry, NotOwnerOnly, assert_owner_directory, assert_owner_regular_file,
+    ensure_owner_subdirectory, open_without_following, owner_only,
 };
 use hmux_client::{
     ManagedRehostResolution, PermissionMode as HmuxPermissionMode,
@@ -879,6 +895,9 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    provider_suggestions: agent_spawn_preview::suggest::Queue,
+    /// Progress probes run at most once a minute, independently of admissions.
+    schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -907,6 +926,7 @@ struct ServiceState {
     native_limits: agent_recovery::LimitEpisodes,
     /// What each Agent's latest turn ran on, for the listings.
     turn_models: agent_turn_model::TurnModels,
+    compactions: agent_compaction::Compactions,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     rehost_watches: managed_rehost_recovery::RehostWatches,
@@ -931,6 +951,64 @@ struct ServiceState {
 }
 
 impl ServiceState {
+    async fn first_setup_blocks(
+        &self,
+        source: &dure_app::AgentRuntimeSelectionV1,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        mode: dure_app::AgentInteractionProfileV1,
+        wake: bool,
+    ) -> bool {
+        let profiles = &self.credential_profiles;
+        mode == dure_app::AgentInteractionProfileV1::NativeCli
+            && (wake
+                || source.interaction_profile != mode
+                || &source.provider_id != provider
+                || source.execution_profile.reference_id() != profile.reference_id())
+            && profiles.first_setup_open(provider, profile).await
+    }
+
+    async fn first_setup_on_resume(
+        &self,
+        intent: &dure_app::AgentRuntimeTransitionIntentV1,
+        wake: bool,
+    ) -> Result<Option<BackendDispatchError>, DomainStoreErrorV1> {
+        let source = &intent.source;
+        let provider = intent.target_provider_id();
+        let profile = &intent.target_execution_profile;
+        let mode = intent.target_interaction_profile;
+        if mode == dure_app::AgentInteractionProfileV1::NativeCli
+            && provider.as_str() == "antigravity"
+            && !self.store.agent_runs_in_cloud(&source.agent_id).await?
+            && self
+                .first_setup_blocks(source, provider, profile, mode, wake)
+                .await
+        {
+            return Ok(Some(self.first_setup_refusal(profile, true).await));
+        }
+        Ok(None)
+    }
+
+    async fn first_setup_refusal(
+        &self,
+        profile: &AgentExecutionProfileV1,
+        unchanged: bool,
+    ) -> BackendDispatchError {
+        let provider = ProviderIdV1::new("antigravity").expect("valid provider");
+        let account = profile.reference_id();
+        let name = agent_recovery::account_name(&self.store, &provider, profile)
+            .await
+            .unwrap_or_default();
+        let login = name.as_deref().unwrap_or("this account");
+        let (prefix, choice) = match unchanged {
+            true => ("Nothing changed. ", ""),
+            false => ("", ", or start this one as a Chat"),
+        };
+        BackendDispatchError::terminal(provider_credential_profile::FIRST_SETUP_OPEN)
+            .with_message(&format!("{prefix}Antigravity's first setup is still open for {login}. Start an agent on it without a task and answer its questions in its terminal{choice}. Then try again."))
+            .with_details(json!({ "accountId": account, "accountName": name, "unchanged": unchanged }))
+    }
+
     /// A provider refused to plan a launch. When the refused check is the
     /// managed integration, also name the unmet requirement and the document
     /// (relative to the Dure home) so the caller can fix the host.
@@ -1088,7 +1166,7 @@ enum BackendFailureDispositionV1 {
     Terminal,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct BackendDispatchError {
     code: String,
     message: String,
@@ -1105,6 +1183,13 @@ impl BackendDispatchError {
             details: None,
             disposition: BackendFailureDispositionV1::RetrySame,
         }
+    }
+
+    fn deadline_exceeded() -> Self {
+        Self::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )
     }
 
     fn terminal(code: &str) -> Self {
@@ -1474,6 +1559,19 @@ pub struct HmuxToolchainIdentity {
     pub discovery_inode: String,
 }
 
+/// Whether the system runs a file like this as a program. Windows goes by the
+/// name it is started with.
+pub(crate) fn may_run(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return metadata.mode() & 0o111 != 0;
+    #[cfg(windows)]
+    metadata.is_file()
+}
+
+fn modified(state: &FileState) -> String {
+    format!("{}:{}", state.modified_seconds, state.modified_nanoseconds)
+}
+
 struct ExecutableIdentity {
     path: PathBuf,
     device: String,
@@ -1489,9 +1587,10 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
             "executable identity paths must be absolute",
         ));
     }
-    let path = fs::canonicalize(executable)?;
-    let metadata = fs::metadata(&path)?;
-    if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() == 0 {
+    let path = dunce::canonicalize(executable)?;
+    let entry = Entry::behind(&path)?;
+    let metadata = entry.metadata();
+    if !metadata.is_file() || !may_run(metadata) || metadata.len() == 0 {
         return Err(ControlPlaneError::Invalid(
             "executable identities must reference executable regular files",
         ));
@@ -1504,12 +1603,13 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
     let mut file = File::open(&path)?;
     let mut hasher = Sha256::new();
     std::io::copy(&mut file, &mut hasher)?;
+    let state = FileState::of(&entry);
     Ok(ExecutableIdentity {
         path,
-        device: metadata.dev().to_string(),
-        inode: metadata.ino().to_string(),
-        size: metadata.size().to_string(),
-        modified: format!("{}:{}", metadata.mtime(), metadata.mtime_nsec()),
+        device: state.device.to_string(),
+        inode: state.inode.to_string(),
+        size: state.size.to_string(),
+        modified: modified(&state),
         sha256: format!("{:x}", hasher.finalize()),
     })
 }
@@ -1540,13 +1640,14 @@ fn resolve_hmux_toolchain_identity(
     }
     let executable = resolve_executable_identity(executable)?;
     let runtime_executable = resolve_executable_identity(runtime_executable)?;
-    let discovery_root = fs::canonicalize(discovery_root)?;
-    let discovery_metadata = fs::metadata(&discovery_root)?;
-    if !discovery_metadata.is_dir() {
+    let discovery_root = dunce::canonicalize(discovery_root)?;
+    let discovery = Entry::behind(&discovery_root)?;
+    if !discovery.metadata().is_dir() {
         return Err(ControlPlaneError::Invalid(
             "Hmux discovery root must be a directory",
         ));
     }
+    let discovery = FileState::of(&discovery);
     Ok(HmuxToolchainIdentity {
         executable_path: executable.path,
         executable_device: executable.device,
@@ -1561,43 +1662,54 @@ fn resolve_hmux_toolchain_identity(
         runtime_executable_modified: runtime_executable.modified,
         runtime_executable_sha256: runtime_executable.sha256,
         discovery_root,
-        discovery_device: discovery_metadata.dev().to_string(),
-        discovery_inode: discovery_metadata.ino().to_string(),
+        discovery_device: discovery.device.to_string(),
+        discovery_inode: discovery.inode.to_string(),
     })
 }
 
 fn hmux_toolchain_metadata_matches(
     identity: &HmuxToolchainIdentity,
 ) -> Result<bool, ControlPlaneError> {
-    let executable_path = fs::canonicalize(&identity.executable_path)?;
-    let executable = fs::metadata(&executable_path)?;
-    let runtime_executable_path = fs::canonicalize(&identity.runtime_executable_path)?;
-    let runtime_executable = fs::metadata(&runtime_executable_path)?;
-    let discovery_root = fs::canonicalize(&identity.discovery_root)?;
-    let discovery = fs::metadata(&discovery_root)?;
+    let executable_path = dunce::canonicalize(&identity.executable_path)?;
+    let executable = Entry::behind(&executable_path)?;
+    let runtime_executable_path = dunce::canonicalize(&identity.runtime_executable_path)?;
+    let runtime_executable = Entry::behind(&runtime_executable_path)?;
+    let discovery_root = dunce::canonicalize(&identity.discovery_root)?;
+    let discovery = Entry::behind(&discovery_root)?;
+    let runs = |program: &Entry, [device, inode, size, changed]: [&String; 4]| {
+        let state = FileState::of(program);
+        program.metadata().is_file()
+            && may_run(program.metadata())
+            && state.device.to_string() == *device
+            && state.inode.to_string() == *inode
+            && state.size.to_string() == *size
+            && modified(&state) == *changed
+    };
+    let folder = FileState::of(&discovery);
     Ok(executable_path == identity.executable_path
-        && executable.is_file()
-        && executable.mode() & 0o111 != 0
-        && executable.dev().to_string() == identity.executable_device
-        && executable.ino().to_string() == identity.executable_inode
-        && executable.size().to_string() == identity.executable_size
-        && format!("{}:{}", executable.mtime(), executable.mtime_nsec())
-            == identity.executable_modified
+        && runs(
+            &executable,
+            [
+                &identity.executable_device,
+                &identity.executable_inode,
+                &identity.executable_size,
+                &identity.executable_modified,
+            ],
+        )
         && runtime_executable_path == identity.runtime_executable_path
-        && runtime_executable.is_file()
-        && runtime_executable.mode() & 0o111 != 0
-        && runtime_executable.dev().to_string() == identity.runtime_executable_device
-        && runtime_executable.ino().to_string() == identity.runtime_executable_inode
-        && runtime_executable.size().to_string() == identity.runtime_executable_size
-        && format!(
-            "{}:{}",
-            runtime_executable.mtime(),
-            runtime_executable.mtime_nsec()
-        ) == identity.runtime_executable_modified
+        && runs(
+            &runtime_executable,
+            [
+                &identity.runtime_executable_device,
+                &identity.runtime_executable_inode,
+                &identity.runtime_executable_size,
+                &identity.runtime_executable_modified,
+            ],
+        )
         && discovery_root == identity.discovery_root
-        && discovery.is_dir()
-        && discovery.dev().to_string() == identity.discovery_device
-        && discovery.ino().to_string() == identity.discovery_inode)
+        && discovery.metadata().is_dir()
+        && folder.device.to_string() == identity.discovery_device
+        && folder.inode.to_string() == identity.discovery_inode)
 }
 
 fn read_descriptor(path: &Path) -> Result<Option<ServiceDescriptor>, ControlPlaneError> {
@@ -1729,37 +1841,30 @@ fn read_replacement_intent(
 ) -> Result<PersistedReplacementIntent, BackendDispatchError> {
     let intent_directory = root.join("replacement-intents");
     let path = intent_directory.join(format!("{source_generation}.json"));
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)
+    let file = open_without_following(&path, OpenOptions::new().read(true))
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
     assert_owner_directory(root)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
     assert_owner_directory(&intent_directory)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
-    let before = file
-        .metadata()
-        .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if !before.is_file() || !owner_only(&before) || before.len() == 0 || before.len() > 16 * 1024 {
+    let read = || {
+        Entry::of(&file)
+            .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))
+    };
+    let entry = read()?;
+    let before = FileState::of(&entry);
+    if !entry.metadata().is_file()
+        || !entry.owner_only()
+        || before.size == 0
+        || before.size > 16 * 1024
+    {
         return Err("backend_shutdown_intent_invalid".into());
     }
-    let mut source = Vec::with_capacity(before.len() as usize);
-    let mut bounded = std::io::Read::take(&mut file, 16 * 1024 + 1);
+    let mut source = Vec::with_capacity(before.size as usize);
+    let mut bounded = std::io::Read::take(&file, 16 * 1024 + 1);
     std::io::Read::read_to_end(&mut bounded, &mut source)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    let after = file
-        .metadata()
-        .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if source.len() as u64 != before.len()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.len() != before.len()
-        || after.mtime() != before.mtime()
-        || after.mtime_nsec() != before.mtime_nsec()
-        || after.ctime() != before.ctime()
-        || after.ctime_nsec() != before.ctime_nsec()
-    {
+    if source.len() as u64 != before.size || FileState::of(&read()?) != before {
         return Err("backend_shutdown_intent_changed".into());
     }
     let intent: PersistedReplacementIntent = serde_json::from_slice(&source)
@@ -2144,7 +2249,12 @@ async fn query_hmux_with_lifecycle(
         .stdout
         .take()
         .ok_or(HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let output = timeout(HMUX_QUERY_TIMEOUT, async {
+    let budget = HMUX_QUERY_TIMEOUT;
+    #[cfg(test)]
+    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
+        .try_with(|limit| *limit)
+        .unwrap_or(budget);
+    let output = timeout(budget, async {
         let mut bytes = Vec::new();
         let mut bounded = (&mut stdout).take(MAX_HMUX_OUTPUT_BYTES as u64 + 1);
         bounded
@@ -2499,11 +2609,16 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
     }
 }
 
-fn agent_spawn_preview_failure(
+async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
+    if code == provider_credential_profile::FIRST_SETUP_OPEN {
+        let profile = serde_json::from_value(body["executionProfile"].clone())
+            .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
+        return state.first_setup_refusal(&profile, false).await;
+    }
     if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
         return BackendDispatchError::terminal(&code).with_message(detail);
     }
@@ -2565,16 +2680,19 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a start. `cause` is what starts the Agent (#3249).
+/// Applies a start. `cause` is what starts the Agent (#3249), and
+/// `attendance` who is there to answer it.
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
+    let applied =
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2587,6 +2705,7 @@ async fn apply_agent_spawn_once(
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2729,6 +2848,12 @@ async fn apply_agent_spawn_once(
             },
             keep_folder: &keep_folder,
             start_cause: Some(cause),
+            unattended: match attendance {
+                Attendance::Nobody => true,
+                Attendance::Recorded => {
+                    start_attendance::unattended(state, &receipt.plan.request).await?
+                }
+            },
             launch,
         })
     } else {
@@ -2740,6 +2865,20 @@ async fn apply_agent_spawn_once(
         // account before that stage, without interfering with later replays.
         if receipt.completed.is_empty() {
             let request = &receipt.plan.request;
+            if request.prompt_digest.is_some()
+                && matches!(
+                    receipt.plan.launch,
+                    AgentSpawnLaunchPlanV1::NativeCli { .. }
+                )
+                && state
+                    .credential_profiles
+                    .first_setup_open(&request.provider_id, &request.execution_profile)
+                    .await
+            {
+                return Err(state
+                    .first_setup_refusal(&request.execution_profile, false)
+                    .await);
+            }
             state
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
@@ -2763,6 +2902,9 @@ async fn apply_agent_spawn_once(
     }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        if applied.plan.request.provider_id.as_str() == "claude" {
+            state.compactions.runtime_changed(&applied.plan.agent_id);
+        }
         // A child started before the update can still have a held note.
         if has_note {
             agent_start::finish_note(state, &applied).await?;
@@ -2989,7 +3131,7 @@ async fn workflow_launch_request(
         .ok_or_else(|| {
             BackendDispatchError::terminal("workflow_coordinator_workspace_unavailable")
         })?;
-    let working_directory = fs::canonicalize(&workspace.root_path).map_err(|_| {
+    let working_directory = dunce::canonicalize(&workspace.root_path).map_err(|_| {
         BackendDispatchError::terminal("workflow_coordinator_workspace_unavailable")
     })?;
     if !working_directory.is_dir() {
@@ -3024,6 +3166,8 @@ async fn workflow_launch_request(
             .into(),
         prelaunch_command: None,
         first_run_prompts: plan.first_run_prompts,
+        // `delegate_once` says so on the launch it makes.
+        unattended: false,
     };
     launch
         .validate()
@@ -3109,11 +3253,13 @@ async fn delegate_once(
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
-        let launch = state
+        let mut launch = state
             .store
             .prepare_delegate_once_launch(&request, &launch)
             .await
             .map_err(workflow_store_error)?;
+        // An agent coordinates it, and the prepared launch doesn't keep this.
+        launch.unattended = true;
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -4449,6 +4595,7 @@ async fn dispatch_authorized(
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
         | "agent_recovery.waits"
+        | provider_recovery_api::FAULT_SETTLE_OPERATION
         | provider_recovery_api::PIN_GET_OPERATION
         | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
@@ -4627,6 +4774,12 @@ async fn dispatch_authorized(
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
+        agent_start::CHOOSE_PLACE => {
+            boxed_operation(|| agent_start::choose_place(state, &request.body)).await
+        }
+        agent_spawn_preview::suggest::OPERATION => {
+            boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4649,9 +4802,10 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
-                .await
-                .map_err(|code| agent_spawn_preview_failure(state, &request.body, code))
+            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+                Ok(value) => Ok(value),
+                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+            }
         }
         "agent_spawn.apply" => {
             let body: agent_spawn_apply::AgentSpawnApplyBody =
@@ -4659,7 +4813,15 @@ async fn dispatch_authorized(
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             let cause = AgentStartCauseV1::Request;
             boxed_operation(|| {
-                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+                let attendance = Attendance::Recorded;
+                apply_agent_spawn_in(
+                    state,
+                    &authority,
+                    body,
+                    UntrustedFolder::Ask,
+                    cause,
+                    attendance,
+                )
             })
             .await
         }
@@ -4671,7 +4833,17 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
             boxed_operation(|| {
-                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+                let follows = request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name == pull_requests::follow::CAPABILITY);
+                agent_spawn_api::list(
+                    &state.store,
+                    state.pull_requests.observations(),
+                    follows,
+                    body,
+                )
             })
             .await
             .map_err(Into::into)
@@ -4780,6 +4952,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.at_rest.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | agent_runtime_session_lookup::LIST_OPERATION
@@ -4792,7 +4965,10 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_compaction::OPERATION
         | agent_turn_model::OPERATION
+        | pull_requests::follow::GET
+        | pull_requests::follow::SET
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"
@@ -5170,16 +5346,10 @@ fn execution_result(
         RequestExecutionOutcome::Completed(result) => result,
         RequestExecutionOutcome::ResponseDeadlineExceeded => {
             log_request_deadline_exceeded(operation, elapsed);
-            Err(BackendDispatchError::retry_same(
-                "backend_request_deadline_exceeded",
-                "backend request deadline exceeded",
-            ))
+            Err(BackendDispatchError::deadline_exceeded())
         }
         // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )),
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::deadline_exceeded()),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",
@@ -5366,6 +5536,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
+        let asked = refusal_record::Asked::of(
+            &request_operation,
+            &request.body,
+            request.input_origin.as_ref(),
+        );
         let request_persistent = requests_persistent_connection(&request);
         if persistent && !request_persistent {
             return Ok(());
@@ -5416,6 +5591,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
+                if let Some(asked) = asked {
+                    asked.answered(&state, &dispatched);
+                }
                 backend_request_response(&state.descriptor, &request_id, dispatched)
             }
             Err(code) => json!({

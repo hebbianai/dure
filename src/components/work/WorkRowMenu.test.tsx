@@ -296,6 +296,40 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.keyDown(named("mine"), { key: "F10" });
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
+
+	it("opens the same row actions menu from the discoverable ⋯ button without selecting the row", () => {
+		mocks.rows = [row("mine", true), row("elsewhere", false)];
+		render(<WorkConversationList />);
+		const actionsButtons = screen.getAllByRole("button", { name: t("work.row.actions") });
+		expect(actionsButtons).toHaveLength(2);
+
+		// Agent row ⋯ button opens the full right-click menu without selecting the row.
+		fireEvent.click(actionsButtons[0]);
+		expect(entries()).toEqual([
+			t("common.agentRename.menu"),
+			t("work.row.section"),
+			t("agents.manager.moveUnder"),
+			t("workspace.pane.pin"),
+			t("work.row.markUnread"),
+			t("work.conversations.openBeside"),
+			t("agents.notifications.mute"),
+			t("sessions.actions.copyConversationId"),
+			t("common.hideFromList"),
+			t("common.deleteAgent"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
+		]);
+		expect(useWorkConversationStore.getState().selected).toBeNull();
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(mocks.pin).toHaveBeenCalledExactlyOnceWith(mocks.rows[0], true);
+		expect(screen.queryByRole("menu")).toBeNull();
+
+		// Non-agent row ⋯ button opens its row menu too.
+		fireEvent.click(actionsButtons[1]);
+		expect(entries()).toContain(t("common.hideFromList"));
+		expect(entries()).not.toContain(t("common.deleteAgent"));
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
 });
 
 describe("the Work conversation title", () => {

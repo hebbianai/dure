@@ -451,7 +451,7 @@ pub(super) struct StructuredTerminalTask {
 
 enum StructuredTerminalInterrupt {
     Live(hmux_client::ConnectionInterrupt),
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     Probe(Arc<AtomicBool>),
 }
 
@@ -459,7 +459,7 @@ impl StructuredTerminalInterrupt {
     fn interrupt(&self) {
         match self {
             Self::Live(interrupt) => interrupt.interrupt(),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Self::Probe(interrupted) => interrupted.store(true, Ordering::Release),
         }
     }
@@ -1422,7 +1422,7 @@ fn exact_pull_authority(
     current_observer_id == expected_observer_id && current.same_authority(expected)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     mod observation;
 
@@ -1455,6 +1455,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 3,

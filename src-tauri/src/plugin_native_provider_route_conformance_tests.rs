@@ -1,7 +1,6 @@
 #![cfg(unix)]
 
 use crate::plugin_native_cli::PluginNativeCliHostContext;
-use crate::plugin_catalog::bundled_plugin_registry;
 use crate::plugin_native_cli_inspect::{
     inspect_bound_plugin_native_cli_target, PluginNativeCliInspection,
 };
@@ -24,9 +23,11 @@ use dure_app::{
     AgentNativePluginCliOutputV2, AgentNativePluginExecutableV2,
     AgentNativePluginMarketplaceSourceV2, AgentNativePluginNameV2,
     AgentNativePluginRegistrationTargetV2, AgentNativePluginSelectorV2, PhysicalTargetKeyV2,
-    PluginApplyStepV2, PluginNativeCommandOutcomeV2, PluginNativeInstallationStateV2,
-    PluginNativeMarketplaceStateV2, PluginNativeTargetStateV2, PluginResourcePathV2,
-    PluginVersionV2,
+    PluginApplyStepV2, PluginIdV2, PluginNativeCommandOutcomeV2, PluginNativeInstallationStateV2,
+    PluginNativeMarketplaceStateV2, PluginNativeTargetStateV2, PluginPackageCandidateIdV2,
+    PluginPackageCatalogSnapshotV2, PluginPackageRegistryV2, PluginPackageSourceCandidateV2,
+    PluginPackageSourceIdV2, PluginPackageSourceRegistrationV2, PluginPackageSourceV2,
+    PluginResourcePathV2, PluginVersionV2, RegisteredPluginPackageV2,
 };
 use hebbian_bounded_process::unix_pre_exec_barrier;
 use serde_json::json;
@@ -38,6 +39,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const CONFORMANCE_ROOT_ENV: &str = "DURE_QA_PROVIDER_CONFORMANCE_ROOT";
@@ -436,24 +438,133 @@ fn selector() -> AgentNativePluginSelectorV2 {
     }
 }
 
-fn bundled_package() -> &'static dure_app::RegisteredPluginPackageV2 {
-    bundled_plugin_registry()
-        .package(&dure_app::PluginIdV2::new("dure.beads").expect("valid bundled plugin ID"))
-        .expect("bundled Beads package is registered")
+fn conformance_fixture_package() -> &'static RegisteredPluginPackageV2 {
+    static REGISTRY: OnceLock<PluginPackageRegistryV2> = OnceLock::new();
+
+    struct ConformanceFixtureSource;
+
+    impl PluginPackageSourceV2 for ConformanceFixtureSource {
+        fn load(&self) -> Vec<PluginPackageSourceCandidateV2> {
+            let resource = |value: &str| PluginResourcePathV2::new(value).unwrap();
+            let manifest: Arc<[u8]> = Arc::from(
+                br#"{
+  "schema_version": 2,
+  "id": "dure.beads",
+  "publisher": "dure",
+  "version": "0.2.1",
+  "display_name": "Beads",
+  "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+  "activation": [{ "kind": "explicit" }],
+  "contributions": [],
+  "agent_integrations": [
+    {
+      "id": "dure.beads.codex",
+      "adapter": "codex",
+      "required": false,
+      "resource": "./agents/codex",
+      "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+    },
+    {
+      "id": "dure.beads.claude",
+      "adapter": "claude",
+      "required": false,
+      "resource": "./agents/claude",
+      "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+    }
+  ],
+  "permissions": []
+}"#
+                .as_slice(),
+            );
+            let skill: Arc<[u8]> = Arc::from(
+                b"---\nname: beads\ndescription: Conformance fixture skill.\n---\n".as_slice(),
+            );
+            let agent_resources = BTreeMap::from([
+                (
+                    AgentIntegrationIdV2::new("dure.beads.claude").unwrap(),
+                    BTreeMap::from([
+                        (
+                            resource("./.claude-plugin/marketplace.json"),
+                            Arc::from(
+                                br#"{"name":"dure-bundled","owner":{"name":"Dure"},"description":"Fixture","plugins":[{"name":"dure-beads","source":"./plugins/dure-beads","description":"Fixture","version":"0.2.1"}]}"#
+                                    .as_slice(),
+                            ),
+                        ),
+                        (
+                            resource("./plugins/dure-beads/.claude-plugin/plugin.json"),
+                            Arc::from(
+                                br#"{"name":"dure-beads","version":"0.2.1","description":"Fixture","author":{"name":"Dure"},"skills":"./skills/"}"#
+                                    .as_slice(),
+                            ),
+                        ),
+                        (
+                            resource("./plugins/dure-beads/skills/beads/SKILL.md"),
+                            Arc::clone(&skill),
+                        ),
+                    ]),
+                ),
+                (
+                    AgentIntegrationIdV2::new("dure.beads.codex").unwrap(),
+                    BTreeMap::from([
+                        (
+                            resource("./.agents/plugins/marketplace.json"),
+                            Arc::from(
+                                br#"{"name":"dure-bundled","interface":{"displayName":"Dure Bundled"},"plugins":[{"name":"dure-beads","source":{"source":"local","path":"./plugins/dure-beads"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Developer Tools"}]}"#
+                                    .as_slice(),
+                            ),
+                        ),
+                        (
+                            resource("./plugins/dure-beads/.codex-plugin/plugin.json"),
+                            Arc::from(
+                                br#"{"name":"dure-beads","version":"0.2.1","description":"Fixture","author":{"name":"Dure"},"skills":"./skills/"}"#
+                                    .as_slice(),
+                            ),
+                        ),
+                        (
+                            resource("./plugins/dure-beads/skills/beads/SKILL.md"),
+                            skill,
+                        ),
+                    ]),
+                ),
+            ]);
+            let snapshot = PluginPackageCatalogSnapshotV2::try_new_with_embedded_package(
+                manifest,
+                BTreeMap::new(),
+                agent_resources,
+            )
+            .expect("conformance fixture package snapshot");
+            vec![PluginPackageSourceCandidateV2::accepted(
+                PluginPackageCandidateIdV2::new("dure.beads.conformance").unwrap(),
+                snapshot,
+            )]
+        }
+    }
+
+    let registry = REGISTRY.get_or_init(|| {
+        let source = ConformanceFixtureSource;
+        let registration = PluginPackageSourceRegistrationV2::trusted_bundled(
+            PluginPackageSourceIdV2::new("dure.bundled").unwrap(),
+            &source,
+            "dure.release",
+        )
+        .expect("conformance fixture registration");
+        PluginPackageRegistryV2::from_sources(&[registration])
+    });
+    registry
+        .package(&PluginIdV2::new("dure.beads").expect("valid fixture plugin ID"))
+        .expect("conformance fixture package is registered")
 }
 
 #[test]
 #[ignore = "runs exact pinned native provider CLIs inside the external networkless QA harness"]
 fn materialize_bundled_package_for_conformance() {
     let package_state_root = exact_owner_only_root(PACKAGE_ROOT_ENV);
-    let package = bundled_plugin_registry()
-        .package(&dure_app::PluginIdV2::new("dure.beads").expect("valid bundled plugin ID"))
-        .expect("bundled Beads package is registered");
+    let package = conformance_fixture_package();
     let materialized = materialize_registered_plugin_package(&package_state_root, package)
-        .expect("materialize exact embedded Beads package");
+        .expect("materialize exact embedded conformance package");
     materialized
         .revalidate(package)
-        .expect("revalidate exact embedded Beads package");
+        .expect("revalidate exact embedded conformance package");
     let receipt = materialized.receipt();
     let evidence = json!({
         "schema_version": receipt.schema_version(),
@@ -477,9 +588,7 @@ fn pinned_provider_lifecycle_conforms() {
     assert_supported_platform();
     let state_root = exact_owner_only_root(CONFORMANCE_ROOT_ENV);
     let package_state_root = exact_owner_only_root(PACKAGE_ROOT_ENV);
-    let package = bundled_plugin_registry()
-        .package(&dure_app::PluginIdV2::new("dure.beads").expect("valid bundled plugin ID"))
-        .expect("bundled Beads package is registered");
+    let package = conformance_fixture_package();
     let materialized = open_existing_registered_plugin_package(&package_state_root, package)
         .expect("open exact pre-materialized embedded Beads package");
     assert_package_sandbox_read_only(&materialized, package);
@@ -758,7 +867,7 @@ fn run_lifecycle(
         false,
     );
     execute_step(&fixture, &steps[7], &host, &leases);
-    materialized.revalidate(bundled_package()).unwrap();
+    materialized.revalidate(conformance_fixture_package()).unwrap();
     assert_eq!(tree_sha256(materialized.package_root()), source_sha256);
 }
 
@@ -785,7 +894,10 @@ fn inspect_state(
 }
 
 fn validate_materialized_tree_at_execution_boundary(fixture: &Fixture<'_>) {
-    revalidate_registered_plugin_package_lease(fixture.package_root_lease, bundled_package())
+    revalidate_registered_plugin_package_lease(
+        fixture.package_root_lease,
+        conformance_fixture_package(),
+    )
         .expect("revalidate exact sealed package at provider execution boundary");
 }
 
@@ -974,7 +1086,7 @@ fn run_inode_swap_mutation(
         marketplace_after,
         installation_after,
     );
-    materialized.revalidate(bundled_package()).unwrap();
+    materialized.revalidate(conformance_fixture_package()).unwrap();
     assert_eq!(tree_sha256(materialized.package_root()), source_sha256);
 }
 

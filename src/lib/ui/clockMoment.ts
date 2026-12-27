@@ -64,5 +64,12 @@ export function momentLabelIn(language: string, ms: number, nowMs: number): stri
 	if (Math.abs(days) < 7) {
 		return formatMomentIn(language, "weekdayClock", { weekday: "short", ...CLOCK }, ms);
 	}
-	return formatMomentIn(language, "dateClock", { month: "short", day: "numeric", ...CLOCK }, ms);
+	return dayAndClockIn(language, ms, nowMs);
+}
+
+/** A moment to plan by: its time alone today, else its date and time. */
+export function dayAndClockIn(language: string, ms: number, nowMs: number): string {
+	return daysBefore(ms, nowMs) === 0
+		? formatMomentIn(language, "clock", CLOCK, ms)
+		: formatMomentIn(language, "dateClock", { month: "short", day: "numeric", ...CLOCK }, ms);
 }

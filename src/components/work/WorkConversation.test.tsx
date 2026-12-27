@@ -11,6 +11,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import * as ended from "@/components/work/useWorkEndedRecovery";
+import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
+import { OpenWorkAccount } from "@/components/work/useWorkTurnRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -616,5 +618,90 @@ describe("WorkConversation", () => {
 				permissionMode: "auto_edit",
 			}),
 		).toMatchObject({ model: "fable", effort: "max" });
+	});
+
+	it("renders inline Sign in again and Switch account buttons when a native terminal agent is signed out", async () => {
+		const openSignIn = vi.fn(async () => true);
+		const openAccount = vi.fn();
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: { "native-claude": "signedOut" },
+		});
+		render(
+			<TooltipProvider>
+				<OpenWorkAccount.Provider value={openAccount}>
+					<WorkSignInPlace.Provider value={openSignIn}>
+						<WorkConversation agent={nativeClaude} />
+					</WorkSignInPlace.Provider>
+				</OpenWorkAccount.Provider>
+			</TooltipProvider>,
+		);
+
+		const bar = await waitFor(() => {
+			const el = document.querySelector('[data-slot="work-signed-out"]');
+			expect(el).not.toBeNull();
+			return el as HTMLElement;
+		});
+		expect(bar.textContent).toContain(t("agents.status.signedOut"));
+
+		const signInButton = screen.getByRole("button", {
+			name: t("agents.row.signInExit"),
+		});
+		fireEvent.click(signInButton);
+		expect(openSignIn).toHaveBeenCalledOnce();
+
+		const switchAccountButton = screen.getByRole("button", {
+			name: t("agents.chat.recovery.chooseAccount"),
+		});
+		fireEvent.click(switchAccountButton);
+		expect(openAccount).toHaveBeenCalledOnce();
+	});
+
+	it("falls back to onShowTerminal for Sign in again when WorkSignInPlace is unavailable", async () => {
+		const onShowTerminal = vi.fn();
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: { "native-claude": "signedOut" },
+		});
+		render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					onShowTerminal={onShowTerminal}
+				/>
+			</TooltipProvider>,
+		);
+
+		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+		const signInButton = screen.getByRole("button", {
+			name: t("agents.row.signInExit"),
+		});
+		fireEvent.click(signInButton);
+		expect(onShowTerminal).toHaveBeenCalledOnce();
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.chat.recovery.chooseAccount"),
+			}),
+		).toBeNull();
+	});
+
+	it("shows a quiet helper line linked via aria-describedby when composerHint is provided", async () => {
+		const hint = t("work.side.work.composerHint");
+		render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					composerLabel={t("work.side.work.composerLabel")}
+					composerHint={hint}
+				/>
+			</TooltipProvider>,
+		);
+
+		const hintEl = await screen.findByText(hint);
+		expect(hintEl.getAttribute("data-slot")).toBe("composer-hint");
+		const textbox = screen.getByRole("textbox", {
+			name: t("work.side.work.composerLabel"),
+		});
+		expect(textbox.getAttribute("aria-describedby")).toContain(hintEl.id);
 	});
 });

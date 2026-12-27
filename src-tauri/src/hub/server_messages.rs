@@ -24,7 +24,7 @@ use tauri::AppHandle;
 use super::backend_hub::{PhoneHubRequests, ProfileBackend};
 use super::desktop_host::wait_for;
 use super::personal::PersonalOperation;
-use super::server_workspace::Backend;
+use super::server_workspace::{Backend, MESSAGE_FEATURES};
 use crate::dure_backend_transport::now_ms;
 use crate::team::commands::TeamError;
 
@@ -118,7 +118,25 @@ impl<R: PhoneHubRequests> Server<R> {
         if let Some(body) = body.as_object_mut() {
             body.remove("schemaVersion");
         }
-        let backend = self.backend(operation).await?;
+        let (backend, personal) = self.backend(operation).await?;
+        // The phone may be newer than this app, and the server older: what
+        // one of them doesn't know is left out, and the question still goes.
+        if let Some(body) = body.as_object_mut() {
+            if let Some(asked) = body.remove("reads") {
+                let reads: Vec<_> = MESSAGE_FEATURES
+                    .into_iter()
+                    .filter(|feature| {
+                        let named = asked.as_array().is_some_and(|names| {
+                            names.iter().any(|name| name.as_str() == Some(*feature))
+                        });
+                        named && offers(&personal, feature)
+                    })
+                    .collect();
+                if !reads.is_empty() {
+                    body.insert("reads".to_owned(), json!(reads));
+                }
+            }
+        }
         backend
             .ask(&self.requests, operation, &body, now)
             .await
@@ -126,10 +144,14 @@ impl<R: PhoneHubRequests> Server<R> {
     }
 
     /// A window can open the first conversation without knowing the person
-    /// yet. All other operations must wait for the workspace to exist.
-    async fn backend(&self, operation: PersonalOperation) -> Result<Backend, BackendFailure> {
+    /// yet. All other operations must wait for the workspace to exist. With it
+    /// comes what the server says of its messages.
+    async fn backend(
+        &self,
+        operation: PersonalOperation,
+    ) -> Result<(Backend, Value), BackendFailure> {
         let unasked = Backend::server(&self.profile, None);
-        let status = unasked
+        let mut status = unasked
             .ask(&self.requests, PersonalOperation::Status, &json!({}), now)
             .await
             .map_err(why)?;
@@ -137,12 +159,13 @@ impl<R: PhoneHubRequests> Server<R> {
         if person.is_none() && operation != PersonalOperation::Open {
             return Err(not_served());
         }
-        Ok(Backend::server(&self.profile, person))
+        let backend = Backend::server(&self.profile, person);
+        Ok((backend, status["personal"].take()))
     }
 
     /// From where on a watch that begins now follows what happens there.
     async fn beginning(&self) -> Result<Cursor, BackendFailure> {
-        let backend = self.backend(PersonalOperation::Watch).await?;
+        let (backend, _) = self.backend(PersonalOperation::Watch).await?;
         self.look(&backend, None).await.map(|(cursor, _)| cursor)
     }
 
@@ -188,16 +211,18 @@ fn now() -> Result<i64, TeamError> {
     now_ms().map_err(|_| TeamError::unreachable())
 }
 
+/// Whether a server that says `personal` of its messages lists `feature`.
+fn offers(personal: &Value, feature: &str) -> bool {
+    let features = personal["features"].as_array();
+    features.is_some_and(|features| features.iter().any(|listed| listed == feature))
+}
+
 /// A server that supports messages names the person once its workspace exists.
 fn keeps(personal: &Value) -> Result<Option<PrincipalId>, BackendFailure> {
     if personal.get("unavailable").is_some() {
         return Err(unreachable());
     }
-    let offers = |name: &str| {
-        let features = personal["features"].as_array();
-        features.is_some_and(|features| features.iter().any(|feature| feature == name))
-    };
-    if !NEEDED.into_iter().all(offers) {
+    if !NEEDED.into_iter().all(|needed| offers(personal, needed)) {
         return Err(not_served());
     }
     // Until something was kept there it names nobody.
@@ -224,6 +249,6 @@ fn why(error: TeamError) -> BackendFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "server_messages_tests.rs"]
 mod tests;

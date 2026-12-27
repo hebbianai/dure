@@ -278,9 +278,9 @@ pub fn load_or_create_certificate(root: &Path) -> Result<HubCertificate, Identit
     })
 }
 
-/// 소유자만 읽을 수 있게 쓴다. 개인키와 기기 토큰이 같은 값어치라 같은 함수를
-/// 쓴다 — 둘 중 하나만 새어도 이 허브에 붙을 수 있다.
-pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityError> {
+/// Writes a file only its owner can read, for the hub's private key: who has it
+/// can pose as this hub.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityError> {
     #[cfg(unix)]
     {
         use std::io::Write as _;
@@ -297,9 +297,14 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityErr
         file.write_all(bytes)?;
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        std::fs::write(path, bytes)?;
+        use std::io::Write as _;
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        dure_private_files::create_private_file(path)?.write_all(bytes)?;
         Ok(())
     }
 }

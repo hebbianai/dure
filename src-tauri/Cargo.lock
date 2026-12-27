@@ -1532,12 +1532,13 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.3.84"
+version = "0.3.87"
 dependencies = [
  "base64 0.23.1",
  "block2",
  "chrono",
  "dirs",
+ "dunce",
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-protocol",
@@ -1712,6 +1713,7 @@ dependencies = [
  "dirs",
  "dunce",
  "dure-app-protocol",
+ "dure-private-files",
  "fs2",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1811,6 +1813,7 @@ dependencies = [
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "dure-app",
  "hmux-runtime-contract",
  "hmux-session-protocol",
@@ -1876,9 +1879,11 @@ dependencies = [
 name = "dure-session-runtime"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",
+ "dure-private-files",
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",

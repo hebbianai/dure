@@ -125,6 +125,16 @@ pub struct ProviderAccountRoomV1 {
     pub week: Option<ProviderAccountWeekV1>,
 }
 
+/// A possible new launch, including the provider's own login when there is
+/// no selected account or switching list. The reading never enters the plan.
+#[derive(Clone, Debug)]
+pub struct ProviderLaunchRoomV1 {
+    pub provider_id: ProviderIdV1,
+    pub account: Option<ProviderRecoveryAccountV1>,
+    pub reading: Option<(f64, i64)>,
+    pub week: Option<ProviderAccountWeekV1>,
+}
+
 /// What makes an account's week worth using before another's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProviderAccountWeekV1 {
@@ -133,6 +143,14 @@ pub struct ProviderAccountWeekV1 {
     /// Another model's own weekly limit is used up here, and the agent's
     /// model has none: the account is of no use to work that needs the other.
     pub spares_other_model: bool,
+}
+
+impl ProviderRecoveryUsageV1 {
+    /// Whether a reading from `observed_at_ms` still says what room there is.
+    #[must_use]
+    pub const fn is_recent(observed_at_ms: i64, now: i64) -> bool {
+        observed_at_ms <= now && now - observed_at_ms <= 30 * 60 * 1000
+    }
 }
 
 impl ProviderAccountWeekV1 {

@@ -95,7 +95,7 @@ pub struct PairingStartRequest {
     pub(crate) address: String,
     pub(crate) port: u16,
     pub(crate) ttl_seconds: u64,
-    pub(crate) inventory: Option<String>,
+    pub(crate) ssh_host_ids: Vec<String>,
     pub(crate) remote_only: bool,
     /// 이 페어링을 기록할 신원. 허브가 방금 발급한 기기 id 를 그대로 넘긴다.
     ///
@@ -179,14 +179,126 @@ fn wait_for_child(running: &Arc<Mutex<Option<Running>>>) -> Option<std::process:
     }
 }
 
-/// 독립 설치본을 우선하고, 전환 기간에만 번들된 `hmux`로 폴백한다.
-///
-/// 독립 설치본은 immutable version의 manifest, CLI build identity, protocol과
-/// `pairing_v1` capability를 모두 검증한 경로다. 손상된 독립 설치를 번들로 조용히
-/// 덮으면 사용자가 어느 build를 실행했는지 알 수 없으므로 그 경우는 fail-closed.
-/// 아직 독립 설치를 하지 않은 사용자만 기존 resource fallback으로 bootstrap한다.
+/// Listing and removal require a CLI that understands the current inventory.
 pub(crate) fn resolve_hmux(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    // `src-tauri`는 let-chain을 쓸 수 없는 에디션이라 중첩으로 쓴다.
+    resolve_cli(app, crate::hmux::resolve_independent_hmux_cli, Ok)
+}
+
+fn pairing_cli(
+    app: &tauri::AppHandle,
+) -> Result<(std::path::PathBuf, crate::hmux::PairingCapabilities), String> {
+    resolve_cli(app, crate::hmux::resolve_independent_pairing_cli, |path| {
+        crate::hmux::pairing_capabilities(&path).map(|supported| (path, supported))
+    })
+}
+
+/// A read-only hint. Starting a code always checks the executable it will run.
+#[tauri::command]
+pub async fn mobile_pairing_supports_host_ids(app: tauri::AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pairing_cli(&app).map(|(_, supported)| supported.host_ids)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAccess {
+    device_id: String,
+    hosts: Vec<ServerAccess>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ServerAccess {
+    id: String,
+    installed: bool,
+    unconfirmed: bool,
+    unmanaged: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessOutcome {
+    Added,
+    Removed,
+    ConnectionsPending,
+    Unmanaged,
+    UpdateRequired,
+    Unreachable,
+    IdentityChanged,
+    NotSent,
+}
+
+fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<Command, String> {
+    let (binary, supported) = pairing_cli(app)?;
+    if !supported.access {
+        return Err("hmux_pairing_update_required".into());
+    }
+    let mut command = Command::new(binary);
+    command
+        .args(["pair", verb, "--json", "--inventory"])
+        .arg(channel_inventory()?);
+    Ok(command)
+}
+
+fn access_report<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<T, String> {
+    let output = command.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+}
+
+/// Reads the projection only. No SSH probes or public keys go to the WebView.
+#[tauri::command(async)]
+pub fn mobile_pairing_access(app: tauri::AppHandle) -> Result<Vec<PhoneAccess>, String> {
+    #[derive(Deserialize)]
+    struct Report {
+        devices: Vec<PhoneAccess>,
+    }
+    access_report::<Report>(&mut access_command(&app, "access")?).map(|report| report.devices)
+}
+
+const ACCESS_CHANGED: &str = "mobile-pairing-access-changed";
+
+#[tauri::command]
+pub async fn mobile_pairing_set_access(
+    app: tauri::AppHandle,
+    device_id: String,
+    host_id: String,
+    enabled: bool,
+) -> Result<AccessOutcome, String> {
+    #[derive(Deserialize)]
+    struct Report {
+        outcome: AccessOutcome,
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = one_removal_at_a_time();
+        if enabled && crate::hub::commands::phone_removal_pending(&app, &device_id) {
+            return Err("The phone is being removed".into());
+        }
+        let mut command = access_command(&app, "set-access")?;
+        command
+            .arg(format!("--device-id={device_id}"))
+            .arg(format!("--host-id={host_id}"))
+            .args(["--set", if enabled { "on" } else { "off" }]);
+        let result = access_report::<Report>(&mut command);
+        // Another window might show another pairing of this key.
+        let _ = app.emit(ACCESS_CHANGED, ());
+        result.map(|report| report.outcome)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Prefer the verified installation. Never substitute the bundle for a broken
+/// install. An override or bundle needs its own check against the selected file.
+fn resolve_cli<T>(
+    app: &tauri::AppHandle,
+    installed: impl FnOnce() -> Result<Option<T>, String>,
+    inspect: impl FnOnce(std::path::PathBuf) -> Result<T, String>,
+) -> Result<T, String> {
     let explicit = std::env::var("HMUX_CLI")
         .ok()
         .filter(|path| !path.is_empty())
@@ -204,25 +316,27 @@ pub(crate) fn resolve_hmux(app: &tauri::AppHandle) -> Result<std::path::PathBuf,
     ];
     select_hmux_binary(
         explicit,
-        crate::hmux::resolve_independent_hmux_cli(),
+        installed,
         candidates.into_iter().flatten(),
+        inspect,
     )
 }
 
-fn select_hmux_binary(
+fn select_hmux_binary<T>(
     explicit: Option<std::path::PathBuf>,
-    installed: Result<Option<std::path::PathBuf>, String>,
+    installed: impl FnOnce() -> Result<Option<T>, String>,
     bundled_candidates: impl IntoIterator<Item = std::path::PathBuf>,
-) -> Result<std::path::PathBuf, String> {
+    inspect: impl FnOnce(std::path::PathBuf) -> Result<T, String>,
+) -> Result<T, String> {
     if let Some(explicit) = explicit {
-        return Ok(explicit);
+        return inspect(explicit);
     }
-    if let Some(installed) = installed? {
+    if let Some(installed) = installed()? {
         return Ok(installed);
     }
     for candidate in bundled_candidates {
         if candidate.is_file() {
-            return Ok(candidate);
+            return inspect(candidate);
         }
     }
     Err(
@@ -333,10 +447,6 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
         "--print-payload".to_string(),
         "--writable".to_string(),
     ];
-    if let Some(path) = request.inventory.as_deref().filter(|path| !path.is_empty()) {
-        arguments.push("--inventory".to_string());
-        arguments.push(path.to_string());
-    }
     if request.remote_only {
         arguments.push("--remote-only".to_string());
     }
@@ -345,6 +455,53 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
         arguments.push(id.to_string());
     }
     arguments
+}
+
+fn channel_inventory() -> Result<std::path::PathBuf, String> {
+    crate::app_channel::current()
+        .map(|channel| channel.control_dir.join("agents.json"))
+        .map_err(|error| format!("Could not locate the current server list: {error}"))
+}
+
+/// Keep the temporary file alive until Hmux has read the inventory and
+/// printed the payload. Dropping it also covers a failed spawn or start.
+fn prepare_pairing(
+    command: &mut Command,
+    request: &PairingStartRequest,
+    supports_host_ids: bool,
+    inventory: &std::path::Path,
+) -> Result<Option<tempfile::NamedTempFile>, String> {
+    if !supports_host_ids && !request.ssh_host_ids.is_empty() {
+        return Err("hmux_pairing_update_required".to_string());
+    }
+    command.args(pairing_arguments(request));
+    if !supports_host_ids {
+        use std::io::Write as _;
+        let empty = tempfile::NamedTempFile::new()
+            .and_then(|mut file| {
+                file.write_all(br#"{"sshHosts":[]}"#)?;
+                Ok(file)
+            })
+            .map_err(|error| format!("Could not prepare an empty server list: {error}"))?;
+        command.arg("--inventory").arg(empty.path());
+        return Ok(Some(empty));
+    }
+    if inventory.as_os_str().is_empty() {
+        return Err("No server list was specified".into());
+    }
+    command.arg("--inventory").arg(inventory);
+    // A bare option selects none. Keep IDs opaque even if they start with '-'.
+    if request.ssh_host_ids.is_empty() {
+        command.arg("--host-ids");
+    } else {
+        command.args(
+            request
+                .ssh_host_ids
+                .iter()
+                .map(|id| format!("--host-ids={id}")),
+        );
+    }
+    Ok(None)
 }
 
 /// 페어링을 시작하고, 페이로드를 받으면 그것을 돌려준다.
@@ -364,12 +521,16 @@ pub async fn mobile_pairing_start(
     // 화면의 QR이 어느 쪽 토큰인지 알 수 없다.
     state.stop();
 
-    let binary = resolve_hmux(&app)?;
+    let (binary, supported) = pairing_cli(&app)?;
     let mut command = Command::new(&binary);
+    command.arg("pair").arg("start");
+    let _empty = prepare_pairing(
+        &mut command,
+        &request,
+        supported.host_ids,
+        &channel_inventory()?,
+    )?;
     command
-        .arg("pair")
-        .arg("start")
-        .args(pairing_arguments(&request))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -448,6 +609,7 @@ pub async fn mobile_pairing_start(
             use std::io::Read as _;
             let _ = pipe.read_to_string(&mut detail);
         }
+        let _ = watcher.emit(ACCESS_CHANGED, ());
         let _ = watcher.emit(
             "mobile-pairing-finished",
             PairingFinished {
@@ -531,7 +693,9 @@ pub(crate) fn revoke_ssh_pairings(
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
     let _one_at_a_time = one_removal_at_a_time();
-    remove_ssh_keys(&binary, pairings, forget_unreachable).map_err(KeyRemovalError::message)
+    let result = remove_ssh_keys(&binary, pairings, forget_unreachable);
+    let _ = app.emit(ACCESS_CHANGED, ());
+    result.map_err(KeyRemovalError::message)
 }
 
 /// Take back the invite drawn for `device_id`: stop it if it still waits, and
@@ -544,10 +708,12 @@ pub(crate) fn take_back_ssh_invite(
     let binary = resolve_hmux(app)?;
     let pairing = [device_id.to_string()];
     let _one_at_a_time = one_removal_at_a_time();
-    remove_keys_and_invite(
+    let result = remove_keys_and_invite(
         || remove_ssh_keys(&binary, &pairing, forget_unreachable),
         || app.state::<PairingProcess>().stop_for(device_id),
-    )
+    );
+    let _ = app.emit(ACCESS_CHANGED, ());
+    result
 }
 
 /// A removal lists the records first. Of two that list the same one, the
@@ -627,10 +793,7 @@ fn remove_ssh_keys(
     if listed.is_empty() {
         return Ok(Vec::new());
     }
-    let inventory = crate::app_channel::current()
-        .map_err(|error| format!("Could not locate the current server list: {error}"))?
-        .control_dir
-        .join("agents.json");
+    let inventory = channel_inventory()?;
     let inventory = inventory.is_file().then_some(inventory);
     remove_each(&listed, forget_unreachable, |id| {
         let mut command = Command::new(binary);
@@ -803,6 +966,23 @@ fn ssh_pairings_of_device(
 mod tests {
     use super::*;
 
+    #[test]
+    fn switch_outcomes_reach_the_webview_with_their_wire_spelling() {
+        for name in [
+            "added",
+            "removed",
+            "connectionsPending",
+            "unmanaged",
+            "updateRequired",
+            "unreachable",
+            "identityChanged",
+            "notSent",
+        ] {
+            let outcome: AccessOutcome = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(serde_json::to_value(outcome).unwrap(), name);
+        }
+    }
+
     /// The hub's pairing offer must stay small enough to scan comfortably as
     /// one QR code. Measured with this encoder's real module width, not the
     /// string's length: the same length is denser or sparser by error
@@ -831,20 +1011,84 @@ mod tests {
     /// 이 플래그가 빠지면 그 폰은 그 상자의 모든 세션에서 영구히 관찰자가 되고,
     /// 화면의 "입력 켜기" 버튼은 눌러도 아무 일이 없다 — 다시 짝짓기 전까지.
     /// 조용히 사라지는 종류의 값이라, 사라졌다는 것을 여기서만 알 수 있다.
-    fn request(inventory: Option<&str>, remote_only: bool) -> PairingStartRequest {
+    fn request(remote_only: bool) -> PairingStartRequest {
         PairingStartRequest {
             address: "100.64.0.1".to_string(),
             port: 4830,
             ttl_seconds: 120,
-            inventory: inventory.map(str::to_string),
+            ssh_host_ids: Vec::new(),
             remote_only,
             device_id: None,
         }
     }
 
     #[test]
+    fn older_hmux_can_only_receive_a_private_empty_inventory() {
+        let mut command = Command::new("hmux");
+        let mut asked = request(true);
+        let real = std::path::Path::new("active-channel/agents.json");
+        asked.ssh_host_ids.push("build".into());
+        assert_eq!(
+            prepare_pairing(&mut command, &asked, false, real).unwrap_err(),
+            "hmux_pairing_update_required"
+        );
+        assert_eq!(command.get_args().count(), 0);
+        asked.ssh_host_ids.clear();
+        let temporary = prepare_pairing(&mut command, &asked, false, real)
+            .unwrap()
+            .unwrap();
+        let file = temporary.path().to_owned();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == file));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.to_string_lossy().starts_with("--host-ids")));
+        assert_ne!(file, real);
+        assert_eq!(std::fs::read(&file).unwrap(), br#"{"sshHosts":[]}"#);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        drop(temporary);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn pairing_names_the_channel_inventory_even_when_it_does_not_exist_yet() {
+        let mut command = Command::new("hmux");
+        let mut asked = request(true);
+        asked.ssh_host_ids.push("lab".into());
+        let inventory = std::path::Path::new("active-channel/agents.json");
+        assert!(prepare_pairing(&mut command, &asked, true, inventory)
+            .unwrap()
+            .is_none());
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
+        assert!(command.get_args().any(|arg| arg == "--host-ids=lab"));
+    }
+
+    #[test]
+    fn a_selection_is_explicit_even_when_empty_and_ids_are_opaque() {
+        let mut asked = request(true);
+        let inventory = std::path::Path::new("agents.json");
+        let mut command = Command::new("hmux");
+        prepare_pairing(&mut command, &asked, true, inventory).unwrap();
+        assert!(command.get_args().any(|arg| arg == "--host-ids"));
+        asked.ssh_host_ids = vec!["a,b".into(), "--port".into()];
+        let mut command = Command::new("hmux");
+        prepare_pairing(&mut command, &asked, true, inventory).unwrap();
+        assert!(command.get_args().any(|arg| arg == "--host-ids=a,b"));
+        assert!(command.get_args().any(|arg| arg == "--host-ids=--port"));
+    }
+
+    #[test]
     fn a_paired_phone_is_given_input_authority() {
-        let arguments = pairing_arguments(&request(None, false));
+        let arguments = pairing_arguments(&request(false));
 
         assert!(
             arguments.iter().any(|argument| argument == "--writable"),
@@ -855,18 +1099,20 @@ mod tests {
     /// 인자를 덧붙이는 자리가 늘어도 순서와 짝이 흔들리지 않아야 한다.
     #[test]
     fn optional_arguments_travel_as_pairs() {
-        let arguments = pairing_arguments(&request(Some("/tmp/inventory"), true));
+        let mut command = Command::new("hmux");
+        let inventory = std::path::Path::new("/tmp/inventory");
+        prepare_pairing(&mut command, &request(true), true, inventory).unwrap();
+        let arguments: Vec<_> = command.get_args().collect();
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
+        assert!(command.get_args().any(|arg| arg == "--remote-only"));
 
-        let inventory = arguments
-            .iter()
-            .position(|argument| argument == "--inventory")
-            .expect("인벤토리 인자");
-        assert_eq!(arguments.get(inventory + 1).map(String::as_str), Some("/tmp/inventory"));
-        assert!(arguments.iter().any(|argument| argument == "--remote-only"));
-
-        // 빈 문자열은 경로가 아니다 — 그대로 넘기면 hmux 가 빈 파일을 찾는다.
-        let empty = pairing_arguments(&request(Some(""), false));
-        assert!(!empty.iter().any(|argument| argument == "--inventory"));
+        let mut empty = Command::new("hmux");
+        assert!(
+            prepare_pairing(&mut empty, &request(false), true, std::path::Path::new("")).is_err()
+        );
+        assert!(!empty.get_args().any(|arg| arg == "--inventory"));
     }
 
     /// 화면의 삭제가 서버의 키까지 지우려면, 그 키가 화면이 아는 이름으로
@@ -874,7 +1120,7 @@ mod tests {
     /// 허브의 기기 목록과 이어지지 않는다 — 삭제는 절반만 일어난다.
     #[test]
     fn the_hub_identity_travels_into_the_ssh_pairing() {
-        let mut asked = request(None, true);
+        let mut asked = request(true);
         asked.device_id = Some("device_2f9c81aa".to_string());
 
         let arguments = pairing_arguments(&asked);
@@ -1157,7 +1403,7 @@ mod tests {
         std::fs::write(&bundled, b"bundled").unwrap();
 
         assert_eq!(
-            select_hmux_binary(None, Ok(Some(installed.clone())), [bundled]).unwrap(),
+            select_hmux_binary(None, || Ok(Some(installed.clone())), [bundled], Ok).unwrap(),
             installed
         );
     }
@@ -1169,7 +1415,7 @@ mod tests {
         std::fs::write(&bundled, b"bundled").unwrap();
 
         assert_eq!(
-            select_hmux_binary(None, Ok(None), [bundled.clone()]).unwrap(),
+            select_hmux_binary(None, || Ok(None), [bundled.clone()], Ok).unwrap(),
             bundled
         );
     }
@@ -1183,8 +1429,9 @@ mod tests {
         assert_eq!(
             select_hmux_binary(
                 None,
-                Err("hmux_independent_install_invalid: build mismatch".to_string()),
+                || Err("hmux_independent_install_invalid: build mismatch".to_string()),
                 [bundled],
+                Ok,
             )
             .unwrap_err(),
             "hmux_independent_install_invalid: build mismatch"

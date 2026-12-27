@@ -193,7 +193,7 @@ mod tests {
             "workspace-source",
             "codex",
             PermissionMode::Default,
-            "/tmp",
+            crate::test_environment::absolute("/tmp"),
             vec!["codex".into()],
             24,
             80,

@@ -8,18 +8,25 @@
  * Work list's (`workList.ts`). The card goes once the computer's listing no
  * longer says the agent waits, or once the computer took this phone's answer,
  * as the row does: nothing here decides that a request was answered.
+ *
+ * In the same place it says that the agent goes on by itself after a fault
+ * that passes (#4529), and offers the desktop's two choices where the
+ * computer takes them from the phone (`faultChoices.ts`).
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
-import type { NeedsYouCard } from "./homeProjection";
+import type { FaultChoiceState, FaultChoices } from "./faultChoices";
+import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
@@ -58,6 +65,12 @@ export interface TalkAskApp {
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
 	/** Sends a chat-owned agent's failed message once more (#4290). */
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
+	/** Opens the account switch of an agent a limit stopped (#4493). */
+	readonly switchAccount?: WaitActions["switchAccount"];
+	/** The model such an agent can go on with, and its press (#4621). */
+	readonly modelOffer?: WaitActions["modelOffer"];
+	/** The choice for an agent that goes on after a fault that passes (#4529). */
+	readonly faultChoices?: () => FaultChoices | undefined;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -80,10 +93,9 @@ function asked(item: WorkItem): NeedsYouCard | undefined {
 	return card && asksInTalk(card) ? card : undefined;
 }
 
-/** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
- * that its last turn failed, or nothing. */
-export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
-	const item = workItems(list).find(({ talk, view }) => {
+/** The item of the conversation `talkKey` (`recentKey`). */
+function talkItem(list: WorkList, talkKey: string): WorkItem | undefined {
+	return workItems(list).find(({ talk, view }) => {
 		if (!talk) return false;
 		if (talk.key === talkKey) return true;
 		// Another pairing can supply the next inbox read while this talk stays open.
@@ -94,6 +106,12 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 		}
 		return false;
 	});
+}
+
+/** What the agent of the conversation `talkKey` asks there, or that its last
+ * turn failed, or nothing. */
+export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
+	const item = talkItem(list, talkKey);
 	if (!item) return undefined;
 	return asked(item) ?? (item.card && failedInTalk(item.card) ? item.card : undefined);
 }
@@ -162,25 +180,97 @@ export function renderTalkAsk(
 	return item;
 }
 
+const FAULT_CAUSE: ReadonlyMap<string | undefined, string> = new Map([
+	["connection_lost", "agents.recovery.fault.connectionLost"],
+	["overloaded", "agents.recovery.fault.overloaded"],
+	["server_error", "agents.recovery.fault.serverError"],
+]);
+
+/** The desktop's sentence for an agent that goes on by itself after a fault
+ * that passes (`AgentContinuesLine`): why it was cut off, where its computer
+ * says a cause this phone knows, and when it goes on. */
+function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
+	const goesOn = view && goesOnAfterFault(view, now);
+	if (!goesOn) return undefined;
+	const when = goesOn.atMs === undefined
+		? t("agents.recovery.goesOnOnceReached")
+		: t("agents.recovery.goesOnAt", { time: clockTimeLabel(goesOn.atMs, currentLanguage(), now) });
+	const cause = FAULT_CAUSE.get(goesOn.cause);
+	const words = element("p", undefined, cause ? t("agents.recovery.afterCause", { cause: t(cause), when }) : when);
+	words.setAttribute("role", "status");
+	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
+	item.append(words);
+	const { source } = view.row;
+	// Only the computer that named the wait can settle it: another way to the
+	// same agent may lead the row.
+	const attemptId = source.kind === "hub" ? source.session.presentation?.recoveryFault?.attemptId : undefined;
+	if (choices && source.kind === "hub" && attemptId && attemptId === goesOn.attemptId) {
+		appendFaultChoice(item, choices, source.hubId, attemptId);
+	}
+	return item;
+}
+
+/** What a press that did not go through says. */
+const CHOICE_FAILED: Partial<Record<FaultChoiceState, string>> = {
+	unavailable: "agentChat.refused.unavailable",
+	not_reached: "agentChat.notReached",
+};
+
+/** The presses on those choices: a card that just came takes none yet. */
+const goesOnPresses = createRequestPresses();
+
+/** The two choices under the line, for the wait `attemptId`, or why the last
+ * press did not go through. */
+function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: string, attemptId: string): void {
+	const state = choices.of(attemptId);
+	// Another wait, or another way to it, is another card, also where it reads
+	// the same.
+	const key = JSON.stringify([hubId, attemptId]);
+	item.dataset.request = key;
+	goesOnPresses.place([key]);
+	const failure = state && CHOICE_FAILED[state];
+	if (failure) {
+		const problem = element("p", "needs-you__problem", t(failure));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const choice = (label: string, goOn: boolean, off: boolean) => {
+		const button = element("button", `needs-you__action${goOn ? " needs-you__action--primary" : ""}`, label);
+		button.type = "button";
+		goesOnPresses.wire(button, key, () => off, () => void choices.choose(hubId, attemptId, goOn));
+		return button;
+	};
+	const buttons = element("div", "needs-you__actions");
+	buttons.append(
+		choice(t("agents.recovery.goOnNow"), true, state !== undefined && !failure),
+		choice(t("agents.recovery.leaveStopped"), false, state === "sending" || state === "over"),
+	);
+	item.append(buttons);
+}
+
 /** The card above the box of `talk`, as home lists its agent now, or none. */
 export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
-	const card = talkAsk(workNow(app.listing()), talk.key);
-	return (
-		card &&
-		renderTalkAsk(
-			card,
-			app.answers(),
-			{
-				open: (source) => app.open(source),
-				openTerminal: (source) => app.open(source, "terminal"),
-				answerApproval: (asked, choice) => void app.answer(asked, choice),
-				answerQuestion: (asked, option) => void app.answer(asked, { option }),
-				...(app.answerChat
-					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
-					: {}),
-				...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
-			},
-			app.chatAnswers?.() ?? {},
-		)
+	const list = workNow(app.listing());
+	const card = talkAsk(list, talk.key);
+	if (!card) {
+		const item = talkItem(list, talk.key);
+		return item && renderGoesOn(item, Date.now(), app.faultChoices?.());
+	}
+	return renderTalkAsk(
+		card,
+		app.answers(),
+		{
+			open: (source) => app.open(source),
+			openTerminal: (source) => app.open(source, "terminal"),
+			answerApproval: (asked, choice) => void app.answer(asked, choice),
+			answerQuestion: (asked, option) => void app.answer(asked, { option }),
+			...(app.answerChat
+				? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
+				: {}),
+			...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
+			...(app.modelOffer ? { modelOffer: app.modelOffer } : {}),
+			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
+		},
+		app.chatAnswers?.() ?? {},
 	);
 }

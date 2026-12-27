@@ -48,6 +48,18 @@ function event(body: Record<string, unknown>) {
 }
 
 describe("parseDureAgentActivityV1", () => {
+	it("keeps the compaction clock for a running chat between turns", () => {
+		const manual = wire({ activity: "waiting", attention: "none", attentionId: undefined, compactingSinceUnixMs: 123 });
+		expect(parseDureAgentActivityV1(manual)?.compactingSinceUnixMs).toBe(123);
+	});
+
+	it("reads a working compaction clock, ignores it during attention and accepts the older form", () => {
+		const live = wire({ activity: "working", attention: "none", attentionId: undefined });
+		expect(parseDureAgentActivityV1(live)?.compactingSinceUnixMs).toBeUndefined();
+		expect(parseDureAgentActivityV1({ ...live, compactingSinceUnixMs: 123 })?.compactingSinceUnixMs).toBe(123);
+		expect(parseDureAgentActivityV1(wire({ compactingSinceUnixMs: 123 }))?.compactingSinceUnixMs).toBeUndefined();
+	});
+
 	it("accepts the backend's reading and refuses anything else", () => {
 		expect(parseDureAgentActivityV1(wire())).toEqual(wire());
 		const { attentionId: _, ...withoutId } = wire({ attention: "none" });
@@ -73,6 +85,26 @@ describe("parseDureAgentActivityV1", () => {
 				wire(),
 			);
 		}
+	});
+
+	it("reads why the turn failed, only beside an error, and drops what it can't read (#4550)", () => {
+		const error = { attention: "error", attentionId: "failed-1" };
+		const read = (turnFailure: unknown, patch: object = error) =>
+			parseDureAgentActivityV1(wire({ ...patch, turnFailure }));
+		expect(read({ reason: "usage_limit" })?.turnFailure).toEqual({ reason: "usage_limit" });
+		expect(read({ reason: "provider_error", error: "overloaded", status: 529 })?.turnFailure).toEqual({
+			reason: "provider_error",
+			cause: { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null },
+		});
+		expect(read({ reason: "provider_error", requiredRuntimeVersion: "2.1.400" })?.turnFailure?.cause?.requiredRuntimeVersion).toBe("2.1.400");
+		// A class that isn't a plain token says nothing, and neither do other fields.
+		expect(read({ reason: "provider_error", error: "See /private/path", status: "529", words: "Overloaded" })?.turnFailure).toEqual({
+			reason: "provider_error",
+		});
+		for (const unknown of [null, "usage_limit", {}, { reason: "future_reason" }, { reason: 7 }]) {
+			expect(read(unknown), JSON.stringify(unknown)).toEqual(wire(error));
+		}
+		expect(read({ reason: "usage_limit" }, {})).toEqual(wire());
 	});
 
 	it("reads what a prompt waiting on a person waits on (#3475)", () => {

@@ -369,6 +369,25 @@ pub fn send_agent_read(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
+/// Settle an agent's wait after a passing fault on the paired computer
+/// (`SettleFaultV1`, #4529). It counts for that one wait, so a retry changes
+/// nothing more.
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable, or it answers in a
+/// version this build does not read.
+pub fn send_fault_choice(
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: HubRequest,
+) -> Result<dure_hub_protocol::fault_choice::HubFaultChoiceResult, HubClientError> {
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
+    let _ack = handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::fault_choice::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
 /// One notice's words from the computer that keeps them (`NoticeV1`), asked
 /// by its exact id over the pinned link, with the relay's pairing, the TLS
 /// handshake, the greeting and the answer all done by `deadline`: every read
@@ -839,6 +858,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -868,6 +888,7 @@ mod tests {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 folder_questions: Vec::new(),
+                server_folder_questions: Vec::new(),
                 folder_answer: false,
                 personal: None,
                 agent_spawn: None,

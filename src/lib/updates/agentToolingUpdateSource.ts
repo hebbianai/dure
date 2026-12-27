@@ -4,6 +4,7 @@ import {
 	resolveAgentToolingCommand,
 } from "@/lib/agents/agentToolingEnvironment";
 import { runShell } from "@/lib/ipc/process";
+import { refreshCommandsOf } from "@/lib/agents/agentEnvironment";
 import {
 	deriveAgentToolingGuidance,
 	type AgentToolingGuidance,
@@ -153,19 +154,62 @@ function guidanceImpact(action: AgentToolingGuidanceAction): DeferredText {
 	};
 }
 
-/** Project doctor-owned lifecycle guidance without executing its command. */
+/** Bring up to date what needs no approval, then project what is left of the
+ * doctor-owned lifecycle guidance without executing its command. */
 export function projectAgentToolingUpdateNotice(
 	snapshot: AgentToolingEnvironmentSnapshot,
 	dependencies: AgentToolingUpdateNoticeDependencies = {},
 ): void | Promise<void> {
-	return reconcileAgentToolingUpdateNotice(snapshot, dependencies, new Set());
+	const { runCommand } = dependencies;
+	if (!runCommand || !nextRefreshCommand(snapshot, new Set())) {
+		showAgentToolingUpdateNotice(snapshot, dependencies);
+		return;
+	}
+	return refreshAgentTooling(snapshot, runCommand, dependencies).then(
+		(refreshed) => showAgentToolingUpdateNotice(refreshed, dependencies),
+	);
 }
 
-function reconcileAgentToolingUpdateNotice(
+/** An outdated CLI comes first: its update is a person's choice, and the
+ * refresh follows it. */
+function nextRefreshCommand(
+	{ observed, report }: AgentToolingEnvironmentSnapshot,
+	attempted: ReadonlySet<string>,
+): string | undefined {
+	if (!observed || report.cliState !== "ok") return undefined;
+	return refreshCommandsOf(report).find((command) => !attempted.has(command));
+}
+
+/** Runs each refresh once. One that fails leaves its notice and does not stop
+ * the others. */
+async function refreshAgentTooling(
+	snapshot: AgentToolingEnvironmentSnapshot,
+	runCommand: typeof runShell,
+	{
+		probeEnvironment = probeAgentToolingEnvironment,
+	}: AgentToolingUpdateNoticeDependencies,
+): Promise<AgentToolingEnvironmentSnapshot> {
+	const attempted = new Set<string>();
+	let latest = snapshot;
+	for (;;) {
+		const command = nextRefreshCommand(latest, attempted);
+		if (!command) return latest;
+		attempted.add(command);
+		try {
+			const { code } = await runCommand(
+				resolveAgentToolingCommand(latest.cliInstallStatus, command),
+			);
+			if (code === 0) latest = await probeEnvironment();
+		} catch {
+			// The last snapshot still says what is left to do.
+		}
+	}
+}
+
+function showAgentToolingUpdateNotice(
 	snapshot: AgentToolingEnvironmentSnapshot,
 	dependencies: AgentToolingUpdateNoticeDependencies,
-	attemptedRefreshCommands: ReadonlySet<string>,
-): void | Promise<void> {
+): void {
 	if (!snapshot.observed) return;
 	const guidance = deriveAgentToolingGuidance(snapshot.report);
 	if (!guidance) {
@@ -173,42 +217,6 @@ function reconcileAgentToolingUpdateNotice(
 		return;
 	}
 	const action = guidance.nextAction;
-	if (
-		action.target === "integration" &&
-		action.operation === "update" &&
-		action.detail.refreshCommand &&
-		dependencies.runCommand &&
-		!attemptedRefreshCommands.has(action.detail.refreshCommand)
-	) {
-		const command = action.detail.refreshCommand;
-		const attempted = new Set(attemptedRefreshCommands).add(command);
-		return dependencies
-			.runCommand(
-				resolveAgentToolingCommand(snapshot.cliInstallStatus, command),
-			)
-			.then(async (result) => {
-				if (result.code !== 0) {
-					reconcileAgentToolingUpdateNotice(snapshot, {
-						...dependencies,
-						runCommand: undefined,
-					}, attempted);
-					return;
-				}
-				const probeEnvironment =
-					dependencies.probeEnvironment ?? probeAgentToolingEnvironment;
-				await reconcileAgentToolingUpdateNotice(
-					await probeEnvironment(),
-					dependencies,
-					attempted,
-				);
-			})
-			.catch(() => {
-				reconcileAgentToolingUpdateNotice(snapshot, {
-					...dependencies,
-					runCommand: undefined,
-				}, attempted);
-			});
-	}
 	const openSettings = dependencies.openSettings ?? openSettingsPage;
 	const installCli = dependencies.installCli ?? installDureCli;
 	const probeEnvironment =

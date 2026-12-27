@@ -12,6 +12,8 @@ use crate::{build_prune, ssh_route_stdio, standalone_create_operation};
 /// published only on that platform.
 pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     "pairing_v1",
+    "pairing_host_ids_v1",
+    crate::pairing::installer::ACCESS_CAPABILITY,
     "pairing_revoke_inventory_v1",
     // `mobile-gateway --login`: our own programs ask for this before they say
     // who opened the gateway.
@@ -130,6 +132,8 @@ mod tests {
     fn cli_capabilities_are_exactly_the_published_set_for_this_platform() {
         const EVERY_PLATFORM: &[&str] = &[
             "pairing_v1",
+            "pairing_host_ids_v1",
+            "pairing_access_v1",
             "pairing_revoke_inventory_v1",
             "mobile_gateway_login_v1",
             "managed_screen_read_v1",

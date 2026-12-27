@@ -434,3 +434,14 @@ VALUES ('at-rest-6a3e1d2c0b9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a392817061
 -- step 101 -> 102
 INSERT INTO agent_sent_inputs (interaction_session_id, client_message_id)
 VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_sent_inputs.client_message_id');
+
+-- step 105 -> 106
+UPDATE schedule_occurrences SET progress_json = '{"kind":"blocked","reason":"no_turn","turn":0}'
+WHERE idempotency_key = 'schedule_occurrences.idempotency_key.succeeded';
+UPDATE schedules SET auto_pause_json = '{"reason":"no_turn","atMs":1699999980000}', progress_since_revision = 1
+WHERE schedule_id = 'schedules.schedule_id';
+
+-- step 107 -> 108
+INSERT INTO agents_following_checks (agent_id) VALUES ('agents.agent_id');
+INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state, attempt, input_id)
+VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'agents.agent_id', 'told', 1, 'pr-checks-235a003d50260fb65ac10a6f371948ab');

@@ -29,6 +29,7 @@ vi.mock("@/lib/agents/loginIdentity", () => ({
 import {
 	openProviderSignIn,
 	providerAccountRemoval,
+	providerSignIn,
 } from "@/lib/agents/providerSignIn";
 import {
 	providerAccountRemoveCmd,
@@ -158,5 +159,43 @@ describe("providerAccountRemoval", () => {
 
 	it("has nothing to run for an account whose folder stays", () => {
 		expect(providerAccountRemoval({ ...account, provider: "codex" })).toBeUndefined();
+	});
+});
+
+describe("providerSignIn", () => {
+	it("uses the local backend sign-in dialog for managed accountsThroughDure accounts", () => {
+		const account: AccountProfile = {
+			id: "acc-agy",
+			provider: "antigravity",
+			name: "agy-work",
+			dir: "/tmp/antigravity-work",
+		};
+		expect(providerSignIn("antigravity", "agy-work", account)).toMatchObject({
+			label: t("common.loginWithName", {
+				provider: PROVIDERS.antigravity.label,
+				name: "agy-work",
+			}),
+			action: { kind: "backend", directory: "antigravity-work" },
+			login: {
+				profileId: "local",
+				provider: "antigravity",
+				account: "agy-work",
+			},
+		});
+	});
+
+	it("keeps terminal command sign-in for default logins and non-backend providers", () => {
+		const claude: AccountProfile = {
+			id: "acc-claude",
+			provider: "claude",
+			name: "work",
+			dir: "/tmp/claude-work",
+		};
+		expect(providerSignIn("antigravity", "Default")).toMatchObject({
+			action: { kind: "command", command: providerLoginCmd("antigravity") },
+		});
+		expect(providerSignIn("claude", "work", claude)).toMatchObject({
+			action: { kind: "command", command: providerLoginCmd("claude", claude) },
+		});
 	});
 });

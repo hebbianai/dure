@@ -286,6 +286,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			}),
 		);
 		expect(view.pct).toBe(97);
+		expect(view.room).toBeUndefined();
 		expect(view.limits).toEqual([
 			{
 				id: "model:Fable 5.1",
@@ -295,6 +296,9 @@ describe("the Claude usage view: limits and metrics", () => {
 				pct: 97,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1 day 2 hr" }),
+				resetsIn: "in 1 day",
+				group: "Fable 5.1",
+				period: t("usage.window.weekly"),
 			},
 		]);
 	});
@@ -329,6 +333,9 @@ describe("the Claude usage view: limits and metrics", () => {
 				pct: null,
 				reached: false,
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
+				resetsIn: null,
+				group: null,
+				period: null,
 			},
 			{
 				id: "claude-reset-modelWeekly:Fable 5.1",
@@ -338,6 +345,9 @@ describe("the Claude usage view: limits and metrics", () => {
 				pct: null,
 				reached: false,
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
+				resetsIn: null,
+				group: null,
+				period: null,
 			},
 		]);
 		// A newer reading of the general windows describes them instead.
@@ -544,6 +554,9 @@ describe("the Codex usage view: limits", () => {
 				pct: 12,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1 hr" }),
+				resetsIn: "in 1 hr",
+				group: null,
+				period: null,
 			},
 			{
 				id: "codex-weekly",
@@ -553,8 +566,23 @@ describe("the Codex usage view: limits", () => {
 				pct: 34,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1 day" }),
+				resetsIn: "in 1 day",
+				group: null,
+				period: null,
 			},
-			// A model's budget stays one row: its weekly window.
+			// The ring's 77% is the model's five hours, so they have a row.
+			{
+				id: "codex_bengalfox/5h",
+				kind: "model",
+				label: `${t("usage.window.fiveHour")} · GPT-5.3-Codex-Spark`,
+				value: "77%",
+				pct: 77,
+				reached: false,
+				reset: t("usage.reset.standalone", { reset: "2 hr" }),
+				resetsIn: "in 2 hr",
+				group: "GPT-5.3-Codex-Spark",
+				period: t("usage.window.fiveHour"),
+			},
 			{
 				id: "codex_bengalfox",
 				kind: "model",
@@ -563,6 +591,9 @@ describe("the Codex usage view: limits", () => {
 				pct: 81,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "2 days" }),
+				resetsIn: "in 2 days",
+				group: "GPT-5.3-Codex-Spark",
+				period: t("usage.window.weekly"),
 			},
 		]);
 	});
@@ -595,6 +626,8 @@ describe("the Codex usage view: limits", () => {
 				}),
 			}),
 		);
+		expect(view.pct).toBe(120);
+		expect(view.room).toBeUndefined();
 		expect(view.limits.map(({ id, value, reached }) => ({ id, value, reached }))).toEqual([
 			{ id: "codex-5h", value: "100%", reached: true },
 			// Rounds to 100% on screen but still has budget left.
@@ -633,24 +666,27 @@ describe("the Antigravity usage view", () => {
 		capturedAt = NOW - 120,
 		attemptedAt = NOW - 120,
 		error = null,
+		groupWindows,
 	}: {
 		credentialId?: string;
 		capturedAt?: number | null;
 		attemptedAt?: number;
 		error?: string | null;
+		groupWindows?: ReturnType<typeof quota>[];
 	} = {}) =>
 		servedLogin(credentialId, {
 			capturedAt,
 			source: capturedAt === null ? null : "check",
 			groupWindows:
-				capturedAt === null
+				groupWindows ??
+				(capturedAt === null
 					? []
 					: [
 							quota("Gemini Models", "weekly", 72, NOW + 2 * 86_400),
 							quota("Gemini Models", "5h", 20, NOW + 3_600),
 							quota("Claude and GPT models", "5h", 0, null),
 							quota("Claude and GPT models", "weekly", 100, NOW + 86_400),
-						],
+						]),
 			lastCheck: { checkedAt: attemptedAt, error },
 		});
 	const antigravity = (
@@ -667,9 +703,11 @@ describe("the Antigravity usage view", () => {
 			language: "en",
 		});
 
-	it("draws the fullest quota and lists each group's five hours and week", () => {
+	it("draws the group with the most room and lists each group's five hours and week", () => {
 		const view = antigravity();
-		expect(view.pct).toBe(100);
+		// Gemini's week, although the other group is used up.
+		expect(view.pct).toBe(72);
+		expect(view.room).toBe("some");
 		expect(
 			view.limits.map(({ label, value, reset, reached }) => [
 				label,
@@ -683,17 +721,81 @@ describe("the Antigravity usage view", () => {
 			["5 hours · Claude and GPT models", "0%", null, false],
 			["Weekly · Claude and GPT models", "100%", "Resets in 1 day", true],
 		]);
-		expect(view.tip.split("\n")).toEqual([
-			"Gemini Models 5h — 20% of limit · resets in 1 hr",
-			"Gemini Models weekly — 72% of limit · resets in 2 days",
-			"Claude and GPT models 5h — 0% of limit",
-			"Claude and GPT models weekly — 100% of limit · resets in 1 day",
-		]);
 		// agy reports no tokens, and nothing needs installing.
 		expect(view.metrics).toEqual([
 			{ label: t("usage.agents.working"), value: "1" },
 		]);
 		expect(view.offerCollectorInstall).toBe(false);
+	});
+
+	it("handles partial exhaustion below 60% and at 0%, all pools exhausted, single pool, and no pool exhausted", () => {
+		const partialBelow60 = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 2, NOW + 3_600),
+					quota("Gemini Models", "weekly", 52, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 100, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 50, NOW + 86_400),
+				],
+			}),
+		]);
+		expect(partialBelow60.pct).toBe(52);
+		expect(partialBelow60.room).toBe("some");
+		expect(
+			partialBelow60.limits.find((row) => row.id === "Claude and GPT models/5h")
+				?.reached,
+		).toBe(true);
+
+		const partialAtZero = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 0, NOW + 3_600),
+					quota("Gemini Models", "weekly", 0, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 100, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 50, NOW + 86_400),
+				],
+			}),
+		]);
+		expect(partialAtZero.pct).toBe(0);
+		expect(partialAtZero.room).toBe("some");
+
+		const allExhausted = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 100, NOW + 3_600),
+					quota("Gemini Models", "weekly", 52, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 100, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 50, NOW + 86_400),
+				],
+			}),
+		]);
+		expect(allExhausted.pct).toBe(100);
+		expect(allExhausted.room).toBe("none");
+
+		const singlePoolExhausted = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 100, NOW + 3_600),
+					quota("Gemini Models", "weekly", 40, NOW + 2 * 86_400),
+				],
+			}),
+		]);
+		expect(singlePoolExhausted.pct).toBe(100);
+		expect(singlePoolExhausted.room).toBe("none");
+
+		const noneExhausted = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 20, NOW + 3_600),
+					quota("Gemini Models", "weekly", 52, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 35, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 64, NOW + 86_400),
+				],
+			}),
+		]);
+		// The group with the most room, not the fuller one at 64%.
+		expect(noneExhausted.pct).toBe(52);
+		expect(noneExhausted.room).toBe("all");
 	});
 
 	it.each([
@@ -724,7 +826,6 @@ describe("the Antigravity usage view", () => {
 		});
 		expect(view).toMatchObject({
 			pct: null,
-			tip: notice,
 			limits: [],
 			notices: [notice],
 		});
@@ -750,13 +851,13 @@ describe("the Grok Build usage view", () => {
 			weekly: { usedPercent: 27.5, resetsAt: NOW + 86_400 },
 		});
 		expect(view.pct).toBe(27.5);
+		expect(view.room).toBeUndefined();
 		expect(view.limits).toHaveLength(1);
 		expect(view.limits[0]).toMatchObject({
 			label: t("usage.window.weeklyAllModels"),
 			value: "28%",
 			reset: "Resets in 1 day",
 		});
-		expect(view.tip).toBe("Weekly — 28% of limit · resets in 1 day");
 		expect(view.notices).toEqual([t("usage.source.checkedAgo", { ago: "2 min" })]);
 		expect(view.metrics).toEqual([]);
 	});

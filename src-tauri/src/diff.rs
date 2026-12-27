@@ -902,7 +902,7 @@ mod tests {
         let review = agent_diff_review(wt(&repo), None).expect("review");
         assert_eq!(
             Path::new(&review.worktree_path),
-            fs::canonicalize(repo.path()).unwrap()
+            dunce::canonicalize(repo.path()).unwrap()
         );
         assert_eq!(review.base_ref, "main");
         assert!(review.files.iter().any(|f| f.path == "a.txt"));
@@ -926,7 +926,7 @@ mod tests {
 
         assert_eq!(
             Path::new(&review.worktree_path),
-            fs::canonicalize(repo.path()).unwrap()
+            dunce::canonicalize(repo.path()).unwrap()
         );
         assert!(
             review.files.iter().any(|file| file.path == "new.txt"),

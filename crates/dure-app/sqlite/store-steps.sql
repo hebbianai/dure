@@ -2502,3 +2502,29 @@ CREATE TABLE IF NOT EXISTS agent_sent_inputs (
 -- step 104 -> 105 (oldest reader 53, oldest writer 53)
 CREATE INDEX IF NOT EXISTS pull_request_events_url_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'));
 CREATE INDEX IF NOT EXISTS pull_request_events_agent_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId'));
+
+-- step 105 -> 106 (oldest reader 53, oldest writer 53)
+ALTER TABLE schedule_occurrences ADD COLUMN progress_json TEXT;
+ALTER TABLE schedules ADD COLUMN auto_pause_json TEXT;
+ALTER TABLE schedules ADD COLUMN progress_since_revision INTEGER;
+
+-- step 106 -> 107 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS pull_request_events_run_history_idx ON pull_request_events(run_operation_id) WHERE kind <> 'pr.checks';
+CREATE INDEX IF NOT EXISTS pull_request_events_agent_history_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId')) WHERE kind <> 'pr.checks';
+CREATE INDEX IF NOT EXISTS pull_request_events_url_kind_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), kind, sequence);
+
+-- step 107 -> 108 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agents_following_checks (
+    agent_id TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pull_request_deliveries (
+    url TEXT NOT NULL,
+    head_commit TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    input_id TEXT,
+    PRIMARY KEY (url, head_commit)
+);
+CREATE INDEX IF NOT EXISTS pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id);
+CREATE INDEX IF NOT EXISTS pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state IN ('queued','withdrawing');

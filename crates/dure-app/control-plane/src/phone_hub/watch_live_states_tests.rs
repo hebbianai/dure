@@ -399,7 +399,7 @@ impl Watched {
     /// does for it, read as the hub's catalog reads it at the watch's time.
     async fn listing(&self, name: &str) -> SessionPresentation {
         let mut recovery = crate::phone_hub::recovery::recovery(
-            &self.hosts.state.store,
+            &self.hosts.state,
             self.clock.load(Ordering::SeqCst),
         )
         .await;

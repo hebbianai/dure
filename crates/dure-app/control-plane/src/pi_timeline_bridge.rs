@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use dure_app::*;
 use serde_json::{Value, json};
@@ -51,7 +52,9 @@ struct PiTimelineBridge<S> {
     service: Arc<AgentConversationService<S>>,
     journal: ProviderTimelineJournal<S>,
     projection: Mutex<Projection>,
+    replies: crate::agent_conversation::TurnReplies,
     established: AtomicBool,
+    compaction: crate::agent_conversation::CompactionClock,
     connected: AtomicBool,
     accepting: AtomicBool,
 }
@@ -138,7 +141,9 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
         service: service.clone(),
         journal,
         projection: Mutex::new(projection),
+        replies: Default::default(),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
+        compaction: Default::default(),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     });
@@ -197,7 +202,10 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         let state = self.client.state().await?;
         let mut entries = match projection.entries.take() {
             Some(mut entries) => {
-                self.client.read_newer(&mut entries).await?;
+                if let Err(error) = self.client.read_newer(&mut entries).await {
+                    projection.entries = Some(entries);
+                    return Err(error);
+                }
                 entries
             }
             None => {
@@ -249,6 +257,15 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
             self.settle_active_turn(projection, &history, newest)
                 .await?;
         }
+        let compacting = state.is_compacting
+            && state.pending_ui.is_empty()
+            && projection
+                .active
+                .as_ref()
+                .is_some_and(|turn| projection.stopped.as_ref() != Some(&turn.client_message_id));
+        if self.compaction.observe(compacting) {
+            let _ = self.service.invalidate_runtime(&self.binding).await;
+        }
         let mut pending = BTreeMap::new();
         let mut requests = Vec::new();
         for request in state.pending_ui {
@@ -290,6 +307,9 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
             projection.active = None;
             return Ok(());
         }
+        if self.replies.starting() {
+            return Ok(());
+        }
         let status = self
             .client
             .rpc
@@ -298,7 +318,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 json!({"clientMessageId":active.client_message_id}),
             )
             .await
-            .map_err(store_error)?;
+            .map_err(crate::pi_session_client::read_error)?;
         let end = match status.get("status").and_then(Value::as_str) {
             Some("rejected") => TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError),
             Some("accepted") if newest == NewestTurn::Stopped => TurnBoundary::Canceled,
@@ -306,20 +326,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
             _ => return Ok(()),
         };
         if !history.accepted.contains_key(&active.client_message_id) {
-            self.journal
-                .append_once(vec![item(
-                    &format!("no-message:{}", active.client_message_id),
-                    Some(&active),
-                    None,
-                    AgentTimelineItemBodyV1::ProviderEvidence {
-                        namespace: "provider.pi".into(),
-                        kind: "prompt_without_message".into(),
-                        value: json!(active.client_message_id),
-                    },
-                    now_ms()?,
-                )?])
-                .await?;
-            projection.anchors.remove(&active.client_message_id);
+            self.without_message(projection, &active).await?;
         }
         // The conversation itself ends a turn whose start Pi refused.
         if self.journal.runs_turn(&active.client_message_id).await? {
@@ -328,6 +335,28 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 .await?;
         }
         projection.active = None;
+        Ok(())
+    }
+
+    async fn without_message(
+        &self,
+        projection: &mut Projection,
+        active: &TurnContext,
+    ) -> Result<(), Error> {
+        self.journal
+            .append_once(vec![item(
+                &format!("no-message:{}", active.client_message_id),
+                Some(active),
+                None,
+                AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "provider.pi".into(),
+                    kind: "prompt_without_message".into(),
+                    value: json!(active.client_message_id),
+                },
+                now_ms()?,
+            )?])
+            .await?;
+        projection.anchors.remove(&active.client_message_id);
         Ok(())
     }
 
@@ -350,19 +379,35 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
     }
 
     fn spawn(self: &Arc<Self>, mut incoming: JsonRpcSocketIncoming) -> tokio::task::JoinHandle<()> {
+        self.replies.attach(self.clone());
         let bridge = self.clone();
         tokio::spawn(async move {
-            while let Some(event) = incoming.recv().await {
-                if event.method == "pi/changed"
-                    && bridge
-                        .sync(&mut *bridge.projection.lock().await)
-                        .await
-                        .is_err()
-                {
-                    break;
+            let rpc = &bridge.client.rpc;
+            'events: loop {
+                tokio::select! {
+                    event = incoming.recv() => match event {
+                        None => break,
+                        Some(event) if event.method != "pi/changed" => continue,
+                        _ => (),
+                    },
+                    () = bridge.replies.refresh.notified() => (),
+                }
+                // A change may be the last one. Retry its reads even if no
+                // more events come, releasing the projection between tries.
+                let mut pause = Duration::from_secs(1);
+                loop {
+                    let result = bridge.sync(&mut *bridge.projection.lock().await).await;
+                    let Err(error) = result else { break };
+                    if !rpc.retry_read(&error.code, &mut pause).await {
+                        break 'events;
+                    }
                 }
             }
+            rpc.disconnect();
             bridge.connected.store(false, Ordering::SeqCst);
+            if bridge.compaction.observe(false) {
+                let _ = bridge.service.invalidate_runtime(&bridge.binding).await;
+            }
         })
     }
 
@@ -407,11 +452,34 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for PiTimelineBr
     }
 }
 
-impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
-    fn start_turn<'a>(
+impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
+    async fn before_prompt(
+        &self,
+        projection: &mut Projection,
+        id: Option<&AgentClientMessageIdV1>,
+    ) -> Result<Option<String>, Error> {
+        let read = async {
+            let history = self.sync(projection).await?;
+            if let Some(entry) = id.and_then(|id| history.accepted.get(id)) {
+                return Ok(Some(entry.clone()));
+            }
+            if self.client.state().await?.busy() {
+                return Err(Error::new("turn_busy", "Pi already has an active turn"));
+            }
+            Ok(None)
+        };
+        read.await.inspect_err(|e| {
+            if e.code == "request_timeout" {
+                self.client.rpc.disconnect();
+            }
+        })
+    }
+
+    fn prompt<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
+        queued: bool,
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
@@ -419,8 +487,11 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
             if !self.accepting.load(Ordering::SeqCst) {
                 return Err(Error::new("runtime_draining", "Pi is switching runtimes"));
             }
-            let history = self.sync(&mut projection).await?;
-            if let Some(id) = history.accepted.get(&intent.client_message_id) {
+            if !queued
+                && let Some(id) = self
+                    .before_prompt(&mut projection, Some(&intent.client_message_id))
+                    .await?
+            {
                 return Ok(json!({"entryId":id}));
             }
             let leaf = projection
@@ -431,7 +502,6 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .active
                 .as_ref()
                 .is_some_and(|turn| turn.client_message_id != intent.client_message_id)
-                || self.client.state().await?.busy()
             {
                 return Err(Error::new("turn_busy", "Pi already has an active turn"));
             }
@@ -472,16 +542,80 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                     now_ms()?,
                 )?])
                 .await?;
-            projection.active = Some(context);
-            self.client
+            projection.active = Some(context.clone());
+            drop(projection);
+            let result = self
+                .client
                 .rpc
-                .request(
+                .request_once(
                     "prompt",
                     json!({"clientMessageId":intent.client_message_id,"message":intent.input}),
                 )
-                .await
-                .map_err(store_error)
+                .await;
+            if let Err(lost) = &result
+                && !lost.unanswered
+            {
+                let mut projection = self.projection.lock().await;
+                if projection.active.as_ref() == Some(&context) {
+                    self.without_message(&mut projection, &context).await?;
+                    projection.active = None;
+                }
+            }
+            result.map_err(|lost| {
+                if lost.unanswered {
+                    Error::new(AGENT_INPUT_UNCONFIRMED_ERROR_CODE, lost.error.detail)
+                } else {
+                    store_error(lost.error)
+                }
+            })
         })
+    }
+}
+
+impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.connected
+            .load(Ordering::SeqCst)
+            .then(|| self.compaction.since())
+            .flatten()
+    }
+
+    fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
+        Some((&self.replies, self.client.rpc.request_timeout()))
+    }
+
+    fn queue_ready<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            self.exact_binding(binding)?;
+            let mut projection = self.projection.lock().await;
+            if self.replies.starting()
+                || projection.active.is_some()
+                || !self.accepting.load(Ordering::SeqCst)
+            {
+                return Ok(false);
+            }
+            self.before_prompt(&mut projection, None).await?;
+            Ok(projection.active.is_none())
+        })
+    }
+
+    fn start_queued<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.prompt(binding, intent, true)
+    }
+
+    fn start_turn<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.prompt(binding, intent, false)
     }
 
     fn answer_pending<'a>(
@@ -506,7 +640,14 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .rpc
                 .request("extension_ui_response", reply)
                 .await
-                .map_err(store_error)?;
+                .map_err(|error| {
+                    if error.code == "request_timeout" {
+                        self.replies.refresh.notify_one();
+                        Error::new("answer_unconfirmed", error.to_string())
+                    } else {
+                        store_error(error)
+                    }
+                })?;
             self.service
                 .complete_pending_answer_success(
                     &intent.idempotency_key,
@@ -527,6 +668,11 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
+            let rpc = &self.client.rpc;
+            if !self.replies.ready(request).await {
+                rpc.disconnect();
+                return Err(Error::new("request_timeout", "request timed out"));
+            }
             let mut projection = self.projection.lock().await;
             let active = projection
                 .active
@@ -540,17 +686,23 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                     "Pi active turn does not match the interrupt",
                 ));
             }
-            if !self.client.state().await?.busy() {
+            let state = self.client.state().await.inspect_err(|error| {
+                if error.code == "request_timeout" {
+                    rpc.disconnect();
+                }
+            })?;
+            if !state.busy() {
                 return Err(Error::new("turn_not_active", "Pi has completed this turn"));
             }
-            let receipt = self
-                .client
-                .rpc
-                .request("abort", json!({}))
+            let receipt = rpc
+                .request_with_timeout("abort", json!({}), rpc.request_timeout())
                 .await
                 .map_err(store_error)?;
+            if self.compaction.observe(false) {
+                let _ = self.service.invalidate_runtime(&self.binding).await;
+            }
             projection.stopped = Some(request.client_message_id.clone());
-            Ok(receipt)
+            Ok(receipt.result)
         })
     }
 }

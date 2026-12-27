@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 50;
+pub const EXISTING_KINDS: usize = 51;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -222,6 +222,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 folder: id(),
                 provider_id: id(),
                 account: None,
+                server: None,
                 trust: true,
             },
         },
@@ -240,6 +241,10 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             agent_id: id(),
             terminal_epoch: id(),
             read_through: 1,
+        },
+        HubRequest::SettleFaultV1 {
+            attempt_id: id(),
+            go_on: true,
         },
         // It writes to the phone's own record: nobody without a phone's
         // pairing may reach it.
@@ -323,6 +328,7 @@ mod tests {
             HubRequest::FolderAnswerV1 { .. } => 47,
             HubRequest::SecretV1 => 48,
             HubRequest::ResumeSessionV1 { .. } => 49,
+            HubRequest::SettleFaultV1 { .. } => 50,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

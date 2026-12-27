@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
   chmodSync,
@@ -36,7 +37,7 @@ import {
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
-import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
+import { agentRunExitCode, collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { createPreviewWait } from "../cli/lib/agent-spawn-preview.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { runReceiptGuidance } from "../cli/lib/run-presentation.mjs";
@@ -312,6 +313,56 @@ describe("agent spawn query contract", () => {
     expect(JSON.stringify(refused)).not.toContain("private path");
   });
 
+  it.each(["acc-work", null])("names the Antigravity login with its first setup open (%s)", async (id) => {
+    const executionProfile = id ? { kind: "credential_reference", reference_id: id, credential_generation: "generation-1" }
+      : { kind: "provider_default" };
+    const report = await collectAgentSpawnQuery({
+      action: "preview",
+      ...request({ providerId: "antigravity", executionProfile }),
+      backend: { profile: profile() },
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: remoteRefusalDetails(profile(), { code: "antigravity_first_setup_open",
+            message: "/private/other@example.com", details: { disposition: "terminal", ...(id && { accountId: id, accountName: "Work login" }) } }),
+        });
+      },
+    });
+    const words = "Antigravity's first setup is still open for " + (id ? "Work login" : "the default account") +
+      ". Start this one as a Chat (--runtime chat).";
+    expect(report.error.message).toBe(words);
+    expect(formatAgentSpawnQuery(report)).toContain(words);
+    expect(JSON.stringify(report)).not.toContain("other@example.com");
+  });
+
+  it("explains first setup for a schedule and a refused move", () => {
+    const code = "antigravity_first_setup_open";
+    const message = "Nothing changed. Antigravity's first setup is still open for Work login. Start an agent on it without a task and answer its questions in its terminal. Then try again.";
+    expect(remoteRefusalDetails(profile(), { code, message,
+      details: { disposition: "terminal", accountName: "Work login", accountId: "acc-work", unchanged: true },
+    }).remoteMessage).toBe(message);
+    expect(occurrenceStatus({ launchState: "failed", errorCode: code })).toContain("Antigravity's first setup");
+    expect(occurrenceStatus({ launchState: "pending", agentId: "resting", runtime: {
+      state: "unavailable", errorCode: code, observedAtMs: 1,
+    } })).toBe("Waiting for a turn of agent resting: Antigravity's first setup is still open");
+  });
+
+  it("names the planned login when first setup opens between preview and apply", async () => {
+    const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "g" };
+    const { report } = await collectAgentRun({
+      ...request({ providerId: "antigravity", executionProfile }), prompt,
+      backend: { profile: profile() },
+      requestBackend: async (_, { operation, body }) => {
+        if (operation === "agent_spawn.preview") return backendResult({ schemaVersion: 1, receipt: receipt(body) });
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: remoteRefusalDetails(profile(), { code: "antigravity_first_setup_open",
+            details: { disposition: "terminal", accountId: "work", accountName: "Work login" } }),
+        });
+      },
+    });
+    expect(report.action).toBe("apply");
+    expect(formatAgentRun(report)).toContain("Antigravity's first setup is still open for Work login.");
+  });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
@@ -496,7 +547,8 @@ describe("agent spawn query contract", () => {
     it("says how to show the person the waiting terminal, and that the task goes on by itself", async () => {
       const value = trustGatedNativeReceipt();
       expect(guidance(await stopped(value), headless)).toEqual([
-        "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. Show it to them with " +
+        "The agent was started, but was not working yet. Dure didn't ask the person about this folder, so the agent asks in its own terminal, " +
+          "and only they decide that. Show it to them with " +
           `dure runs open ${value.plan.agentId} --space SPACE --backend remote-a in the app.`,
         "Once they're past it, the agent starts on the task by itself: do not send the task again.",
       ]);
@@ -509,7 +561,7 @@ describe("agent spawn query contract", () => {
     it("needs no command when the agent's pane is open in the app", async () => {
       const opened = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
       const [where] = guidance(await stopped(loginGatedNativeReceipt()), opened);
-      expect(where).toBe("The agent's account is not signed in, and only a person signs it in. " +
+      expect(where).toBe("The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in. " +
         "Its pane is open in the app.");
     });
 
@@ -523,7 +575,7 @@ describe("agent spawn query contract", () => {
         "is missing or expired; nothing ran and Claude does not retry that turn, so sign in again with /login in the " +
         "session, then send the prompt again";
       expect(guidance(await stopped(value), headless).map((line) => line.split(". Show")[0])).toEqual([
-        "The agent's account is not signed in, and only a person signs it in",
+        "The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in",
         "The detail says what becomes of the task once they're past it.",
       ]);
       // A prompt that went in after the question and was not taken up, and a
@@ -560,7 +612,7 @@ describe("agent spawn query contract", () => {
         error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
       const { message, detail } = runReceiptSummary(applied(value), headless).error;
       expect(detail).toContain("/work/cedar");
-      expect(message).toMatch(/only they can answer\. They answer in .* paired phone too\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
+      expect(message).toMatch(/only they can answer\. They answer in .* or on the phone paired with that computer\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
       expect(message).toContain(`runs show ${value.plan.agentId}`);
       expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
     });
@@ -578,12 +630,29 @@ describe("agent spawn query contract", () => {
       expect(runReceiptSummary(applied(value), headless).error.message).toContain("not to trust its folder.");
     });
 
+    it("names a late first setup without adding a launch gate or replaying the prompt", async () => {
+      const value = trustGatedNativeReceipt();
+      delete value.completed[1].evidence.startup_gate;
+      value.completed[1].inputs.provider_id = "antigravity";
+      value.completed[1].evidence.session.providerId = "antigravity";
+      value.plan.request.providerId = "antigravity";
+      value.plan.request.executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "g" };
+      value.recovery.error_code = "antigravity_first_setup_open";
+      value.recovery.error_detail = "Antigravity's first setup is still open for Work login. Answer its questions in the agent's terminal. The prompt was sent with the launch command and must not be sent again.";
+      const report = await stopped(value);
+      expect(agentRunExitCode({ ...report, action: "apply" })).toBe(4);
+      const text = formatAgentRun(report, { presentation: headless });
+      expect(text).toContain("Antigravity's first setup is still open for Work login.");
+      expect(text).toContain("do not send the task again");
+      expect(text).not.toContain("trust this folder");
+    });
+
     it("leaves what becomes of the task to the detail for a question only the delivery names", async () => {
       const value = trustGatedNativeReceipt();
       delete value.completed[1].evidence.startup_gate;
       value.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
       const [where, task] = guidance(await stopped(value), headless);
-      expect(where).toMatch(/^The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
+      expect(where).toMatch(/^The agent was started, but was not working yet\. The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
       expect(task).toBe("The detail says what becomes of the task once they're past it.");
     });
 
@@ -2334,6 +2403,46 @@ describe("dure run and spawn CLI", () => {
     } finally { await new Promise((resolve) => backend.server.close(resolve)); }
   });
 
+  it.each([
+    [{ kind: "cloud", environmentId: "org~asenvcfg_qa" }, { kind: "cloud", environmentId: "org~asenvcfg_qa" }, "Dure chose Codex Cloud."],
+    [{ kind: "here", why: { reason: "unpublished", files: 1, commits: 0 } }, { kind: "project_root" },
+      "Dure chose this computer: 1 changed file isn't pushed, so the cloud wouldn't see it."],
+    [undefined, { kind: "project_root" }, "Dure chose this computer: Dure couldn't check whether the cloud can run it."],
+  ])("starts once where Dure chose, and says it in one line: %j", async (destination, worktree, line) => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
+      "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1"], { backendId: "fixture" });
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "agent_spawn.choose_place") {
+        if (!destination) throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_spawn_request_invalid", disposition: "terminal" } });
+        return { schemaVersion: 1, destination };
+      }
+      const { note, place, name, prepareOnly, ...settings } = body;
+      const applied = succeededStructuredReceipt({ ...settings, agentName: name, agentNameSupplied: true,
+        projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` });
+      const preview = receipt(applied.plan.request);
+      preview.plan = applied.plan;
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const result = await runCliAsync(root, ["run", "--cloud-if-possible", "--provider", "codex", "--project", "dure",
+        "--name", "worker", "--no-parent", "--json", prompt], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stderr.split("\n").filter((text) => text.startsWith("Dure chose"))).toEqual([line]);
+      const asked = backend.requests.filter(({ operation }) => operation === "agent_spawn.choose_place");
+      const starts = backend.requests.filter(({ operation }) => operation === "agent_spawn.start");
+      expect(asked).toHaveLength(1);
+      expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
+      for (const { body } of starts) {
+        expect(body.worktree).toStrictEqual(worktree);
+        expect(body.idempotencyKey).toBe(asked[0].body.idempotencyKey);
+      }
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it("never falls back to local when Cloud is unavailable or options conflict", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
@@ -3864,7 +3973,7 @@ describe("dure run and spawn CLI", () => {
     };
 
     const json = await run(true);
-    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(4);
     const report = JSON.parse(json.stdout);
     expect(Object.keys(report)[0]).toBe("summary");
     expect(report.summary).toMatchObject({
@@ -3878,12 +3987,12 @@ describe("dure run and spawn CLI", () => {
     });
 
     // Its pane is open, and the brief rode the launch command (#3181).
-    const advice = "The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
+    const advice = "The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
       "the app.\nOnce they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(report.summary.error.message).toBe(advice);
 
     const text = await run(false);
-    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(4);
     expect(text.stdout).toContain("state\tprompt_delivery_uncertain");
     expect(text.stdout).toContain("startup_gate\tlogin");
     expect(text.stdout).toContain("detail\tCodex is showing its sign-in screen");
@@ -3910,17 +4019,17 @@ describe("dure run and spawn CLI", () => {
     };
 
     const json = await run(true);
-    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(4);
     const { summary } = JSON.parse(json.stdout);
     expect(summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust",
       presentation: "headless" });
-    const advice = "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
+    const advice = "The agent was started, but was not working yet. Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
       `Show it to them with dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
       "Once they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(summary.error.message).toBe(advice);
 
     const text = await run(false);
-    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(4);
     expect(text.stdout).toContain(`\n${advice}\npane\theadless`);
   });
 
@@ -3945,7 +4054,7 @@ describe("dure run and spawn CLI", () => {
           PATH: `${remote.bin}:${process.env.PATH}`,
         },
       );
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(4);
       const report = JSON.parse(result.stdout);
       expect(report.receipt.completed[1].evidence.startup_gate).toBeUndefined();
       expect(report.summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });
@@ -4577,10 +4686,11 @@ describe("Run preview deadlines", () => {
   afterEach(() => vi.useRealTimers());
 
   // Exercise the transport's profile cap as well as the command's deadline.
-  async function run(answers, { newAgent = true, listProjects = false, ...options } = {}) {
+  async function run(answers, { newAgent = true, listProjects = false, offers = [], ...options } = {}) {
     vi.useFakeTimers();
     const capabilities = newAgent ? ["agent_spawn.start.v1"] : ["agent_spawn.preview.v2", "agent_spawn.apply"];
     if (listProjects) capabilities.push("projects.list");
+    capabilities.push(...offers);
     const { profile } = managedLocalCatalog(temporaryRoot(), capabilities);
     profile.deadlineMs = 10_000;
     const calls = [];
@@ -4620,6 +4730,13 @@ describe("Run preview deadlines", () => {
     expect(profile.deadlineMs).toBe(10_000);
     return { calls, report, warnings };
   }
+
+  it("tells a backend that takes it that nobody attends a script's start", async () => {
+    const told = async (unattended, offers) => (await run([], { unattended, offers })).calls.map(({ body }) => body.unattended);
+    expect(await told(true, ["agent_spawn.unattended.v1"])).toEqual([true, true]);
+    expect(await told(true, [])).toEqual([undefined, undefined]);
+    expect(await told(false, ["agent_spawn.unattended.v1"])).toEqual([undefined, undefined]);
+  });
 
   const waiting = [{ line: "Waiting for the backend to preview the Run...\n", at: 3_000 }];
 

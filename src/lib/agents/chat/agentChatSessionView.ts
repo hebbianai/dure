@@ -65,10 +65,15 @@ export interface AgentChatSessionSnapshot {
 	savingGoal: boolean;
 	goalError?: string;
 	retryTurnAvailable: boolean;
-	/** The failed turn (`latestFailure.itemId`) whose message was sent again.
+	/** The failed turn (`latestFailure.itemId`) whose message was sent again,
+	 * or whose agent was told to go on.
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
+	/** The message (`clientMessageId`) whose delivery could not be confirmed
+	 * and that was sent again as a new one. A read from before that send
+	 * still shows it as the newest, and must not invite a second one. */
+	sentAgainMessageId?: string;
 	/** The changes left in the cloud (`openCloudQuestion`) that the person
 	 * answered for: a yes that was sent, or Not now. */
 	answeredCloudQuestion?: string;
@@ -100,6 +105,9 @@ export interface AgentChatSessionSnapshot {
 export interface AgentChatSettledSnapshot
 	extends Omit<AgentChatSessionSnapshot, "page"> {
 	page?: AgentTimelineSettledPageV1;
+	/** First sequence covered by the controller's uninterrupted reads. A hidden
+	 * pane may skip several complete pages of transcript between renders. */
+	continuousFrom?: number;
 }
 
 /** What `next` says without its live text: `previous` itself when nothing else
@@ -111,8 +119,17 @@ export function settledAgentChatSnapshot(
 	const settled: AgentChatSettledSnapshot = { ...next };
 	if (next.page) {
 		const { liveText: _, ...page } = next.page;
-		settled.page =
-			previous?.page && shallow(previous.page, page) ? previous.page : page;
+		const before = previous?.page;
+		settled.page = before && shallow(before, page) ? before : page;
+		const first = page.rows[0]?.cursor.sequence;
+		settled.continuousFrom =
+			before &&
+			before.finalCursor.epoch === page.finalCursor.epoch &&
+			before.binding.providerConversationRef === page.binding.providerConversationRef &&
+			first !== undefined &&
+			first <= before.finalCursor.sequence + 1
+				? previous.continuousFrom ?? first
+				: first;
 	}
 	return previous && shallow(previous, settled) ? previous : settled;
 }
@@ -135,8 +152,8 @@ function onlyTranscriptChanged(
 	previous: AgentChatSettledSnapshot,
 	next: AgentChatSettledSnapshot,
 ): boolean {
-	const { page: before, ...prior } = previous;
-	const { page: after, ...current } = next;
+	const { page: before, continuousFrom: _oldFrom, ...prior } = previous;
+	const { page: after, continuousFrom: _newFrom, ...current } = next;
 	if (!before || !after || !shallow(prior, current)) return false;
 	const { rows: _oldRows, finalCursor: _oldCursor, ...oldFacts } = before;
 	const { rows: _newRows, finalCursor: _newCursor, ...newFacts } = after;
@@ -191,8 +208,14 @@ interface AgentChatSessionActions {
 		editOf?: string,
 	): Promise<void>;
 	/** Sends the latest failed turn's own message again, at most once for
-	 * that failure (`canResendFailedTurn`). */
-	resendFailedTurn(): Promise<void>;
+	 * that failure (`canResendFailedTurn`); `goOn` sends that instead, which
+	 * tells the agent to go on (`canGoOnFromFailedTurn`). */
+	resendFailedTurn(goOn?: string): Promise<void>;
+	/** Sends the message `clientMessageId` again as a new one, after Dure
+	 * could not confirm its delivery: only while it is the one the session
+	 * can send again, and at most once (`unconfirmedToSendAgain`). */
+	sendUnconfirmedAgain(clientMessageId: string): Promise<void>;
+	queueMessage?(input: string): Promise<void>;
 	/** Answers whether to bring a turn's changes from the cloud, while
 	 * `itemId`'s is the open question: `message` asks the agent for them,
 	 * none is Not now. */

@@ -48,6 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
+use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
     HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
     check_notice_text, check_server_name, is_notice_id,
@@ -65,7 +66,6 @@ use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
@@ -313,6 +313,9 @@ struct NotifyRequest {
     /// (#2843): it goes only with a notice that is kept.
     #[serde(default)]
     ask: Option<Question>,
+    /// The agent's own message whose files these replace (#4573).
+    #[serde(default)]
+    replaces: Option<u64>,
     /// The newest decision of the project the agent read (#2846): a
     /// question goes out only once it read every decision the person kept
     /// for its project. 0 for none. An agent that does not say asks as
@@ -335,6 +338,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("origin", &self.origin)
             .field("attachments", &self.attachments.len())
             .field("asks", &self.ask.is_some())
+            .field("replaces", &self.replaces)
             .field("decisions_read", &self.decisions_read)
             .field("progress", &self.progress)
             .finish_non_exhaustive()
@@ -1205,6 +1209,12 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
         return Err(invalid("attachments"));
     }
     let mut ask = request.ask;
+    // Only an agent's files replace what it sent: without any, nothing does.
+    if request.replaces.is_some()
+        && (request.sender.is_none() || attachments.is_empty() || ask.is_some())
+    {
+        return Err(invalid("replaces"));
+    }
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
         // Only an agent's notice, which is kept, asks.
@@ -1272,6 +1282,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 text: request.text,
                 attachments,
                 ask,
+                replaces: request.replaces,
                 held: false,
             };
             from_agent(state, said, sender, started, resolve_ms).await
@@ -1372,7 +1383,20 @@ pub(super) async fn from_agent(
     let mut admit_ms = 0;
     let mut alert_ms = 0;
     let mut answer = match &keeping {
-        Keeping::Kept(at) => {
+        // A newer version of what the person has already, and they wrote
+        // nothing since: it takes its place in the conversation quietly, and
+        // costs none of this computer's alerts (#4573).
+        Keeping::Kept(at, versions) if versions.replaced.is_some() && !at.answers_the_person => {
+            notices.spend_sender(&key, now);
+            let quiet = DesktopReceipt::not_sent("replaces");
+            alerted(
+                &at.notice(),
+                sender.json(),
+                &quiet,
+                &PhonePart::NotSent("replaces"),
+            )
+        }
+        Keeping::Kept(at, _) => {
             notices.spend_sender(&key, now);
             let admit_started = Instant::now();
             let limit = kept_limit(state, &sender, at, left).await;
@@ -1559,8 +1583,14 @@ fn with_keeping(mut answer: Value, keeping: &Keeping) -> Value {
     let alerted = answer["status"] == "delivered";
     answer["alerted"] = json!(alerted);
     match keeping {
-        Keeping::Kept(at) => {
+        Keeping::Kept(at, versions) => {
             answer["kept"] = at.json();
+            if let Some(replaced) = versions.replaced {
+                answer["kept"]["replaced"] = json!(replaced);
+            }
+            if let Some(same) = &versions.same_name {
+                answer["kept"]["sameName"] = json!({ "seq": same.seq, "name": same.name });
+            }
             if !alerted {
                 answer["status"] = json!("kept");
             }
@@ -1704,7 +1734,7 @@ pub(super) async fn project_of(state: &ServiceState, sender: &Sender) -> Option<
 fn project_folder(root: &Path) -> Option<String> {
     match dure_git_checkout::locate_checkout(root) {
         Ok(checkout) => Some(checkout.git_common_dir),
-        Err(_) => std::fs::canonicalize(root)
+        Err(_) => dunce::canonicalize(root)
             .ok()?
             .into_os_string()
             .into_string()
@@ -2165,7 +2195,7 @@ async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
 /// Serve one app's subscription to the notices.
 pub(crate) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     serve_subscription(
@@ -2207,7 +2237,7 @@ impl Drop for Subscribed {
 
 async fn stream(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     (subscriber, mut events): (String, mpsc::Receiver<FeedEvent>),
     _subscription_permit: OwnedSemaphorePermit,

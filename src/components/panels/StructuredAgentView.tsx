@@ -255,8 +255,8 @@ function StructuredAgentViewContent({
 					: {}),
 				manageAccounts: () => setAccountsOpen(true),
 				...(presentation.recovery.answered ? { answered: true } : {}),
-				...(presentation.recovery.limitedModel
-					? { limitedModel: presentation.recovery.limitedModel }
+				...(presentation.recovery.limit
+					? { limit: presentation.recovery.limit }
 					: {}),
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
@@ -287,6 +287,15 @@ function StructuredAgentViewContent({
 							goOnWith: {
 								...presentation.recovery.goOnWith,
 								run: () => send({ kind: "recovery_move_provider" }, "account"),
+							},
+						}
+					: {}),
+				...(presentation.recovery.goOnWithModel
+					? {
+							goOnWithModel: {
+								...presentation.recovery.goOnWithModel,
+								run: () =>
+									send({ kind: "recovery_go_on_with_model" }, "conversation"),
 							},
 						}
 					: {}),

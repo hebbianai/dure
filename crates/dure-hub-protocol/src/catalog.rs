@@ -156,6 +156,18 @@ fn progress_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bo
     Ok(serde_json::Value::deserialize(input)?.as_bool())
 }
 
+/// A fact that is only ever told as `true`: any other value tells nothing,
+/// and must not cost the phone the rest of the catalog either.
+fn told_true<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    Ok(progress_flag(input)?.filter(|told| *told))
+}
+
+fn readable_fault<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SessionRecoveryFault>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
+}
+
 fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
     use crate::notice::{MAX_NOTICE_CODE_POINTS, is_unseen_character};
     let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
@@ -213,6 +225,36 @@ pub(crate) fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::Value::deserialize(deserializer)?
         .as_u64()
         .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)))
+}
+
+/// An offer this build can't read is none, and costs the phone nothing else.
+fn known_model_offer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelOffer>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
+/// The model an agent that a limit stopped can go on with
+/// (`SessionPresentation::go_on_with_model`). The desktop chooses it; the
+/// phone draws it and sends `stop` and `model` back as they are.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelOffer {
+    /// The provider's name for the group of models whose limit is used up.
+    pub group: String,
+    /// The stop it goes on from, opaque to the phone.
+    pub stop: String,
+    pub model: String,
+    /// What the provider calls `model`.
+    pub name: String,
+    /// The agent changes its model now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moving: bool,
+    /// What the last press came to: `unchanged` (the model stayed),
+    /// `unconfirmed` (nobody knows) or `untold` (it changed, and the message
+    /// to go on didn't reach the agent). A word, so a phone reads one a newer
+    /// desktop adds as `unconfirmed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 /// Desktop-owned display observations. Kept out of the persisted placement
@@ -330,19 +372,48 @@ pub struct SessionPresentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_session_id: Option<String>,
     /// When the Agent's backend continues it by itself after its usage
-    /// limit resets, in Unix milliseconds, while recovery waits for that
+    /// limit resets or a passing fault, in Unix milliseconds, while recovery waits for that
     /// (`agent_recovery.waits`). The phone's shared needs-person authority
     /// then leaves its error out of Needs you. Absent while no wait is
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
-    /// When the Agent's model group's usage limit resets, in Unix
-    /// milliseconds, while recovery is off and nothing continues it by itself
-    /// (`agent_recovery.waits`'s `limitsReached`). The phone shows it only
-    /// while the reset time is in the future. Absent otherwise and from older
-    /// desktops; an older phone ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Beside a wait to go on by itself after a passing fault (#4529): the
+    /// Agent then reads `waiting`, and without `continues_at_ms` it waits for
+    /// the provider to answer. Absent otherwise and from older computers; an
+    /// older phone ignores it and shows the plain wait. One this build cannot
+    /// read counts as absent, so it never takes the whole list with it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_fault"
+    )]
+    pub recovery_fault: Option<SessionRecoveryFault>,
+    /// When the usage limit that stopped the Agent resets, in Unix
+    /// milliseconds: a terminal Agent's model group's, while recovery is off
+    /// and nothing continues it by itself (`agent_recovery.waits`'s
+    /// `limitsReached`), or a Chat Agent's, while it is in error (its
+    /// `chatLimitsReached`, #4588). The phone shows it only while the reset
+    /// time is in the future. Absent otherwise and from older desktops, and
+    /// an odd value reads as absent; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
     pub limit_resets_at_ms: Option<u64>,
+    /// The model of another group, with room on the same login, that the
+    /// Agent can go on with while it stands on a limit of its model's group
+    /// (#4621). It doubles as the capability for
+    /// `AgentSetting::GoOnWithModel`. Absent while no group is known to have
+    /// room, with no desktop client to make the change, and from older
+    /// desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_model_offer"
+    )]
+    pub go_on_with_model: Option<ModelOffer>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
     /// wakes it. Its state then says `exited`. Absent for one that ended or
@@ -360,6 +431,15 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub working_since_ms: Option<u64>,
+    /// Start on the computer running the agent, independent of the turn.
+    /// Omitted after 45 minutes even if compaction continues. Readers show
+    /// no negative elapsed time and never use this timestamp for ordering.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub compacting_since_ms: Option<u64>,
     /// The Host can no longer confirm progress on this turn.
     #[serde(
         default,
@@ -386,6 +466,30 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub settled_at_ms: Option<u64>,
+    /// Where desktop Work read that the last turn was stopped before it was
+    /// done, instead of `settled_at_ms`: the row stays for a week of rest and
+    /// says so. Not when it was stopped, but the time `settled_at_ms` would
+    /// have: the newest direct message, or since when the agent was quiet.
+    /// Absent otherwise and from older desktops; an older phone ignores it and
+    /// shows the row without the reason.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub stopped_at_ms: Option<u64>,
+    /// `true` while the computer's backend doesn't know how the last turn of
+    /// this agent in a cloud ended (#4607): the agent's client can be gone
+    /// while that turn still runs there. The phone then keeps the row of one
+    /// that ended in its place, as the desktop does. Absent once the turn is
+    /// settled, for an agent that isn't in a cloud and from older computers;
+    /// an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub cloud_turn_unconfirmed: Option<bool>,
     /// The Agent's open approval or question is still its lead's to answer
     /// (#4149): the agent that started it has a minute, then the person is
     /// needed. Its state still says the request. Absent otherwise and from
@@ -457,6 +561,24 @@ pub struct SessionPresentation {
     /// Absent or false from older computers; an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removable: bool,
+}
+
+/// The passing fault an Agent goes on after by itself
+/// (`SessionPresentation::recovery_fault`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRecoveryFault {
+    /// Why the turn was cut off: `connection_lost`, `overloaded` or
+    /// `server_error`. A word, since a phone may meet a newer computer's.
+    /// Absent when the computer doesn't know it, as after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// The wait itself, where this computer takes the person's choice for it
+    /// from the phone (`SettleFaultV1`). Only the hub whose own backend holds
+    /// it says so. Absent from older computers, and the phone then shows the
+    /// words alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
 }
 
 /// How far the person has read an agent's turns, in the count its runtime
@@ -664,6 +786,11 @@ pub struct HubCatalog {
     /// ignores the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
+    /// The same on the servers this computer has as backends, each naming its
+    /// own (#4448). Apart from the computer's: an older phone, which doesn't
+    /// know of servers, ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
     /// Whether this hub takes [`crate::hello::HubRequest::FolderAnswerV1`]:
     /// the desktop app that writes the trust is there to answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1287,6 +1414,56 @@ mod tests {
                 .get("limitResetsAtMs")
                 .is_none()
         );
+
+        for odd in [
+            "null",
+            "0",
+            "-1",
+            "1.5",
+            "8640000000000001",
+            r#""soon""#,
+            "{}",
+        ] {
+            let read = serde_json::from_str::<SessionPresentation>(&format!(
+                r#"{{"displayState":"error","limitResetsAtMs":{odd}}}"#
+            ));
+            assert_eq!(read.unwrap().limit_resets_at_ms, None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_model_offer_is_optional_and_an_unreadable_one_leaves_the_row_readable() {
+        let offer = serde_json::json!({
+            "group": "Claude and GPT models", "stop": "turn-4",
+            "model": "gemini-4-neon", "name": "Gemini 4 Neon",
+        });
+        let read = |offer: &serde_json::Value| {
+            serde_json::from_value::<SessionPresentation>(serde_json::json!({
+                "displayState": "error", "goOnWithModel": offer,
+            }))
+            .expect("the row reads")
+        };
+        let row = read(&offer);
+        let told = row.go_on_with_model.as_ref().expect("an offer");
+        assert_eq!((told.moving, told.failed.as_deref()), (false, None));
+        assert_eq!(serde_json::to_value(&row).unwrap()["goOnWithModel"], offer);
+
+        let mut pressed = offer.clone();
+        pressed["moving"] = true.into();
+        pressed["failed"] = "a_later_word".into();
+        let row = read(&pressed);
+        assert_eq!(
+            serde_json::to_value(&row).unwrap()["goOnWithModel"],
+            pressed
+        );
+
+        let mut unnamed = offer;
+        unnamed.as_object_mut().unwrap().remove("model");
+        for odd in [serde_json::Value::Null, 7.into(), unnamed] {
+            let row = read(&odd);
+            assert_eq!(row.display_state.as_deref(), Some("error"));
+            assert_eq!(row.go_on_with_model, None, "{odd}");
+        }
     }
 
     #[test]
@@ -1322,6 +1499,7 @@ mod tests {
         assert_eq!(serde_json::to_value(row).unwrap(), old);
 
         let wire = serde_json::json!({
+            "compactingSinceMs":1_700_000_001_000_u64,
             "displayState":"working", "workingSinceMs":1_700_000_000_000_u64,
             "progressUnconfirmed":true, "programReport":"Running tests"
         });
@@ -1394,7 +1572,7 @@ mod tests {
             agent_id: String,
         }
 
-        let row = serde_json::json!({"agentId": "a", "settledAtMs": 1_700_000_000_123_u64});
+        let row = serde_json::json!({"agentId": "a", "settledAtMs": 1_700_000_000_123_u64, "stoppedAtMs": 1_700_000_000_124_u64});
         let mut current = catalog();
         current.sessions[0].presentation = Some(serde_json::from_value(row.clone()).unwrap());
         let bytes = encode(&current).unwrap();
@@ -1419,13 +1597,53 @@ mod tests {
             .unwrap()
         {
             wire["sessions"][0]["presentation"] =
-                serde_json::json!({"agentId": "a", "settledAtMs": bad});
+                serde_json::json!({"agentId": "a", "settledAtMs": bad, "stoppedAtMs": bad});
             let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
             let received = read(&mut frame.as_slice()).unwrap();
             assert_eq!(
                 serde_json::to_value(&received.sessions[0].presentation).unwrap(),
                 serde_json::json!({"agentId": "a"})
             );
+        }
+    }
+
+    /// Only `true` is ever told of an unconfirmed cloud turn: a value this
+    /// phone can't read is none, and costs neither the row nor the catalog
+    /// (#4607).
+    #[test]
+    fn an_unconfirmed_cloud_turn_is_optional_in_both_directions() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OlderRow {
+            agent_id: String,
+        }
+
+        let received = |presentation: &serde_json::Value| {
+            let mut wire = serde_json::to_value(catalog()).unwrap();
+            wire["sessions"][0]["presentation"] = presentation.clone();
+            let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
+            let received = read(&mut frame.as_slice()).unwrap();
+            assert_eq!(received.hub_catalog_version, 5);
+            serde_json::to_value(&received.sessions[0].presentation).unwrap()
+        };
+        let told = serde_json::json!({"agentId": "a", "cloudTurnUnconfirmed": true});
+        let older = serde_json::json!({"agentId": "a"});
+        assert_eq!(received(&told), told);
+        assert_eq!(
+            serde_json::from_value::<OlderRow>(told).unwrap().agent_id,
+            "a"
+        );
+        assert_eq!(received(&older), older);
+        for odd in [
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::json!({}),
+            serde_json::json!([true]),
+        ] {
+            let row = serde_json::json!({"agentId": "a", "cloudTurnUnconfirmed": odd});
+            assert_eq!(received(&row), older, "{odd}");
         }
     }
 
@@ -1513,6 +1731,48 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.signed_out, None);
+    }
+
+    /// A wait after a passing fault travels beside the waiting state older
+    /// phones show, under the names the phone's shared presentation type
+    /// reads.
+    #[test]
+    fn a_recovery_fault_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("waiting".into()),
+            recovery_fault: Some(SessionRecoveryFault {
+                cause: Some("overloaded".into()),
+                attempt_id: Some("attempt-1".into()),
+            }),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "displayState": "waiting",
+                "recoveryFault": { "cause": "overloaded", "attemptId": "attempt-1" },
+            })
+        );
+        let unknown: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"waiting","recoveryFault":{}}"#).unwrap();
+        assert_eq!(
+            unknown.recovery_fault,
+            Some(SessionRecoveryFault::default())
+        );
+        for unread in [
+            r#"{"displayState":"waiting"}"#,
+            r#"{"displayState":"waiting","recoveryFault":null}"#,
+            r#"{"displayState":"waiting","recoveryFault":"soon"}"#,
+            r#"{"displayState":"waiting","recoveryFault":{"cause":7}}"#,
+        ] {
+            let shown: SessionPresentation = serde_json::from_str(unread).unwrap();
+            assert_eq!(shown.recovery_fault, None, "{unread}");
+            assert_eq!(shown.display_state.as_deref(), Some("waiting"), "{unread}");
+        }
     }
 
     /// A move to another account travels beside the connecting state older
@@ -1646,6 +1906,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,

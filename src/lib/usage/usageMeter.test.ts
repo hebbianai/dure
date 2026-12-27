@@ -101,6 +101,23 @@ describe("compactUsageIndicator", () => {
     expect(compactUsageIndicator(-4).pct).toBe(0);
     expect(compactUsageIndicator(140).pct).toBe(100);
   });
+
+  it.each([
+    // One group is used up, another has room: a warning at any share.
+    [0, "some", "warning", true],
+    [52, "some", "warning", true],
+    [96, "some", "warning", true],
+    // Every group has room: never danger.
+    [52, "all", "normal", false],
+    [96, "all", "warning", true],
+    [100, "none", "danger", true],
+    [null, "some", "unknown", false],
+  ] as const)(
+    "a login limited per group at %s with room in %s is %s",
+    (pct, room, level, showLabel) => {
+      expect(compactUsageIndicator(pct, room)).toEqual({ pct, level, showLabel });
+    },
+  );
 });
 
 describe("codexMeter", () => {

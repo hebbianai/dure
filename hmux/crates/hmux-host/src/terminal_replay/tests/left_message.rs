@@ -2,10 +2,12 @@
 //! 2.1.358 leaves one that names picture files: it puts the pictures and the
 //! rest of the text on its line, and reports nothing. The Host writes that
 //! Enter again, once, and while the message stands no other joins it.
-use super::super::left_message::{LEFT_MESSAGE_SETTLE, MESSAGE_TAKEN};
+use super::super::held_prompts::HELD_PROMPTS_GRACE;
+use super::super::left_message::{LEFT_MESSAGE_SETTLE, MESSAGE_TAKEN, UNSEEN_MESSAGE_HOLD};
 use super::emptied_line::input_box;
 use super::line_steps::{draws, types};
 use super::*;
+use crate::local_protocol::AgentInputReason;
 
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
@@ -319,6 +321,205 @@ fn a_message_left_on_the_line_holds_other_senders() {
     }
 }
 
+fn holds_senders(replay: &TerminalReplay, now: Instant) -> bool {
+    let held = replay.sent_message_untaken(now);
+    if held {
+        assert!(replay.input_reserved_for_person_at(now));
+    }
+    held
+}
+
+/// Claude 2.1.358 submits two messages that arrive together as one (#4546), so
+/// the next waits until the first showed on the line and left it.
+#[test]
+fn the_next_message_waits_until_the_line_let_the_last_one_go() {
+    for status in [IDLE, WORKING] {
+        let mut replay = at_its_prompt(status);
+        assert!(!holds_senders(&replay, Instant::now()));
+        submits(&mut replay, SubmitWrite::Admitted);
+        assert!(holds_senders(&replay, Instant::now()), "nothing drawn yet");
+        shows(&mut replay, EMPTY);
+        assert!(
+            holds_senders(&replay, Instant::now()),
+            "a frame from before the message, or pictures still being read"
+        );
+        shows(&mut replay, &["Compare these."]);
+        assert!(holds_senders(&replay, Instant::now()));
+        shows(&mut replay, EMPTY);
+        assert!(!holds_senders(&replay, Instant::now()));
+        assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+    }
+}
+
+/// During a turn Claude 2.1.358 queues the message, and its empty prompt then
+/// shows a hint in a grey of its own, with the first letter in reverse video.
+fn hint(replay: &mut TerminalReplay) {
+    draws(
+        replay,
+        b"\x1b[28;3H\x1b[7mP\x1b[27m\x1b[38;5;240mress up to edit queued messages\x1b[39m\x1b[28;3H",
+    );
+}
+
+/// What the person types over that hint is theirs, not a message left there.
+#[test]
+fn a_draft_typed_at_the_hint_is_not_reported_as_a_waiting_message() {
+    let mut replay = at_its_prompt(WORKING);
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, LEFT);
+    shows(&mut replay, EMPTY);
+    hint(&mut replay);
+    replay.record_controller_key_input();
+    types(&mut replay, "2");
+    shows(&mut replay, &["2"]);
+    replay
+        .expire_agent_runtime_state(Instant::now() + LONG)
+        .unwrap();
+    assert!(!replay.message_left_on_line());
+    assert!(!replay.held_agent_prompts.holds_any());
+}
+
+#[test]
+fn a_hint_at_the_empty_prompt_says_the_message_was_taken() {
+    let mut replay = at_its_prompt(WORKING);
+    for message in ["Compare these.", "Then report the result."] {
+        submits(&mut replay, SubmitWrite::Admitted);
+        hint(&mut replay);
+        assert!(holds_senders(&replay, Instant::now()), "not shown yet");
+        shows(&mut replay, &[message]);
+        assert!(holds_senders(&replay, Instant::now()));
+        shows(&mut replay, EMPTY);
+        hint(&mut replay);
+        assert!(!holds_senders(&replay, Instant::now()));
+    }
+}
+
+/// Claude 2.1.358 says "Pasting…" for as long as it reads the pictures. The
+/// message is on its way until then, even once its Enter counts as one that
+/// started no turn.
+#[test]
+fn the_next_message_waits_as_long_as_the_program_reads_the_pictures() {
+    for status in [IDLE, WORKING] {
+        let mut replay = at_its_prompt(status);
+        submits(&mut replay, SubmitWrite::Admitted);
+        draws(&mut replay, "\x1b[30;3HPasting…\x1b[K\x1b[28;3H".as_bytes());
+        let start = Instant::now();
+        assert_eq!(claims_over(&mut replay, start, LONG), 0);
+        assert!(holds_senders(&replay, start + LONG));
+        shows(&mut replay, LEFT);
+        assert!(holds_senders(&replay, start + LONG));
+        assert!(replay.claim_resubmit(start + 2 * LONG));
+        submits(&mut replay, SubmitWrite::Resubmit);
+        shows(&mut replay, EMPTY);
+        assert!(!holds_senders(&replay, start + 2 * LONG));
+    }
+}
+
+/// Claude 2.1.358 reports work some milliseconds before it draws the prompt
+/// the Host's Enter emptied. A message sent in between starts no line after the
+/// text still on the screen, so the Host goes on knowing the prompt.
+#[test]
+fn a_message_sent_before_the_line_shows_empty_teaches_no_other_prompt() {
+    let mut replay = left_on_the_line(IDLE);
+    submits(&mut replay, SubmitWrite::Resubmit);
+    draws(&mut replay, WORKING);
+    assert!(!holds_senders(&replay, Instant::now()));
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, &["Then report the result."]);
+    shows(&mut replay, EMPTY);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    draws(&mut replay, IDLE);
+
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, LEFT);
+    assert!(replay.message_left_on_line());
+}
+
+/// The message may leave the line before the Host sees a frame with it.
+#[test]
+fn a_program_at_rest_that_goes_to_work_took_the_message() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    draws(&mut replay, WORKING);
+    assert!(!holds_senders(&replay, Instant::now()));
+
+    let mut reported = at_its_prompt(IDLE);
+    submits(&mut reported, SubmitWrite::Admitted);
+    reported
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(!holds_senders(&reported, Instant::now()), "its turn");
+
+    let mut busy = at_its_prompt(WORKING);
+    submits(&mut busy, SubmitWrite::Admitted);
+    draws(&mut busy, WORKING);
+    assert!(
+        holds_senders(&busy, Instant::now()),
+        "work it was at already says nothing"
+    );
+}
+
+/// `dure enter` on an empty line sends no message to wait for. On a line with
+/// text it sends that text.
+#[test]
+fn an_enter_alone_holds_the_next_message_only_when_it_sends_text() {
+    let mut empty = at_its_prompt(WORKING);
+    submits(&mut empty, SubmitWrite::AdmittedEnter);
+    assert!(!holds_senders(&empty, Instant::now()));
+
+    let mut text = at_its_prompt(WORKING);
+    types(&mut text, "Compare these.");
+    submits(&mut text, SubmitWrite::AdmittedEnter);
+    assert!(holds_senders(&text, Instant::now()));
+}
+
+/// `dure enter --ignore-draft` while the program reads the pictures: it drops
+/// that Enter too, and the Host still writes its own for the message.
+#[test]
+fn an_enter_alone_while_the_pictures_are_read_leaves_the_message_to_the_host() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    draws(&mut replay, "\x1b[30;3HPasting…\x1b[K\x1b[28;3H".as_bytes());
+    submits(&mut replay, SubmitWrite::AdmittedEnter);
+    shows(&mut replay, LEFT);
+    assert!(holds_senders(&replay, Instant::now()));
+    assert!(replay.claim_resubmit(Instant::now() + LONG));
+}
+
+/// The Host's own Enter is for a message that showed: once the prompt is
+/// empty, that message is gone, however soon.
+#[test]
+fn the_next_message_waits_for_the_hosts_own_enter_too() {
+    let mut replay = left_on_the_line(WORKING);
+    submits(&mut replay, SubmitWrite::Resubmit);
+    assert!(holds_senders(&replay, Instant::now()));
+    shows(&mut replay, EMPTY);
+    assert!(!holds_senders(&replay, Instant::now()));
+}
+
+/// Where the Host never sees what became of the message, the wait ends, and a
+/// prompt it cannot read holds nobody.
+#[test]
+fn a_message_the_host_cannot_follow_holds_the_next_one_briefly_or_not_at_all() {
+    let mut panel = at_its_prompt(IDLE);
+    submits(&mut panel, SubmitWrite::Admitted);
+    draws(&mut panel, "\x1b[H\x1b[2J  Status\r\n".as_bytes());
+    let sent = Instant::now();
+    assert!(holds_senders(&panel, sent));
+    assert!(!holds_senders(&panel, sent + UNSEEN_MESSAGE_HOLD));
+
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut unruled, _) = provider_ready(replay);
+    draws(&mut unruled, "\x1b[H\x1b[2J❯ ".as_bytes());
+    submits(&mut unruled, SubmitWrite::Admitted);
+    assert!(!holds_senders(&unruled, Instant::now()));
+}
+
 /// The Host's Enter is pressed after the text, where no line starts: the next
 /// message is found at the same prompt once the first began its turn.
 #[test]
@@ -356,6 +557,60 @@ fn a_frame_still_being_drawn_changes_nothing() {
     draws(&mut replay, b"\x1b[?2026l");
     assert!(!replay.message_left_on_line());
     assert!(!replay.resubmit_admitted());
+}
+
+/// Its sender was told "written" long ago. A message that stands there even
+/// after the Host's own Enter counts as a held one, so the agent soon waits
+/// for a person and its lead hears of it, until the line lets it go.
+#[test]
+fn a_message_no_enter_submits_is_reported_as_waiting() {
+    let mut replay = left_on_the_line(IDLE);
+    assert!(replay.claim_resubmit(Instant::now() + LEFT_MESSAGE_SETTLE));
+    submits(&mut replay, SubmitWrite::Resubmit);
+    shows(&mut replay, LEFT);
+    let start = Instant::now();
+    let early = replay
+        .expire_agent_runtime_state(start + LEFT_MESSAGE_SETTLE)
+        .unwrap();
+    assert!(early.is_none_or(|state| state.held_prompts.is_none()));
+
+    let held = replay
+        .expire_agent_runtime_state(start + LONG)
+        .unwrap()
+        .expect("the count is published");
+    assert_eq!(held.held_prompts.map(|held| held.count), Some(1));
+    let raised = replay
+        .expire_agent_runtime_state(start + LONG + HELD_PROMPTS_GRACE)
+        .unwrap()
+        .expect("nobody submitted it");
+    assert_eq!(raised.input_reason, Some(AgentInputReason::HeldPrompts));
+    assert_eq!(raised.held_prompts.map(|held| held.count), Some(1));
+
+    shows(&mut replay, EMPTY);
+    let released = replay
+        .expire_agent_runtime_state(start + LONG + HELD_PROMPTS_GRACE)
+        .unwrap()
+        .expect("the program took it");
+    assert_eq!(released.input_reason, None);
+    assert_eq!(released.held_prompts, None);
+}
+
+/// A program that queues messages itself may show one it has queued.
+#[test]
+fn a_message_the_program_queued_is_not_reported_as_waiting() {
+    let mut replay = at_its_prompt(WORKING);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    submits(&mut replay, SubmitWrite::Queueable);
+    shows(&mut replay, &["Compare these."]);
+    assert!(replay.message_left_on_line());
+    replay
+        .expire_agent_runtime_state(Instant::now() + LONG)
+        .unwrap();
+    assert!(!replay.held_agent_prompts.holds_any());
 }
 
 /// An Enter refused at the writer is claimed again; a written one never is.

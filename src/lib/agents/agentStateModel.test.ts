@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   presentedAgentDisplayState,
+  shownAgentState,
   UNOBSERVED_AGENT_ACTIVITY,
   type AgentDisplayState,
   hostTurnRuns,
@@ -140,7 +141,7 @@ describe("resolveAgentState — 결정표", () => {
         heuristic: "waiting",
         hmux: SIGNED_OUT,
         signedOutSwitch: { terminalEpoch: "epoch-1" },
-        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS - 1,
+        episodeAgeMs: SIGN_OUT_RECOVERY_GRACE_MS - 1,
       },
       "connecting",
     ],
@@ -151,7 +152,7 @@ describe("resolveAgentState — 결정표", () => {
         heuristic: "waiting",
         hmux: SIGNED_OUT,
         signedOutSwitch: { terminalEpoch: "epoch-1" },
-        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
+        episodeAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
       },
       "signedOut",
     ],
@@ -161,7 +162,7 @@ describe("resolveAgentState — 결정표", () => {
         heuristic: "waiting",
         hmux: SIGNED_OUT,
         signedOutSwitch: { terminalEpoch: "epoch-1", movingAttentionId: "attention-7" },
-        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS * 10,
+        episodeAgeMs: SIGN_OUT_RECOVERY_GRACE_MS * 10,
       },
       "connecting",
     ],
@@ -171,7 +172,7 @@ describe("resolveAgentState — 결정표", () => {
         heuristic: "waiting",
         hmux: SIGNED_OUT,
         signedOutSwitch: { terminalEpoch: "epoch-1", movingAttentionId: "attention-6" },
-        signOutAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
+        episodeAgeMs: SIGN_OUT_RECOVERY_GRACE_MS,
       },
       "signedOut",
     ],
@@ -254,6 +255,107 @@ describe("resolveAgentState — 결정표", () => {
       "waiting",
     ],
     [
+      "a usage-limit stop resolves to limit, not error",
+      {
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          turnFailure: "usage_limit",
+        },
+      },
+      "limit",
+    ],
+    [
+      "a rate-limit stop resolves to limit, not error",
+      {
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          turnFailure: "rate_limit",
+        },
+      },
+      "limit",
+    ],
+    [
+      "a provider error stays error",
+      {
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          turnFailure: "provider_error",
+        },
+      },
+      "error",
+    ],
+    [
+      "a matching backend limitReached upgrades an unnamed error to limit",
+      {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          attentionId: "err-4",
+        },
+        limitReached: {
+          terminalEpoch: "epoch-1",
+          attentionId: "err-4",
+        },
+      },
+      "limit",
+    ],
+    [
+      "a stale limitReached from an earlier episode leaves error alone",
+      {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          attentionId: "err-5",
+        },
+        limitReached: {
+          terminalEpoch: "epoch-1",
+          attentionId: "err-4",
+        },
+      },
+      "error",
+    ],
+    [
+      "an explicit provider_error is not overridden by limitReached",
+      {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          attentionId: "err-4",
+          turnFailure: "provider_error",
+        },
+        limitReached: {
+          terminalEpoch: "epoch-1",
+          attentionId: "err-4",
+        },
+      },
+      "error",
+    ],
+    [
+      "a limit waiting on automatic account recovery reads as waiting",
+      {
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          turnFailure: "usage_limit",
+        },
+        continuesAtMs: 9_000,
+      },
+      "waiting",
+    ],
+    [
       "an approval or question still needs the person even while a recovery wait is recorded",
       {
         hmux: {
@@ -293,10 +395,15 @@ describe("isAttentionTransition — unread 에피소드 결정표", () => {
     ["waiting", "working", false],
     ["working", "exited", false], // 종료는 별도 알림 경로
     ["working", "connecting", false],
-    // error는 에피소드 계층에서 blocked와 등가 — 표시(dot 색)만 다르다.
+    // error and limit share the blocked episode family — only their mark differs.
     ["working", "error", true],
+    ["working", "limit", true],
     ["blocked", "error", false], // 같은 사건의 표시 변형은 재알림 아님
     ["error", "blocked", false],
+    ["error", "limit", false],
+    ["limit", "error", false],
+    ["blocked", "limit", false],
+    ["limit", "blocked", false],
   ];
   for (const [prev, next, expected] of table) {
     it(`${prev ?? "∅"} → ${next} = ${expected}`, () => {
@@ -319,5 +426,12 @@ describe("presentedAgentDisplayState", () => {
       UNOBSERVED_AGENT_ACTIVITY,
     );
     expect(UNOBSERVED_AGENT_ACTIVITY).toBe("exited");
+  });
+
+  it("preserves limit vs error on resting agents via shownAgentState (#4724)", () => {
+    expect(shownAgentState("exited", "limit")).toBe("limit");
+    expect(shownAgentState("unknown", "limit")).toBe("limit");
+    expect(shownAgentState("exited", true)).toBe("error");
+    expect(shownAgentState("working", "limit")).toBe("working");
   });
 });

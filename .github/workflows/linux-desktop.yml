@@ -49,10 +49,8 @@ concurrency:
 
 jobs:
   # Every job runs on hosted Linux. A pull request's run first gives way while
-  # main or release work waits for a hosted Linux machine, as the public checks
-  # do: the release's Linux supply is such work (#2866). The step ends 15
-  # minutes after the run started at the latest and never fails the run
-  # (scripts/pull-request-turn.mjs).
+  # the hosted machines are full, as the public checks do, for at most 15 minutes
+  # (#2866). The step never fails the run (scripts/pull-request-turn.mjs).
   #
   # This job runs for every build, and only its steps look at the event: GitHub
   # skips every job below a skipped one, however far below.

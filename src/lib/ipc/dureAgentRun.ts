@@ -26,6 +26,7 @@ import {
 import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";
+import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { hasRequiredRuntimeFields as requiredFields } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { validBranch } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 import {
@@ -1054,8 +1055,16 @@ function runReceiptError(
 		// terminal (2026-09-01: this state used to be reported as success).
 		// Do not mark retry: "same_intent" because recovery is do_not_replay_prompt.
 		const code = receipt.recovery.errorCode ?? "agent_spawn_prompt_uncertain";
-		const message = t("ipc.dureRun.promptUncertain");
-		const detail = receipt.recovery.detail;
+		const setup = code === "antigravity_first_setup_open";
+		const login = receipt.plan.executionProfile;
+		const message = setup
+			? t("ipc.dureRun.antigravitySetupInTerminal", {
+					account: login.kind === "credential_reference"
+						? firstSetupLogin({ detail: receipt.recovery.detail, accountId: login.reference_id }) ?? t("agents.account.unnamedLogin")
+						: t("work.new.defaultAccount"),
+				})
+			: t("ipc.dureRun.promptUncertain");
+		const detail = setup ? null : receipt.recovery.detail;
 		let launchedRun: DureAgentRunResultV1 | undefined;
 		try {
 			launchedRun = parseLaunchedRun(

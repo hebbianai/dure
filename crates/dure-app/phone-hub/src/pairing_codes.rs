@@ -192,6 +192,9 @@ impl PairingCodes {
             drawn.remove(index);
             return Ok(Withdrawal::Withdrawn);
         }
+        if registry.withdraw_unused(device_id)? {
+            return Ok(Withdrawal::Withdrawn);
+        }
         let listed = registry
             .load()?
             .iter()

@@ -2,6 +2,8 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "cloud_place_tests.rs"]
+mod cloud_place_tests;
 #[path = "cloud_resume_tests.rs"]
 mod cloud_resume;
 #[path = "folder_question_tests.rs"]
@@ -45,7 +47,7 @@ async fn backend() -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer)
     backend_launching(vec![LaunchOutcome::Succeed]).await
 }
 
-async fn backend_launching(
+pub(super) async fn backend_launching(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = fixture(outcomes).await;
@@ -134,7 +136,10 @@ fn child_note(key: &str, root: &TempDir) -> Value {
     request
 }
 
-async fn start(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
+pub(super) async fn start(
+    state: &ServiceState,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
@@ -176,6 +181,8 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
         .await
         .unwrap();
     assert_eq!(kept[0]["author"], json!(opened.person));
+    let row = &super::kept_notice_tests::recent(&state).await["items"][0];
+    assert_eq!(row["messagesReceived"], true, "{row}");
     assert!(
         opened
             .pending(&home, None, 20, Default::default())
@@ -514,14 +521,14 @@ async fn assert_manager_snapshot(state: ServiceState, child_id: Value) {
     wire.connection = Some(BackendConnection {
         mode: PERSISTENT_CONNECTION_MODE.into(),
     });
-    let (client, server) = UnixStream::pair().unwrap();
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let task = tokio::spawn(crate::agent_manager::handle_subscription(
         Arc::new(state),
         BufReader::new(server),
         wire,
     ));
     let mut lines = BufReader::new(client).lines();
-    let frame = async |lines: &mut tokio::io::Lines<BufReader<UnixStream>>| -> Value {
+    let frame = async |lines: &mut tokio::io::Lines<BufReader<tokio::net::UnixStream>>| -> Value {
         let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
             .await
             .unwrap()
@@ -878,6 +885,48 @@ async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
     }
 }
 
+/// What another agent orders, or a script says of its own start, starts with
+/// nobody there to answer (#4452). A person's New is attended, also when it
+/// reports to another agent.
+#[tokio::test]
+async fn only_what_another_agent_or_a_script_orders_starts_unattended() {
+    let reports_to = |mut request: Value| {
+        request["parentClaim"] = json!({"agentId":"agent-lead"});
+        request
+    };
+    let no_project = json!({"kind":"no_project"});
+    for (key, unattended) in [
+        ("by-hand", false),
+        // "Reports to", in the app and on the phone.
+        ("0d9f6a52-7c1b-4a3e-9d58-2f60c4b1e7a3", false),
+        ("press-0d9f6a52-7c1b-4a3e-9d58-2f60c4b1e7a3", false),
+        ("child", true),
+        ("remote", true),
+        // An agent's `dure run` outside a project, with its own key or not.
+        ("run-0123456789ab", true),
+        ("nightly-check", true),
+        ("script", true),
+    ] {
+        let (root, state, launcher, _) = backend().await;
+        let request = match key {
+            "by-hand" => note(key, no_project.clone()),
+            "child" => child_note(key, &root),
+            "remote" => client_note(key, no_project.clone()),
+            "script" => {
+                let mut request = cli_note(key, &root);
+                request["unattended"] = json!(true);
+                request
+            }
+            _ => reports_to(note(key, no_project.clone())),
+        };
+        let sent = start(&state, request).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "succeeded", "{key}: {sent}");
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 1, "{key}");
+        assert_eq!(launches[0].unattended, unattended, "{key}");
+    }
+}
+
 #[tokio::test]
 async fn a_client_child_receives_the_original_file_without_a_work_note() {
     let (root, state, launcher, _) = backend().await;
@@ -1055,6 +1104,15 @@ async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() 
     use dure_app::AgentSpawnJournalStore;
     let (_root, state, launcher, deliverer) = backend().await;
     let repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    assert!(
+        state
+            .credential_profiles
+            .first_setup_open(
+                &ProviderIdV1::new("antigravity").unwrap(),
+                &AgentExecutionProfileV1::ProviderDefault,
+            )
+            .await
+    );
     let place = json!({"kind":"cloud","environmentId":"project_a"});
     let mut wire = orchestration_backend_request(&state, "remote-cloud", "", Value::Null);
     for (operation, key, body) in [

@@ -41,11 +41,22 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
-Its `refusals` section counts the starts, account moves and restarts that a check
-stopped on this computer in the last 30 days, by first reason, and whether the
-next try got through. It reads the local backend's records without starting the
-backend, sends nothing and never changes the exit status. `coverage: partial`
-means that some refusals leave no record yet; `not_recorded` names them.
+Its `refusals` section counts the starts, messages, account moves and restarts
+that a check stopped on this computer in the last 30 days, by first reason, and
+whether the next try got through. It reads the local backend's records without
+starting the backend, sends nothing and never changes the exit status.
+`coverage: partial` means that some refusals aren't counted; `not_recorded`
+names them and says why. `--since 2026-12-28` counts from that day on, for example
+from the day this computer got a release that records more.
+
+A start stopped outside its recorded stages and a message the backend refused
+leave no other record, so the backend adds a line to
+`backend/logs/refusals.jsonl` in the Dure home: the time, the Dure release, how
+far the start or message came, a reason code, who asked where that is known, and
+a digest that ties the tries of one request together. It never holds the
+message. One sent again from the app counts as a new message. Only you can open
+the file. It stays on this computer, keeps at most 256 KiB, and drops lines
+after 30 days.
 
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
@@ -247,7 +258,7 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 Both apply on the chat runtime too: a chat-runtime agent is idle once its
 conversation has no running or queued turn and no open question.
 
-A schedule saved in the app while Default agent pane is Terminal records
+A schedule saved in the app with “New agents open in” set to Terminal records
 `interactionPreference: "native_cli"`, and its runs start as terminal sessions.
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
@@ -269,6 +280,14 @@ and resume it with `--enabled`. The same command can change `--cron`, `--timezon
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 A scheduled run whose provider doesn't trust its folder waits for the person's
 answer in Dure while the app is open on the backend's computer. `dure schedule
 runs` names the folder, and only the person can answer. Runs of the schedule that
@@ -279,7 +298,7 @@ never start later. After Trust the waiting run starts. After Don't trust it ends
 existing trust decision in the selected account: for that folder, for its
 repository's main folder or, outside any repository, for a parent. Without one it
 fails with `schedule_claude_project_trust_required`; Dure does not accept trust
-dialogs or turn bypass approvals into folder trust. While the app is open there,
+dialogs or treat “Don't ask” as folder trust. While the app is open there,
 Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider

@@ -15,6 +15,8 @@ import {
 } from "@/lib/agents/providerCredentials";
 import {
 	accountUsingDirectory,
+	directoryName,
+	loginReferenceIds,
 	unlistedLoginAccounts,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Provider } from "@/types";
@@ -61,6 +63,21 @@ export type AccountToForget = Pick<AccountProfile, "id" | "provider">;
 const sameAccount = (a: AccountToForget, b: AccountToForget) =>
 	a.id === b.id && a.provider === b.provider;
 
+// A folder-only CLI reference can arrive before the backend forgets
+// the app ID. Keep its directory only for the lifetime of the queued item.
+const folders = new WeakMap<AccountToForget, string>();
+
+export function pendingLoginIds(queued: readonly AccountToForget[], providerId: Provider, profiles: readonly RecoveryProfile[]) {
+	const ids = new Set<string>();
+	for (const item of queued) {
+		if (item.provider !== providerId) continue;
+		const folder = folders.get(item);
+		if (folder) ids.add(folder);
+		for (const id of loginReferenceIds(item, [{ providerId, profiles }])) ids.add(id);
+	}
+	return ids;
+}
+
 type AccountProfilesHostState = AccountProfilesStoreSlice;
 
 type SliceSet = (
@@ -93,6 +110,7 @@ export function createAccountProfilesStoreSlice(
 			set((s) => {
 				// A registry read from before a queued forget lands still lists
 				// the removed account; it stays removed.
+				const pending = pendingLoginIds(s.accountsToForget, providerId, profiles);
 				const added = unlistedLoginAccounts({
 					provider: providerId,
 					profiles,
@@ -100,10 +118,7 @@ export function createAccountProfilesStoreSlice(
 					names,
 					accounts: s.accounts,
 					accountsRoot,
-				}).filter(
-					(account) =>
-						!s.accountsToForget.some((queued) => sameAccount(queued, account)),
-				);
+				}).filter((account) => !pending.has(account.id));
 				return added.length ? { accounts: [...s.accounts, ...added] } : s;
 			}),
 
@@ -127,6 +142,9 @@ export function createAccountProfilesStoreSlice(
 		removeAccount: (id) =>
 			set((s) => {
 				const removed = s.accounts.find((a) => a.id === id);
+				const queued = removed && { id, provider: removed.provider };
+				const folder = removed && directoryName(removed);
+				if (queued && folder) folders.set(queued, folder);
 				const activeAccounts = { ...s.activeAccounts };
 				for (const k of Object.keys(activeAccounts) as Provider[]) {
 					if (activeAccounts[k] === id) delete activeAccounts[k];
@@ -134,13 +152,10 @@ export function createAccountProfilesStoreSlice(
 				return {
 					accounts: s.accounts.filter((a) => a.id !== id),
 					activeAccounts,
-					...(removed &&
-					!s.accountsToForget.some((queued) => sameAccount(queued, removed))
+					...(queued &&
+					!s.accountsToForget.some((other) => sameAccount(other, queued))
 						? {
-								accountsToForget: [
-									...s.accountsToForget,
-									{ id, provider: removed.provider },
-								],
+								accountsToForget: [...s.accountsToForget, queued],
 							}
 						: {}),
 				};

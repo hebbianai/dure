@@ -1,12 +1,17 @@
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
-import { accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
-import { describeLaunchAccount } from "./launchAccountNotice";
+import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
+import { describeLaunchAccount, launchAccountName } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { newAgentFolder, startWorktree } from "./newAgentCheckout";
-import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
+import {
+	newAgentFolder,
+	separateStartedWorktreePath,
+	startWorktree,
+} from "./newAgentCheckout";
+import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
+import { placeStart } from "./startPlace";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
@@ -268,7 +273,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			attempt = {
 				schemaVersion: 1,
 				request,
-				prepared: await prepare(request),
+				prepared: await placeStart(request, await prepare(request)),
 				uncertain: false,
 			};
 		} catch (cause) {
@@ -276,7 +281,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		}
 	}
 	// A stored attempt can still read an earlier answer on this build.
-	if (attempt.request.cloud && !cloudWriter(attempt.request.provider))
+	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
+	if (cloud && !cloudWriter(attempt.request.provider))
 		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
 	const previousUncertainty = attempt.uncertain;
 	attempt.uncertain = true;
@@ -310,7 +316,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				const status = await statusOf(retained);
 				if (missingReceipt(status)) {
 					const message =
-						request.cloud &&
+						cloud &&
 						cloudProvider(request.provider)?.failure(cause.code);
 					return unlock(
 						retained,
@@ -379,16 +385,20 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 	const { body, route } = prepared;
 	const client = createAgentStartClient();
 	const profile = body.executionProfile;
-	const choice = !prepared.accountNotice && profile &&
+	// The login of a place that Dure chose was checked together with it.
+	const choice = prepared.chosenPlace?.kind !== "cloud" && !prepared.accountNotice && profile &&
 		(profile.kind === "provider_default" || profile.credential_generation)
 		? request.accountChoice ?? (!request.cloud && profile.kind === "credential_reference" ? "fixed" : undefined)
 		: undefined;
 	let preview: DureBackendResponse | undefined;
 	if (choice) {
-		try {
-			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
-		} catch (cause) {
-			if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud))) throw cause;
+		for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : [choice]) {
+			try {
+				preview = await client.start({ ...body, prepareOnly: true, accountChoice: wanted }, route);
+				break;
+			} catch (cause) {
+				if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud, wanted))) throw cause;
+			}
 		}
 		if (preview) {
 			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
@@ -430,11 +440,35 @@ function placeOf(
 		: undefined;
 }
 
+function startedWorktreePath(
+	receipt: Record<string, unknown> | undefined,
+	planned: Record<string, unknown> | undefined,
+	place: string,
+	cloud: boolean,
+): string | undefined {
+	if (cloud) return undefined;
+	const worktree = asRecord(planned?.worktree);
+	if (worktree?.kind === "project_root" || worktree?.kind === "cloud") {
+		return undefined;
+	}
+	const registration = asRecord(receipt?.checkoutRegistration);
+	const regInstance = asRecord(registration?.instance);
+	const worktreeInstance = asRecord(worktree?.instance);
+	const candidate =
+		(typeof regInstance?.canonicalPath === "string" && regInstance.canonicalPath) ||
+		(typeof worktree?.checkoutPath === "string" && worktree.checkoutPath) ||
+		(typeof worktreeInstance?.canonicalPath === "string" &&
+			worktreeInstance.canonicalPath) ||
+		undefined;
+	return separateStartedWorktreePath({ place, worktreePath: candidate, cloud });
+}
+
 async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
 	call: DureBackendResponse,
 ): Promise<StartedNewAgent> {
+	const cloud = startCloud(request, start.chosenPlace);
 	const receipt = asRecord(call.result.receipt);
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
@@ -454,13 +488,13 @@ async function completeStart(
 		!isDureWireTokenV1(authority?.backendGeneration) ||
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
-		!sameCloudPlace(planned?.worktree, request.cloud) ||
-		((request.accountChoice || request.cloud || start.body.executionProfile?.kind === "credential_reference") &&
+		!sameCloudPlace(planned?.worktree, cloud) ||
+		((request.accountChoice || cloud || start.body.executionProfile?.kind === "credential_reference") &&
 			(planned?.providerId !== request.provider ||
 				!login ||
 				!start.body.executionProfile ||
 				!sameAgentExecutionProfileV1(login, start.body.executionProfile))) ||
-		(request.cloud && asRecord(plan?.launch)?.interactionProfile !== "structured_protocol") ||
+		(cloud && asRecord(plan?.launch)?.interactionProfile !== "structured_protocol") ||
 		!isDureDomainIdV1(plan?.agentId) ||
 		typeof planned?.agentName !== "string" ||
 		!planned.agentName.trim()
@@ -505,22 +539,40 @@ async function completeStart(
 	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
+	const worktreePath = startedWorktreePath(
+		receipt,
+		planned,
+		place,
+		Boolean(cloud),
+	);
+	const accounts = request.hostId ? [] : useStore.getState().accounts;
+	const registry = knownBackendLogins(start.route.profileId, request.provider);
+	const nameOf = (id: string) => launchAccountName(id, request.provider, accounts, registry) ?? id;
+	const chosen = start.chosenPlace;
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
 		...(start.accountNotice && login
 			? { accountNotice: describeLaunchAccount(
 				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,
-				request.provider, request.hostId ? [] : useStore.getState().accounts,
-				knownBackendLogins(start.route.profileId, request.provider), request.cloud,
+				request.provider, accounts, registry, cloud,
 			) } : {}),
+		...(chosen
+			? { placeNotice: {
+				place: chosen, provider: request.provider,
+				...(login?.kind === "credential_reference" ? { account: nameOf(login.reference_id) } : {}),
+				...(chosen.kind === "here" && chosen.why.id !== undefined ? { elsewhere: nameOf(chosen.why.id) } : {}),
+			} }
+			: {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
 		conversation: note.conversation,
 		seq: note.seq,
-		place: request.cloud
+		place: cloud
 			? cloudProvider(request.provider)?.name ?? request.provider
 			: place,
+		...(cloud ? { cloud: true as const } : {}),
+		...(worktreePath ? { worktreePath } : {}),
 	};
 }
 

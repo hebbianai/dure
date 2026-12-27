@@ -12,10 +12,11 @@ use crate::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, QuestionAnswerRequest,
     Refusal, SessionRequest, TranscriptRequest,
 };
+use crate::fault_choice::FaultChoices;
 use crate::folder_questions::{
     AnsweringPhone, FolderAnswers, FolderQuestionState, FolderQuestions,
 };
-use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
+use crate::host::remote_box_fixtures::{RowsOnly, sessions_reaching};
 use crate::personal::PersonalBackend;
 use crate::roundtrip::Deliver;
 use crate::server::HubServices;
@@ -33,6 +34,7 @@ use dure_hub_protocol::conversation::{
     ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult,
 };
+use dure_hub_protocol::fault_choice::FaultChoiceOutcome;
 use dure_hub_protocol::folder_question::{
     FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
 };
@@ -50,7 +52,7 @@ use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::watch::Changes;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -130,6 +132,7 @@ kinds! {
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
+    SettleFaultV1 => Write,
     NoticeV1 => Read,
     RedeemOfferV1 => NotAPhones,
     TeamQueryV1 => NotAPhones,
@@ -373,6 +376,23 @@ impl AgentMutes for Sides {
     }
 }
 
+impl FaultChoices for Sides {
+    fn waiting(&self, _: Duration) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    fn settle(
+        &self,
+        attempt_id: &str,
+        _: bool,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> FaultChoiceOutcome {
+        self.write(attempt_id, permission);
+        FaultChoiceOutcome::Settled
+    }
+}
+
 impl AgentRemovals for Sides {
     fn removable(&self, _: &[&str], _: Duration) -> HashSet<String> {
         HashSet::new()
@@ -422,6 +442,7 @@ fn folder_answer() -> FolderAnswer {
         folder: "/Users/dev/outside".into(),
         provider_id: "claude".into(),
         account: None,
+        server: None,
         trust: true,
     }
 }
@@ -672,6 +693,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             },
             &[],
         ),
+        with(
+            HubRequest::SettleFaultV1 {
+                attempt_id: id("attempt"),
+                go_on: true,
+            },
+            &[],
+        ),
     ]
 }
 
@@ -723,6 +751,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         asked_by: None,
         schedule: None,
         account_gone: false,
+        server: None,
     }]);
     let mut sessions = sessions_reaching(Arc::new(RowsOnly));
     sessions.local = Arc::new(crate::session_file::OneSession("standalone_abc"));
@@ -746,6 +775,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .removing_agents_on_screen(sides.clone())
             .removing_agents(sides.clone())
             .holding_mutes(sides.clone())
+            .settling_faults(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_personal(sides.clone())
             .serving_local_secrets(sides.clone())

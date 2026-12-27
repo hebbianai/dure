@@ -283,6 +283,7 @@ async fn launch_on_account(
                 working_directory: hmux.root.to_str().unwrap().into(),
                 prelaunch_command: None,
                 first_run_prompts: Vec::new(),
+                unattended: false,
             },
             environment,
             None,
@@ -595,16 +596,24 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
             provider_conversation_id: CONVERSATION.into(),
         }
     );
-    // It also says what the move ended.
-    assert_eq!(
-        typed[0].handoff,
-        format!(
+    // It also says what the move ended and the restart gap (#4645).
+    assert!(
+        typed[0].handoff.starts_with(&format!(
             "Your previous turn stopped at a usage limit. Dure moved this conversation from \
              account \"account-a\" (organization \"workspace-account-a\") to account \
              \"account-b\" (organization \"workspace-account-b\"); continue where you left \
-             off. {}",
+             off. {} The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
-        )
+        )),
+        "{}",
+        typed[0].handoff
+    );
+    assert!(
+        typed[0]
+            .handoff
+            .ends_with(" later: a cron job due in between may not have fired."),
+        "{}",
+        typed[0].handoff
     );
 
     // Later wakes never type it again.
@@ -888,15 +897,24 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
     let typed = prompts.requests();
     assert_eq!(typed.len(), 1);
     assert_eq!(typed[0].session, target);
-    assert_eq!(
-        typed[0].handoff,
-        format!(
+    assert!(
+        typed[0].handoff.starts_with(&format!(
             "Your previous turn stopped because this account's sign-in expired. Dure moved \
              this conversation from account \"account-a\" (organization \
              \"workspace-account-a\") to account \"account-b\" (organization \
-             \"workspace-account-b\"); continue where you left off. {}",
+             \"workspace-account-b\"); continue where you left off. {} \
+             The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
-        )
+        )),
+        "{}",
+        typed[0].handoff
+    );
+    assert!(
+        typed[0]
+            .handoff
+            .ends_with(" later: a cron job due in between may not have fired."),
+        "{}",
+        typed[0].handoff
     );
     agent_runtime_close_apply::apply(
         &state,
@@ -988,10 +1006,17 @@ async fn native_account_switch_at_a_used_up_account_goes_past_its_dialog_uses_re
     assert_eq!(told.len(), 1);
     assert_ne!(told[0].session, source);
     assert!(
-        told[0].handoff.ends_with(&format!(
-            "as requested; continue where you left off. {}",
+        told[0].handoff.contains(&format!(
+            "as requested; continue where you left off. {} The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
         )),
+        "{}",
+        told[0].handoff
+    );
+    assert!(
+        told[0]
+            .handoff
+            .ends_with(" later: a cron job due in between may not have fired."),
         "{}",
         told[0].handoff
     );

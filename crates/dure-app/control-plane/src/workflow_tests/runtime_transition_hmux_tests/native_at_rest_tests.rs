@@ -5,7 +5,7 @@
 //! the Chat runtime's programs too.
 
 use super::native_account_recovery_tests::{
-    Adopted, NativeRecovery, claude_at_a_limit, iso_now, native_recovery_adopted,
+    Adopted, NativeRecovery, claude_at_a_limit, iso_now, latest_session, native_recovery_adopted,
 };
 use super::*;
 use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
@@ -13,7 +13,7 @@ use dure_app::{
     AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
     AgentRuntimeLaunchSelectionV1,
 };
-use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
+use hmux_client::{AgentCompaction, AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
 pub(super) const SLEEPS: &str = "#!/bin/sh\nexec sleep 300\n";
 pub(super) const MODEL: &str = "gpt-6-astra";
@@ -222,6 +222,11 @@ async fn a_busy_agent_keeps_the_change_and_takes_it_once_at_rest() {
     assert_eq!(hmux.requests().len(), 1);
 
     rests(&hmux, &source);
+    // A manual /compact between turns still holds off --when-idle.
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Started);
+    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+    assert!(hmux.session(&source).same_generation(&original));
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Ended);
     assert_eq!(look(&state, &agent_id).await, Tried::Applied);
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");
@@ -518,6 +523,15 @@ async fn an_agent_whose_provider_exited_is_not_started() {
         waits["atRest"]
     );
     assert_eq!(selection(&state, &agent_id).await.revision, 1);
+
+    // The command that waits for it asks in its place, which is a person
+    // asking now: that starts the Agent, and nothing waits any more (#2961).
+    let replaces = json!({"replaces": waits["atRest"]["changeId"]});
+    let started = ask(&state, "exited-asked", &body, replaces).await.unwrap();
+    assert_eq!(started["receipt"]["selectionRevision"], 2, "{started}");
+    assert_eq!(hmux.requests().len(), 2);
+    assert_eq!(held(&state, &agent_id).await, None);
+    stop(&state, &agent_id, "exited-close").await;
 }
 
 #[tokio::test]
@@ -821,6 +835,48 @@ async fn a_try_a_backend_left_under_way_applies_once() {
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_restart_over_background_work_leaves_the_change_to_the_session_it_starts() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal("at-rest-over-work", SLEEPS).await;
+    let body = change(&agent_id, Some(model(MODEL)));
+    ask(&state, "over-work-kept", &body, json!({}))
+        .await
+        .unwrap();
+    let restart = async |attempt: &str| {
+        let mut request = orchestration_backend_request(&state, attempt, "", Value::Null);
+        request.operation = "agent_runtime.hibernate".into();
+        request.expected.required_capabilities.clear();
+        request.body = json!({ "schemaVersion": 1, "agentId": agent_id,
+            "expectedSourceRevision": 1, "wakeAfterStop": true, "stopBackgroundWork": true });
+        dispatch(&state, &request).await
+    };
+    // It ends no running turn.
+    let refused = restart("over-work-turn").await.unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_busy", "{refused:?}");
+    assert_eq!(hmux.requests().len(), 1);
+
+    // The turn ended and left work running, which holds the change.
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+    // The person agrees to end it: the change waits on through the restart,
+    // and the session that starts takes it once it shows its rest (#2961).
+    let restarted = restart("over-work-ended").await.unwrap();
+    assert_eq!(restarted["state"], "stable", "{restarted}");
+    assert_eq!(hmux.requests().len(), 2);
+    assert!(held(&state, &agent_id).await.is_some());
+    rests(&hmux, &latest_session(&hmux));
+    assert_eq!(look(&state, &agent_id).await, Tried::Applied);
+    assert_eq!(selection(&state, &agent_id).await.model, model(MODEL).model);
+    assert_eq!(held(&state, &agent_id).await, None);
+    stop(&state, &agent_id, "over-work-close").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn an_update_restart_lets_the_waiting_change_go_first() {
     let Terminal {
         hmux,
@@ -871,6 +927,7 @@ async fn a_held_prompt_waits_for_the_change_its_agent_keeps() {
         &state,
         &dure_app_sqlite::NativeTerminalAgentV1 {
             agent_id: agent_id.clone(),
+            provider_id: selection(&state, &agent_id).await.provider_id,
             recovery_candidate: false,
             unfinished_attempt: false,
             reads_quota_groups: false,

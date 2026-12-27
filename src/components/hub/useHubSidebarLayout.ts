@@ -36,9 +36,10 @@
  * them keeps to the change-only rule above.
  */
 
+import { createChatCompactionTimes } from "@/lib/agents/structuredAgentRuntime";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import { readerMessageWaits } from "@/lib/team/recentConversations";
+import { readerMessageUnanswered } from "@/lib/team/recentConversations";
 import { agentNow } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
@@ -56,8 +57,10 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
+	publishedWait,
 	type SessionAgentRelation,
 	sessionPresentation,
 } from "@/lib/hub/sessionPresentation";
@@ -67,7 +70,11 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	isFailedDisplayState,
+	presentedAgentDisplayState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -141,8 +148,13 @@ export function useHubSidebarLayoutForSpaces(
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	const recoveryFaults = useAgentAttention((state) => state.recoveryFaults);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
+	// The limit that stopped each Chat agent, said only while it stands on it.
+	const chatLimits = useAgentAttention((state) => state.chatLimits);
+	// The model each of those can go on with (#4621).
+	const modelOffers = useModelOffers();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -165,6 +177,11 @@ export function useHubSidebarLayoutForSpaces(
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
 	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const chatCompactionTimes = useMemo(createChatCompactionTimes, []);
+	const compactingSince = useMemo(
+		() => chatCompactionTimes(agents, tiers),
+		[chatCompactionTimes, agents, tiers],
+	);
 	const verdicts = useSyncExternalStore(subscribeSettledWork, settledWorkVerdicts);
 	// Subscribe only to messages already read by the app. No new watch.
 	const list = directConversations();
@@ -233,26 +250,48 @@ export function useHubSidebarLayoutForSpaces(
 				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 				restingAfterFailure[agent.id],
 			);
-			if (displayState !== "working") return { displayState };
+			if (displayState !== "working" && displayState !== "waiting") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
+				chatCompactingSinceMs: compactingSince.get(agent.id),
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
-				askedAtMs: row && readerMessageWaits(row) ? row.newest.atMs : undefined,
+				askedAtMs: row && readerMessageUnanswered(row) ? row.newest.atMs : undefined,
 				activityAtMs: sessionActivity[agent.sessionId]?.at,
 			});
 			return { displayState, now };
 		},
-		[displayStates, activity, restingAfterFailure, runtimeStates, observers, directs, sessionActivity],
+		[
+			displayStates,
+			activity,
+			restingAfterFailure,
+			runtimeStates,
+			observers,
+			directs,
+			sessionActivity,
+			compactingSince,
+		],
 	);
 
 	/** What the agent's backend recovery does and keeps for it, as the
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
-			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs: recoveryLimits[agent.id],
+			...publishedWait(
+				recoveryWaits[agent.id],
+				recoveryFaults[agent.id],
+				runtimeStates[agent.sessionId]?.attention === "error",
+				Date.now(),
+			),
+			limitResetsAtMs:
+				recoveryLimits[agent.id]?.resetsAtMs ??
+				(isFailedDisplayState(stateOf(agent).displayState)
+					? chatLimits[agent.id]
+					: undefined),
+			goOnWithModel: isFailedDisplayState(stateOf(agent).displayState)
+				? modelOffers[agent.id]?.offer
+				: undefined,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
@@ -260,7 +299,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, chatLimits, modelOffers, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
@@ -276,7 +315,8 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
 			return {
-				settledAtMs: settled.get(agent),
+				settledAtMs: settled.finished.get(agent),
+				stoppedAtMs: settled.stopped.get(agent),
 				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
 			};
 		},
@@ -373,7 +413,7 @@ export function useHubSidebarLayoutForSpaces(
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
-					titleGiven: agent && agentNameGiven(agent, agents, continued),
+					titleGiven: space.titleGiven || (agent && agentNameGiven(agent, agents, continued)),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),

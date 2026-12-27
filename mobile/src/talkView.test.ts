@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "@/lib/platform/base64";
+import { sentAgainAs } from "@/lib/team/deliveryWait";
 import type { TeamMessage, TeamRecentConversation } from "@/lib/team/teamModel";
 import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
@@ -10,7 +11,8 @@ import { turnClock } from "./computerClock";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
-import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
+import { createTalkView, type TalkController } from "./talkView";
+import type { TalkViewOptions } from "./talkViewOptions";
 
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
 const AGENT = "prn-agent";
@@ -112,6 +114,114 @@ describe("talkView", () => {
 		host = document.body.appendChild(document.createElement("div"));
 	});
 
+	describe("newer versions of what the agent sent", () => {
+		const first = message(2, "A first draft.", { replacedBy: 3 });
+		const second = message(3, "Wider columns.", { replaces: { first: 2 } });
+		const fold = () => host.querySelector<HTMLDetailsElement>(".talk__versions");
+		const toggle = async (shown: boolean) => {
+			fold()!.open = shown;
+			fold()!.dispatchEvent(new Event("toggle"));
+			await settle();
+		};
+
+		it("folds the earlier one under the newest, and opens on its time and words", async () => {
+			query.mockResolvedValue(page([mine(1, "Send it."), first, second]));
+			open();
+			await settle();
+			const rows = [...host.querySelectorAll<HTMLElement>(".chat__messages > .chat__row")];
+			expect(rows.map((each) => each.dataset.seq)).toEqual(["1", "3"]);
+			expect(fold()?.open).toBe(false);
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.one"));
+			expect(fold()?.querySelector(".talk__version")).toBeNull();
+			await toggle(true);
+			expect(fold()?.querySelector(".talk__version")?.textContent).toContain("A first draft.");
+			expect(fold()?.querySelector("time")?.dateTime).toBe(new Date(AT + 2_000).toISOString());
+			// Drawn again for a newer one, it stays open.
+			query.mockResolvedValue(page([mine(1, "Send it."), first, { ...second, replacedBy: 4 }, message(4, "Yearly prices.", { replaces: { first: 2 } })]));
+			view?.told();
+			await settle();
+			expect(fold()?.open).toBe(true);
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions", { count: 2 }));
+		});
+
+		it("keeps one the person answered in its place, with the way to the newest", async () => {
+			const scrolled = vi.fn();
+			HTMLElement.prototype.scrollIntoView = scrolled;
+			query.mockResolvedValue(page([{ ...first, seq: 1, id: "m-1", replacedBy: 3 }, mine(2, "Wider, please."), { ...second, replaces: { first: 1 } }]));
+			open();
+			await settle();
+			expect(fold()).toBeNull();
+			const newer = host.querySelector<HTMLButtonElement>(".talk__newer")!;
+			expect(newer.closest<HTMLElement>(".chat__row")?.dataset.seq).toBe("1");
+			expect(newer.textContent).toBe(t("talk.versions.newer"));
+			newer.click();
+			expect(scrolled.mock.contexts.map((each) => (each as HTMLElement).dataset.seq)).toEqual(["3"]);
+			expect((document.activeElement as HTMLElement).dataset.seq).toBe("3");
+		});
+
+		it("reads the ones before the first message held as it opens, once when that fails", async () => {
+			const newest = page([message(9, "Wider columns.", { replaces: { first: 2 } })], true);
+			query.mockResolvedValueOnce(newest).mockRejectedValueOnce(new Error("away"));
+			open();
+			await settle();
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.some"));
+			await toggle(true);
+			expect(query).toHaveBeenCalledTimes(2);
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { before: 9 } }));
+			expect(fold()?.textContent).toContain(t("talk.unreachable", { computer: "Laptop" }));
+			// Drawn again open, it tells so, and asks no more by itself.
+			await toggle(true);
+			expect(query).toHaveBeenCalledTimes(2);
+			// Opened again, it says that it reads, and keeps the focus on its line.
+			let arrive = (_: PersonalOutcome) => {};
+			query.mockReturnValueOnce(new Promise((resolve) => { arrive = resolve; }));
+			await toggle(false);
+			fold()!.querySelector("summary")!.tabIndex = 0;
+			fold()!.querySelector("summary")!.focus();
+			await toggle(true);
+			expect(fold()?.textContent).toContain(t("chat.loading"));
+			arrive(page([mine(1, "Send it."), { ...first, replacedBy: 9 }]));
+			await settle();
+			expect(query).toHaveBeenCalledTimes(3);
+			expect(fold()?.open).toBe(true);
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.one"));
+			expect(fold()?.textContent).toContain("A first draft.");
+		});
+
+		it("reads on by itself once the computer answers again, and not while the person is elsewhere", async () => {
+			const newest = page([message(9, "Wider columns.", { replaces: { first: 2 } })], true);
+			query.mockResolvedValueOnce(newest).mockRejectedValueOnce(new Error("away"));
+			open();
+			await settle();
+			await toggle(true);
+			view?.setVisible(false);
+			query.mockResolvedValueOnce(newest);
+			view?.told();
+			await settle();
+			expect(query).toHaveBeenCalledTimes(2);
+			query.mockResolvedValueOnce(page([mine(1, "Send it."), { ...first, replacedBy: 9 }]));
+			view?.setVisible(true);
+			await settle();
+			expect(query).toHaveBeenCalledTimes(4);
+			expect(fold()?.textContent).toContain("A first draft.");
+		});
+
+		it("asks for them only where the computer says them, and again once it does", async () => {
+			let reads: readonly string[] | undefined;
+			open({ reads: () => reads });
+			await settle();
+			expect(query.mock.calls[0]?.[0]).not.toHaveProperty("reads");
+			reads = ["messages.replace.v1"];
+			view?.listed();
+			await settle();
+			expect(query).toHaveBeenCalledTimes(2);
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ reads }));
+			view?.asked();
+			await settle();
+			expect(query).toHaveBeenCalledTimes(2);
+		});
+	});
+
 	it("shows one receipt for the answered messages and only the wait for the queued one", async () => {
 		query.mockResolvedValue({
 			result: {
@@ -155,6 +265,26 @@ describe("talkView", () => {
 					!text.includes(t("talk.receipt.saved")),
 			),
 		).toBe(true);
+	});
+	it("says which account Dure chose under the message that started the agent, and nowhere else", async () => {
+		query.mockResolvedValue(page([mine(1, "Fix it."), message(2, "On it."), mine(3, "Thanks.")]));
+		const first = { reason: "first", leftPercent: 43, name: "Home" };
+		for (const [notice, line] of [
+			[{ ...first, resetsAtMs: AT + 60_000 + 21.5 * 3_600_000 }, "Dure chose the account “Home”: 43% left this week, resets in 21 hr."],
+			[first, "Dure chose the account “Home”: 43% left this week."],
+			[{ ...first, resetsAtMs: AT }, "Dure chose the account “Home”."],
+			// A repeated start and one moved at a limit have no numbers of the chosen account.
+			[{ reason: "planned", name: "Home" }, "Dure chose the account “Home”."],
+		] as const) {
+			open({ launch: { seq: 1, notice } });
+			await settle();
+			// Dure says it, so it stands apart from the person's words.
+			const said = [...host.querySelectorAll(".talk__line")].filter((each) => each.textContent === line);
+			expect(said).toHaveLength(1);
+			expect(said[0].previousElementSibling?.textContent).toContain("Fix it.");
+			view?.dispose();
+			host.replaceChildren();
+		}
 	});
 	it("keeps the preceding message's receipt when the last message is waiting", async () => {
 		query.mockResolvedValue(page([
@@ -215,7 +345,8 @@ describe("talkView", () => {
 			const rows = [...host.querySelectorAll(".chat__row")];
 			expect(rows[0].textContent).toContain(waiting());
 			expect(rows[1].textContent).toContain(waiting());
-			expect(host.querySelectorAll(".chat__meta button")).toHaveLength(1);
+			expect(host.querySelectorAll(".talk__terminal")).toHaveLength(1);
+			expect([...host.querySelectorAll(".talk__again")].map((each) => each.closest(".chat__row"))).toEqual([rows[5]]);
 			expect(rows[1].querySelector("button")).toBe(button());
 			expect(button()?.textContent).toBe(t("chat.openTerminal"));
 			button()?.click();
@@ -287,6 +418,18 @@ describe("talkView", () => {
 		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(2);
+	});
+
+	it("changes just a pending step caption during compaction", async () => {
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		})]));
+		open();
+		await settle();
+		view?.agentWorks({ compactingSinceMs: AT });
+		expect(host.textContent).toContain("login-fix reads it once it has compacted.");
+		view?.agentWorks(true);
+		expect(host.textContent).toContain("Delivery pending · login-fix is working");
 	});
 
 	it("keeps following the original message from a hold through a confirmed answer", async () => {
@@ -465,6 +608,17 @@ describe("talkView", () => {
 		await settle();
 		view?.agentWorks({ workingSinceMs: AT + 60_000 - elapsed, turnClock: turnClock(AT + 60_000, () => AT) });
 		expect(host.querySelector(".chat__status")?.textContent).toBe(expected);
+	});
+
+	it("switches to the compaction clock and back in one turn", async () => {
+		open();
+		await settle();
+		const turn = { workingSinceMs: AT - 600_000, turnClock: turnClock(AT, () => AT) };
+		view?.agentWorks(turn);
+		view?.agentWorks({ ...turn, compactingSinceMs: AT - 120_000 });
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Compacting its conversation · 2 min");
+		view?.agentWorks(turn);
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});
 
 	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {
@@ -670,6 +824,26 @@ describe("talkView", () => {
 	});
 
 	it.each([
+		["en", "login-fix didn't get this."],
+		["ko", "login-fix에게 전달되지 않았습니다."],
+	] as const)("shows a final refusal separately from pending delivery in %s", async (language, refusal) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			query.mockResolvedValue(page([mine(1, "First", {
+				notDelivered: [{ agent: AGENT, limit: "delivery.failed" }],
+			})]));
+			open();
+			await settle();
+			expect(host.textContent).toContain(refusal);
+			expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+			expect(host.querySelector(".talk__again")).toBeNull();
+			expect(sent("post")).toEqual([]);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it.each([
 		["delivery.person_prompt", "team.notDelivered.personPrompt"],
 		["delivery.agent_exited", "team.notDelivered.agentExited"],
 		["delivery.write_failed", "team.notDelivered.writeFailed"],
@@ -683,6 +857,314 @@ describe("talkView", () => {
 		// A receipt under "didn't get this" would say the opposite.
 		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
 		expect(sent("post")).toEqual([]);
+	});
+
+	describe("Send again under a message its agent never got", () => {
+		const FOUR = ["delivery.person_prompt", "delivery.agent_exited", "delivery.write_failed", "delivery.unconfirmed"];
+		const NAME = `again-m-1-${AGENT}`;
+		const missed = (limit = "delivery.write_failed", more: object = {}) =>
+			mine(1, "Please check the build", { clientId: "first", notDelivered: [{ agent: AGENT, limit }], ...more });
+		/** The new message, as the computer shows it. */
+		const stands = (more: object = {}) => mine(2, "Please check the build", { clientId: NAME, ...more });
+		const buttons = () =>
+			[...host.querySelectorAll<HTMLButtonElement>("button")].filter((each) => each.textContent === t("team.notDelivered.sendAgain"));
+		const why = () => host.querySelector(".chat__messages [role=status]")?.textContent;
+		const lost = () => t("team.notDelivered.writeFailed", { agent: "login-fix" });
+		const shows = async (messages: object[], options: Partial<TalkViewOptions> = {}) => {
+			query.mockResolvedValue(page(messages));
+			open(options);
+			await vi.waitFor(() => expect(words()).toHaveLength(messages.length));
+		};
+		const reopen = async (options: Partial<TalkViewOptions> = {}) => {
+			view?.dispose();
+			host.replaceChildren();
+			open(options);
+			await vi.waitFor(() => expect(words()).not.toEqual([]));
+		};
+
+		it.each(FOUR)("ends the line for %s, and no other line", async (limit) => {
+			await shows([missed(limit)]);
+			expect(buttons()).toHaveLength(1);
+			const line = buttons()[0].parentElement!;
+			expect(line.textContent).toMatch(/login-fix.*Send again$/s);
+			// The time under the message is a line of its own.
+			expect(line.nextElementSibling?.textContent).toMatch(/AM|PM/);
+		});
+
+		it.each(["delivery.waiting", "agent.step", "agent.approval", "agent.question"])("isn't there for %s", async (limit) => {
+			await shows([missed(limit)]);
+			expect(host.textContent).toContain("login-fix");
+			expect(buttons()).toEqual([]);
+		});
+
+		it("changes nothing for a computer that doesn't say these reasons, or says one this app doesn't know", async () => {
+			await shows([missed("delivery.moon_phase"), mine(2, "Sent long ago")]);
+			const line = host.querySelector(".chat__meta-text")!.children[0];
+			expect(line.textContent).toBe(t("talk.delivery.other", { agent: "login-fix" }));
+			expect(buttons()).toEqual([]);
+		});
+
+		it("posts the same words as a new message, under the name the desktop gives it", async () => {
+			await shows([missed()]);
+			buttons()[0].click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			expect(sent("post")).toEqual([
+				{ do: "post", conversation: "cnv-1", body: "Please check the build", clientId: NAME },
+			]);
+			expect(sentAgainAs({ id: "m-1" } as TeamMessage, AGENT)).toBe(NAME);
+		});
+
+		it("can't be pressed again while it goes, and leaves once the new message stands", async () => {
+			let taken: (outcome: PersonalOutcome) => void = () => {};
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (taken = resolve)) : Promise.resolve(DONE));
+			await shows([missed()]);
+			const [button] = buttons();
+			button.click();
+			button.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			expect(button.disabled).toBe(true);
+			// A read meanwhile gives it no second button.
+			query.mockResolvedValue(page([missed(), message(2, "Working on something else")]));
+			view?.told();
+			await vi.waitFor(() => expect(words()).toHaveLength(2));
+			expect(buttons().map((each) => each.disabled)).toEqual([true]);
+
+			query.mockRejectedValue(new Error("no route"));
+			taken(DONE);
+			// The computer has it: it shows at once, though no read brings it yet.
+			await vi.waitFor(() => expect(host.querySelector(".chat__outgoing")!.textContent).toContain("Please check the build"));
+			expect(buttons()).toEqual([]);
+			expect(host.textContent).not.toContain(lost());
+
+			query.mockResolvedValue(page([missed(), message(2, "Working on something else"), mine(3, "Please check the build", { clientId: NAME })]));
+			view?.told();
+			await vi.waitFor(() => expect(words()).toHaveLength(3));
+			expect(host.querySelector(".chat__outgoing")!.textContent).toBe("");
+			expect(host.textContent).not.toContain(lost());
+			expect(sent("post")).toHaveLength(1);
+		});
+
+		it("says no more of it once the new message stands, whoever sent it and also when opened again", async () => {
+			const kept = vi.fn();
+			await shows([missed(), stands()], { keep: kept });
+			expect(host.textContent).not.toContain(lost());
+			expect(buttons()).toEqual([]);
+			await reopen();
+			expect(host.textContent).not.toContain(lost());
+			// Nor from what was kept, while the computer is away.
+			query.mockRejectedValue(new Error("no route"));
+			await reopen({ kept: kept.mock.calls[0][0] });
+			expect(words()).toHaveLength(2);
+			expect(host.textContent).not.toContain(lost());
+			// The new message's own loss is said under it, with its own button.
+			query.mockResolvedValue(page([missed(), stands({ notDelivered: [{ agent: AGENT, limit: "delivery.write_failed" }] })]));
+			view?.told();
+			await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+			expect(buttons()[0].closest(".chat__row")).toBe(host.querySelectorAll(".chat__messages .chat__row")[1]);
+		});
+
+		it.each([
+			["couldn't be reached", () => Promise.reject(new Error("no route")), "talk.refused.unreachable"],
+			["didn't confirm it", async () => ({ failed: "unavailable" }) as const, "talk.refused.unconfirmed"],
+			["refused it", async () => ({ result: { refused: { refused: "denied" } } }), "talk.refused.other"],
+		])("is back, and says why, where the computer %s", async (_, answers, key) => {
+			await shows([missed()]);
+			command.mockImplementation(answers as () => Promise<PersonalOutcome>);
+			buttons()[0].click();
+			await vi.waitFor(() => expect(why()).toBe(t(key, { computer: "Laptop" })));
+			expect(buttons().map((each) => each.disabled)).toEqual([false]);
+			expect(host.textContent).toContain(lost());
+			// The next press goes under the same name, and takes the words away.
+			command.mockResolvedValue(DONE);
+			query.mockResolvedValue(page([missed(), stands()]));
+			buttons()[0].click();
+			expect(why()).toBe("");
+			await vi.waitFor(() => expect(buttons()).toEqual([]));
+			expect(sent("post").map((each) => "clientId" in each && each.clientId)).toEqual([NAME, NAME]);
+		});
+
+		it("leaves what is typed and attached as it is, whether it goes or not", async () => {
+			const item = { id: "item-1", name: "plan.pdf", file: new Blob(["plan"]) };
+			left = { text: "Half a thought", items: [item] };
+			await shows([missed()]);
+			const field = () => [input().value, host.querySelector(".chat__picture-name")?.textContent, note().hidden, left?.items?.length];
+			const before = field();
+			expect(before).toEqual(["Half a thought", "plan.pdf", true, 1]);
+			command.mockRejectedValue(new Error("no route"));
+			buttons()[0].click();
+			expect(field()).toEqual(before);
+			await vi.waitFor(() => expect(why()).toBe(t("talk.refused.unreachable", { computer: "Laptop" })));
+			expect(field()).toEqual(before);
+			command.mockResolvedValue(DONE);
+			query.mockResolvedValue(page([missed(), stands()]));
+			buttons()[0].click();
+			await vi.waitFor(() => expect(words()).toHaveLength(2));
+			expect(field()).toEqual(before);
+		});
+
+		it("is offered for no chosen answer, quote, secret, deleted message or somebody else's", async () => {
+			await shows([
+				missed("delivery.write_failed", { answers: { seq: 1, value: { kind: "select", optionIds: ["a"] } } }),
+				missed("delivery.write_failed", { id: "m-2", seq: 2, clientId: `offer-${"a".repeat(32)}` }),
+				missed("delivery.write_failed", { id: "m-3", seq: 3, deletedAtMs: AT }),
+				missed("delivery.write_failed", { id: "m-4", seq: 4, author: AGENT }),
+				missed("delivery.write_failed", { id: "m-5", seq: 5, answers: { seq: 1 } }),
+			]);
+			expect(host.textContent).toContain(lost());
+			expect(buttons()).toEqual([]);
+		});
+
+		it("is offered nowhere the phone may not write: a removed agent, a server's files, a thread", async () => {
+			await shows([missed()], { row: { ...row, with: [{ ...row.with[0], here: false }] } });
+			expect(host.textContent).toContain(lost());
+			expect(buttons()).toEqual([]);
+
+			const attachments = [{ id: "a", name: "a.pdf", mediaType: "application/pdf", bytes: 2, sha256: "00" }];
+			query.mockResolvedValue(page([missed("delivery.write_failed", { attachments })]));
+			await reopen({ files: false });
+			expect(buttons()).toEqual([]);
+
+			// A phone's post can't name a thread, and elsewhere it would be another message.
+			query.mockResolvedValue(page([missed("delivery.write_failed", { threadRoot: 7 })]));
+			await reopen();
+			expect(host.textContent).toContain(lost());
+			expect(buttons()).toEqual([]);
+
+			query.mockResolvedValue(page([missed()]));
+			await reopen({ files: false });
+			expect(buttons()).toHaveLength(1);
+		});
+
+		it("is a button that names its agent where there are several, each on its own", async () => {
+			await shows([missed()]);
+			expect(buttons()[0].type).toBe("button");
+			expect(buttons()[0].hasAttribute("aria-label")).toBe(false);
+
+			const other = { principal: "prn-docs", kind: "agent", agentId: "agent-docs", name: "docs-search" } as const;
+			const both = missed("", { notDelivered: [
+				{ agent: AGENT, limit: "delivery.write_failed" },
+				{ agent: other.principal, limit: "delivery.agent_exited" },
+			] });
+			query.mockResolvedValue(page([both]));
+			await reopen({ row: { ...row, with: [row.with[0], other] } });
+			expect(buttons().map((each) => each.getAttribute("aria-label"))).toEqual(["Send again · login-fix", "Send again · docs-search"]);
+			// The one that went leaves; the other's stays.
+			query.mockResolvedValue(page([both, stands({ clientId: "again-m-1-prn-docs" })]));
+			buttons()[1].click();
+			await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+			expect(sent("post")).toEqual([expect.objectContaining({ clientId: "again-m-1-prn-docs" })]);
+			expect(host.textContent).toContain(lost());
+		});
+
+		it("is as tall as a finger needs, and looks no taller than the other actions", async () => {
+			const css = readFileSync(join(import.meta.dirname, "talkView.css"), "utf8");
+			const styles = document.head.appendChild(document.createElement("style"));
+			styles.textContent = readFileSync(join(import.meta.dirname, "chatView.css"), "utf8") + css;
+			await shows([missed()]);
+			const [button] = buttons();
+			expect(getComputedStyle(button).minHeight).toBe("32px");
+			expect(getComputedStyle(button).position).toBe("relative");
+			const [, reach] = /\.talk__again::after \{[^}]*inset: -(\d+)px 0;/.exec(css)!;
+			expect(32 + 2 * Number(reach)).toBeGreaterThanOrEqual(44);
+			styles.remove();
+		});
+
+		it("keeps the focus when a message above it reads differently", async () => {
+			await shows([message(1, "Working"), missed("delivery.write_failed", { seq: 2 })]);
+			const [button] = buttons();
+			button.focus();
+			query.mockResolvedValue(page([message(1, "Working on it"), missed("delivery.write_failed", { seq: 2 })]));
+			view?.told();
+			await vi.waitFor(() => expect(host.textContent).toContain("Working on it"));
+			expect(buttons()).toEqual([button]);
+			expect(document.activeElement).toBe(button);
+		});
+
+		it("says it in Korean too", async () => {
+			saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+			try {
+				await shows([missed()]);
+				expect(buttons().map((each) => each.textContent)).toEqual(["다시 보내기"]);
+			} finally {
+				saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+			}
+		});
+
+		it("is waited for by whoever closes the conversation", async () => {
+			let taken: (outcome: PersonalOutcome) => void = () => {};
+			await shows([missed()]);
+			expect(view?.sent()).toBeUndefined();
+			command.mockImplementation(() => new Promise((resolve) => (taken = resolve)));
+			buttons()[0].click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			const gone = view?.sent();
+			expect(gone).toBeDefined();
+			taken(DONE);
+			await gone;
+			expect(view?.sent()).toBeUndefined();
+		});
+
+		describe("with files", () => {
+			const SHOT = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+			const PLAN = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 3]);
+			const kept = new Map([["att-1", { name: "shot.png", mediaType: "image/png", bytes: SHOT }], ["att-2", { name: "plan.pdf", mediaType: "application/pdf", bytes: PLAN }]]);
+			const attachments = [...kept].map(([id, { name, mediaType, bytes }]) => ({
+				id, name, mediaType, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+			}));
+			let gone: PersonalOutcome | undefined;
+			const takes = async (asked: PersonalCommand): Promise<PersonalOutcome> => {
+				if (asked.do === "upload_begin") return { result: { upload: asked.clientId } };
+				if (asked.do === "upload_part") return { result: { received: asked.offset + atob(asked.data).length } };
+				if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: `new-${asked.upload}` } } };
+				return DONE;
+			};
+
+			beforeEach(async () => {
+				gone = undefined;
+				command.mockImplementation(takes);
+				query.mockImplementation(async (asked) => {
+					if (asked.read !== "file") return page([missed("delivery.write_failed", { attachments })]);
+					const file = attachments.find(({ id }) => id === asked.attachment)!;
+					return gone ?? { result: { file, data: bytesToBase64(kept.get(asked.attachment)!.bytes), more: false } };
+				});
+				open({ pictures: createImageCache() });
+				await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+			});
+
+			it("takes the same files along, under names both devices give them", async () => {
+				buttons()[0].click();
+				await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+				expect(sent("upload_begin")).toEqual(attachments.map(({ name, bytes, sha256 }, at) => ({
+					do: "upload_begin", conversation: "cnv-1", name, bytes, sha256, clientId: `${NAME}-f${at}`,
+				})));
+				expect(sent("upload_part").map((each) => "data" in each && each.data)).toEqual([SHOT, PLAN].map((bytes) => bytesToBase64(bytes)));
+				expect(sent("post")).toEqual([
+					expect.objectContaining({ body: "Please check the build", clientId: NAME, attachments: [`new-${NAME}-f0`, `new-${NAME}-f1`] }),
+				]);
+			});
+
+			it("says so where a file is refused, and posts nothing without it", async () => {
+				command.mockImplementation(async (asked) =>
+					asked.do === "upload_begin" ? { result: { refused: { refused: "disk_low" } } } : takes(asked));
+				buttons()[0].click();
+				await vi.waitFor(() => expect(why()).toBe(t("talk.refused.noRoom", { computer: "Laptop" })));
+				expect(buttons()[0].disabled).toBe(false);
+				expect(sent("post")).toEqual([]);
+			});
+
+			it.each([
+				[{ result: { refused: { refused: "not_found" } } }, `${t("talk.file.gone")} ${t("talk.refused.unsent")}`],
+				[{ failed: "unavailable" } as const, t("talk.refused.unsent")],
+			])("says so where a file can't be read any more: %j", async (outcome, said) => {
+				gone = outcome;
+				buttons()[0].click();
+				await vi.waitFor(() => expect(why()).toBe(said));
+				expect(buttons()[0].disabled).toBe(false);
+				expect(sent("upload_begin")).toEqual([]);
+				expect(sent("post")).toEqual([]);
+			});
+		});
 	});
 
 	it("leaves an unconfirmed message for the person to send again by hand", async () => {

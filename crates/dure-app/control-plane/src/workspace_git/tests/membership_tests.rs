@@ -67,7 +67,7 @@ async fn linked_checkout_of_a_bare_repository_keeps_launch_supported() {
     let registration = handle.registration.unwrap();
     assert_eq!(
         Path::new(&registration.repository_path),
-        std::fs::canonicalize(bare).unwrap()
+        dunce::canonicalize(bare).unwrap()
     );
     assert_eq!(
         remove_git_checkout_instance(&GitCheckoutRemovalRequestV1 {

@@ -188,6 +188,10 @@ dure run "implement user authentication"
 dure run --prompt-file brief.md
 dure run --prompt-file - < brief.md
 
+# Check for other live owners. New local terminal Runs claim the issue.
+# A warning leaves the start in place. Numbers in the brief have no effect.
+dure run --issue 245 --prompt-file brief.md
+
 # Select a registered project by stable ID or a directory within its root.
 dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"
@@ -278,6 +282,10 @@ dure wait --children any --json                 # first child settled
 dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
+Do independent work first unless it would slow the work in progress.
+Set a time to expect news. If it passes, check the cause once and clear it
+or name the decision needed and who can make it.
+
 A child settles when it finished a turn and is idle, needs input or approval,
 exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,
@@ -338,11 +346,34 @@ still reaches the parent under the Run's notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+Checks first appear when they pass or fail on an open pull request. Dure
+keeps the last result and its commit until it sees another result or sees
+checks running again. A push with no check rollup adds no event.
 After all pull requests close without merging, it checks every ten minutes
 for up to seven days after the last close. `dure runs list` shows the latest
-state in the `PULL REQUEST` column. `dure runs show` gives the link and times
-(`pullRequests` in `--json`). A repository the backend can't ask about gets
+state and, while open, the checks in the `PULL REQUEST` column. `dure runs show`
+gives the link and times. While the pull request is open, it also shows the
+checked commit and links to failed checks. `--json` keeps `pullRequests[].checks`
+even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
+
+`dure runs follow-checks NAME` shows the agent, branch, open pull requests
+and whether Dure tells the agent about failed checks. It is off by default.
+The agent needs its own branch. Dure skips the repository's default branch
+once GitHub identifies it. Add `on` even before a pull request opens,
+or `off` to stop and cancel any message still waiting. Dure
+sends one message per failing commit on each open pull request, including
+a failure that still stands when you switch it on. A new commit, changed
+checks, a close, a merge or the end of the watch cancels a waiting message.
+If Dure cancels it and the failure returns, Dure can send it again, even
+after a reopening.
+A message you cancel stays cancelled. While GitHub cannot answer, Dure
+leaves queued messages in place and waits before sending anything new.
+The message waits for the next turn and wakes a resting agent. It grants
+no extra permission to push, publish, answer or merge. `dure runs show NAME`
+says what was sent, what waits and when a person is needed (`run.followChecks` in
+`--json`). If a terminal without an inbox may already have received the
+text before a crash, Dure reports uncertainty and avoids typing it twice.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
 limit resets if that is known. The parent hears nothing while account recovery
@@ -360,6 +391,7 @@ later with `dure runs notify CHILD MODE`
 
 - `all` (the default): every outcome.
 - `attention`: input, approval, error, exit and stop, but no finished turns.
+  The stop of a child that rests with nothing open is held back too.
 - `none`: nothing.
 
 `dure runs notify CHILD` with no mode shows the current one. A change applies
@@ -406,7 +438,7 @@ the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -469,7 +501,9 @@ If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
-start it again. Exit 2 is reserved for a backend failure before any receipt
+start it again. Exit 4 means the start was made but waits, mostly for a person at
+a first-run question: don't start another agent for the task, and read
+`summary.error` and `startWait`. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. `presentation.error.message` gives the `dure runs open` command
 that opens its pane.
 
@@ -508,6 +542,14 @@ until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
 error. `dure run` checks this before the Run starts and says why on stderr, and
 in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 `auto_edit` alone doesn't help there, since it uses the same sandbox.
+
+A Claude terminal agent you start works without Code Mode while its account hasn't
+agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
+question. The same holds for `dure run` in a cron job or script, where none of its
+streams is a terminal. `dure run` says so the same way. If such a script's start
+first waits until the user trusts its folder, it goes on as the user's, and Claude asks.
+To agree once for the account, the user starts a Claude terminal agent on it in the app
+and answers Yes there; never answer it for them.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -593,12 +635,15 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+### How to hand work over
+
 Hand over one part at a time, and see whether it helped before you hand over
 another:
 
-1. **Write the brief to a file:** the state of the work, what is open, where it
-   is (branch, worktree, issue), whom to report to, and the limits and safety
-   rules you were given that apply to it. Put no passwords, keys or tokens in
+1. **Check who owns the work.** If another agent already owns it, stop here.
+   Don't send it again. Otherwise write a brief to a file with the state of
+   the work, what is open, where it is (branch, worktree, issue), whom to
+   report to, and the limits and safety rules that apply. Put no secrets in
    it, and keep the file out of what gets committed. Ask the new agent to
    answer once it has read the brief and looked at the current state itself.
 2. **Pass on nothing you can't give.** The new agent has no permission you
@@ -606,12 +651,13 @@ another:
    agent asks again, unless the person said that the approval may go with the
    work: then quote their words in the brief. Decisions that belong to the
    person stay with the person.
-3. **Give it to one agent.** An idle agent that already knows that work is
-   best; `dure ls` shows who is idle. Send it the brief with
-   `dure send AGENT --file brief.md`. Otherwise start one with
-   `dure run --prompt-file brief.md`: it becomes your child, and its results
-   come back to you. Limits on accounts, usage and this computer's load apply
-   as for every start.
+3. **Choose one agent.** Check `dure ls` first.
+   - No idle agent and a free slot? Start one with `dure run --prompt-file brief.md`.
+     Check that `parentAgent` or `parent` in `dure runs list --json` links the
+     Run to you. If the start is uncertain, find its record before retrying.
+   - Use `dure send AGENT --file brief.md` only for an agent you found idle in
+     `dure ls`. Prefer one familiar with the work. Never guess a recipient.
+   - With no capacity, start nobody. Account, usage and load limits still apply.
 4. **Wait for its answer.** Until the new agent says it has read the brief and
    looked at the current state itself, the work is still yours. This matters
    most for what must never run twice or be dropped: a deploy, a payment, an
@@ -622,6 +668,8 @@ another:
    <work> to <agent>."` Forward what still arrives about it to the new agent.
 7. **Say what you did, in one line of your answer:** `Handed <work> to
    <agent>.` Tell the agent that manages you the same with `dure send`.
+   Count only agents the person can reach in Work. A task inside your own
+   session does not count as a separate worker.
 
 If a limit stops the start, or no agent can take the work, tell the agent that
 manages you, or the person with `dure notify` if nobody manages you, and carry
@@ -691,7 +739,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
+In the desktop app, first add an unregistered account under **Settings → Agents**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -738,16 +786,23 @@ In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
 The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
-restarts its provider process, so background work it started (shells, subagents,
-workflows) ends with it and is not resumed. Not every session reports that work
+restarts its provider process, so it loses background work it started (shells,
+subagents, workflows), though a script may run on by itself. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
-It waits only for work the session reports, and it is refused inside the Agent it
-would switch. A preview says what already waits for the Agent; naming the account
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout. Background work that still holds it after ten minutes comes with the
+command that goes on without it (`--without-background-work` and its IDs). The session
+loses that work, though a script it started may run on by itself, so run it only when
+the person, or the agent whose work it is, agrees.
+It waits only for work the session reports; run inside the Agent's own session,
+`--when-idle` schedules the switch for when the current turn ends and returns at
+once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:
@@ -773,11 +828,16 @@ over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
-weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
-not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
-2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
+weekly and per-model limits as `rate_limit`). For a chat agent, or a
+Claude or Antigravity terminal, that recovery does not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
+2d 3h`, `limitStop.resetsAtMs`), when its provider or this machine's usage
 readings say. Do not send it work before the limit resets, unless it moved to
-another account since: that message starts a turn that stops the same way. On
+another account or model since: that message starts a turn that stops the same way.
+Where the limit is one group of models', as with Antigravity, `CONTINUES` names
+the group (`no, Gemini Models limit resets in 2h 10m`, `limitStop.models`). The
+login's other models still run: `dure runtime switch AGENT_ID chat|terminal --model
+MODEL` keeps the conversation and goes on with one of them, then `dure send` it a
+message. On
 current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which
@@ -989,6 +1049,14 @@ To pause a schedule, use `schedule set --disabled`, and resume it with
 is kept, and the schedule keeps its ID and revision history. Read the revision
 from `schedule show`. The backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 With no `--project` or `--path`, the backend resolves the current directory.
 Schedules use an isolated Git worktree by default. For operational tasks, pass
 `--no-worktree` to run in the registered project root, including a non-Git folder:
@@ -1079,7 +1147,7 @@ Runs that come due meanwhile are recorded as skipped, and Don't trust pauses the
 schedule. Only the person can answer: never try to, and never enable a schedule
 that they paused so.
 Where no app can ask, a Claude run without a trust decision in its account fails
-with `schedule_claude_project_trust_required`; bypass approvals does not grant
+with `schedule_claude_project_trust_required`; choosing “Don't ask” does not grant
 folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.
@@ -1919,6 +1987,19 @@ you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
 
+When you send a file again because it changed, say which message it replaces:
+the receipt of a message with files gives its number.
+
+```sh
+dure notify --replaces 41 --file ./plan.png -- "The legend is under the chart now"
+```
+
+The person sees the newest version, with the earlier ones folded under it, so
+your words say what changed. Any version's number will do: the newest one is
+replaced. It is quiet unless the person wrote after the version it replaces.
+Only messages of yours with files are replaced, not a question or your final
+response.
+
 When work on the person's message takes more than a minute, first say what you
 are doing with `dure notify --progress -- "Running the full check, about four
 minutes"`. It changes one quiet line in the conversation, with no
@@ -1940,6 +2021,10 @@ When their message says that your final response returns by itself, the
 response can ask too: end it with one fenced code block marked `dure`, with a
 line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
 more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A line `file: PATH` sends a file with the answer, up to 10. Dure reads it as the
+answer comes in, only from your working folder or a temporary folder nobody else
+can write to, and not through a link or a name that starts with a dot. The answer says which file
+was not sent and why; send any other file with `dure notify --file`.
 A block with anything else in it, or with text after it, stays in your answer as
 you wrote it. A question that asks leave, or one with `--otherwise`, goes with
 `dure notify`.

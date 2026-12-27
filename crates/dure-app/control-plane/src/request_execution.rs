@@ -7,8 +7,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    account_usage, agent_conversation_api, agent_spawn_discard, client_link, client_outbox,
-    folder_questions, signed_folder_trust, storage_api,
+    account_usage, agent_conversation_api, agent_spawn_discard, agent_start, client_link,
+    client_outbox, folder_questions, signed_folder_trust, storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +65,10 @@ pub(super) fn policy_for(
     workflow_deadline: Duration,
 ) -> RequestExecutionPolicy {
     match operation {
+        crate::agent_spawn_preview::suggest::OPERATION => RequestExecutionPolicy {
+            response_deadline: request_deadline,
+            action: ResponseDeadlineAction::CancelWithClient,
+        },
         // Measuring every checkout's build output outlasts an ordinary request
         // on a busy host, and only one client at a time may ask for it.
         storage_api::INSPECT_OPERATION => RequestExecutionPolicy {
@@ -93,6 +97,12 @@ pub(super) fn policy_for(
         // that the round has not ended.
         account_usage::REFRESH_OPERATION => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(account_usage::REFRESH_DEADLINE),
+            action: ResponseDeadlineAction::CancelOperation,
+        },
+        // Where a start may run is asked of Git, GitHub and the provider, and
+        // is answered as unknown after that long.
+        agent_start::CHOOSE_PLACE => RequestExecutionPolicy {
+            response_deadline: request_deadline.saturating_add(agent_start::CHOOSE_PLACE_CHECKS),
             action: ResponseDeadlineAction::CancelOperation,
         },
         "workflow.delegate_once"
@@ -220,6 +230,15 @@ mod tests {
         assert!(refresh.response_deadline > account_usage::REFRESH_DEADLINE);
         assert_eq!(refresh.action, ResponseDeadlineAction::CancelOperation);
         assert!(refresh.response_deadline <= longest_response_deadline(request, workflow));
+    }
+
+    #[test]
+    fn choosing_a_place_answers_before_its_request_ends() {
+        let request = Duration::from_secs(20);
+        let workflow = Duration::from_secs(180);
+        let choose = policy_for(agent_start::CHOOSE_PLACE, request, workflow);
+        assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
+        assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
     }
 
     #[test]

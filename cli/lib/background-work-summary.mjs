@@ -63,13 +63,17 @@ export const scheduledUntold = (receipt) => receipt?.scheduledBeforeRestart
   ? ["It had work scheduled for later, and the new session was not told: " +
     "ask it to check CronList and to set any ScheduleWakeup again."] : [];
 
-/** Text lines for a normalized summary. */
-export function formatBackgroundWork(work) {
+/** Text lines for a normalized summary. `includeScheduled` omits cron jobs
+ * when something else holds the session and they are not blockers (#4644). */
+export function formatBackgroundWork(work, { includeScheduled = true } = {}) {
   return [
     ...(work.items.length ? runningLines(work) : []),
-    ...(work.scheduled?.length ? scheduledLines(work.scheduled) : []),
+    ...(includeScheduled && work.scheduled?.length ? scheduledLines(work.scheduled) : []),
   ];
 }
+
+/** One running item in words: its kind, its ID and what its model called it. */
+export const workLabel = ({ kind, id, label: words }) => `${kind} ${id}${words ? `: ${words}` : ""}`;
 
 function runningLines(work) {
   const total = Object.values(work.counts).reduce((sum, value) => sum + value, 0);
@@ -79,7 +83,7 @@ function runningLines(work) {
   });
   return [
     `Still running in the session${kinds.length ? ` (${kinds.join(", ")})` : ""}:`,
-    ...work.items.map((item) => `  ${item.kind} ${item.id}${item.label ? `: ${item.label}` : ""}`),
+    ...work.items.map((item) => `  ${workLabel(item)}`),
     ...(total > work.items.length ? [`  …and ${total - work.items.length} more`] : []),
   ];
 }

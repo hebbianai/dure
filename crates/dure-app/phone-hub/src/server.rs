@@ -125,6 +125,9 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that holds this box's waits after passing faults. None: no row
+    /// offers the phone a choice.
+    pub fault_choices: Option<&'a dyn super::fault_choice::FaultChoices>,
     /// The side that stops and removes this box's own agents on the backend.
     pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
     /// The screen that closes the row and panes of an agent it removed.
@@ -241,6 +244,7 @@ pub struct HubServices {
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) fault_choices: Option<Arc<dyn super::fault_choice::FaultChoices>>,
     pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
@@ -305,6 +309,7 @@ impl HubServices {
             resumes: None,
             agent_reads: None,
             agent_mutes: None,
+            fault_choices: None,
             agent_removals: None,
             agent_remove_sink: None,
             conversations: None,
@@ -358,6 +363,7 @@ impl HubServices {
             resumes: self.resumes.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            fault_choices: self.fault_choices.as_deref(),
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
@@ -507,6 +513,14 @@ impl HubServices {
     #[must_use]
     pub fn holding_mutes(mut self, mutes: Arc<dyn super::agent_mute::AgentMutes>) -> Self {
         self.agent_mutes = Some(mutes);
+        self
+    }
+
+    /// Take a phone's choice for this box's agents that go on after a passing
+    /// fault with `choices`, its backend, and offer it on their rows (#4529).
+    #[must_use]
+    pub fn settling_faults(mut self, choices: Arc<dyn super::fault_choice::FaultChoices>) -> Self {
+        self.fault_choices = Some(choices);
         self
     }
 
@@ -1438,6 +1452,7 @@ impl CatalogSource for LocalSessions {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 folder_questions: Vec::new(),
+                server_folder_questions: Vec::new(),
                 folder_answer: false,
                 personal: None,
                 agent_spawn: None,
@@ -1574,6 +1589,16 @@ fn takes_a_phones_place(
     list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
 }
 
+/// Withdrawal can win the writer lock after the last token check. A missing
+/// device ends the connection before its acknowledgement. As before, a failed
+/// write can be retried on the next connection.
+fn can_acknowledge(registry: &DeviceRegistry, device: &DeviceToken) -> bool {
+    device.has_connected()
+        || registry
+            .record_connection(&device.device_id)
+            .unwrap_or(true)
+}
+
 /// Serve one phone, on a connection the relay paired with this hub.
 pub(super) fn serve_one(
     stream: std::net::TcpStream,
@@ -1661,10 +1686,8 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if !hello.device.has_connected() {
-        // Once per pairing. A failure keeps no phone out: its next connection
-        // records it.
-        let _ = registry.record_connection(&hello.device.device_id);
+    if !can_acknowledge(registry, hello.device) {
+        return;
     }
     let outcome = matches!(
         hello.request,
@@ -1742,6 +1765,7 @@ mod tests {
             provider_id: "claude".into(),
             name: name.map(str::to_string),
             rest: None,
+            ended: false,
         }
     }
 
@@ -2339,8 +2363,19 @@ mod tests {
         assert!(takes_a_phones_place(&of_stays, &registry, &checked[1]));
     }
 
-    /// The same over a real connection, which waits for its place while its phone is
-    /// removed. A hub slower than that reads the list without it, and answers neither.
+    #[test]
+    fn withdrawal_after_authentication_prevents_the_first_acknowledgement() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let checked = registry.register("Phone".into()).unwrap();
+        // The greeting passed its last token check, then withdrawal won the writer lock.
+        assert!(registry.withdraw_unused(&checked.device_id).unwrap());
+        assert!(!can_acknowledge(&registry, &checked));
+        assert!(registry.load().unwrap().is_empty());
+    }
+
+    /// A real connection waits for its place while its phone is removed.
+    /// A slower hub reads the list without it and also gives no answer.
     #[test]
     fn a_phone_removed_while_it_connects_hears_nothing() {
         let hub = crate::test_hub::TestHub::start(|services| services);

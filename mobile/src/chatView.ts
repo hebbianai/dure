@@ -43,9 +43,10 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import { approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
+import type { RemoteSession } from "./sessions";
 import { type ChatAnswerOptions, createChatAnswers } from "./chatAnswers";
 import { createQuestionCard } from "./chatQuestionCard";
-import { type Clock, computerClock } from "./computerClock";
+import { type Clock, computerClock, turnClock } from "./computerClock";
 import {
   agentReadiness,
   attentionNotice,
@@ -69,6 +70,7 @@ import {
 } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
+import { chatStatusClock, compactionCaption, workingWords } from "./workingTurn";
 import type { AskImage } from "./chatImages";
 import {
   afterDelivery,
@@ -99,7 +101,13 @@ import { holdSentPictures } from "./sentPictures";
 import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
 
+/** The provider the catalog names, before the transcript arrives. */
+export function chatSession(session: RemoteSession): Pick<ChatViewOptions, "agentName" | "terminalEpoch"> {
+  return { agentName: session.session_name?.trim(), terminalEpoch: session.terminal_epoch };
+}
+
 export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
+  readonly agentName?: string;
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
   /** The provider process the catalog named, until a transcript names one. */
@@ -341,7 +349,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const sentRow = (prompt: SentPrompt): HTMLElement => {
     const row = messageRow("user", prompt.text, false, options.copyText, pictureStrip(prompt.pictures));
     row.classList.add("chat__row--sent");
-    row.append(element("div", "chat__meta", t(prompt.whileWorking ? "chat.sentWhileWorking" : "chat.sent")));
+    let caption = t(prompt.whileWorking ? "chat.sentWhileWorking" : "chat.sent");
+    if (prompt.whileWorking && runtime?.compactingSinceMs !== undefined) {
+      caption = compactionCaption(options.agentName);
+    }
+    row.append(element("div", "chat__meta", caption));
     return row;
   };
 
@@ -356,7 +368,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       // One line says where it is and when it goes; a second only while the
       // computer cannot be reached.
       const lines = element("div", "chat__meta-text");
-      lines.append(element("span", undefined, t("chat.queue.queued")));
+      lines.append(element("span", undefined, t(runtime?.compactingSinceMs !== undefined ? "chat.queue.compacting" : "chat.queue.queued")));
       if (prompt.wait === "unreachable" || prompt.wait === "probe_timeout") {
         lines.append(element("span", "chat__meta-hint", t("chat.queue.retrying")));
       }
@@ -394,7 +406,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const paintOutgoing = () => {
     const ids = (shown?: readonly PromptPicture[]) => shown?.map((picture) => picture.id);
     const drawn = JSON.stringify([
-      queued?.text, ids(queued?.pictures), queued?.wait, delivering, sent?.text, ids(sent?.pictures), sent?.whileWorking,
+      queued?.text, ids(queued?.pictures), queued?.wait, delivering, sent?.text, ids(sent?.pictures), sent?.whileWorking, runtime?.compactingSinceMs,
     ]);
     if (drawn === outgoingDrawn) return;
     outgoingDrawn = drawn;
@@ -404,10 +416,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
     );
   };
 
+  const followStatus = chatStatusClock(status);
   const paintStatus = () => {
     const state = readiness();
     const empty = list.childElementCount === 0 && !queued && !sent;
-    const drawn = JSON.stringify([fallback, wait, transcript === undefined, state, empty]);
+    const drawn = JSON.stringify([fallback, wait, transcript === undefined, state, empty, runtime?.compactingSinceMs]);
     if (drawn === statusDrawn) return;
     statusDrawn = drawn;
     const parts: Node[] = [];
@@ -428,6 +441,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
     } else if (!transcript) {
       parts.push(loader(12));
       say("chat.loading");
+    } else if (runtime?.compactingSinceMs !== undefined) {
+      parts.push(loader(12), workingWords({ compactingSinceMs: runtime.compactingSinceMs, turnClock: turnClock(now(), now) }));
     } else if (state === "working") {
       parts.push(loader(12));
       say("chat.status.working");
@@ -438,6 +453,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
     status.replaceChildren(...parts);
     status.hidden = parts.length === 0;
+    followStatus(visible && !disposed);
   };
 
   const shownApproval = () => {
@@ -830,6 +846,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     setVisible(next) {
       if (visible === next) return;
       visible = next;
+      followStatus(visible);
       if (visible) {
         void refresh();
         void refreshBackground();
@@ -843,6 +860,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     },
     dispose() {
       disposed = true;
+      followStatus(false);
       answers.dispose();
       stopPolling();
       holdWatch();

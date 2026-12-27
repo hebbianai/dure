@@ -5,6 +5,7 @@ mod resources;
 mod agent_naming;
 mod agent_notice;
 mod agent_registry;
+mod awake;
 mod app_channel;
 mod app_instance;
 mod app_update;
@@ -76,7 +77,7 @@ mod webview_recovery;
 mod conversation_account;
 mod launch_answers;
 mod launch_features;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod disposable_launch_home;
 mod launch_environment;
 #[cfg(any(target_os = "linux", test))]
@@ -131,6 +132,7 @@ mod scm_write;
 mod remote_hmux_install;
 mod remote_path;
 mod remote_provider_runtime;
+mod remote_resume_settings;
 mod remote_github;
 mod remote_platform;
 mod remote_ports;
@@ -165,6 +167,8 @@ mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
+#[cfg(test)]
+mod windows_notifications;
 
 #[cfg(test)]
 mod capabilities_tests;
@@ -1212,45 +1216,26 @@ fn volume_space(paths: Vec<String>) -> Vec<Option<resources::VolumeSpace>> {
     resources::volume_spaces(&paths)
 }
 
-/// Image bytes read straight from the OS clipboard, base64 for the webview.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClipboardImage {
-    data_b64: String,
-    ext: String,
-}
+#[cfg(target_os = "linux")]
+mod clipboard_files;
 
-#[cfg(target_os = "macos")]
-mod clipboard_image;
-
-#[cfg(target_os = "macos")]
-fn clipboard_image_png() -> Option<Vec<u8>> {
-    clipboard_image::read_png()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clipboard_image_png() -> Option<Vec<u8>> {
-    None
-}
-
-/// Read the image on the OS clipboard, bypassing the webview's own snapshot.
-///
-/// WKWebView builds `ClipboardEvent.clipboardData` from a copy of the pasteboard
-/// its web content process took, and a process that was not running when the
-/// pasteboard last changed keeps serving the older copy. So an image captured
-/// before the agent window opened pastes as whatever was copied before it. The
-/// app process reads NSPasteboard itself and always sees current contents.
-///
-/// Returns None when the platform has no native reader or the clipboard holds
-/// no image; callers then fall back to the webview's bytes.
+/// Read copied files or a pasted picture from the Linux GTK clipboard when
+/// WebKitGTK hides them from `ClipboardEvent.clipboardData.files` (#3031).
+/// macOS and Windows deliver copied files and pictures on the paste event
+/// directly, so this returns empty there.
 #[tauri::command(async)]
-fn read_clipboard_image() -> Option<ClipboardImage> {
-    use base64::Engine;
-    let png = clipboard_image_png()?;
-    Some(ClipboardImage {
-        data_b64: base64::engine::general_purpose::STANDARD.encode(png),
-        ext: "png".to_string(),
-    })
+fn read_clipboard_files(
+    app: tauri::AppHandle,
+) -> Result<Vec<dropped_files::DroppedFilePayload>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        clipboard_files::read(&app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Ok(Vec::new())
+    }
 }
 
 /// Save pasted image bytes to a temp file, return its path (local paste).
@@ -1804,12 +1789,12 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_caps, create_account_dir, prepare_local_managed_create_launch, APP_FEATURES,
-        APP_PROTOCOL_VERSION,
+        app_caps, prepare_local_managed_create_launch, APP_FEATURES, APP_PROTOCOL_VERSION,
     };
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
 
+    #[cfg(unix)]
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1821,10 +1806,10 @@ mod tests {
             ("DURE_HOME", &dure_home),
         ]);
 
-        let profile = create_account_dir("codex".into(), "work".into()).unwrap();
+        let profile = super::create_account_dir("codex".into(), "work".into()).unwrap();
 
         assert!(profile.created);
-        let kept = create_account_dir("codex".into(), "work".into()).unwrap();
+        let kept = super::create_account_dir("codex".into(), "work".into()).unwrap();
         assert!(!kept.created);
         assert_eq!(kept.dir, profile.dir);
         assert_eq!(
@@ -2068,8 +2053,15 @@ fn ssh_copy_account(
     provider: String,
     local_dir: String,
     remote_dir: String,
+    shared_sign_in_chosen: bool,
 ) -> Result<Vec<String>, String> {
-    remote_accounts::copy_account(&opts, &provider, &local_dir, &remote_dir)
+    remote_accounts::copy_account(
+        &opts,
+        &provider,
+        &local_dir,
+        &remote_dir,
+        shared_sign_in_chosen,
+    )
 }
 
 /// 외부 `dure` CLI가 읽는 에이전트 레지스트리를 ~/.dure/agents.json에
@@ -2291,6 +2283,7 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            awake::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
@@ -2347,6 +2340,9 @@ pub fn run() {
             quick_message::capture::quick_message_capture_ask,
             quick_message::capture::quick_message_capture_settings,
             quick_message::capture::quick_message_capture_target,
+            mobile_pairing::mobile_pairing_supports_host_ids,
+            mobile_pairing::mobile_pairing_access,
+            mobile_pairing::mobile_pairing_set_access,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2564,7 +2560,7 @@ pub fn run() {
             copy_claude_session_command,
             home_dir,
             ssh_copy_account,
-            read_clipboard_image,
+            read_clipboard_files,
             dictation::dictation_status,
             dictation::dictation_model_download,
             dictation::dictation_start,

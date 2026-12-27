@@ -1,5 +1,8 @@
+mod compaction;
+mod late_inputs;
 mod login_wait;
 mod stops;
+mod terminal_requests;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
 use super::client_outbox_tests::{COMPUTER, outbox_request, read_body_accepting};
@@ -2213,7 +2216,7 @@ async fn spawn_child_with_failed_prompt(
 }
 
 /// What the Host of a Claude child shows.
-fn report_claude_child(
+pub(super) fn report_claude_child(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     revision: &str,
@@ -3001,7 +3004,7 @@ pub(super) struct BusyLead {
     pub(super) lead: ChatConversation,
     pub(super) provider: Arc<RecordingCommands>,
     pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
-    runs: Vec<AgentSpawnJournalReceiptV1>,
+    pub(super) runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 

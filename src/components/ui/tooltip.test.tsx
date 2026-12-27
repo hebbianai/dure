@@ -282,6 +282,19 @@ describe("Tooltip", () => {
     ).toBeNull();
   });
 
+  it("keeps the lines of a text that has several, aligned to the left", () => {
+    render(
+      <Tooltip open>
+        <TooltipTrigger>Issues</TooltipTrigger>
+        <TooltipContent>{"First line\nSecond line"}</TooltipContent>
+      </Tooltip>,
+    );
+    const content = queryContent();
+    expect(content?.textContent).toContain("First line\nSecond line");
+    expect(content?.className).toContain("whitespace-pre-line");
+    expect(content?.className).toContain("text-left");
+  });
+
   it("기본값으로 document.body에 portal된다", () => {
     const { container } = renderOpenTooltip();
     const content = queryContent();

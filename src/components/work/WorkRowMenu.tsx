@@ -290,9 +290,9 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const [open, setOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
 	const move = (sectionName: string) => moveWorkRow(row, sectionName);
-	// The row keeps its hover tint while its menu is open.
+	// The row keeps its hover tint and action button while its menu is open.
 	const trigger = dropdown ? children : (
-		<div className="rounded-md data-[state=open]:bg-glass-tint-hover" onKeyDown={openContextMenuFromKey}>
+		<div className="group/work-row-menu rounded-md data-[state=open]:bg-glass-tint-hover" onKeyDown={openContextMenuFromKey}>
 			{children}
 		</div>
 	);

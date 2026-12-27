@@ -1841,6 +1841,56 @@ async fn hub_mark_agent_read(
     })
 }
 
+/// The computer's answer to a choice for an agent that goes on after a fault.
+#[derive(Debug, Serialize)]
+pub struct FaultChoiceAnswer {
+    pub outcome: dure_hub_protocol::fault_choice::FaultChoiceOutcome,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettleFaultInput {
+    attempt_id: String,
+    go_on: bool,
+}
+
+/// Make an agent that waits after a passing fault go on now, or leave it
+/// stopped, where its row's `presentation.recoveryFault` names the attempt
+/// (#4529).
+#[tauri::command]
+async fn hub_settle_fault(
+    app: AppHandle,
+    id: String,
+    input: SettleFaultInput,
+) -> Result<FaultChoiceAnswer, CommandError> {
+    let SettleFaultInput { attempt_id, go_on } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_fault_choice(
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::SettleFaultV1 { attempt_id, go_on },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(FaultChoiceAnswer {
+        outcome: result.outcome,
+    })
+}
+
 /// The computer's answer to a setting change. A refusal is a result, not an
 /// exception: `code` is what the phone branches on.
 #[derive(Debug, Serialize)]
@@ -2897,7 +2947,19 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
-        folder_questions: catalog.folder_questions.clone(),
+        // The screen draws both alike: each on a server says so itself, and one
+        // that doesn't would read as the computer's own folder.
+        folder_questions: catalog
+            .folder_questions
+            .iter()
+            .chain(
+                catalog
+                    .server_folder_questions
+                    .iter()
+                    .filter(|asked| asked.server.is_some()),
+            )
+            .cloned()
+            .collect(),
         folder_answer: catalog.folder_answer,
         agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal.is_some_and(|served| served.readable()),
@@ -2910,6 +2972,9 @@ fn describe(
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
+        messages_replace_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.messages_replace_v1),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
     }
@@ -3069,6 +3134,10 @@ pub struct HubProbe {
     pub secret_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret_until_v1: bool,
+    /// It says which message is a newer version of which, to a question that
+    /// names that (`HubPersonal::messages_replace_v1`, #4573).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub messages_replace_v1: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3542,6 +3611,7 @@ pub fn run() {
             hub_set_agent_setting,
             hub_remove_agent,
             hub_mark_agent_read,
+            hub_settle_fault,
             hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,
@@ -3671,6 +3741,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3713,6 +3784,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3760,6 +3832,7 @@ mod tests {
             secret_v1: false,
             secret_until_v1: false,
             answers: true,
+            messages_replace_v1: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
@@ -3789,6 +3862,12 @@ mod tests {
                 answers,
                 "{personal:?}"
             );
+            // Named since the same version as the answers here.
+            assert_eq!(
+                value.get("messages_replace_v1").cloned(),
+                answers,
+                "{personal:?}"
+            );
         }
     }
 
@@ -3799,8 +3878,12 @@ mod tests {
             "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
         ))
         .unwrap();
-        let catalog: dure_hub_protocol::catalog::HubCatalog =
+        let mut catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
+        // One on no server is nobody's: it isn't shown as this computer's folder.
+        let mut nameless = catalog.server_folder_questions[0].clone();
+        nameless.server = None;
+        catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3811,9 +3894,12 @@ mod tests {
         let value =
             serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
         assert_eq!(value["folder_answer"], true);
+        let asked = |field: &str| vector["catalog"][field].as_array().unwrap().clone();
         assert_eq!(
             value["folder_questions"],
-            vector["catalog"]["folder_questions"]
+            serde_json::Value::from(
+                [asked("folder_questions"), asked("server_folder_questions")].concat()
+            )
         );
     }
 
@@ -3845,6 +3931,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3926,6 +4013,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -4002,6 +4090,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,

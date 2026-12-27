@@ -342,7 +342,7 @@ fn conversation(
     })
 }
 
-fn layout() -> Arc<LayoutState> {
+fn layout(ended: bool) -> Arc<LayoutState> {
     let state = LayoutState::default();
     state.set(SidebarLayout {
         placements: HashMap::from([(
@@ -364,6 +364,7 @@ fn layout() -> Arc<LayoutState> {
             provider_id: "claude".to_string(),
             name: None,
             rest: None,
+            ended,
         }],
         ..Default::default()
     });
@@ -372,7 +373,7 @@ fn layout() -> Arc<LayoutState> {
 
 fn chats(backend: &Arc<Scripted>) -> BackendAgentChats {
     BackendAgentChats {
-        agents: layout(),
+        agents: layout(false),
         backend: Arc::clone(backend) as Arc<dyn ChatBackend>,
         now_ms: || 1_700_000_000_000,
         deadline: Duration::from_secs(10),
@@ -520,6 +521,46 @@ fn an_agent_the_sidebar_did_not_list_is_not_found() {
     let result = read(&chats(&backend), "agent-elsewhere", None, None);
     assert_eq!(result.code, Some(AgentChatRefusal::AgentNotFound));
     assert!(backend.operations().is_empty());
+}
+
+/// An agent that ended with its cloud turn unconfirmed (#4607), whose records
+/// still hold a turn and what it asked.
+#[test]
+fn an_agent_that_ended_is_read_and_takes_nothing() {
+    let backend = backend(true, |_, _| unreachable!());
+    let mut chats = chats(&backend);
+    let live = shown(read(&chats, "agent-1", None, None));
+    assert!(live.turn.is_some() && !live.pending.is_empty(), "{live:?}");
+
+    chats.agents = layout(true);
+    let read_only = shown(read(&chats, "agent-1", None, None));
+    assert_eq!(read_only.items, live.items);
+    assert_eq!(read_only.turn, None);
+    assert_eq!(read_only.live_text, None);
+    assert_eq!(read_only.pending, []);
+
+    let reads = backend.operations();
+    let turn_id = live.turn.unwrap().turn_id;
+    let request_id = live.pending[0].request_id.to_string();
+    for refused in [
+        send(&chats, "press-1", "Are you there?"),
+        interrupt(&chats, "press-2", &turn_id),
+        answer(
+            &chats,
+            &request_id,
+            AgentChatAnswer::Permission {
+                allow: false,
+                shown: None,
+            },
+        ),
+    ] {
+        assert_eq!(refused.code, Some(AgentChatRefusal::AgentNotFound));
+    }
+    let asked = backend.operations().split_off(reads.len());
+    assert!(
+        asked.iter().all(|each| *each == reads[0]),
+        "it only looked the agent up: {asked:?}"
+    );
 }
 
 #[test]
@@ -1096,7 +1137,7 @@ fn backend_with_page(
 
 #[test]
 fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
-    let cause = "Dure restarted while the turn was running.";
+    let cause = dure_app::CodexCloudContactLostV1::RESTARTED;
     for (lost, next) in [
         (
             dure_app::CodexCloudContactLostV1::new(cause, true),

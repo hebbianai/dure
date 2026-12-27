@@ -1,7 +1,7 @@
 import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
 import { Button } from "@/components/ui/button";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
@@ -14,6 +14,9 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { type AgentLaunchSelectionSurface, presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
@@ -32,7 +35,9 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { useWorkLimitedModel, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { useGoOn } from "@/components/agents/chat/useGoOn";
+import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
+import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -46,6 +51,8 @@ import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
 } from "@/lib/agents/nativeConversationView";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { momentLabel } from "@/lib/ui/moment";
@@ -69,6 +76,7 @@ export function WorkConversation({
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	forceTerminal = false,
 	onShowTerminal,
 	hideRequestCards = false,
@@ -88,6 +96,9 @@ export function WorkConversation({
 	/** Optional accessible name override when the session composer sits beside
 	 * a Work conversation box, so screen readers distinguish the two boxes. */
 	composerLabel?: string;
+	/** Optional quiet helper line above the session composer explaining that
+	 * input goes straight to the live agent session rather than the thread. */
+	composerHint?: string;
 	/** When true for a live native terminal agent, show the terminal in place
 	 * instead of its observer Conversation transcript. */
 	forceTerminal?: boolean;
@@ -119,6 +130,7 @@ export function WorkConversation({
 						profile={target.profile}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
+						composerHint={composerHint}
 						hideRequestCards={hideRequestCards}
 					/>
 				) : (
@@ -129,6 +141,7 @@ export function WorkConversation({
 						onOpenLargeWindow={onOpenLargeWindow}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
+						composerHint={composerHint}
 						forceTerminal={forceTerminal}
 						onShowTerminal={onShowTerminal}
 						hideRequestCards={hideRequestCards}
@@ -146,12 +159,14 @@ function WorkChatConversation({
 	profile,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	hideRequestCards,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	composerPlaceholder?: string;
 	composerLabel?: string;
+	composerHint?: string;
 	hideRequestCards: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
@@ -183,10 +198,12 @@ function WorkChatConversation({
 	const latestFailure = session.page?.latestFailure;
 	const rows = session.page?.rows;
 	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
-	const limitedModel = useWorkLimitedModel(agent, failure, presentedModel(launchSelection?.presentation));
+	const limit = useWorkFailureLimit(agent, failure, presentedModel(launchSelection?.presentation));
+	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
-		...(limitedModel && { limitedModel }),
+		...(limit && { limit }),
+		goOnWithModel,
 	};
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
@@ -267,6 +284,7 @@ function WorkChatConversation({
 				{...composer}
 				placeholder={composerPlaceholder}
 				ariaLabel={composerLabel}
+				hint={composerHint}
 			/>
 		</AgentChatTranscript>
 	);
@@ -279,6 +297,7 @@ function WorkNativeConversation({
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	forceTerminal,
 	onShowTerminal,
 	hideRequestCards,
@@ -291,6 +310,7 @@ function WorkNativeConversation({
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
 	composerLabel?: string;
+	composerHint?: string;
 	forceTerminal: boolean;
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
@@ -324,13 +344,15 @@ function WorkNativeConversation({
 		accounts,
 		busy,
 	});
-	// A signed-out provider takes no prompt: the composer's place says what
-	// holds it, in the words its phone card uses.
+	// A signed-out provider takes no prompt: the composer's place offers inline
+	// recovery actions instead of leaving a dead-end text line.
 	const held =
 		state === "signedOut" ? (
-			<WorkQuietLine slot="work-signed-out">
-				{t("agents.status.signedOutGuidance")}
-			</WorkQuietLine>
+			<WorkSignedOutBar
+				agent={agent}
+				onShowTerminal={onShowTerminal}
+				onOpenLargeWindow={onOpenLargeWindow}
+			/>
 		) : undefined;
 	const terminalForced = forceTerminal && state !== "exited";
 	return record && !(terminalForced && !onTranscriptReadable) ? (
@@ -347,6 +369,7 @@ function WorkNativeConversation({
 			onOpenLargeWindow={onOpenLargeWindow}
 			composerPlaceholder={composerPlaceholder}
 			composerLabel={composerLabel}
+			composerHint={composerHint}
 			onShowTerminal={onShowTerminal}
 			hideRequestCards={hideRequestCards}
 			focusTerminalToken={focusTerminalToken}
@@ -384,6 +407,7 @@ function WorkNativeTranscript({
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
@@ -404,6 +428,7 @@ function WorkNativeTranscript({
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
 	composerLabel?: string;
+	composerHint?: string;
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
@@ -483,6 +508,7 @@ function WorkNativeTranscript({
 						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
 						placeholder={composerPlaceholder}
 						ariaLabel={composerLabel}
+						hint={composerHint}
 						hideRequestCards={hideRequestCards}
 					/>
 				))}
@@ -530,13 +556,61 @@ function WorkQuietLine({
 }) {
 	return (
 		<ChatComposerPlace>
-			<p
+			<div
 				data-slot={slot}
-				className="mx-auto flex min-h-7 max-w-3xl items-center gap-1.5 px-1 text-[0.85em] text-muted-foreground"
+				className="mx-auto flex min-h-7 max-w-3xl flex-wrap items-center gap-1.5 px-1 text-[0.85em] text-muted-foreground"
 			>
 				{children}
-			</p>
+			</div>
 		</ChatComposerPlace>
+	);
+}
+
+/** Inline recovery controls in the composer's place when a native terminal
+ * agent is signed out: sign the current login in again, or switch accounts. */
+function WorkSignedOutBar({
+	agent,
+	onShowTerminal,
+	onOpenLargeWindow,
+}: {
+	agent: Agent;
+	onShowTerminal?: () => void;
+	onOpenLargeWindow?: () => void;
+}) {
+	const signIn = useWorkAgentSignIn(agent);
+	const openAccount = useContext(OpenWorkAccount);
+	const chooseAccount = supportsAccounts(agent.provider) ? openAccount : undefined;
+	const runSignIn = signIn
+		? () => {
+				void signIn.open();
+			}
+		: onShowTerminal ?? onOpenLargeWindow ?? (() => revealAgent(agent.id));
+	return (
+		<WorkQuietLine slot="work-signed-out">
+			<span role="status" className="shrink-0">
+				{t("agents.status.signedOut")}
+			</span>
+			<Button
+				type="button"
+				size="xs"
+				variant="attention"
+				className="shrink-0"
+				onClick={runSignIn}
+			>
+				{t("agents.row.signInExit")}
+			</Button>
+			{chooseAccount && (
+				<Button
+					type="button"
+					size="xs"
+					variant="outline"
+					className="shrink-0"
+					onClick={chooseAccount}
+				>
+					{t("agents.chat.recovery.chooseAccount")}
+				</Button>
+			)}
+		</WorkQuietLine>
 	);
 }
 
@@ -566,9 +640,21 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	const fileContext = useWorkAgentFileContext(agent);
 	const { restingSinceMs } = recovery;
-	const line =
-		restingSinceMs !== undefined &&
-		t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) });
+	const crashed = exitedOnItsOwn(useNeedsPerson().get(agent.id));
+	const failed = useAgentAttention((facts) => (crashed ? undefined : facts.restingAfterFailure[agent.id]));
+	const line = restingSinceMs !== undefined && (
+		<span>
+			{failed && (
+				<>
+					<span className={failed === "limit" ? "text-status-warn" : "text-status-error"}>
+						{t(failed === "limit" ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")}
+					</span>
+					{" · "}
+				</>
+			)}
+			{t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) })}
+		</span>
+	);
 	return (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"
