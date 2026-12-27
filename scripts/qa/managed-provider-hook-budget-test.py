@@ -4,8 +4,10 @@ Uses disposable provider/runtime executables, no live session or credentials.
 Run with: python3 scripts/qa/managed-provider-hook-budget-test.py
 """
 
+import io
 import json
 import os
+import runpy
 from pathlib import Path
 import signal
 import subprocess
@@ -57,6 +59,20 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         self.hook.write_text(HOOK.read_text().replace(
             '"__DURE_HMUX_RUNTIME_EXECUTABLE__"', json.dumps(str(runtime)),
         ))
+
+    def test_pre_compact_stops_between_parts_when_the_clock_expires(self):
+        search = runpy.run_path(str(self.hook))["last_summary_is_long"]
+
+        class Record(io.BytesIO):
+            reads = []
+
+            def readinto(self, part):
+                self.reads.append(len(part))
+                return super().readinto(part)
+
+        record = Record(b"x" * (3 * 1024 * 1024))
+        self.assertFalse(search(record, "current", lambda: bool(record.reads)))
+        self.assertEqual(record.reads, [1024 * 1024])
 
     def executable(self, name, body):
         target = self.root / name

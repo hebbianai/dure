@@ -32,6 +32,8 @@ import threading
 
 
 HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
+SHORT_SUMMARY = "__DURE_CLAUDE_COMPACT_INSTRUCTION__"
+SUMMARY_SEARCH_MS = "__DURE_CLAUDE_COMPACT_SEARCH_MS__"
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
 HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
@@ -522,6 +524,86 @@ def announced_conversation(native, fence, root):
     return announcement if announcement.names(conversation_id) else None
 
 
+def last_summary_is_long(record, session, expired):
+    """Search raw bytes, overlapping parts by just enough for a split key."""
+    def find_before(end, needle):
+        part = bytearray(1024 * 1024)
+        while end:
+            if expired():
+                return None
+            start = max(0, end - len(part))
+            record.seek(start)
+            if record.readinto(memoryview(part)[:end - start]) != end - start:
+                raise OSError("short transcript read")
+            offset = part.rfind(needle, 0, end - start)
+            if offset >= 0:
+                return start + offset
+            if start == 0:
+                return -1
+            end = start + len(needle) - 1
+        return -1
+
+    end = record.seek(0, os.SEEK_END)
+    while end:
+        key = find_before(end, b'"isCompactSummary"')
+        if key is None or key < 0:
+            return False
+        newline = find_before(key, b"\n")
+        if newline is None or expired():
+            return False
+        end = newline + 1
+        record.seek(end)
+        try:
+            row = json.loads(record.readline().decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue  # A damaged or half-written record.
+        if not isinstance(row, dict) or row.get("isCompactSummary") is not True:
+            continue
+        if row.get("type") != "user" or row.get("sessionId", session) != session:
+            return False
+        content = row["message"]["content"]
+        if isinstance(content, str):
+            return len(content) > 100_000
+        if isinstance(content, list) and all(
+            block["type"] == "text" and isinstance(block["text"], str)
+            for block in content
+        ):
+            return sum(len(block["text"]) for block in content) > 100_000
+        return False
+    return False
+
+
+def pre_compact_guidance(native):
+    session = native.get("session_id")
+    path = native.get("transcript_path")
+    if (
+        "agent_id" in native
+        or native.get("trigger") not in ("manual", "auto")
+        or native.get("custom_instructions", False) not in (None, "")
+        or not isinstance(session, str) or not session
+        or not isinstance(path, str) or not os.path.isabs(path)
+        or SHORT_SUMMARY.startswith("__DURE_")
+    ):
+        return
+    # Only the caller can write. A stalled filesystem cannot hold up Claude.
+    deadline = time.monotonic() + SUMMARY_SEARCH_MS / 1000
+    result = []
+
+    def scan():
+        try:
+            if os.path.isfile(path):
+                with open(path, "rb") as record:
+                    result.append(last_summary_is_long(record, session, lambda: time.monotonic() >= deadline))
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=scan, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    if time.monotonic() < deadline and result == [True]:
+        os.write(1, (SHORT_SUMMARY + "\n").encode("utf-8"))
+
+
 def report_claude(native, fence, deadline, root=None):
     """Deliver one Claude hook event for the broker to decide. The broker
     sends an announcement on only with a report that names its conversation,
@@ -840,9 +922,6 @@ def main():
         or "--managed-direct" not in sys.argv
     ):
         return
-    fence = inherited_fence()
-    if fence is None:
-        return
     if codex_notify_invocation and notification is None:
         return
     body = (
@@ -857,6 +936,12 @@ def main():
     except Exception:
         return
     if not isinstance(native, dict):
+        return
+    if not codex and native.get("hook_event_name") == "PreCompact":
+        pre_compact_guidance(native)
+        return
+    fence = inherited_fence()
+    if fence is None:
         return
     # A compaction reports a start too, but can come inside a turn.
     if (
