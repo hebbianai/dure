@@ -570,6 +570,7 @@ export function projectAgentChatTranscript(
 			if (active && repeatsActiveTurnStart(row, active)) continue;
 			flushPartialRows();
 			if (active) blocks.push(finishTurn(active, "active"));
+			placeCloudResult();
 			active = {
 				key: timelineRevision(row),
 				turnId: row.item.turnId,
@@ -594,6 +595,7 @@ export function projectAgentChatTranscript(
 							: interruptedTurnState(rows.slice(at + 1), active),
 					),
 				);
+				placeCloudResult();
 				active = undefined;
 			} else if (active) {
 				active.session.sawSpawn = true;
@@ -648,6 +650,8 @@ export function projectAgentChatTranscript(
 			) {
 				blocks.push(...standaloneBlocks(row));
 			}
+			// The page can begin after everything else of the result's turn.
+			placeCloudResult();
 			partialAnchor = timelineRevision(row);
 		}
 	}

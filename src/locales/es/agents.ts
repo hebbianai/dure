@@ -476,7 +476,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudContactLost.check": "Revisa el hilo en Codex antes de volver a pedirlo.",
 	"agents.chat.cloudContactLost.startNew": "Dure no puede continuar este hilo. Inicia un agente nuevo para seguir.",
 	"agents.chat.cloudResult.here": "Los cambios están en este proyecto, en la rama {branch}.",
-	"agents.chat.cloudResult.notFetched": "Dure no pudo obtener los cambios. Están en origin, en la rama {branch}.",
+	"agents.chat.cloudResult.notFetched": "Dure no pudo traer los cambios. Comprueba si origin tiene la rama {branch}.",
 	"agents.chat.cloudResult.different": "Dure no tomó los cambios: la rama {branch} de origin no es lo que el agente dijo haber subido. Pide al agente que lo revise.",
 	"agents.chat.cloudResult.localKept": "Los cambios están en origin, en la rama {branch}. Tu propia rama con ese nombre está en uso o tiene otros commits, así que Dure la dejó como estaba.",
 	"agents.chat.runtimeRepair.account": "El cambio de cuenta no inició esta sesión, así que no hay nada en marcha.",

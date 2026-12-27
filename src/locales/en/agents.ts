@@ -478,7 +478,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.cloudContactLost.check": "Check the thread in Codex before asking again.",
 	"agents.chat.cloudContactLost.startNew": "Dure can't continue this thread. Start a new agent to go on.",
 	"agents.chat.cloudResult.here": "The changes are in this project, in branch {branch}.",
-	"agents.chat.cloudResult.notFetched": "Dure couldn't fetch the changes. They are on origin, in branch {branch}.",
+	"agents.chat.cloudResult.notFetched": "Dure couldn't bring the changes here. Check whether origin has branch {branch}.",
 	"agents.chat.cloudResult.different": "Dure didn't take the changes: branch {branch} on origin isn't what the agent said it pushed. Ask the agent to check it.",
 	"agents.chat.cloudResult.localKept": "The changes are on origin, in branch {branch}. Your own branch of that name is checked out or has other commits, so Dure left it as it was.",
 	"agents.chat.runtimeRepair.account": "The account switch didn't start this session, so nothing is running.",

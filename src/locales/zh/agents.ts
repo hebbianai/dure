@@ -477,7 +477,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudContactLost.check": "再次提问前，请先在 Codex 中查看该会话。",
 	"agents.chat.cloudContactLost.startNew": "Dure 无法继续这个会话。要继续，请启动新的智能体。",
 	"agents.chat.cloudResult.here": "更改已在此项目的分支 {branch} 中。",
-	"agents.chat.cloudResult.notFetched": "Dure 无法获取更改。更改位于 origin 的分支 {branch} 中。",
+	"agents.chat.cloudResult.notFetched": "Dure 无法获取更改。请检查 origin 上是否有分支 {branch}。",
 	"agents.chat.cloudResult.different": "Dure 没有采用这些更改：origin 上的分支 {branch} 与智能体所说的推送内容不一致。请让智能体检查。",
 	"agents.chat.cloudResult.localKept": "更改位于 origin 的分支 {branch} 中。此项目中的同名分支已被检出或包含其他提交，因此 Dure 未作改动。",
 	"agents.chat.runtimeRepair.account": "账户切换未能启动此会话，因此当前没有任何内容在运行。",

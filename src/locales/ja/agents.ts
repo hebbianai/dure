@@ -477,7 +477,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudContactLost.check": "もう一度依頼する前に、Codex でスレッドを確認してください。",
 	"agents.chat.cloudContactLost.startNew": "Dure はこのスレッドを続けられません。続けるには、新しいエージェントを開始してください。",
 	"agents.chat.cloudResult.here": "変更はこのプロジェクトのブランチ {branch} にあります。",
-	"agents.chat.cloudResult.notFetched": "Dure は変更を取得できませんでした。変更は origin のブランチ {branch} にあります。",
+	"agents.chat.cloudResult.notFetched": "Dure は変更を取得できませんでした。origin にブランチ {branch} があるか確認してください。",
 	"agents.chat.cloudResult.different": "Dure は変更を取り込みませんでした。origin のブランチ {branch} が、エージェントがプッシュしたと伝えた内容と異なります。エージェントに確認を依頼してください。",
 	"agents.chat.cloudResult.localKept": "変更は origin のブランチ {branch} にあります。このプロジェクトの同名のブランチはチェックアウト中か、別のコミットを含むため、そのままにしました。",
 	"agents.chat.runtimeRepair.account": "アカウントの切り替えでこのセッションを開始できなかったため、現在は何も実行されていません。",

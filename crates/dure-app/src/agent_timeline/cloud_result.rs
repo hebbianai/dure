@@ -17,7 +17,8 @@ pub const AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1: &str = "cloud_result";
 pub enum AgentCloudResultStateV1 {
     /// The project's branch is exactly the commit that was named.
     Here,
-    /// The branch could not be fetched from `origin`.
+    /// The branch could not be brought in: the network, a login, a branch that
+    /// isn't on `origin`, or a stop before it was here.
     NotFetched,
     /// `origin` holds another commit there than the one that was named.
     Different,
@@ -72,7 +73,7 @@ impl AgentCloudResultV1 {
                 format!("Its changes are in this project, in branch `{branch}` at `{commit}`.")
             }
             AgentCloudResultStateV1::NotFetched => format!(
-                "Dure couldn't fetch its branch. Fetch it with `git fetch origin {branch}` and check that it is at `{commit}`."
+                "Dure couldn't bring in its branch `{branch}`, which should be on origin at `{commit}`. Check that it is there, then fetch it with `git fetch origin {branch}`."
             ),
             AgentCloudResultStateV1::Different => format!(
                 "Dure didn't take its branch `{branch}`: on origin it isn't at `{commit}`, the commit that was named. Ask the agent what it pushed."

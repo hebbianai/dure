@@ -103,3 +103,36 @@ async fn a_local_branch_with_its_own_commits_or_a_checkout_stays_as_it_is() {
     );
     assert_eq!(local(root.path()).await, own);
 }
+
+#[tokio::test]
+async fn an_amended_push_replaces_only_what_dure_gave_the_branch() {
+    let (root, origin) = project().await;
+    let first = push(origin.path()).await;
+    assert_eq!(bring_branch(root.path(), BRANCH, &first).await, State::Here);
+    let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "amended"];
+    git(origin.path(), &amend).await;
+    let amended = git(origin.path(), &["rev-parse", "HEAD"]).await;
+    // While it is checked out it stays, and moves once it is free again.
+    git(root.path(), &["checkout", "-q", BRANCH]).await;
+    assert_eq!(
+        bring_branch(root.path(), BRANCH, &amended).await,
+        State::LocalKept
+    );
+    git(root.path(), &["checkout", "-q", "--detach"]).await;
+    assert_eq!(
+        bring_branch(root.path(), BRANCH, &amended).await,
+        State::Here
+    );
+    assert_eq!(local(root.path()).await, Some(amended));
+}
+
+#[tokio::test]
+async fn a_branch_name_that_is_taken_is_no_branch_of_that_name() {
+    let (root, origin) = project().await;
+    let commit = push(origin.path()).await;
+    git(root.path(), &["branch", "codex"]).await;
+    assert_eq!(
+        bring_branch(root.path(), BRANCH, &commit).await,
+        State::NotFetched
+    );
+}

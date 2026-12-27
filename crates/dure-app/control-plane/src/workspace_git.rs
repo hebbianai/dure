@@ -16,7 +16,7 @@ mod destination;
 mod existing_checkout;
 mod process;
 use checkout::{acquire_workspace, resolve_workspace, restore_workspace};
-pub(crate) use cloud_branch::{BRING_BRANCH_LIMIT, bring_branch};
+pub(crate) use cloud_branch::bring_branch;
 #[cfg(test)]
 use destination::dedicated_path;
 use destination::{

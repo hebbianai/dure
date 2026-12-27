@@ -181,6 +181,11 @@ impl Monitor {
                     continue;
                 }
                 let brought = destination::bring_result(&cwd, &branch, &result.sha).await;
+                // The agent pushed again since GitHub was read: read it again.
+                if brought.state == AgentCloudResultStateV1::Different {
+                    delay = interval;
+                    continue;
+                }
                 let link = result.link(&watch.repository, &branch);
                 let _sending = gate.lock().await;
                 if record(&journal, &turn, &link, brought).await.is_ok() {
@@ -195,7 +200,7 @@ async fn record(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
     link: &str,
-    brought: AgentTimelineItemBodyV1,
+    brought: AgentCloudResultV1,
 ) -> Result<(), CommandError> {
     if !journal.runs_turn(&turn.client_message_id).await? {
         return Ok(());
@@ -210,7 +215,7 @@ async fn record(
                     markdown: format!("<{link}>"),
                 },
             )?,
-            append(turn, "branch", brought)?,
+            append(turn, "branch", brought.into_body())?,
             append(turn, "result", TurnBoundary::Completed.body())?,
         ])
         .await

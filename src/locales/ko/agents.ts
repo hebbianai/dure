@@ -476,7 +476,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudContactLost.check": "다시 요청하기 전에 Codex에서 스레드를 확인하세요.",
 	"agents.chat.cloudContactLost.startNew": "Dure가 이 스레드를 이어갈 수 없습니다. 계속하려면 새 에이전트를 시작하세요.",
 	"agents.chat.cloudResult.here": "변경 사항이 이 프로젝트의 {branch} 브랜치에 있습니다.",
-	"agents.chat.cloudResult.notFetched": "Dure가 변경 사항을 가져오지 못했습니다. origin의 {branch} 브랜치에 있습니다.",
+	"agents.chat.cloudResult.notFetched": "Dure가 변경 사항을 가져오지 못했습니다. origin에 {branch} 브랜치가 있는지 확인하세요.",
 	"agents.chat.cloudResult.different": "Dure가 변경 사항을 가져오지 않았습니다. origin의 {branch} 브랜치가 에이전트가 푸시했다고 한 내용과 다릅니다. 에이전트에게 확인을 요청하세요.",
 	"agents.chat.cloudResult.localKept": "변경 사항이 origin의 {branch} 브랜치에 있습니다. 이 프로젝트의 같은 이름 브랜치는 체크아웃되어 있거나 다른 커밋이 있어 그대로 두었습니다.",
 	"agents.chat.runtimeRepair.account": "계정 전환으로 이 세션이 시작되지 않아 지금은 아무것도 실행되지 않습니다.",

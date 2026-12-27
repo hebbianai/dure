@@ -145,8 +145,11 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         )
     );
     assert_eq!(
-        cloud::without_push_request(&std::fs::read_to_string(temp.path().join("prompts")).unwrap()),
-        "hello first\nhello again\n"
+        std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+        format!(
+            "hello first\n\n\n{}hello again\n",
+            result::request(&cloud::result_branch(&binding))
+        )
     );
 }
 
@@ -739,4 +742,47 @@ echo '{{"type":"turn.completed"}}'
         .await
         .unwrap();
     assert!(cloud_results(&finished(&provider, &binding).await).is_empty());
+}
+
+/// The backend stopped between the answer and the branch. The turn had
+/// finished, so nobody is told that the agent may still be working.
+#[tokio::test]
+async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
+    let (_temp, provider, binding) = client("while [ -f args ]; do sleep 0.05; done").await;
+    let first = intent(&binding, "first");
+    let turn = tokio::select! {
+        _ = provider.service.start_turn(&provider, &first, None) => {
+            panic!("the turn was confirmed without a thread")
+        }
+        turn = async {
+            loop {
+                if let Some(turn) = newest_page(&provider.service, &binding).await.active_turn {
+                    return turn;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => turn,
+    };
+    let journal = Journal::new(provider.service.clone(), &binding)
+        .await
+        .unwrap();
+    let (branch, commit) = (cloud::result_branch(&binding), "a".repeat(40));
+    let answer = AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::Assistant,
+        markdown: format!("Done.\n\nBranch `{branch}` at `{commit}`"),
+    };
+    append(&journal, &turn, [answer]).await.unwrap();
+    close_interrupted(&journal, &binding, &turn, None, "Dure restarted.")
+        .await
+        .unwrap();
+    let page = newest_page(&provider.service, &binding).await;
+    assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    assert_eq!(
+        cloud_results(&page),
+        [AgentCloudResultV1 {
+            branch,
+            commit,
+            state: AgentCloudResultStateV1::NotFetched,
+        }]
+    );
 }

@@ -90,8 +90,8 @@ where
     git_output_bound(project_root, arguments, stdin, &[]).await
 }
 
-/// Fetches one refspec from `origin`. Nobody watches it, so it never asks for
-/// a password in a window: a login Git can't use by itself fails.
+/// Fetches one refspec from `origin`. Nobody watches it, so neither Git nor SSH
+/// asks for a password: a login they can't use by themselves fails.
 pub(super) async fn git_fetch(
     project_root: &Path,
     refspec: &str,

@@ -1180,6 +1180,19 @@ describe("agent chat projection", () => {
 		// The start of the turn is on an earlier page.
 		expect(kinds([...rows.slice(1), ended])).toEqual(["turn", "provider_evidence"]);
 		expect(kinds(rows)).toEqual(["turn"]);
+		// It stays with its own turn when another follows.
+		const next = [
+			lifecycleRow(6, "turn_started", { turnId: "turn-2", clientMessageId: "message-2" }),
+			row(7),
+			lifecycleRow(8, "turn_completed", { turnId: "turn-2", clientMessageId: "message-2" }),
+		];
+		expect(kinds([result, ended, ...next])).toEqual(["provider_evidence", "turn"]);
+		const lost = lifecycleRow(5, "session_exited", ids);
+		expect(kinds([lifecycleRow(1, "session_ready"), ...rows, lost, ...next]).filter((kind) => kind !== "lifecycle")).toEqual([
+			"turn",
+			"provider_evidence",
+			"turn",
+		]);
 	});
 
 	// Its person pressed Stop and the provider ended without acting on it:

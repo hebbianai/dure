@@ -22,19 +22,18 @@ pub(crate) fn result_branch(binding: &AgentInteractionBindingV1) -> String {
 }
 
 /// Brings that branch into the project at `directory` if it is at `commit`,
-/// and says in the turn where the changes are.
+/// and says where the changes are.
 pub(crate) async fn bring_result(
     directory: &std::path::Path,
     branch: &str,
     commit: &str,
-) -> AgentTimelineItemBodyV1 {
+) -> AgentCloudResultV1 {
     let state = crate::workspace_git::bring_branch(directory, branch, commit).await;
-    dure_app::AgentCloudResultV1 {
+    AgentCloudResultV1 {
         branch: branch.to_owned(),
         commit: commit.to_owned(),
         state,
     }
-    .into_body()
 }
 
 /// Whether `provider` can stop a turn it runs in the cloud.
@@ -276,12 +275,12 @@ pub(crate) async fn resume(
         )
         .await
         .map_err(|_| unavailable())?;
-        codex_cloud::lost_client(
+        codex_cloud::close_interrupted(
             &journal,
+            binding,
             &turn,
             input,
             "Dure stopped while the turn was running.",
-            true,
         )
         .await
         .map_err(|_| unavailable())?;
@@ -369,12 +368,12 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 .await
                 .map_err(|_| unavailable())?
             {
-                codex_cloud::lost_client(
+                codex_cloud::close_interrupted(
                     &journal,
+                    &binding,
                     &turn,
                     input,
                     "Dure restarted while the turn was running.",
-                    binding.provider_conversation_ref.is_some(),
                 )
                 .await
                 .map_err(|_| unavailable())?;
