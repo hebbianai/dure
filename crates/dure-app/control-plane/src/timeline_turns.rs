@@ -44,11 +44,14 @@ impl RowTurns {
         });
         let before = match active {
             Some(active) => Some((&active.turn_id, &active.client_message_id)),
+            // Its end is here and its start is not. An end that no start
+            // explains says nothing about it.
             None => known.filter(|(_, message)| {
-                rows.find(|item| starts(item) || ends(item))
-                    .is_some_and(|edge| {
-                        ends(edge) && edge.client_message_id.as_ref() == Some(*message)
-                    })
+                let is_its_end = |item: &AgentTimelineItemDraftV1| {
+                    ends(item) && item.client_message_id.as_ref() == Some(*message)
+                };
+                rows.find(|item| starts(item) || is_its_end(item))
+                    .is_some_and(is_its_end)
             }),
         };
         let mut turns = Self {
