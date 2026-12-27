@@ -197,6 +197,8 @@ fn plan_command(program: &LaunchCommand, home: &Path, arguments: &[&str]) -> Com
         .env("GROK_DISABLE_AUTOUPDATER", "1")
         .args(arguments)
         .current_dir(home)
+        // Only its words tell a login it cannot use. They are never kept.
+        .capture_stderr(true)
         .on_output_limit(OutputLimitAction::TerminateProcessTree);
     command
 }
