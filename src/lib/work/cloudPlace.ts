@@ -197,6 +197,11 @@ export async function chooseCloudPlace(
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
 }
 
+/** The agent that started this Run hears nothing of how it ends. */
+export async function tellNoParent(operationId: string): Promise<void> {
+	await localRequester()("agent_spawn.child_result_policy.put", { schemaVersion: 1, operationId, notify: "none" });
+}
+
 /** The environments that `login` has published in the cloud, and the one the
  * agent was started with; no `catalog` while the provider can't say. */
 export async function readCloudStep(

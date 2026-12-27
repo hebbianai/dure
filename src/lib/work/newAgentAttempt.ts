@@ -188,7 +188,9 @@ export const keepNewAgentAttempt = inDurableTurn(
 	KEY,
 	(attempt: NewAgentAttempt, storage: AttemptStorage = localStorage) => {
 		const previous = readNewAgentAttempt(storage);
-		if (previous && previous.request.requestId !== attempt.request.requestId)
+		const { requestId } = attempt.request;
+		// A task that the cloud refused goes on here in the same place.
+		if (previous && previous.request.requestId !== requestId && hereKey(previous.request.requestId) !== requestId)
 			throw new Error(t("work.new.startPending"));
 		const serialized = JSON.stringify({
 			...attempt,
