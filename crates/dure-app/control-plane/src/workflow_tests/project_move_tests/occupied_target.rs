@@ -373,7 +373,10 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
 /// and idle sources (#3530).
 #[tokio::test]
 async fn provider_recovery_lists_blocked_profiles_and_refusal_names_alternative() {
-    use dure_app::{ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
+    use dure_app::{
+        ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+        ProviderRecoveryStore,
+    };
 
     let (root, _destination, mut state, runtime) = structured::fixture("codex", false, false).await;
     make_fixture_mutation_authority(&mut state);
