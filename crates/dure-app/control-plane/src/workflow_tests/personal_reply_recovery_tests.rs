@@ -62,16 +62,14 @@ async fn a_later_private_turn_cannot_replace_a_pending_answer() {
     }
 }
 
-async fn notify(start: &TerminalStart) {
+async fn notice_body(start: &TerminalStart) -> Value {
     tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let run = recorded(&start.state, "terminal-start").await;
-    let result = kept_notice_tests::notify(
-        &start.state,
-        json!({
-            "schemaVersion": 1, "text":"Agent notice","sender":{"agentId":run.plan.agent_id}
-        }),
-    )
-    .await;
+    json!({"schemaVersion": 1, "text":"Agent notice","sender":{"agentId":run.plan.agent_id}})
+}
+
+async fn notify(start: &TerminalStart) {
+    let result = kept_notice_tests::notify(&start.state, notice_body(start).await).await;
     assert!(result["result"]["kept"]["seq"].is_u64(), "{result}");
 }
 

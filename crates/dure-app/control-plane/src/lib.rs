@@ -313,7 +313,7 @@ const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
 pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
-static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());
+use workflow_tests::hmux_query::HMUX_TEST_QUERY_LOCK;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PERSISTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 // Response deadlines bound client waiting. request_execution keeps admitted,
