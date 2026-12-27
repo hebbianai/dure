@@ -15,7 +15,8 @@ use crate::peer::BackendProgram;
 use crate::pinned_keys::{PinnedKey, pinned_copy};
 use crate::{
     DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
-    RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references, ssh_route, ssh_script_arguments,
+    RuntimeConfig, SelectedProfile, ssh, ssh_arguments, ssh_references, ssh_route,
+    ssh_script_arguments,
 };
 
 pub enum PersistentConnection {
