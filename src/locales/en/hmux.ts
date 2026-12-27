@@ -1,9 +1,9 @@
 export const hmuxEnglishTranslations: Record<string, string> = {
 	"hmux.conversion.batchConfirm.deferredNote": " {n} sessions that cannot be converted now will remain unchanged.",
-	"hmux.conversion.replacementStartFailed": "Could not start the Hmux replacement",
+	"hmux.conversion.replacementStartFailed": "Could not start the replacement session",
 	"hmux.remote.openFailed": "Could not open a remote session on {host}: {detail}",
-	"hmux.conversion.batchConfirm.message": "Convert {n} sessions to managed. Each provider will stop in sequence and resume the same conversation in a new terminal epoch. Pane positions and conversation IDs will be preserved.{deferred} Continue?",
-	"hmux.conversion.confirm.message": "Converting to {target} stops the current provider and resumes the same conversation in a new terminal epoch. The pane position and conversation ID are preserved, but any running command is interrupted. Continue?",
+	"hmux.conversion.batchConfirm.message": "Convert {n} sessions to managed. Each provider will stop in sequence and resume the same conversation in a fresh terminal session. Pane positions and conversation IDs will be preserved.{deferred} Continue?",
+	"hmux.conversion.confirm.message": "Converting to {target} stops the current provider and resumes the same conversation in a fresh terminal session. The pane position and conversation ID are preserved, but any running command is interrupted. Continue?",
 	"hmux.conversion.eligibility.projectAmbiguous": "Multiple projects own this working directory, so it cannot be converted.",
 	"hmux.conversion.target.managed": "managed session",
 	"hmux.conversion.target.standalone": "standalone session",

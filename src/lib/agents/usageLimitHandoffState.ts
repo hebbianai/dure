@@ -54,7 +54,9 @@ export const usageLimitHandoffState = {
 			: undefined;
 	},
 	/** `target`: where the attempt asks to move the agent, so that its
-	 * arrival there can answer the failure when the attempt can't. */
+	 * arrival there can answer the failure when the attempt can't. An attempt
+	 * that names none, such as one that keeps the login, leaves the last
+	 * one's: that move may still get there. */
 	begin(
 		agentId: string,
 		failureAtMs: number,
@@ -68,7 +70,16 @@ export const usageLimitHandoffState = {
 					prior.result.kind !== "failed"))
 		)
 			return undefined;
-		const attempt = { agentId, failureAtMs, ...(target && { target }) };
+		const goesTo =
+			target ??
+			(prior?.attempt.failureAtMs === failureAtMs
+				? prior.attempt.target
+				: undefined);
+		const attempt = {
+			agentId,
+			failureAtMs,
+			...(goesTo && { target: goesTo }),
+		};
 		episodes.set(agentId, { attempt, result: { kind: "pending" } });
 		publish();
 		return attempt;
@@ -101,10 +112,13 @@ export const usageLimitHandoffState = {
 	},
 	/** Takes up the failure whose last move failed, for a move that names
 	 * none, such as the account menu's. */
-	beginAgain(agentId: string): HandoffAttempt | undefined {
+	beginAgain(
+		agentId: string,
+		target?: HandoffTarget,
+	): HandoffAttempt | undefined {
 		const prior = episodes.get(agentId);
 		return prior?.result.kind === "failed"
-			? this.begin(agentId, prior.attempt.failureAtMs)
+			? this.begin(agentId, prior.attempt.failureAtMs, target)
 			: undefined;
 	},
 	/** Runs an account move and records how it answered the attempt. One that

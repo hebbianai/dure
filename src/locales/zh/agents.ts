@@ -790,7 +790,7 @@ export const agents: Record<string, string> = {
 	"agents.delegate.instructions": "任务说明",
 	"agents.delegate.instructionsPlaceholder": "描述工作器的执行范围和完成条件。",
 	"agents.delegate.instructionsTooLarge": "任务说明必须是不超过 16 KiB 的文本。",
-	"agents.delegate.localManagedOnly": "只有本地 Hmux 托管会话可以委派任务。",
+	"agents.delegate.localManagedOnly": "只有本地托管会话可以委派任务。",
 	"agents.delegate.lostResponseRetryHint": "此请求的响应已中断。请保持输入不变并使用同一回执重试。",
 	"agents.delegate.noCapableProvider": "未找到可用于委派的提供方。",
 	"agents.delegate.noEligiblePane": "没有可分配的现有代理窗格。",

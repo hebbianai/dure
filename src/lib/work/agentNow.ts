@@ -18,7 +18,7 @@ import type { Agent } from "@/types";
 
 /** The error that an agent's Host, or a Chat's backend, reports of it. */
 export interface AgentReportedError {
-	/** When it began, where they say so. A Chat's backend doesn't yet. */
+	/** When it began, where they say so: an older Host or backend doesn't. */
 	sinceMs?: number;
 	/** No turn failed: a Chat's message waits, and only a person can start its
 	 * runtime again (`DureAgentActivityV1.wait`). */

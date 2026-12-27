@@ -68,6 +68,16 @@ describe("dure run on a host that keeps its agent from working", () => {
     expect(warning.message).toMatch(/a person starts a Claude terminal agent on it in the Dure app and answers Yes there\.$/);
   });
 
+  it("asks about a Claude agent a script starts as about a start nobody attends", async () => {
+    const receipt = canonicalNativeReceipt(request({ providerId: "claude" }));
+    const backend = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: [HOST_CHECK_CAPABILITY] } } };
+    const requestBackend = vi.fn(async () => ({ result: answer({ code: "code_mode_not_agreed" })(receipt.operationId) }));
+    const warnings = await readHostWarnings({ backend, requestBackend, receipt, unattended: true });
+    expect(warnings.map(({ code }) => code)).toEqual(["code_mode_not_agreed"]);
+    expect(requestBackend.mock.calls[0][1]).toMatchObject({ body: { unattended: true },
+      requiredCapabilities: [HOST_CHECK_CAPABILITY, "agent_spawn.unattended.v1"] });
+  });
+
   it.each([
     ["finds nothing", answer()],
     ["names what only a newer CLI explains", answer({ code: "some_later_warning" })],
