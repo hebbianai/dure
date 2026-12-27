@@ -18,8 +18,9 @@ use dure_app::{
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
-    LimitMessage, ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
-    read_limit_message_roots, read_session_model_roots, read_session_settings_roots,
+    ApiError, LimitMessage, ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
+    read_api_error_roots, read_limit_message_roots, read_session_model_roots,
+    read_session_settings_roots,
 };
 
 use super::ServiceState;
@@ -267,6 +268,18 @@ pub(crate) async fn limit_message(
     conversation: &str,
 ) -> Option<LimitMessage> {
     recorded_since_relaunch(state, source, conversation, read_limit_message_roots)
+        .await
+        .flatten()
+}
+
+/// Claude's message that an API error ended `conversation`'s latest turn,
+/// where nothing ran since, read as [`limit_message`] is (#4529).
+pub(crate) async fn api_error(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<ApiError> {
+    recorded_since_relaunch(state, source, conversation, read_api_error_roots)
         .await
         .flatten()
 }

@@ -197,6 +197,7 @@ export function projectProviderCliUpdateNotice(
 	}
 	upsertUpdateNotice({
 		sourceRef: PROVIDER_CLI_UPDATE_SOURCE_REF,
+		providerUpdates: result.updates.map((update) => update.provider),
 		revision: JSON.stringify(
 			result.updates.map((update) => [
 				update.provider,
@@ -217,7 +218,7 @@ export function projectProviderCliUpdateNotice(
 			progressLabel: { key: "updates.agentTooling.openingSettings" },
 			completion: "retain",
 			run: () => {
-				openSettingsPage("providers");
+				openSettingsPage("providers", { provider: result.updates[0].provider });
 			},
 		},
 	});

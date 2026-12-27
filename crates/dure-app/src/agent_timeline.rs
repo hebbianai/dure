@@ -914,6 +914,10 @@ pub struct CodexCloudContactLostV1 {
     kind: String,
     pub reason: String,
     pub cause: String,
+    /// Which cause of Dure's own it is, for a reader to say in the person's
+    /// language. What Codex reported has none, nor has an older record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause_code: Option<String>,
     /// Whether the cloud thread's ID is known, so that a message continues it.
     pub resumable: bool,
     /// Whether Dure asks the thread for the missed answer by itself, once the
@@ -928,6 +932,10 @@ pub struct CodexCloudContactLostV1 {
 pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
 
 impl CodexCloudContactLostV1 {
+    pub const RESTARTED: &str = "Dure restarted while the turn was running.";
+    pub const UNRECORDED: &str = "Dure could not record the output of Codex CLI.";
+    pub const UNCONFIRMED: &str = "Codex Cloud did not confirm the turn.";
+
     #[must_use]
     pub fn new(cause: &str, resumable: bool) -> Self {
         let next = if resumable {
@@ -939,6 +947,12 @@ impl CodexCloudContactLostV1 {
             kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
             cause: cause.into(),
+            cause_code: match cause {
+                Self::RESTARTED => Some("restarted".into()),
+                Self::UNRECORDED => Some("unrecorded".into()),
+                Self::UNCONFIRMED => Some("unconfirmed".into()),
+                _ => None,
+            },
             resumable,
             followed: false,
         }
@@ -2087,6 +2101,21 @@ fn invalid<T>(field: &'static str, reason: &'static str) -> Result<T, DomainStor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_cloud_turn_names_a_cause_of_dures_own_by_code() {
+        let restarted = CodexCloudContactLostV1::followed(CodexCloudContactLostV1::RESTARTED);
+        assert_eq!(restarted.cause_code.as_deref(), Some("restarted"));
+        let mut stored = serde_json::to_value(&restarted).unwrap();
+        assert_eq!(stored["cause"], CodexCloudContactLostV1::RESTARTED);
+        // What Codex reported stays in its own words, as in an older record.
+        let reported = CodexCloudContactLostV1::new("Codex CLI ended with exit status: 1.", true);
+        assert_eq!(reported.cause_code, None);
+        stored.as_object_mut().unwrap().remove("cause_code");
+        let older: CodexCloudContactLostV1 = serde_json::from_value(stored).unwrap();
+        assert_eq!(older.cause_code, None);
+        assert_eq!(older.reason, restarted.reason);
+    }
 
     #[test]
     fn lost_acknowledgements_are_classified_by_error_code_only() {

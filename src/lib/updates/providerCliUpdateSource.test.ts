@@ -13,6 +13,9 @@ import {
 	updateNoticeSnapshot,
 } from "@/lib/updates/updateNotice";
 
+const settings = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/settings/settingsBus", () => ({openSettingsPage:settings}));
+
 function preflight(overrides: Partial<ProviderPreflight>): ProviderPreflight {
 	return {
 		provider: "claude",
@@ -229,6 +232,12 @@ describe("projectProviderCliUpdateNotice", () => {
 			JSON.stringify([["claude", "2.1.252", "2.1.258"]]),
 		);
 		expect(snapshot.notices[0]?.description).toContain("2.1.252 → 2.1.258");
+	});
+
+	it("opens the updated provider directly from the notice", async () => {
+		projectProviderCliUpdateNotice({ updates: [{...sample,provider:"codex"}], indeterminate: [] });
+		await updateNoticeSnapshot().notices[0].primaryAction.run();
+		expect(settings).toHaveBeenCalledWith("providers",{provider:"codex"});
 	});
 
 	it("clears the notice when no updates remain", () => {

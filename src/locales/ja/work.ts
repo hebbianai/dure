@@ -289,4 +289,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmAction": "整理する",
 	"work.list.finished.cleaning": "{total} 件中 {done} 件を整理中…",
 	"work.list.finished.cleanUpPartialFailed": "完了済みのエージェント {total} 件中 {failed} 件を削除できませんでした。もう一度お試しください。",
+	"work.importSession.action": "過去の CLI セッションを取り込む…",
+	"work.importSession.title": "過去の CLI セッションを取り込む",
+	"work.importSession.description": "このコンピューターまたは接続中の SSH ホストにある過去の Claude Code、Codex、Gemini CLI セッションを参照して再開します。",
 };

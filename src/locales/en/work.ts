@@ -290,4 +290,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.list.finished.confirmAction": "Clean up",
 	"work.list.finished.cleaning": "Cleaning up {done} of {total}…",
 	"work.list.finished.cleanUpPartialFailed": "Could not remove {failed} of {total} finished agents. Try again.",
+	"work.importSession.action": "Import past CLI session…",
+	"work.importSession.title": "Import past CLI session",
+	"work.importSession.description": "Browse and resume past Claude Code, Codex, or Gemini CLI sessions from this computer or connected SSH hosts.",
 };

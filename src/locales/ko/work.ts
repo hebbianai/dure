@@ -289,4 +289,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmAction": "정리하기",
 	"work.list.finished.cleaning": "{total}개 중 {done}개 정리 중…",
 	"work.list.finished.cleanUpPartialFailed": "완료된 에이전트 {total}개 중 {failed}개를 제거하지 못했습니다. 다시 시도하세요.",
+	"work.importSession.action": "이전 CLI 세션 가져오기…",
+	"work.importSession.title": "이전 CLI 세션 가져오기",
+	"work.importSession.description": "이 컴퓨터나 연결된 SSH 호스트의 이전 Claude Code, Codex, Gemini CLI 세션을 찾아 이어서 진행합니다.",
 };

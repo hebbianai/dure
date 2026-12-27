@@ -156,12 +156,52 @@ pub enum ProfileTransport {
     },
 }
 
+impl ProfileTransport {
+    /// Where a backend on this computer listens
+    /// ([`ProfileEndpoint::local_address`]). Nothing for a server's.
+    #[must_use]
+    pub fn local_address(&self) -> Option<&Path> {
+        match self {
+            Self::Local { endpoint } => endpoint.local_address(),
+            Self::Ssh { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProfileEndpoint {
     UnixSocket { path: PathBuf },
     WindowsNamedPipe { name: String },
     Tcp { host: String, port: u16 },
+}
+
+impl ProfileEndpoint {
+    /// Where a backend on this computer listens: the path of its socket, and
+    /// on Windows the name of its pipe. Nothing for an endpoint that no
+    /// backend has on this system.
+    #[must_use]
+    pub fn local_address(&self) -> Option<&Path> {
+        #[cfg(unix)]
+        return match self {
+            Self::UnixSocket { path } => Some(path.as_path()).filter(|path| is_socket_path(path)),
+            Self::WindowsNamedPipe { .. } | Self::Tcp { .. } => None,
+        };
+        #[cfg(windows)]
+        match self {
+            Self::WindowsNamedPipe { name } => {
+                Some(Path::new(name)).filter(|name| crate::local_stream::is_pipe_of_a_backend(name))
+            }
+            Self::UnixSocket { .. } | Self::Tcp { .. } => None,
+        }
+    }
+}
+
+/// Whether `path` can be a socket on a macOS or Linux computer, whichever
+/// system asks.
+fn is_socket_path(path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    path.starts_with('/') && path.len() <= 1_024 && !path.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -390,15 +430,8 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
         ));
     }
     match (&profile.transport, &profile.auth, &profile.trust) {
-        (
-            ProfileTransport::Local {
-                endpoint: ProfileEndpoint::UnixSocket { path },
-            },
-            ProfileAuth::Peer,
-            ProfileTrust::LocalPeer,
-        ) if path.is_absolute()
-            && path.to_string_lossy().len() <= 1_024
-            && !path.to_string_lossy().chars().any(char::is_control) =>
+        (ProfileTransport::Local { endpoint }, ProfileAuth::Peer, ProfileTrust::LocalPeer)
+            if endpoint.local_address().is_some() =>
         {
             Ok(())
         }
@@ -448,9 +481,7 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
         ) if valid_ssh_host(host)
             && *port > 0
             && valid_ssh_user(user)
-            && path.is_absolute()
-            && path.to_string_lossy().len() <= 1_024
-            && !path.to_string_lossy().chars().any(char::is_control)
+            && is_socket_path(path)
             && profile
                 .expected
                 .capabilities
