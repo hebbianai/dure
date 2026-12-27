@@ -2353,6 +2353,7 @@ mod native {
             AgentNativeFailureObservationV1 {
                 failure: &reset_failure("attention-6", 400_000),
                 last_turn_finished_at_ms: Some(resume_at_ms),
+                passes: false,
             },
         )
         .await
@@ -2366,6 +2367,7 @@ mod native {
             AgentNativeFailureObservationV1 {
                 failure: &reset_failure("attention-7", 400_000),
                 last_turn_finished_at_ms: Some(resume_at_ms + 1),
+                passes: false,
             },
         )
         .await

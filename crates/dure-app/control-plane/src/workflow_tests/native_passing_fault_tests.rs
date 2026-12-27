@@ -1,0 +1,320 @@
+//! A Claude terminal Agent whose turn a passing fault cut off goes on by
+//! itself in the same terminal (#4529): after a short wait, only while the
+//! provider answers, a few times in a row, and never over a person.
+
+use dure_app::{AgentNativeRecoveryContinuationV1, AgentRecoveryStopV1, AgentRecoveryStore as _};
+use serde_json::{Value, json};
+
+use super::native_limit_dialog_tests::{CLAUDE, Claude, claude};
+use super::*;
+use crate::agent_recovery::AgentRecoveryHoldV1;
+use crate::agent_recovery::passing_fault::{PROVIDER, is_repaired};
+use crate::host_pass::tests::resting;
+
+const MINUTE_MS: i64 = 60_000;
+
+/// What Claude writes where an API error ended its turn `ago_ms` ago.
+fn api_error(error: &str, status: Option<u16>, ago_ms: i64) -> Value {
+    let at = chrono::DateTime::from_timestamp_millis(now_ms().unwrap() - ago_ms).unwrap();
+    json!({"type": "assistant", "uuid": "error-1", "timestamp": at.to_rfc3339(),
+        "isApiErrorMessage": true, "error": error, "apiErrorStatus": status,
+        "isSidechain": false, "message": {"role": "assistant", "model": "<synthetic>",
+            "content": [{"type": "text", "text": "API Error: Connection lost mid-response. \
+                The response above may be incomplete."}]}})
+}
+
+/// The Host of a turn that settled on a provider error, as `attention`.
+fn provider_error(attention: &str) -> Value {
+    let mut state = resting(3);
+    state["attention"] = "error".into();
+    state["attention_id"] = attention.into();
+    state["turn_failure"] = "provider_error".into();
+    state
+}
+
+/// The computer is on a network over which nothing reaches the provider.
+fn network_is_gone() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    PROVIDER.set(Some(format!("http://{}", listener.local_addr().unwrap())));
+}
+
+/// The computer is on a new network, over which the provider answers at an
+/// address of its own, though only with a refusal, since nobody logs in.
+async fn new_network() -> tokio::net::TcpListener {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    PROVIDER.set(Some(format!("http://{}", listener.local_addr().unwrap())));
+    listener
+}
+
+async fn answer_each(listener: tokio::net::TcpListener) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let read = stream.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..read]).to_lowercase();
+        assert!(!request.contains("authorization"), "{request}");
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    }
+}
+
+/// A Claude Agent with no recovery policy whose connection was just lost.
+async fn cut_off() -> Claude {
+    tokio::spawn(answer_each(new_network().await));
+    let mut claude = claude().await;
+    claude.prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed; 6]);
+    claude.hosts.state.workflow_prompt_deliverer = Arc::new(claude.prompts.clone());
+    claude.record(&[api_error("server_error", None, 1_000)]);
+    claude.show(provider_error("cut-1"));
+    claude
+}
+
+impl Claude {
+    /// The wait of the Agent's open attempts is over.
+    async fn wait_is_over(&self) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state().store.database_path()),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_recoveries \
+             SET record_json = json_set(record_json, '$.resumeAtMs', ?1) \
+             WHERE json_extract(record_json, '$.continuation.state') = 'not_started'",
+        )
+        .bind(now_ms().unwrap() - 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    /// Whether the agent that started this one hears nothing of its error,
+    /// first seen `ago_ms` ago.
+    async fn is_no_news(&self, ago_ms: i64) -> bool {
+        let runtime = crate::run_links::child_runtime(self.state(), &self.agent_id)
+            .await
+            .unwrap();
+        let crate::run_links::ChildRuntime::Terminal(selection, authority) = runtime else {
+            panic!("the agent runs in a terminal");
+        };
+        let host =
+            crate::agent_final_response::inspect_terminal(self.state(), &selection, &authority)
+                .await
+                .unwrap()
+                .unwrap();
+        let now = now_ms().unwrap();
+        is_repaired(self.state(), &self.agent_id, &host, now - ago_ms, now)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
+    let claude = cut_off().await;
+    let before = now_ms().unwrap();
+    let Ok(AgentRecoveryHoldV1::WaitsUntil(at)) = claude.advance().await else {
+        panic!("the attempt waits");
+    };
+    let after = now_ms().unwrap();
+    assert!((before + 15_000..=after + 25_000).contains(&at));
+    // Another look, as after a restart of the backend, keeps the same wait.
+    assert_eq!(
+        claude.advance().await,
+        Ok(AgentRecoveryHoldV1::WaitsUntil(at))
+    );
+    assert!(claude.prompts.requests().is_empty());
+    assert!(claude.is_no_news(MINUTE_MS).await);
+    // Clients show each listed wait as a usage limit.
+    assert!(
+        claude
+            .state()
+            .store
+            .agent_recovery_waits()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    claude.wait_is_over().await;
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    let typed = claude.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.terminal_epoch, "g-terminal");
+    assert_eq!(
+        typed[0].handoff,
+        "Your last answer was cut off by a lost connection or a fault at the provider. Continue \
+         where you left off; before you run a command again that you had started, check what it \
+         has done."
+    );
+    // The Host still shows the error until the prompt starts its turn.
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(claude.prompts.requests().len(), 1);
+}
+
+/// A laptop moved to another network: the answers of all its agents were cut,
+/// and none goes on before the new network reached the provider once.
+#[tokio::test]
+async fn after_a_change_of_network_every_agent_goes_on_once_the_provider_answers() {
+    let mut claude = cut_off().await;
+    let names = ["g", "h", "i"];
+    for name in &names[1..] {
+        claude
+            .hosts
+            .add_on(
+                name,
+                CLAUDE,
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: claude.login.reference_id.clone(),
+                    credential_generation: Some(claude.login.credential_generation.clone()),
+                },
+                None,
+            )
+            .await;
+        fs::copy(
+            &claude.transcript,
+            claude
+                .transcript
+                .with_file_name(format!("{name}-conversation.jsonl")),
+        )
+        .unwrap();
+        claude.hosts.inspect(name, CLAUDE, &provider_error("cut-1"));
+        claude.hosts.show(name, provider_error("cut-1"));
+    }
+    let agents = names.map(|name| AgentIdV1::new(name).unwrap());
+    for agent_id in &agents {
+        let hold = crate::agent_recovery::advance(claude.state(), agent_id).await;
+        assert!(
+            matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+            "{hold:?}"
+        );
+    }
+    claude.wait_is_over().await;
+
+    network_is_gone();
+    for agent_id in &agents {
+        let now = now_ms().unwrap();
+        let hold = crate::agent_recovery::advance(claude.state(), agent_id).await;
+        assert!(
+            matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(at)) if at >= now + 15_000),
+            "{hold:?}"
+        );
+    }
+    assert!(claude.prompts.requests().is_empty());
+    assert!(claude.is_no_news(MINUTE_MS).await);
+
+    tokio::spawn(answer_each(new_network().await));
+    for agent_id in &agents {
+        assert_eq!(
+            crate::agent_recovery::advance(claude.state(), agent_id).await,
+            Ok(AgentRecoveryHoldV1::Owned)
+        );
+    }
+    let told = claude
+        .prompts
+        .requests()
+        .iter()
+        .map(|request| request.session.session_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(told, ["g-session", "h-session", "i-session"]);
+}
+
+#[tokio::test]
+async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
+    let mut claude = cut_off().await;
+    let mut waits = Vec::new();
+    for attempt in 1..=5 {
+        claude.show(provider_error(&format!("cut-{attempt}")));
+        let now = now_ms().unwrap();
+        let Ok(AgentRecoveryHoldV1::WaitsUntil(at)) = claude.advance().await else {
+            panic!("try {attempt} waits");
+        };
+        waits.push((at - now) / 1_000);
+        claude.wait_is_over().await;
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+        assert_eq!(claude.prompts.requests().len(), attempt);
+    }
+    for (waited, least) in waits.iter().zip([15, 60, 300, 900, 1_800]) {
+        assert!((least..=least + 11).contains(waited), "{waits:?}");
+    }
+    claude.show(provider_error("cut-6"));
+    assert!(claude.is_no_news(0).await);
+    assert!(claude.advance().await.is_err());
+    assert_eq!(
+        claude.attempts().await.last().unwrap().stopped,
+        Some(AgentRecoveryStopV1::Exhausted)
+    );
+    assert!(!claude.is_no_news(0).await);
+    assert_eq!(claude.prompts.requests().len(), 5);
+
+    // Once a turn completed, the next fault is a first one again.
+    let mut later = provider_error("cut-7");
+    later["turn_completed_count"] = "2".into();
+    claude.show(later);
+    let now = now_ms().unwrap();
+    assert!(
+        matches!(claude.advance().await, Ok(AgentRecoveryHoldV1::WaitsUntil(at))
+            if at <= now + MINUTE_MS)
+    );
+}
+
+/// The Host calls each of these a provider error too.
+#[tokio::test]
+async fn an_error_that_does_not_pass_or_is_old_is_left_to_a_person() {
+    for record in [
+        api_error("invalid_request", Some(400), 1_000),
+        api_error("unknown", None, 1_000),
+        api_error("server_error", None, 61 * MINUTE_MS),
+    ] {
+        let claude = cut_off().await;
+        claude.record(std::slice::from_ref(&record));
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert!(claude.attempts().await.is_empty(), "{record}");
+        assert!(claude.is_no_news(0).await);
+        assert!(!claude.is_no_news(MINUTE_MS).await, "{record}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_typed_over_a_person() {
+    // Text waits at the prompt.
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    claude.wait_is_over().await;
+    let shown = claude
+        .state()
+        .store
+        .database_path()
+        .parent()
+        .unwrap()
+        .join("show-g-session");
+    let mut host: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
+    host["controllerInputPending"] = true.into();
+    fs::write(&shown, host.to_string()).unwrap();
+    claude.advance().await.unwrap();
+    assert!(claude.prompts.requests().is_empty());
+
+    // Their own message made the agent go on, and its turn completed.
+    let mut claude = cut_off().await;
+    claude.advance().await.unwrap();
+    claude.wait_is_over().await;
+    let mut working = resting(4);
+    working["activity"] = "working".into();
+    claude.show(working);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    claude.record(&[json!({"type": "user", "message": {"content": "go on"}})]);
+    claude.show(resting(5));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    let [attempt] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(attempt.provider_id.as_str(), CLAUDE);
+    assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert_eq!(
+        attempt.continuation,
+        AgentNativeRecoveryContinuationV1::NotStarted
+    );
+    assert!(claude.prompts.requests().is_empty());
+}
