@@ -71,7 +71,8 @@ it("asks where the agent was to appear, and copies nothing by itself", async () 
 	// No line breaks inside a name.
 	const whole = (place: HTMLElement) =>
 		Array.from(place.querySelectorAll(".whitespace-nowrap"), (name) => name.textContent);
-	expect(whole(status)).toEqual(["“Work”", "build-box"]);
+	// Each language has its own order.
+	expect(whole(status).sort()).toEqual(["build-box", "“Work”"]);
 	expect(whole(signIn())).toEqual(["build-box"]);
 	expect(screen.getByText(t("agents.serverSignIn.shared"))).toBeTruthy();
 	expect(screen.getAllByRole("button")).toEqual([signIn(), copy()]);
