@@ -10,7 +10,7 @@ use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore,
     ProviderCredentialProfileV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
-    ProviderRecoverySignedOutV1,
+    ProviderRecoverySignedOutV1, ProviderRecoveryStore,
 };
 use dure_hub_protocol::HubCatalog;
 use dure_hub_protocol::agent_spawn::{Ask, CAPABILITY, Failure, MAX_ANSWER_BYTES, MAX_CHOICES};
@@ -439,8 +439,8 @@ fn bound_offer(offer: &mut Value) {
 /// Observes registered logins for the New-agent account list within `timeout`.
 /// If live provider sign-in checks do not answer in time, falls back to what
 /// this host's stored usage records and Agent sign-out reports already say.
-async fn observe_accounts_for_offer<S: DomainStore>(
-    profiles: &crate::provider_credential_profile::ProviderCredentialProfileService<S>,
+async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
+    profiles: &crate::provider_credential_profile::ProviderCredentialProfileRegistry<S>,
     provider: &ProviderIdV1,
     chosen: &[ProviderCredentialProfileV1],
     signed_out_reports: Vec<ProviderRecoverySignedOutV1>,
@@ -506,7 +506,7 @@ mod tests {
     use super::*;
     use crate::provider_credential_profile::{
         ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
-        ProviderCredentialProfileService,
+        ProviderCredentialProfileRegistry,
     };
     use crate::provider_login_observation::{
         LoginSignedOutV1, ProviderLoginObservationV1, SignedOutObservation, StoredLoginV1,
@@ -587,17 +587,22 @@ mod tests {
             credential_generation: "credential-v2-work".into(),
         };
         store
-            .register_provider_credential_profile(&ProviderCredentialProfileRegistrationV1 {
-                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
-                profile: profile.clone(),
-                profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
-                    "claude-work",
-                )
-                .unwrap(),
-            })
+            .register_provider_credential_profile(
+                None,
+                &ProviderCredentialProfileRegistrationV1 {
+                    profile: profile.clone(),
+                    profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
+                        &provider,
+                        "claude-work",
+                    )
+                    .unwrap(),
+                    profile_device: 1,
+                    profile_inode: 1,
+                },
+            )
             .await
             .unwrap();
-        let service = ProviderCredentialProfileService::with_launch_preparer(
+        let service = ProviderCredentialProfileRegistry::with_launch_preparer(
             dure_home,
             store,
             Arc::new(HangingSignInCheck),

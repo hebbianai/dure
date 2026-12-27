@@ -1021,6 +1021,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 checked_at_ms: NOW_MS,
                 error: Some("claude_usage_rate_limited".into()),
             }),
+            signed_out: None,
             last_renewal: Some(LoginRenewalV1 {
                 requested_at_ms: (NOW_S - 30) * 1000,
                 outcome: "stillExpired".into(),
