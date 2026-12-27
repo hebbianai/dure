@@ -764,7 +764,14 @@ async fn an_unreadable_handover_still_hands_on_a_persons_messages() {
         store.context_actions().await.unwrap(),
         std::slice::from_ref(&job.agent)
     );
-    let left = store.context_action(&job.agent).await.unwrap().unwrap();
+    // Readers that find it together must all see the messages: a worker that
+    // saw none would stop watching.
+    let (left, other) = tokio::join!(
+        store.context_action(&job.agent),
+        store.context_action(&job.agent)
+    );
+    let left = left.unwrap().unwrap();
+    assert_eq!(other.unwrap().as_ref(), Some(&left));
     assert_eq!(left.step, crate::ContextStep::Draining);
     assert_eq!(left.messages, job.messages);
     assert_eq!(left.terminal, job.terminal);

@@ -153,75 +153,78 @@ impl SqliteDomainStore {
         &self,
         id: &AgentIdV1,
     ) -> Result<Option<ContextAction>, DomainStoreErrorV1> {
-        let Some((raw, chat, terminal, key, asked_at_ms)) =
-            sqlx::query_as::<_, (String, Option<String>, Option<String>, String, i64)>(
-                "SELECT record_json,chat,terminal,input_id,asked_at_ms
+        loop {
+            let Some((raw, chat, terminal, key, asked_at_ms)) =
+                sqlx::query_as::<_, (String, Option<String>, Option<String>, String, i64)>(
+                    "SELECT record_json,chat,terminal,input_id,asked_at_ms
                 FROM agent_context_actions WHERE agent_id=?1
                 AND (chat IS NOT NULL OR terminal IS NOT NULL)",
-            )
-            .bind(id.as_str())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(error)?
-        else {
-            return Ok(None);
-        };
-        if let Ok(action) = serde_json::from_str::<ContextAction>(&raw) {
-            return Ok(Some(action));
-        }
-        let chat = chat.and_then(|s| AgentInteractionSessionIdV1::new(s).ok());
-        // What a person wrote must still arrive. An unknown record without
-        // messages stays intact for a newer reader. Detach its queue fence
-        // once, even if several readers discover it together.
-        let messages = kept_messages(&raw);
-        let left = (!messages.is_empty()).then(|| ContextAction {
-            asked_at_ms,
-            progress_at_ms: asked_at_ms,
-            attempts: 0,
-            waiting: false,
-            agent: id.clone(),
-            revision: 0,
-            conversation: String::new(),
-            chat: chat.clone(),
-            terminal,
-            key: key.clone(),
-            compact: false,
-            earlier: BTreeSet::new(),
-            messages,
-            step: ContextStep::Draining,
-        });
-        let record = left
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| serialization("agent_context_action", e))?;
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(error)?;
-        let changed = sqlx::query(
-            "UPDATE agent_context_actions SET active=0,
+                )
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(error)?
+            else {
+                return Ok(None);
+            };
+            if let Ok(action) = serde_json::from_str::<ContextAction>(&raw) {
+                return Ok(Some(action));
+            }
+            let chat = chat.and_then(|s| AgentInteractionSessionIdV1::new(s).ok());
+            // What a person wrote must still arrive. An unknown record without
+            // messages stays intact for a newer reader. Detach its queue fence
+            // once, even if several readers discover it together.
+            let messages = kept_messages(&raw);
+            let left = (!messages.is_empty()).then(|| ContextAction {
+                asked_at_ms,
+                progress_at_ms: asked_at_ms,
+                attempts: 0,
+                waiting: false,
+                agent: id.clone(),
+                revision: 0,
+                conversation: String::new(),
+                chat: chat.clone(),
+                terminal,
+                key: key.clone(),
+                compact: false,
+                earlier: BTreeSet::new(),
+                messages,
+                step: ContextStep::Draining,
+            });
+            let record = left
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| serialization("agent_context_action", e))?;
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(error)?;
+            let changed = sqlx::query(
+                "UPDATE agent_context_actions SET active=0,
             chat=CASE WHEN ?3 IS NOT NULL THEN chat END,
             terminal=CASE WHEN ?3 IS NOT NULL THEN terminal END,
             record_json=COALESCE(?3,record_json)
             WHERE agent_id=?1 AND record_json=?2 AND (chat IS NOT NULL OR terminal IS NOT NULL)",
-        )
-        .bind(id.as_str())
-        .bind(raw)
-        .bind(record)
-        .execute(&mut *tx)
-        .await
-        .map_err(error)?;
-        if changed.rows_affected() == 0 {
-            return Ok(None);
+            )
+            .bind(id.as_str())
+            .bind(raw)
+            .bind(record)
+            .execute(&mut *tx)
+            .await
+            .map_err(error)?;
+            if changed.rows_affected() == 0 {
+                // Another reader set it aside first. Its messages may still wait.
+                continue;
+            }
+            if let Some(session) = &chat {
+                withdraw_on(&mut tx, session, &key).await?;
+            }
+            tx.commit().await.map_err(error)?;
+            log::warn!("Set aside an unreadable context action for agent {id}");
+            return Ok(left);
         }
-        if let Some(session) = &chat {
-            withdraw_on(&mut tx, session, &key).await?;
-        }
-        tx.commit().await.map_err(error)?;
-        log::warn!("Set aside an unreadable context action for agent {id}");
-        Ok(left)
     }
 
     /// A cancel racing with the Chat drain may win only before the claim.
