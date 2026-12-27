@@ -269,7 +269,7 @@ fn input_that_never_arrives_is_still_a_failed_hook() {
 }
 
 #[test]
-fn pre_compact_is_always_silent_and_never_waits_for_a_slow_host() {
+fn pre_compact_without_a_readable_summary_is_silent_even_for_a_slow_host() {
     for (source, runtime) in [
         ("auto", ANSWERING),
         ("manual", Runtime::Unnamed),
@@ -289,6 +289,161 @@ fn pre_compact_is_always_silent_and_never_waits_for_a_slow_host() {
         assert!(run.elapsed < Duration::from_secs(1), "{:?}", run.elapsed);
         if source == "auto" {
             assert_eq!(run.reported, ["PreCompact"]);
+        }
+    }
+}
+
+#[path = "../../../../src-tauri/src/managed_hook_rendering.rs"]
+mod managed_hook_rendering;
+
+#[test]
+fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
+    use serde_json::json;
+    let instruction = include_str!("../../resources/claude-compact-instruction.txt").trim();
+    assert!(!instruction.is_empty() && instruction.chars().count() < 10_000);
+    let summary = |n| {
+        json!({"type":"user", "sessionId":"current", "isCompactSummary":true,
+        "message":{"role":"user", "content":"가".repeat(n)}})
+        .to_string()
+    };
+    let long = summary(100_001);
+    let exact = summary(100_000);
+    let old = format!("{long}\n{exact}\n");
+    let broken = format!("{long}\n{{\"isCompactSummary\":");
+    let far = format!(
+        "{long}\n{}",
+        json!({"type":"assistant","message":{"content":"x".repeat(5*1024*1024)}})
+    );
+    let other = long.replace("current", "other");
+    let tail = format!(
+        "{long}\n{}\n",
+        json!({"type":"assistant","message":{"content":"y".repeat(80_000)}})
+    );
+    let blocks = json!({"type":"user","isCompactSummary":true,"message":{"content":[
+        {"type":"text","text":"👋".repeat(100_001)}]}})
+    .to_string();
+    let cases = [
+        ("automatic", long.as_str(), json!({}), true),
+        (
+            "manual",
+            &tail,
+            json!({"trigger":"manual","custom_instructions":""}),
+            true,
+        ),
+        ("blocks", &blocks, json!({}), true),
+        ("exact", &exact, json!({}), false),
+        ("latest", &old, json!({}), false),
+        (
+            "own words",
+            &long,
+            json!({"custom_instructions":"keep this"}),
+            false,
+        ),
+        ("spaces", &long, json!({"custom_instructions":" "}), false),
+        (
+            "invalid instructions",
+            &long,
+            json!({"custom_instructions":false}),
+            false,
+        ),
+        ("child", &long, json!({"agent_id":"sub"}), false),
+        ("other session", &other, json!({}), false),
+        (
+            "no flag",
+            r#"{"type":"user","message":{"content":"ordinary"}}"#,
+            json!({}),
+            false,
+        ),
+        ("broken", &broken, json!({}), false),
+        ("over budget", &far, json!({}), false),
+        (
+            "unreadable",
+            "",
+            json!({"transcript_path":"/nonexistent/record"}),
+            false,
+        ),
+        ("refused", &long, json!({}), false),
+    ];
+    let scope = tempfile::tempdir().unwrap();
+    let root = scope.path();
+    let transcript = root.join("current.jsonl");
+    for (case, record, extra, ask) in cases {
+        std::fs::write(&transcript, record).unwrap();
+        let (runtime, _) = fake_runtime(
+            root,
+            Duration::ZERO,
+            if case == "refused" { REFUSED } else { APPLIED },
+        );
+        let mut event = json!({"hook_event_name":"PreCompact","session_id":"current","trigger":"auto",
+            "custom_instructions":null, "transcript_path":transcript});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        for form in ["native", "python", "remote"] {
+            let mut command = if form == "native" {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+                command.arg("managed-claude-hook");
+                command
+            } else {
+                let hook = root.join(if form == "remote" {
+                    "remote-exact.py"
+                } else {
+                    "managed-claude-hook.py"
+                });
+                let rendered = managed_hook_rendering::render_managed_provider_hook_script(
+                    runtime.to_str().unwrap(),
+                )
+                .unwrap();
+                write_fixture_executable(&hook, String::from_utf8(rendered).unwrap());
+                let mut command = if form == "remote" {
+                    Command::new(hook)
+                } else {
+                    let mut python = Command::new("python3");
+                    python.arg(hook);
+                    python
+                };
+                command.args(["claude", "--managed-direct", "--terminal-events"]);
+                command
+            };
+            let started = Instant::now();
+            let mut child = command
+                .env_clear()
+                .envs(FENCE)
+                .env("HOME", root)
+                .env("DURE_HOME", root)
+                .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
+                .env("PATH", "/usr/bin:/bin")
+                .env("DURE_HMUX_RUNTIME_EXECUTABLE", &runtime)
+                .current_dir(root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(event.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(0), "{case} {form}");
+            assert!(
+                output.stderr.is_empty(),
+                "{case} {form}: {}",
+                stderr(&output)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                if ask {
+                    format!("{instruction}\n")
+                } else {
+                    String::new()
+                },
+                "{case} {form}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(1), "{case} {form}");
         }
     }
 }

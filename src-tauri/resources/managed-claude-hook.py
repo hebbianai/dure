@@ -30,6 +30,7 @@ import sys
 import threading
 
 
+SHORT_SUMMARY = "__DURE_CLAUDE_COMPACT_INSTRUCTION__"
 HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
@@ -519,6 +520,87 @@ def announced_conversation(native, fence, root):
     return announcement if announcement.names(conversation_id) else None
 
 
+def needs_shorter_summary(native):
+    """Use only complete recent JSONL records. A damaged tail fails closed."""
+    session = native.get("session_id")
+    path = native.get("transcript_path")
+    if (
+        "agent_id" in native
+        or native.get("trigger") not in ("manual", "auto")
+        or native.get("custom_instructions", False) not in (None, "")
+        or not isinstance(session, str) or not session
+        or not isinstance(path, str) or not os.path.isabs(path)
+        or not os.path.isfile(path)
+    ):
+        return False
+    with open(path, "rb") as record:
+        end = record.seek(0, os.SEEK_END)
+        floor = max(0, end - 4 * 1024 * 1024)
+        fragments = []
+        while end > floor:
+            start = max(floor, end - 64 * 1024)
+            record.seek(start)
+            chunk = record.read(end - start)
+            if len(chunk) != end - start:
+                return False
+            lines = chunk.split(b"\n")
+            end = start
+            if len(lines) == 1 and start:
+                fragments.append(chunk)
+                continue
+            if fragments:
+                fragments.append(lines.pop())
+                lines.append(b"".join(reversed(fragments)))
+                fragments.clear()
+            if start:
+                fragments.append(lines.pop(0))
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                row = json.loads(line.decode("utf-8"))
+                if row.get("isCompactSummary", False) is False:
+                    continue
+                if (
+                    row["isCompactSummary"] is not True
+                    or row["type"] != "user"
+                    or row.get("sessionId", session) != session
+                ):
+                    return False
+                content = row["message"]["content"]
+                if isinstance(content, str):
+                    return len(content) > 100_000
+                if isinstance(content, list) and all(
+                    block["type"] == "text" and isinstance(block["text"], str)
+                    for block in content
+                ):
+                    return sum(len(block["text"]) for block in content) > 100_000
+                return False
+    return False
+
+
+def pre_compact_guidance(native):
+    # Do not let a stalled filesystem hold up Claude or write from a late worker.
+    result = []
+
+    def scan():
+        try:
+            result.append(needs_shorter_summary(native))
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=scan, daemon=True)
+    deadline = time.monotonic() + 0.125
+    worker.start()
+    worker.join(timeout=0.125)
+    if (
+        time.monotonic() < deadline
+        and not worker.is_alive()
+        and result == [True]
+        and not SHORT_SUMMARY.startswith("__DURE_")
+    ):
+        os.write(1, (SHORT_SUMMARY + "\n").encode("utf-8"))
+
+
 def report_claude(native, fence, deadline, root=None):
     """Deliver one Claude hook event for the broker to decide. The broker
     sends an announcement on only with a report that names its conversation,
@@ -534,6 +616,8 @@ def report_claude(native, fence, deadline, root=None):
             report_dropped("the Claude hook event")
         return
     response = deliver_to_hmux(payload, deadline)
+    if native.get("hook_event_name") == "PreCompact" and (response or {}).get("state") == "completed":
+        pre_compact_guidance(native)
     if announcement is not None and (response or {}).get(
         "reportedConversationId"
     ) == native.get("session_id"):

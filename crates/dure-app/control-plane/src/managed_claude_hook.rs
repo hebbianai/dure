@@ -4,6 +4,7 @@
 //! goes to that runtime's broker whether or not the app runs.
 
 mod coalescing;
+mod short_summary;
 
 use std::{
     collections::BTreeMap,
@@ -425,7 +426,7 @@ pub async fn run() -> Result<(), HookFailure> {
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
     // Claude includes PreCompact output in the summary. Even broken
-    // input may be that hook. Never write guidance or diagnostics for it.
+    // input may be that hook. Only a verified oversized summary warrants output.
     let event = serde_json::from_slice::<Value>(&raw).ok();
     let Some(name) = event
         .as_ref()
@@ -435,8 +436,10 @@ pub async fn run() -> Result<(), HookFailure> {
     };
     if name == "PreCompact" {
         if let (Some(runtime), Ok(fence), Ok(sequence)) = (runtime, fence, sequence) {
-            let _ = tokio::time::timeout_at(
-                (started + Duration::from_millis(250)).into(),
+            let deadline = started + Duration::from_millis(250);
+            let scan = tokio::task::spawn_blocking(move || short_summary::needed(event.as_ref()?));
+            let delivered = tokio::time::timeout_at(
+                deadline.into(),
                 report_to_broker(
                     runtime,
                     coalescing::stamp_root(),
@@ -447,6 +450,19 @@ pub async fn run() -> Result<(), HookFailure> {
                 ),
             )
             .await;
+            if matches!(delivered, Ok(Ok(())))
+                && matches!(
+                    tokio::time::timeout_at(deadline.into(), scan).await,
+                    Ok(Ok(Some(true)))
+                )
+                && Instant::now() < deadline
+            {
+                let _ = writeln!(
+                    std::io::stdout().lock(),
+                    "{}",
+                    short_summary::INSTRUCTION.trim()
+                );
+            }
         }
         return Ok(());
     }
