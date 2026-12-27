@@ -367,6 +367,10 @@ export interface QrMatrix {
 	modules: boolean[];
 }
 
+/** A hint for the server step. The native start still checks the binary it uses. */
+export const mobilePairingSupportsHostIds = () =>
+	invoke<boolean>("mobile_pairing_supports_host_ids");
+
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");
 

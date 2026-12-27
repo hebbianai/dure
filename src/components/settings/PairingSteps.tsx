@@ -3,7 +3,7 @@ import { useEffect, useId, useRef } from "react";
 import { OnboardingImportCheckbox } from "@/components/onboarding/OnboardingImportCheckbox";
 import { HostNameText } from "@/components/ssh/HostNameText";
 import { Button } from "@/components/ui/button";
-import { FadingRows } from "@/components/ui/pane-line";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { t } from "@/lib/i18n";
 import { splitAroundPlaceholder } from "@/lib/settings/mobilePairing";
 import { cn } from "@/lib/utils";
@@ -19,15 +19,19 @@ export function StepHeading({
 	title,
 	description,
 	id,
-	ref,
+	focusOnMount,
 }: {
 	index: number;
 	total: number;
 	title: string;
 	description?: string;
 	id?: string;
-	ref?: React.Ref<HTMLHeadingElement>;
+	focusOnMount?: boolean;
 }) {
+	const heading = useRef<HTMLHeadingElement>(null);
+	useEffect(() => {
+		if (focusOnMount) heading.current?.focus();
+	}, [focusOnMount]);
 	return (
 		<div className="mb-4 flex shrink-0 flex-col gap-2.5">
 			<span className="text-xs font-medium text-muted-foreground">
@@ -35,8 +39,8 @@ export function StepHeading({
 			</span>
 			<h3
 				id={id}
-				ref={ref}
-				tabIndex={ref ? -1 : undefined}
+				ref={heading}
+				tabIndex={focusOnMount ? -1 : undefined}
 				className="text-xl leading-[26px] font-semibold text-foreground outline-none"
 			>
 				{title}
@@ -62,11 +66,13 @@ export function Step({ index, children }: { index: number; children: React.React
 
 export function StepActions({
 	onContinue,
+	label,
 	note,
 	busy,
 	onBack,
 }: {
 	onContinue: () => void;
+	label: string;
 	note?: React.ReactNode;
 	busy: boolean;
 	onBack?: () => void;
@@ -86,7 +92,7 @@ export function StepActions({
 				</span>
 			)}
 			<Button size="lg" className="h-10 px-8" disabled={busy} aria-busy={busy} onClick={onContinue}>
-				{onBack ? t("settings.mobile.pair.continue") : t("settings.mobile.install.pairCta")}
+				{label}
 				<ArrowRight data-icon="inline-end" />
 			</Button>
 		</div>
@@ -106,10 +112,6 @@ export function PairingServers({
 	onChange: (excluded: ReadonlySet<string>) => void;
 }) {
 	const title = useId();
-	const heading = useRef<HTMLHeadingElement>(null);
-	useEffect(() => {
-		heading.current?.focus();
-	}, []);
 	const allServers = t("settings.mobile.pair.allServers", { count: hosts.length });
 	const selected = hosts.filter(({ id }) => !excluded.has(id)).length;
 	const names = hosts.map(({ name, host }) => name.trim() || host);
@@ -123,7 +125,7 @@ export function PairingServers({
 				title={t("settings.mobile.pair.servers")}
 				description={t("settings.mobile.pair.serversDesc")}
 				id={title}
-				ref={heading}
+				focusOnMount
 			/>
 			{hosts.length >= 5 && (
 				<label className="mb-1 flex cursor-pointer items-center gap-2 py-1.5 font-medium">
@@ -136,17 +138,17 @@ export function PairingServers({
 					{allServers}
 				</label>
 			)}
-			<FadingRows className="-mx-1 min-h-0 scroll-py-6 overscroll-contain px-1">
-				<ul>
+			<ScrollArea type="auto" className="-mx-1 min-h-0 flex-1" viewportClassName="overscroll-contain px-1">
+				<ul className="pr-2">
 					{hosts.map(({ id, host, user }, index) => {
 						const name = names[index];
-						const label = counts.get(name) === 1 ? name : `${name} ${user}@${host}`;
+						const account = counts.get(name) === 1 ? undefined : `${user}@${host}`;
 						return (
 							<li key={id}>
 								<label className="flex cursor-pointer items-start gap-2 py-1">
 									<OnboardingImportCheckbox
 										className="mt-0.5"
-										label={label}
+										label={account ? `${name} ${account}` : name}
 										checked={!excluded.has(id)}
 										onChange={(checked) => {
 											const next = new Set(excluded);
@@ -155,13 +157,16 @@ export function PairingServers({
 											onChange(next);
 										}}
 									/>
-									<HostNameText text={label} />
+									<span className="min-w-0">
+										<HostNameText text={name} />
+										{account && <> <HostNameText text={account} className="text-muted-foreground" /></>}
+									</span>
 								</label>
 							</li>
 						);
 					})}
 				</ul>
-			</FadingRows>
+			</ScrollArea>
 		</section>
 	);
 }

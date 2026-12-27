@@ -378,6 +378,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.heading": "이 컴퓨터와 페어링",
 	"settings.mobile.pair.servers": "폰이 직접 연결할 서버",
 	"settings.mobile.pair.serversDesc": "이 컴퓨터가 꺼져 있어도 연결됩니다. 고른 서버마다 폰의 SSH 키가 등록됩니다.",
+	"settings.mobile.pair.computerOnly": "이 컴퓨터와만 페어링",
 	"settings.mobile.pair.updateRuntime": "폰을 서버에 직접 연결하려면 이 컴퓨터의 설정 → 저장 공간 및 업데이트에서 Dure 런타임을 업데이트하세요.",
 	"settings.mobile.pair.allServers": "모든 서버 ({count}대)",
 	"settings.mobile.pair.continue": "계속",

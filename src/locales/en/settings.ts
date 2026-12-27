@@ -381,6 +381,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.pair.heading": "Pair with this computer",
 	"settings.mobile.pair.servers": "Servers your phone connects to directly",
 	"settings.mobile.pair.serversDesc": "This works even when this computer is off. Your phone gets its own SSH key on each one.",
+	"settings.mobile.pair.computerOnly": "Pair with this computer only",
 	"settings.mobile.pair.updateRuntime": "Update the Dure runtime on this computer in Settings → Storage & updates to connect your phone directly to servers.",
 	"settings.mobile.pair.allServers": "All servers ({count})",
 	"settings.mobile.pair.continue": "Continue",

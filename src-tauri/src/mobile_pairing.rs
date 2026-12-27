@@ -179,14 +179,32 @@ fn wait_for_child(running: &Arc<Mutex<Option<Running>>>) -> Option<std::process:
     }
 }
 
-/// 독립 설치본을 우선하고, 전환 기간에만 번들된 `hmux`로 폴백한다.
-///
-/// 독립 설치본은 immutable version의 manifest, CLI build identity, protocol과
-/// `pairing_v1` capability를 모두 검증한 경로다. 손상된 독립 설치를 번들로 조용히
-/// 덮으면 사용자가 어느 build를 실행했는지 알 수 없으므로 그 경우는 fail-closed.
-/// 아직 독립 설치를 하지 않은 사용자만 기존 resource fallback으로 bootstrap한다.
+/// Listing and removal require a CLI that understands the current inventory.
 pub(crate) fn resolve_hmux(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    // `src-tauri`는 let-chain을 쓸 수 없는 에디션이라 중첩으로 쓴다.
+    resolve_cli(app, crate::hmux::resolve_independent_hmux_cli, Ok)
+}
+
+fn pairing_cli(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, bool), String> {
+    resolve_cli(app, crate::hmux::resolve_independent_pairing_cli, |path| {
+        crate::hmux::supports_pairing_host_ids(&path).map(|supported| (path, supported))
+    })
+}
+
+/// A read-only hint. Starting a code always checks the executable it will run.
+#[tauri::command]
+pub async fn mobile_pairing_supports_host_ids(app: tauri::AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || pairing_cli(&app).map(|(_, supported)| supported))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// Prefer the verified installation. Never substitute the bundle for a broken
+/// install. An override or bundle needs its own check against the selected file.
+fn resolve_cli<T>(
+    app: &tauri::AppHandle,
+    installed: impl FnOnce() -> Result<Option<T>, String>,
+    inspect: impl FnOnce(std::path::PathBuf) -> Result<T, String>,
+) -> Result<T, String> {
     let explicit = std::env::var("HMUX_CLI")
         .ok()
         .filter(|path| !path.is_empty())
@@ -204,25 +222,27 @@ pub(crate) fn resolve_hmux(app: &tauri::AppHandle) -> Result<std::path::PathBuf,
     ];
     select_hmux_binary(
         explicit,
-        crate::hmux::resolve_independent_hmux_cli(),
+        installed,
         candidates.into_iter().flatten(),
+        inspect,
     )
 }
 
-fn select_hmux_binary(
+fn select_hmux_binary<T>(
     explicit: Option<std::path::PathBuf>,
-    installed: Result<Option<std::path::PathBuf>, String>,
+    installed: impl FnOnce() -> Result<Option<T>, String>,
     bundled_candidates: impl IntoIterator<Item = std::path::PathBuf>,
-) -> Result<std::path::PathBuf, String> {
+    inspect: impl FnOnce(std::path::PathBuf) -> Result<T, String>,
+) -> Result<T, String> {
     if let Some(explicit) = explicit {
-        return Ok(explicit);
+        return inspect(explicit);
     }
-    if let Some(installed) = installed? {
+    if let Some(installed) = installed()? {
         return Ok(installed);
     }
     for candidate in bundled_candidates {
         if candidate.is_file() {
-            return Ok(candidate);
+            return inspect(candidate);
         }
     }
     Err(
@@ -407,13 +427,13 @@ pub async fn mobile_pairing_start(
     // 화면의 QR이 어느 쪽 토큰인지 알 수 없다.
     state.stop();
 
-    let binary = resolve_hmux(&app)?;
+    let (binary, supports_host_ids) = pairing_cli(&app)?;
     let mut command = Command::new(&binary);
     command.arg("pair").arg("start");
     let _empty = prepare_pairing(
         &mut command,
         &request,
-        crate::hmux::supports_pairing_host_ids(&binary)?,
+        supports_host_ids,
         &channel_inventory()?,
     )?;
     command
@@ -1267,7 +1287,7 @@ mod tests {
         std::fs::write(&bundled, b"bundled").unwrap();
 
         assert_eq!(
-            select_hmux_binary(None, Ok(Some(installed.clone())), [bundled]).unwrap(),
+            select_hmux_binary(None, || Ok(Some(installed.clone())), [bundled], Ok).unwrap(),
             installed
         );
     }
@@ -1279,7 +1299,7 @@ mod tests {
         std::fs::write(&bundled, b"bundled").unwrap();
 
         assert_eq!(
-            select_hmux_binary(None, Ok(None), [bundled.clone()]).unwrap(),
+            select_hmux_binary(None, || Ok(None), [bundled.clone()], Ok).unwrap(),
             bundled
         );
     }
@@ -1293,8 +1313,9 @@ mod tests {
         assert_eq!(
             select_hmux_binary(
                 None,
-                Err("hmux_independent_install_invalid: build mismatch".to_string()),
+                || Err("hmux_independent_install_invalid: build mismatch".to_string()),
                 [bundled],
+                Ok,
             )
             .unwrap_err(),
             "hmux_independent_install_invalid: build mismatch"

@@ -58,6 +58,7 @@ import {
 	hubRemovalStop,
 	mobilePairingNetworks,
 	mobilePairingQr,
+	mobilePairingSupportsHostIds,
 } from "@/lib/ipc";
 import {
 	type MobilePlatform,
@@ -68,6 +69,7 @@ import {
 	mobilePageBody,
 	momentAfter,
 	momentNow,
+	pairingNeedsUpdate,
 	preferredPairingAddress,
 	type PushServiceLine,
 	pushServiceLine,
@@ -106,6 +108,8 @@ export function MobileConnectivityPage({
 	/** Why the last device read failed. */
 	const [readError, setReadError] = useState<string | undefined>();
 	const [offer, setOffer] = useState<Offer | undefined>();
+	const [needsUpdate, setNeedsUpdate] = useState(false);
+	const checked = useRef(false);
 	const [offerError, setOfferError] = useState<string | undefined>();
 	/** The phone app is from before one-time codes. `mintOffer` reads the ref,
 	 *  for the reason `offerRef` gives. */
@@ -294,7 +298,10 @@ export function MobileConnectivityPage({
 			if (!pairing.current) await withdraw(offerRef.current);
 			else setOffer(offerRef.current);
 		} catch (cause) {
-			if (alive.current) setOfferError(String(cause));
+			if (alive.current) {
+				if (pairingNeedsUpdate(String(cause))) setNeedsUpdate(true);
+				setOfferError(String(cause));
+			}
 		} finally {
 			minting.current = false;
 			setDrawing(undefined);
@@ -347,7 +354,19 @@ export function MobileConnectivityPage({
 	const { sshHosts } = servers;
 	const hasServers = sshHosts.length > 0;
 	const steps = hasServers && devices.length === 0 ? 3 : 2;
-	const ids = sshHosts.filter(({ id }) => !excluded.has(id)).map(({ id }) => id);
+	// One check per open page, including Back and additional phones. If it
+	// fails or is still pending, the offer checks the person's actual choice.
+	useEffect(() => {
+		if (!hasServers || checked.current) return;
+		checked.current = true;
+		void mobilePairingSupportsHostIds().then(
+			(supported) => {
+				if (alive.current && supported === false) setNeedsUpdate(true);
+			},
+			() => {},
+		);
+	}, [hasServers]);
+	const ids = needsUpdate ? [] : sshHosts.filter(({ id }) => !excluded.has(id)).map(({ id }) => id);
 	// A pending replacement already captured the old IDs. Only the same
 	// choice can return to its step before the hub has answered.
 	const changed = ids.length !== sshHostIds.length || ids.some((id) => !sshHostIds.includes(id));
@@ -439,18 +458,31 @@ export function MobileConnectivityPage({
 			) : body === "install" ? (
 				<>
 					<InstallStep total={steps} />
-					<StepActions onContinue={start} busy={busy && !hasServers} note={connectionNote} />
+					<StepActions
+						onContinue={start}
+						label={hasServers ? t("settings.mobile.pair.continue") : t("settings.mobile.install.pairCta")}
+						busy={busy && !hasServers}
+						note={connectionNote}
+					/>
 				</>
 			) : body === "servers" ? (
 				<>
-					<PairingServers
-						total={steps}
-						hosts={sshHosts}
-						excluded={excluded}
-						onChange={setExcluded}
-					/>
+					{needsUpdate ? (
+						<>
+							<StepHeading
+								index={steps - 1}
+								total={steps}
+								title={t("settings.mobile.pair.computerOnly")}
+								focusOnMount
+							/>
+							<RuntimeNotice onShowUpdates={onShowUpdates} />
+						</>
+					) : (
+						<PairingServers total={steps} hosts={sshHosts} excluded={excluded} onChange={setExcluded} />
+					)}
 					<StepActions
 						onContinue={beginPairing}
+						label={t("settings.mobile.pair.continue")}
 						note={connectionNote}
 						busy={busy}
 						onBack={() => {
@@ -468,6 +500,7 @@ export function MobileConnectivityPage({
 					olderApp={olderApp}
 					onOpen={openPairing}
 					onNew={() => mintOffer(true)}
+					onComputerOnly={sshHostIds.length ? () => setSshHostIds([]) : undefined}
 					onShowUpdates={onShowUpdates}
 					onRemove={revoke}
 					onOlderApp={(older) => {
@@ -648,6 +681,28 @@ function InstallStep({ total }: { total: number }) {
 	);
 }
 
+function RuntimeNotice({
+	onShowUpdates,
+	onComputerOnly,
+	details,
+}: {
+	onShowUpdates?: () => void;
+	onComputerOnly?: () => void;
+	details?: string;
+}) {
+	return (
+		<MobileNotice
+			sentence={t("settings.mobile.pair.updateRuntime")}
+			details={details}
+			action={onShowUpdates && { label: t("settings.nav.storage"), run: async () => onShowUpdates() }}
+		>
+			{onComputerOnly && (
+				<Button size="sm" onClick={onComputerOnly}>{t("settings.mobile.pair.computerOnly")}</Button>
+			)}
+		</MobileNotice>
+	);
+}
+
 /** The page owns the offer. This last step displays it. */
 function PairStep({
 	total,
@@ -657,6 +712,7 @@ function PairStep({
 	olderApp,
 	onOpen,
 	onNew,
+	onComputerOnly,
 	onShowUpdates,
 	onOlderApp,
 	onRemove,
@@ -673,6 +729,7 @@ function PairStep({
 	onOpen: () => (usedId?: string) => void;
 	/** Draw another code. */
 	onNew: () => Promise<void>;
+	onComputerOnly?: () => void;
 	onShowUpdates?: () => void;
 	onOlderApp: (older: boolean) => void;
 	/** Remove the phone that used the code; a new code follows. */
@@ -706,19 +763,17 @@ function PairStep({
 	);
 	if (missing || error) {
 		const changed = missing || error?.includes("unknown SSH host ID");
-		const update = error === "hmux_pairing_update_required" ||
-			error?.includes("hmux_independent_install_pairing_capability_unavailable");
 		return (
 			<>
-				<MobileNotice
-					sentence={changed
-						? t("settings.mobile.pair.serversChanged")
-						: update ? t("settings.mobile.pair.updateRuntime") : t("settings.mobile.pair.failed")}
-					details={error}
-					action={changed ? undefined : update
-						? onShowUpdates && { label: t("settings.nav.storage"), run: async () => onShowUpdates() }
-						: { label: t("settings.mobile.pair.regenerate"), run: onNew }}
-				/>
+				{!changed && error && pairingNeedsUpdate(error) ? (
+					<RuntimeNotice details={error} onShowUpdates={onShowUpdates} onComputerOnly={onComputerOnly} />
+				) : (
+					<MobileNotice
+						sentence={changed ? t("settings.mobile.pair.serversChanged") : t("settings.mobile.pair.failed")}
+						details={error}
+						action={changed ? undefined : { label: t("settings.mobile.pair.regenerate"), run: onNew }}
+					/>
+				)}
 				<div className="mt-auto flex pt-8">{back}</div>
 			</>
 		);

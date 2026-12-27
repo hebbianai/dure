@@ -375,6 +375,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.heading": "このコンピュータとペアリング",
 	"settings.mobile.pair.servers": "スマホから直接接続するサーバー",
 	"settings.mobile.pair.serversDesc": "このコンピュータの電源が切れていても接続できます。選んだ各サーバーにスマホ専用の SSH キーが登録されます。",
+	"settings.mobile.pair.computerOnly": "このコンピュータとのみペアリング",
 	"settings.mobile.pair.updateRuntime": "スマホからサーバーに直接接続するには、このコンピュータの「設定」→「ストレージと更新」で Dure ランタイムを更新してください。",
 	"settings.mobile.pair.allServers": "すべてのサーバー（{count}台）",
 	"settings.mobile.pair.continue": "続ける",

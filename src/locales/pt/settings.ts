@@ -375,6 +375,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.heading": "Parear com este computador",
 	"settings.mobile.pair.servers": "Servidores que o telefone acessa diretamente",
 	"settings.mobile.pair.serversDesc": "Funciona mesmo com este computador desligado. O telefone terá sua própria chave SSH em cada servidor escolhido.",
+	"settings.mobile.pair.computerOnly": "Parear apenas com este computador",
 	"settings.mobile.pair.updateRuntime": "Para conectar o telefone diretamente aos servidores, atualize o ambiente de execução do Dure neste computador em Configurações → Armazenamento e atualizações.",
 	"settings.mobile.pair.allServers": "Todos os servidores ({count})",
 	"settings.mobile.pair.continue": "Continuar",

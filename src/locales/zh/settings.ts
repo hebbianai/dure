@@ -375,6 +375,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.heading": "与这台电脑配对",
 	"settings.mobile.pair.servers": "手机直连的服务器",
 	"settings.mobile.pair.serversDesc": "即使这台电脑关机，手机也能连接。每台所选服务器都会添加手机专用的 SSH 密钥。",
+	"settings.mobile.pair.computerOnly": "仅与这台电脑配对",
 	"settings.mobile.pair.updateRuntime": "要让手机直接连接服务器，请在这台电脑的“设置”→“存储和更新”中更新 Dure 运行时。",
 	"settings.mobile.pair.allServers": "所有服务器（{count} 台）",
 	"settings.mobile.pair.continue": "继续",

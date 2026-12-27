@@ -9,6 +9,11 @@ import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
 import type { DeviceAlerts, NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { pathFromHome } from "@/lib/ui/homePath";
 
+export function pairingNeedsUpdate(error: string): boolean {
+	return error === "hmux_pairing_update_required" ||
+		error.includes("hmux_independent_install_pairing_capability_unavailable");
+}
+
 export type MobilePlatform = "ios" | "android";
 
 /**

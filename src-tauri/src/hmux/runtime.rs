@@ -288,6 +288,19 @@ pub(super) fn resolve_independent_cli() -> Result<Option<PathBuf>, String> {
     resolve_independent_cli_at(&root)
 }
 
+pub(crate) fn resolve_independent_pairing_cli() -> Result<Option<(PathBuf, bool)>, String> {
+    resolve_for_pairing_at(&install_root()?, CAPABILITY_PROBE_TIMEOUT)
+}
+
+/// Whether this verified CLI may receive a selection. A basic pairing CLI
+/// without inventory-aware revocation may only see the private empty inventory.
+fn resolve_for_pairing_at(
+    root: &Path,
+    timeout: Duration,
+) -> Result<Option<(PathBuf, bool)>, String> {
+    resolve_checked_cli_at(root, timeout, true)
+}
+
 fn resolve_independent_cli_at(root: &Path) -> Result<Option<PathBuf>, String> {
     resolve_independent_cli_at_with_timeout(root, CAPABILITY_PROBE_TIMEOUT)
 }
@@ -296,6 +309,14 @@ fn resolve_independent_cli_at_with_timeout(
     root: &Path,
     probe_timeout: Duration,
 ) -> Result<Option<PathBuf>, String> {
+    resolve_checked_cli_at(root, probe_timeout, false).map(|cli| cli.map(|(path, _)| path))
+}
+
+fn resolve_checked_cli_at(
+    root: &Path,
+    probe_timeout: Duration,
+    for_pairing: bool,
+) -> Result<Option<(PathBuf, bool)>, String> {
     match fs::symlink_metadata(root.join("current")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
@@ -304,17 +325,21 @@ fn resolve_independent_cli_at_with_timeout(
         Ok(_) => {}
     }
     let current = resolve_current_at(root)?;
-    let health = independent_install_health_at_with_timeout(&current, probe_timeout);
-    match health.readiness {
-        IndependentInstallReadiness::Ready => version_cli_at(root, &current.build_id),
+    let (health, pairing) = inspect_independent_install(&current, probe_timeout);
+    let selectable = match health.readiness {
+        IndependentInstallReadiness::Ready => pairing.host_ids,
+        IndependentInstallReadiness::CapabilityUnavailable if for_pairing && pairing.basic => false,
         IndependentInstallReadiness::BundledFallback
         | IndependentInstallReadiness::ProvenanceUnknown
-        | IndependentInstallReadiness::Unavailable => Ok(None),
-        _ => Err(format!(
-            "hmux_independent_install_invalid: {}",
-            health.diagnostic_message()
-        )),
-    }
+        | IndependentInstallReadiness::Unavailable => return Ok(None),
+        _ => {
+            return Err(format!(
+                "hmux_independent_install_invalid: {}",
+                health.diagnostic_message()
+            ))
+        }
+    };
+    Ok(version_cli_at(root, &current.build_id)?.map(|path| (path, selectable)))
 }
 
 pub(super) fn rollback_current() -> Result<InstalledBuild, String> {
@@ -736,11 +761,28 @@ fn independent_install_health_at_with_timeout(
     build: &InstalledBuild,
     probe_timeout: Duration,
 ) -> IndependentInstallHealth {
+    inspect_independent_install(build, probe_timeout).0
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PairingCapabilities {
+    basic: bool,
+    revoke_inventory: bool,
+    host_ids: bool,
+}
+
+// The same identity-checked receipt answers both installation health and
+// server selection. Do not launch the CLI again to ask about another flag.
+fn inspect_independent_install(
+    build: &InstalledBuild,
+    probe_timeout: Duration,
+) -> (IndependentInstallHealth, PairingCapabilities) {
+    let unknown = PairingCapabilities::default();
     let Some(version) = build.runtime.parent().and_then(Path::parent) else {
-        return IndependentInstallHealth::unavailable();
+        return (IndependentInstallHealth::unavailable(), unknown);
     };
     let Ok(metadata) = read_install_metadata_at(version, &build.build_id) else {
-        return IndependentInstallHealth::unavailable();
+        return (IndependentInstallHealth::unavailable(), unknown);
     };
     let cli = version.join("bin").join(cli_file_name());
     let cli_available = is_executable_regular_file(&cli);
@@ -752,15 +794,15 @@ fn independent_install_health_at_with_timeout(
         protocol_compatible,
     );
     if health.readiness != IndependentInstallReadiness::Ready {
-        return health;
+        return (health, unknown);
     }
     if !independent_install_paths_are_trusted(version, &build.runtime, &cli) {
-        return with_unsafe_install(health);
+        return (with_unsafe_install(health), unknown);
     }
     match probe_pairing_cli_at(&cli, &build.build_id, probe_timeout) {
-        Ok(true) => health,
-        Ok(false) => with_missing_capability(health),
-        Err(failure) => with_probe_failure(health, failure.stage()),
+        Ok(caps) if caps.revoke_inventory => (health, caps),
+        Ok(caps) => (with_missing_capability(health), caps),
+        Err(failure) => (with_probe_failure(health, failure.stage()), unknown),
     }
 }
 
@@ -831,12 +873,23 @@ fn probe_pairing_cli_at(
     cli: &Path,
     expected_build_id: &str,
     timeout: Duration,
-) -> Result<bool, IndependentCliProbeFailure> {
+) -> Result<PairingCapabilities, IndependentCliProbeFailure> {
     let receipt = probe_cli_at(cli, timeout)?;
     if receipt.build_info.build_id != expected_build_id {
         return Err(IndependentCliProbeFailure::ReceiptIdentity);
     }
-    Ok(receipt.capabilities.iter().any(|cap| cap == PAIRING_CLI_CAPABILITY))
+    Ok(receipt.pairing())
+}
+
+impl CliCapabilityReceipt {
+    fn pairing(&self) -> PairingCapabilities {
+        let has = |name: &str| self.capabilities.iter().any(|cap| cap == name);
+        PairingCapabilities {
+            basic: has("pairing_v1"),
+            revoke_inventory: has(PAIRING_CLI_CAPABILITY),
+            host_ids: has("pairing_host_ids_v1"),
+        }
+    }
 }
 
 /// Check the actual pairing binary, including a bundle or an explicit override.
@@ -844,7 +897,7 @@ fn probe_pairing_cli_at(
 pub(crate) fn supports_pairing_host_ids(cli: &Path) -> Result<bool, String> {
     let receipt = probe_cli_at(cli, CAPABILITY_PROBE_TIMEOUT)
         .map_err(|failure| format!("Could not check Hmux capabilities ({})", failure.stage()))?;
-    Ok(receipt.capabilities.iter().any(|cap| cap == "pairing_host_ids_v1"))
+    Ok(receipt.pairing().host_ids)
 }
 
 fn probe_cli_at(
@@ -2096,6 +2149,44 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
 
     #[cfg(unix)]
     #[test]
+    fn one_verified_receipt_decides_whether_the_phone_can_select_servers() {
+        let temp = TempDir::new().unwrap();
+        installed_build(temp.path(), "pair", true);
+        mark_independent_install(temp.path(), "pair", true);
+        symlink("versions/pair", temp.path().join("current")).unwrap();
+        let count = temp.path().join("count");
+        for (caps, selectable) in [
+            (vec![PAIRING_CLI_CAPABILITY, "pairing_host_ids_v1"], true),
+            (vec![PAIRING_CLI_CAPABILITY], false),
+            (vec!["pairing_v1"], false),
+        ] {
+            fs::write(&count, b"").unwrap();
+            let script = String::from_utf8(pairing_capability_script("pair", &caps)).unwrap();
+            let script = format!("#!/bin/sh\nprintf x >> '{}'\n{script}", count.display());
+            write_cli_script(temp.path(), "pair", script.as_bytes());
+            let (_, supported) = resolve_for_pairing_at(temp.path(), FIXTURE_OPERATION_TIMEOUT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(supported, selectable);
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+        }
+        // A basic invite with an empty inventory never permits an old CLI to revoke keys.
+        assert!(resolve_independent_cli_at(temp.path()).is_err());
+        for (build, caps) in [
+            ("other", vec!["pairing_v1"]),
+            ("pair", vec!["session_liveness_v1"]),
+        ] {
+            write_cli_script(
+                temp.path(),
+                "pair",
+                &pairing_capability_script(build, &caps),
+            );
+            assert!(resolve_for_pairing_at(temp.path(), FIXTURE_OPERATION_TIMEOUT).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn pairing_selection_requires_the_selected_executable_to_advertise_it() {
         let directory = TempDir::new().unwrap();
         let cli = directory.path().join("hmux");
@@ -2259,7 +2350,7 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
                 "expected-build",
                 &["session_liveness_v1"],
             )),
-            Ok(false)
+            Ok(PairingCapabilities::default())
         );
     }
 
