@@ -324,3 +324,50 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn file(path: PathBuf) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"").unwrap();
+    }
+
+    #[test]
+    fn a_channel_on_windows_has_a_program_of_its_own() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temporary.path()).unwrap();
+        let version = root.join("versions").join("1");
+        let backend = version.join("bin").join("dure-control-plane.exe");
+        let commands = version.join("commands");
+        file(backend.clone());
+        file(commands.join("dure.exe"));
+        assert_eq!(agent_command_directory(&backend), Some(commands.clone()));
+
+        let command = root.join("bin").join("dure.exe");
+        file(command.clone());
+        // Without the launcher it starts, the program is no command yet.
+        assert_eq!(channel_dure_command(&root).unwrap(), None);
+        file(root.join("launcher").join("dure.mjs"));
+        assert_eq!(
+            channel_dure_command(&root).unwrap().unwrap().executable,
+            command
+        );
+        assert_eq!(agent_command_directory(&backend), Some(root.join("bin")));
+
+        let launch = |directory: &Path| {
+            let mut launch = crate::managed_environment::windows_managed_launch_prefix(
+                backend.to_str().unwrap(),
+                "stable",
+                directory.to_str(),
+            );
+            launch.push("claude.exe".into());
+            launch
+        };
+        assert_eq!(
+            current_managed_launch(&launch(&commands)),
+            Some(launch(&root.join("bin")))
+        );
+    }
+}

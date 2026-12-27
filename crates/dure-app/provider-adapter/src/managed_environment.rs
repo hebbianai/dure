@@ -313,6 +313,29 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_recorded_on_windows_is_rebuilt_as_well() {
+        let launch = |directory| {
+            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            command.extend(strings(&["claude.exe", "--resume", "a & b"]));
+            command
+        };
+        let recorded = launch(Some("old"));
+        assert_eq!(
+            managed_launch_with_command_directory(&recorded, |directory| {
+                assert_eq!(directory, Path::new("old"));
+                Some("new".into())
+            }),
+            Some(launch(Some("new")))
+        );
+        for (recorded, current) in [(&recorded, "old"), (&launch(None), "new")] {
+            assert_eq!(
+                managed_launch_with_command_directory(recorded, |_| Some(current.into())),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn a_launch_keeps_its_command_when_no_directory_changes() {
         let mut recorded =
             unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
