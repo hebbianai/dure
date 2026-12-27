@@ -765,6 +765,25 @@ it("keeps a limit on the login it was seen on once the agent runs on another", a
 	);
 });
 
+// After a reload nothing here saw the failure on its own login, so only its
+// backend can say which one that was (#4493).
+it("credits a limit first seen after the move to the login its backend names", async () => {
+	const props = input();
+	const failure = { ...props.failure, login: { provider: "codex", credentialId: "account-old" } };
+	const moved = renderHook(() =>
+		useUsageLimitHandoff({ ...props, failure, currentCredentialId: "account-next" }),
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
+});
+
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
 	const roomHere = {
 		...claudeInput(),
