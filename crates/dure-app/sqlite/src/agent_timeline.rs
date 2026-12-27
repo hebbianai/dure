@@ -92,13 +92,20 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
 )
 "#;
 
-/// The message that a failed turn (?4, or its message ?5) answered.
+/// The message that a failed turn (?4, or its message ?5) answered: the
+/// newest of the person's that the turn took. One steered into the turn that
+/// waits, or waited, again under its second ID was never taken: its provider
+/// refused it as a steer, or ended before reading it.
 pub(crate) const FAILED_INPUT_SQL: &str = r#"
 SELECT json_extract(body_json, '$.markdown')
-FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages
+FROM agent_timeline_rows AS message INDEXED BY agent_timeline_rows_user_messages
 WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
   AND (turn_id = ?4 OR client_message_id = ?5)
   AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
+  AND (client_message_id IS ?5 OR NOT EXISTS (
+      SELECT 1 FROM agent_queued_turns AS again
+      WHERE again.interaction_session_id = ?1
+        AND again.client_message_id = message.client_message_id || '-queued'))
 ORDER BY sequence DESC LIMIT 1
 "#;
 

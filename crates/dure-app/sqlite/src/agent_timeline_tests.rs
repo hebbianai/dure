@@ -3556,6 +3556,8 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
             super::agent_timeline::FAILED_INPUT_SQL,
             &[
                 "agent_timeline_rows_user_messages (interaction_session_id=? AND timeline_epoch=? AND sequence<?",
+                // A steered message's copy under its second ID, by its key.
+                "SEARCH again USING",
             ][..],
         ),
         (
@@ -3585,6 +3587,8 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
             !plan
                 .iter()
                 .any(|step| step.contains("SCAN agent_timeline_rows")
+                    || step.contains("SCAN message")
+                    || step.contains("SCAN again")
                     || step.contains("SCAN started")
                     || step.contains("SCAN terminal")
                     || step.contains("TEMP B-TREE")),

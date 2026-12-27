@@ -319,7 +319,7 @@ async fn queued_human_direction_wins_after_the_account_transition() {
 async fn a_recovery_resends_no_follow_up_the_failed_turns_provider_refused() {
     let root = TempDir::new().unwrap();
     let store = started(&root.path().join("refused-follow-up.sqlite"), policy()).await;
-    let follow_up = super::failure::refused_follow_up(&store).await;
+    let follow_up = super::failure::refused_follow_up(&store, 150).await;
     super::failure::take_back(&store, &follow_up).await;
     store
         .apply_agent_provider_event(&provider_event(
@@ -686,7 +686,15 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
     use dure_app::{
         AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1,
     };
-    for (pause_before_failure, has_client_id) in [(false, true), (false, false), (true, true)] {
+    // `refused`: a follow-up of the person's had joined the goal's turn, its
+    // provider refused it as a steer, and the person took it back (#3633).
+    for (pause_before_failure, has_client_id, refused) in [
+        (false, true, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, true),
+        (false, false, true),
+    ] {
         let root = TempDir::new().unwrap();
         let store = initialized(&root.path().join("goal.sqlite")).await;
         let agent_id = interaction_binding().agent_id;
@@ -723,6 +731,10 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .await
             .unwrap()
             .unwrap();
+        if refused {
+            let follow_up = super::failure::refused_follow_up(&store, 222).await;
+            super::failure::take_back(&store, &follow_up).await;
+        }
         if pause_before_failure {
             let goal = store.agent_goal(&agent_id).await.unwrap().unwrap();
             store

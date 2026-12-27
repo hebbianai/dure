@@ -223,17 +223,24 @@ async fn unknown_failures_and_unrelated_input_never_resurrect_old_recovery() {
 /// A follow-up of the person's that waited in the queue, was given to the
 /// running turn as a steer and refused by its provider: its row stands under
 /// that turn's ID, and it waits again under its second ID.
-pub(super) async fn refused_follow_up(store: &SqliteDomainStore) -> AgentStartTurnIntentV1 {
+pub(super) async fn refused_follow_up(
+    store: &SqliteDomainStore,
+    at_ms: i64,
+) -> AgentStartTurnIntentV1 {
     let follow_up = AgentStartTurnIntentV1 {
         turn_id: AgentTurnIdV1::new("follow-up-turn").unwrap(),
         client_message_id: AgentClientMessageIdV1::new("follow-up").unwrap(),
         input: "Also run lint".into(),
-        requested_at_ms: 150,
+        requested_at_ms: at_ms,
         ..start_turn()
     };
     store.enqueue_agent_turn(&follow_up, None).await.unwrap();
     store
-        .prepare_queued_agent_steer(&follow_up.interaction_session_id, &follow_up.runtime, 160)
+        .prepare_queued_agent_steer(
+            &follow_up.interaction_session_id,
+            &follow_up.runtime,
+            at_ms + 1,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -245,7 +252,7 @@ pub(super) async fn refused_follow_up(store: &SqliteDomainStore) -> AgentStartTu
             client_message_id: follow_up.client_message_id.clone(),
             state: AgentTurnEffectStateV1::Failed,
             provider_receipt: Some(json!({"errorCode": "steer_refused"})),
-            updated_at_ms: 161,
+            updated_at_ms: at_ms + 2,
         })
         .await
         .unwrap();
@@ -265,7 +272,7 @@ pub(super) async fn take_back(store: &SqliteDomainStore, follow_up: &AgentStartT
                 .unwrap(),
                 notice_revision: None,
             },
-            170,
+            follow_up.requested_at_ms + 3,
         )
         .await
         .unwrap();
@@ -280,7 +287,7 @@ async fn a_failure_names_no_follow_up_its_provider_refused_as_a_steer() {
     let store = provision(&root.path().join("refused-follow-up.sqlite")).await;
     let intent = start_turn();
     store.record_agent_turn_intent(&intent, None).await.unwrap();
-    let follow_up = refused_follow_up(&store).await;
+    let follow_up = refused_follow_up(&store, 150).await;
     store
         .apply_agent_provider_event(&provider_event(
             1,
