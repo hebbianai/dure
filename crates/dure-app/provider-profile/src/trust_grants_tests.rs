@@ -455,9 +455,14 @@ fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
     assert!(homes.grants().is_empty());
     assert_eq!(on_record(), ProjectTrust::Asked);
 
-    // A record that can't be read is no trust, and nor is having none.
+    // Where the person refused one provider, it is no trust, though none asks.
+    // Nor is it where no provider has a record.
     trust(Ok(())).unwrap();
-    std::fs::write(homes.file("", ".claude.json"), "{").unwrap();
+    let refused = format!(
+        "[projects.{}]\ntrust_level = \"untrusted\"\n",
+        json!(folder)
+    );
+    std::fs::write(homes.file("", ".codex/config.toml"), refused).unwrap();
     assert_eq!(on_record(), ProjectTrust::Unknown);
     let none = tempfile::tempdir().unwrap();
     let nowhere = crate::project_trust(none.path(), none.path(), &homes.folder);
