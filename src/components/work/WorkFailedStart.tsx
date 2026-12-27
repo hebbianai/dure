@@ -15,7 +15,7 @@ import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { showErrorToast } from "@/lib/toast";
-import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
+import { startLoginAnswered, useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { rowChoices } from "@/lib/work/workSections";
@@ -24,6 +24,7 @@ import { rowChoices } from "@/lib/work/workSections";
  * its recovery actions, or that it waits for the person's answer (#3460). `line`, what the agent does now, stands there otherwise. */
 export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: string; line: ReactNode }) {
 	const start = useFailedStart(row);
+	const signedIn = useFailedStarts((state) => start && startLoginAnswered(start, state.answered.get(row.key)));
 	const folderWaits = useStartWaits(row);
 	const busy = useFailedStarts((state) => state.busy.has(row.key));
 	const confirming = useFailedStarts((state) => state.confirming === row.key);
@@ -52,7 +53,13 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 	if (!start || profile === undefined) return line;
 	const server = sources.find((each) => each.profile === profile)?.server ?? null;
 	const { step } = start;
-	const why = step ? (
+	const why = signedIn ? (
+		<span className="text-muted-foreground">
+			<WholeWords text={start.onlyRemove
+				? t("work.failedStart.onlyRemove")
+				: t("agents.startFailure.signedIn", { retry: t("common.retry") })} />
+		</span>
+	) : step ? (
 		<FailureLine
 			text={<QuickDispatchFailureText text={startStepSentence(step, server, t)} />}
 			details={startStepDetails(step)}
@@ -71,7 +78,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 	);
 	const ways = (
 		<>
-			{start.login && (
+			{start.login && !signedIn && (
 				<WorkStartSignIn key={JSON.stringify([row.key, start.operationId, start.authority.revision])}
 					start={start} profile={profile} busy={busy} />
 			)}
