@@ -310,6 +310,27 @@ describe("messages in the Work list's search (#3270)", () => {
 		expect(messages.search).toHaveBeenCalledTimes(3);
 	});
 
+	it("searches again where a match's conversation left the list, for it to be listed", async () => {
+		seed();
+		answers.local = finds(hit("dm-docs", 1, "Published."));
+		const again = open();
+		search("published");
+		await paused();
+		await paused();
+		expect(messages.search).toHaveBeenCalledTimes(1);
+		const all = listed.every;
+		listed.rows = listed.every = all.filter((each) => each.key !== "local\ndocs");
+		again();
+		await paused();
+		expect(messages.search).toHaveBeenCalledTimes(2);
+		// A conversation that never comes back is not searched for without end.
+		for (let at = 0; at < 3; at += 1) {
+			again();
+			await paused();
+		}
+		expect(messages.search).toHaveBeenCalledTimes(2);
+	});
+
 	it("doesn't say that nothing matches words it has not searched for yet", async () => {
 		seed();
 		open();

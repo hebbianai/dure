@@ -25,6 +25,7 @@ features! {
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
     CONVERSATIONS_MEMBERS = "conversations.members.v1",
     CONVERSATIONS_RECENT = "conversations.recent.v1",
+    CONVERSATIONS_DIRECT_WITH = "conversations.direct_with.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -89,6 +90,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     MESSAGES_READ,
     AGENTS,
     CONVERSATIONS_RECENT,
+    CONVERSATIONS_DIRECT_WITH,
     FILES,
     CONVERSATIONS_ASK,
     CONVERSATIONS_DECISIONS,
@@ -211,6 +213,7 @@ impl Query {
             }
             Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
             Self::Recent { .. } => Some(CONVERSATIONS_RECENT),
+            Self::DirectWith { .. } => Some(CONVERSATIONS_DIRECT_WITH),
             Self::Thread { .. } => Some(THREADS),
             Self::Messages { .. } => Some(MESSAGES_READ),
             Self::Members { .. } => Some(MEMBERS),

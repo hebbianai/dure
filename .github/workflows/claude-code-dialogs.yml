@@ -46,4 +46,16 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@$VERSION"
           echo "$RUNNER_TEMP/claude/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Record its dialogs and read them as the Host does
+        env:
+          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
         run: python3 scripts/qa/claude-approval-dialogs.py
+      - name: Upload a terminal core library with other bytes
+        # As in the Linux supply (linux-desktop-build.yml).
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostty-vt-odd-claude-code-dialogs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghostty-vt-odd
+          if-no-files-found: ignore
+          retention-days: 7

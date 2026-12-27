@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
+import { directKey, type DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { createMessageSearch, type MessageSearch, type SearchedSource } from "@/lib/work/messageSearch";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
@@ -22,11 +22,14 @@ export function useWorkMessageSearch({
 	const [search] = useState(() =>
 		createMessageSearch((profile, words) => directConversations().search(profile, words), setFound),
 	);
+	const listed = new Set(rows.map((row) => row.key));
 	const looked = sources.map(({ profile, server, state }): SearchedSource => {
 		const newest = rows.find((row) => row.source.profile === profile);
+		// The list may let go of an old conversation: a search lists it again.
+		const unlisted = found?.hits.some(({ key }) => key.startsWith(directKey(profile, "")) && !listed.has(key));
 		return {
 			source: { profile, ...(server === undefined ? {} : { server }) },
-			at: JSON.stringify([state, newest?.conversation, newest?.newest.seq, newest?.newest.text]),
+			at: JSON.stringify([state, newest?.conversation, newest?.newest.seq, newest?.newest.text, unlisted ?? false]),
 		};
 	});
 	const latest = useRef(looked);

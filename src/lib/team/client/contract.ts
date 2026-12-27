@@ -49,9 +49,9 @@ interface TeamResourceRef {
 
 export type TeamQuery =
 	| { read: "conversations"; after?: ConversationId; limit: number }
-	/** The conversations with the newest messages, newest first. A host
-	 * offers it with `conversations.recent.v1`. */
+	/** A recent page, or the person's one row on a host offering conversations.direct_with.v1. */
 	| { read: "recent"; kinds: readonly TeamConversation["kind"][]; after?: TeamRecentPlace; limit: number }
+	| { read: "direct_with"; agentId: string }
 	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
 	| {
 			read: "thread";

@@ -1,4 +1,6 @@
-// A server's workspace, as the view of a conversation reads it (#2825).
+// The workspace as Work reads it (#2825, #4424). When an indexed DM can
+// sit outside the recent pages, list the actual rows Work has read.
+// Local permissions and all other local calls still go to the local client.
 //
 // A window may ask a server three things: the person's conversations with its
 // agents, the messages of one, and the messages that hold some words. It may send their words, their files, what
@@ -26,6 +28,8 @@ interface ServerWorkspaceFacts {
 	/** How many of its conversations the list holds: the view lists as many,
 	 * so each one the person can pick is in it. */
 	held(): number;
+	indexed?: { organization: OrganizationId; rows(): readonly TeamRecentConversation[] };
+	local?: boolean;
 	/** It keeps files. */
 	files(): boolean;
 }
@@ -54,7 +58,7 @@ const listed = (row: TeamRecentConversation, person: PrincipalId): Listed => {
  * before, so the view lists them again. */
 export function serverWorkspaceClient(
 	client: TeamClient,
-	{ person, held, files }: ServerWorkspaceFacts,
+	{ person, held, files, indexed, local }: ServerWorkspaceFacts,
 ): { client: TeamClient; relist(): void } {
 	const watching = new Set<(watched: TeamWatched) => unknown>();
 	/** The newest conversations, as many as the list holds. */
@@ -82,6 +86,10 @@ export function serverWorkspaceClient(
 		client: {
 			...client,
 			query: async (organization, query) => {
+				if (query.read === "conversations" && indexed?.organization === organization) {
+					return { answer: "conversations", items: indexed.rows().map((row) => listed(row, person)) };
+				}
+				if (local) return client.query(organization, query);
 				switch (query.read) {
 					case "conversations":
 						return conversations(organization);
@@ -104,7 +112,7 @@ export function serverWorkspaceClient(
 						return NOT_ASKED;
 				}
 			},
-			hello: async () => NOT_ASKED,
+			hello: local ? client.hello : async () => NOT_ASKED,
 			watch: (organization, onWatched) => {
 				watching.add(onWatched);
 				const stop = client.watch(organization, onWatched);

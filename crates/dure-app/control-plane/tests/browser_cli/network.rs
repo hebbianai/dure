@@ -55,7 +55,7 @@ pub(super) async fn exercise(
     let url = format!("http://{address}/start");
     let finished = Arc::new(AtomicUsize::new(0));
     let finished_server = Arc::clone(&finished);
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         let mut responses = JoinSet::new();
         loop {
             tokio::select! {
