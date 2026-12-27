@@ -228,6 +228,8 @@ const hostState = {
 
 await ensureLangLoaded(language);
 setLang(language);
+// As the app's useAppLanguage does: Korean wraps only between words.
+document.documentElement.lang = language;
 useStore.setState({
 	language,
 	uiPrefs: {
