@@ -20,7 +20,9 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, resolveText, t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { cn } from "@/lib/utils";
@@ -315,6 +317,7 @@ export function ChatTurnFailureActions({
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
+	const environments = cloudProvider("codex")?.environments?.setup;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
 		...(surface?.chooseModel
@@ -328,6 +331,12 @@ export function ChatTurnFailureActions({
 		...(surface?.resend
 			? { retry: { label: t("common.retry"), run: surface.resend } }
 			: {}),
+		...(environments && {
+			set_up_environment: {
+				label: t("agents.chat.cloudStep.setUp"),
+				run: () => void openExternalUrl(environments),
+			},
+		}),
 		...(surface?.goOn
 			? {
 					go_on: {

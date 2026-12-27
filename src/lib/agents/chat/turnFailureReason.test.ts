@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+	cloudTurnFailure,
 	parseTurnFailureReason,
 	presentTurnFailure,
 	stoppedByLimit,
 	type TurnFailureCause,
+	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
 
 describe("parseTurnFailureReason", () => {
@@ -34,6 +36,28 @@ describe("presentTurnFailure", () => {
 		]);
 		expect(recoveries("provider_error")).toEqual([]);
 		expect(recoveries("context_window_exceeded")).toEqual([]);
+	});
+
+	it("asks for the step a cloud waits for, and keeps its words for after Not now", () => {
+		const step = (code: string, reason: TurnFailureReason) =>
+			presentTurnFailure(reason, {
+				error: null,
+				status: null,
+				requiredRuntimeVersion: null,
+				words: cloudTurnFailure(code) ?? null,
+			});
+		expect(step("cloud_sign_in", "authentication_failed")).toMatchObject({
+			copy: "agents.chat.turnFailure.authenticationFailed",
+			detail: { key: "work.cloud.signIn" },
+			asks: "agents.chat.cloudStep.signIn",
+			recoveries: ["sign_in", "switch_account", "retry"],
+		});
+		expect(step("cloud_environment_unavailable", "provider_error")).toMatchObject({
+			detail: { key: "work.cloud.publish" },
+			asks: "agents.chat.cloudStep.environment",
+			recoveries: ["set_up_environment", "retry"],
+		});
+		expect(step("cloud_turn_failed", "provider_error").asks).toBeUndefined();
 	});
 
 	// A transient cause may pass by itself, so it offers to send the message
