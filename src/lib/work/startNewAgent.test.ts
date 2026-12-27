@@ -995,4 +995,40 @@ describe("New's shared start adapter", () => {
 		expect(started.profile).toBe("box-1");
 		expect(fixture.listAgent).not.toHaveBeenCalled();
 	});
+	it("records the separate worktree path when the receipt creates an isolated checkout", async () => {
+		fixture.projects = [{ id: "cedar", path: "/work/cedar" }];
+		fixture.request.mockResolvedValueOnce({
+			...response({
+				checkoutRegistration: {
+					repositoryPath: "/work/cedar",
+					instance: {
+						schemaVersion: 1,
+						canonicalPath: "/work/cedar/.worktrees/review-3",
+						gitCommonDir: "/work/cedar/.git",
+						gitDir: "/work/cedar/.git/worktrees/review-3",
+						instanceToken: "tok-1",
+					},
+				},
+			}),
+			result: {
+				...response({
+					checkoutRegistration: {
+						repositoryPath: "/work/cedar",
+						instance: {
+							schemaVersion: 1,
+							canonicalPath: "/work/cedar/.worktrees/review-3",
+							gitCommonDir: "/work/cedar/.git",
+							gitDir: "/work/cedar/.git/worktrees/review-3",
+							instanceToken: "tok-1",
+						},
+					},
+				}).result,
+				place: { kind: "project", path: "/work/cedar", projectId: "cedar" },
+			},
+		});
+		const started = await startNewAgent(request({ projectId: "cedar" }));
+		expect(started.place).toBe("/work/cedar");
+		expect(started.worktreePath).toBe("/work/cedar/.worktrees/review-3");
+		expect(started.cloud).toBeUndefined();
+	});
 });

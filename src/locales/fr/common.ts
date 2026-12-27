@@ -135,7 +135,7 @@ export const common: Record<string, string> = {
 	"common.typeIntoPrompt": "Insérer dans le prompt",
 	"common.typedIntoPromptPressEnter": "Inséré dans le prompt de l'agent — appuyez sur Entrée pour envoyer",
 	"common.unavailable": "Indisponible",
-	"common.unifiedSearch": "Recherche native",
+	"common.unifiedSearch": "Palette de commandes",
 	"common.unknown": "Inconnu",
 	"common.unverified": "Vérification impossible",
 	"common.update": "Mettre à jour",
