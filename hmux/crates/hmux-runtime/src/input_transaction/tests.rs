@@ -2263,17 +2263,52 @@ fn a_working_terminal_can_queue_three_messages_without_opening_the_persons_line(
     };
     let refused_key = InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft);
     assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
+    let draw = |host: &mut SessionHost, text: &str| {
+        let rule = "─".repeat(80);
+        let frame = format!(
+            "\x1b[?25h\x1b[H\x1b[2J\x1b[21;1H{rule}\r\n> {text}\r\n{rule}\x1b[22;{}H",
+            text.len() + 3,
+        );
+        host.ingest_output(&fence, frame.as_bytes()).unwrap();
+    };
+    draw(&mut host, "");
+    let mut forwarded = Vec::new();
+    let mut queue = Vec::new();
     for body in [b"one", b"two", b"end"] {
         let message = prompt(body, "conversation-1");
         assert_eq!(
             send(&mut host, &message, admission(&message)),
             InputTransactionOutcome::Written
         );
-        assert_eq!(
-            send(&mut host, &shortcut, guard.clone()),
-            InputTransactionOutcome::Written
-        );
+        // The provider can process a key before the preceding paste. It
+        // takes the message 15 ms after Enter and only forwards what is
+        // already in its queue when it handles the key.
+        let enter = Instant::now();
+        let mut taken = false;
+        draw(&mut host, "");
+        loop {
+            let elapsed = enter.elapsed();
+            if !taken && elapsed >= Duration::from_millis(15) {
+                queue.push(body);
+                taken = true;
+                draw(&mut host, "paste");
+            }
+            if elapsed >= Duration::from_millis(300) {
+                draw(&mut host, "");
+            }
+            let outcome = send(&mut host, &shortcut, guard.clone());
+            if outcome == InputTransactionOutcome::Written {
+                forwarded.append(&mut queue);
+                assert!(elapsed >= Duration::from_millis(300));
+                break;
+            }
+            assert_eq!(outcome, refused_key);
+            assert!(elapsed < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
     }
+    assert_eq!(forwarded, [b"one", b"two", b"end"]);
     let refused = InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
     let wrong = prompt(b"wrong", "other");
     assert_eq!(send(&mut host, &wrong, admission(&wrong)), refused);
