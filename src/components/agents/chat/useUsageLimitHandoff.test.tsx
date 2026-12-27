@@ -776,3 +776,49 @@ it("offers no other provider where an account of its own has room, or for a sign
 	);
 	expect(expired.result.current.providerMove).toBeUndefined();
 });
+
+it("offers an Antigravity account by the quota group of the agent's model (#1925)", async () => {
+	const at = Date.now();
+	const quota = (group: string, usedPercent: number) => ({
+		group,
+		window: "5h",
+		usedPercent,
+		resetsAtMs: at + 3_600_000,
+		capturedAtMs: at - 60_000,
+	});
+	const readings = (gemini: number) =>
+		({
+			antigravityLogins: [
+				{
+					credentialId: "agy-next",
+					usage: {
+						capturedAtMs: at - 60_000,
+						groupWindows: [quota("Gemini Models", gemini), quota("Claude and GPT models", 10)],
+						quotaGroups: ["Gemini Models", "Claude and GPT models"],
+					},
+				},
+			],
+		}) as unknown as Awaited<ReturnType<typeof usageRecent>>;
+	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
+	const pool = [account("agy-old"), account("agy-next")];
+	const decided = async (currentCredentialId: string, model: string) => {
+		const pane = renderHook(() =>
+			useUsageLimitHandoff({ ...input(), provider: "antigravity", currentCredentialId, model, pool }),
+		);
+		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+		const { view } = pane.result.current;
+		pane.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	// The other account's Gemini models are used up too, its Claude ones not.
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
+	expect(await decided("agy-old", "gemini-4-neon")).toMatchObject({ kind: "refused", code: "no_available_account" });
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
+	expect(await decided("agy-old", "claude-sonnet-5")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-next" });
+	// The limits just met on the first account were of those two models: a
+	// third one still goes there, and the same model never goes back.
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
+	expect(await decided("agy-next", "gpt-6")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-old" });
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
+	expect(await decided("agy-next", "gemini-4-neon")).toMatchObject({ kind: "refused", code: "no_available_account" });
+});

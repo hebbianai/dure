@@ -2,7 +2,7 @@
  * usage-limit handoff policy consumes. Claude and Codex accounts' limits
  * come by credential id as the backend reads them (Claude's account usage
  * check, with the statusLine collector's reading when that one is newer;
- * Codex's App Server check), and this is the one place that mapping lives. A reading that is absent, has no
+ * Codex's App Server check; Antigravity's quota groups), and this is the one place that mapping lives. A reading that is absent, has no
  * capture time, or is not fresh comes back with observedAtSec null, so the
  * policy can distinguish observed headroom from an unobserved account. */
 
@@ -48,7 +48,7 @@ const UNREAD: AccountReading = {
 
 /** A login's limits as a reader of its host's usage caches served them: a
  * remote backend for one of its logins, or this computer's usage report for
- * one of its Claude or Codex accounts. */
+ * one of its accounts. */
 function loginReading(
 	usage: RegisteredLoginUsage | null | undefined,
 	nowSec: number,
@@ -57,8 +57,17 @@ function loginReading(
 	if (!usage) return UNREAD;
 	const nowMs = nowSec * 1000;
 	const limit = fullAccountWindow(usage, model, nowMs);
-	// A full window over every model stops the account, whatever its model.
-	const limitedModel = fullAccountWindow(usage, null, nowMs) ? undefined : limit?.scope;
+	const groups = usage.groupWindows ?? [];
+	const full = new Set(groups.filter((window) => window.usedPercent >= 100).map((window) => window.group));
+	// A full window over every model stops the account, whatever its model,
+	// and so does a full quota group while no other group is known to have room.
+	const limitedModel =
+		fullAccountWindow(usage, null, nowMs) ||
+		(limit?.scope !== undefined &&
+			full.has(limit.scope) &&
+			groups.every((window) => full.has(window.group)))
+			? undefined
+			: limit?.scope;
 	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
@@ -99,6 +108,8 @@ const READINGS: Partial<
 			? reading
 			: { ...reading, observedAtSec: null };
 	},
+	antigravity: (report, account, nowSec, model) =>
+		loginReading(accountLoginUsage(report.antigravityLogins, account.id), nowSec, model),
 };
 
 export function accountUsageObservations(

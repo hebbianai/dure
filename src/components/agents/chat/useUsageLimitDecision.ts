@@ -21,6 +21,7 @@ import {
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
+import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -29,10 +30,22 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 	"authentication_failed",
 ]);
 
-/** Accounts the provider itself reported at their limit, keyed
- * `<provider>:<credentialId>`, valued by when. Outranks an older poll so a
- * pane never hops back onto the account it just left. */
+/** Accounts the provider itself reported at their limit, keyed by
+ * `limitKey`, valued by when. Outranks an older poll so a pane never hops
+ * back onto the account it just left. */
 const reportedLimitAtSec = new Map<string, number>();
+
+/** What a reported limit says is full: the account, or with a provider that
+ * limits each group of its models, the account for the model that ran. None
+ * while that model isn't known (#1925). */
+function limitKey(
+	provider: Provider,
+	credentialId: string,
+	model: string | null | undefined,
+): string | undefined {
+	if (!reportsQuotaGroups(provider)) return `${provider}:${credentialId}`;
+	return model ? `${provider}:${credentialId}:${model}` : undefined;
+}
 
 /** The login each agent's latest failure was first seen on: the limit it
  * reports is that login's, also once the agent runs on another (#2662). */
@@ -143,9 +156,11 @@ export function useUsageLimitDecision({
 			const key =
 				seen?.failureAtMs === failureCreatedAtMs
 					? seen.key
-					: `${provider}:${currentCredentialId}`;
-			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
-			reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
+					: limitKey(provider, currentCredentialId, model);
+			if (key !== undefined) {
+				failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
+				reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
+			}
 		}
 		let current = true;
 		void usageRecent(5)
@@ -161,9 +176,9 @@ export function useUsageLimitDecision({
 					nowSec,
 					model,
 				).map((observation) => {
-					const reportedAt = reportedLimitAtSec.get(
-						`${provider}:${observation.credentialId}`,
-					);
+					const key = limitKey(provider, observation.credentialId, model);
+					const reportedAt =
+						key === undefined ? undefined : reportedLimitAtSec.get(key);
 					return reportedAt !== undefined &&
 						nowSec - reportedAt <= DEFAULT_FRESH_WITHIN_SEC
 						? observationAfterReportedLimit(observation, reportedAt)

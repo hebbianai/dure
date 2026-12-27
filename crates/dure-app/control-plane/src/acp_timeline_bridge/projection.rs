@@ -442,10 +442,11 @@ fn failure_reason(words: &str) -> (AgentTurnFailureReasonV1, &str) {
     }
     let refused = words
         .split_once("Error 429, Message: ")
-        .and_then(|(_, rest)| rest.split_once(", Status: RESOURCE_EXHAUSTED"));
+        .and_then(|(_, rest)| rest.split_once(", Status: RESOURCE_EXHAUSTED"))
+        .filter(|(message, _)| !message.trim().is_empty());
     match refused {
         Some((message, _)) => {
-            let used_up = ["limit reached", "quota reached"]
+            let used_up = ["usage limit reached", "quota reached"]
                 .iter()
                 .any(|limit| message.contains(limit));
             let reason = if used_up {
