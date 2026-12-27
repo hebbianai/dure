@@ -40,7 +40,7 @@ fn between_rules(marker: &str, line: &str, hint: &str) -> Vec<u8> {
 }
 
 /// Antigravity 1.6.1.
-fn antigravity(line: &str) -> Vec<u8> {
+pub(super) fn antigravity(line: &str) -> Vec<u8> {
     between_rules("> ", line, "")
 }
 

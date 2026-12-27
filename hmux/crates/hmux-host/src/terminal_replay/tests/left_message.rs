@@ -64,6 +64,60 @@ fn left_on_the_line(status: &[u8]) -> TerminalReplay {
     replay
 }
 
+/// A queue can still show the submitted words during a step. Even when
+/// the queue key was refused, those words cannot authorize a second Enter
+/// or another message on the same line.
+#[test]
+fn a_queued_message_never_gets_a_second_enter_or_another_messages_text() {
+    use super::person_enter::antigravity;
+    let target = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "antigravity".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    };
+    for shortcut in [true, false] {
+        let mut replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        replay
+            .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+                "antigravity",
+                "conversation-1",
+                ProviderConversationIdentitySource::ProviderEvent,
+            ))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        draws(&mut replay, b"\x1b]7501;state=working:app=antigravity\x07");
+        draws(&mut replay, &antigravity(""));
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible
+        );
+        submits(&mut replay, SubmitWrite::Queueable);
+        if shortcut {
+            assert!(!replay.input_reserved_within(DraftGuardScope::QueuedPrompt));
+            replay.record_controller_key_input();
+            replay.record_controller_non_inserting_key().unwrap();
+        }
+        draws(&mut replay, &antigravity("queued request"));
+        assert!(replay.message_left_on_line());
+        assert_eq!(claims_over(&mut replay, Instant::now(), LONG), 0);
+        assert_ne!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible
+        );
+        draws(&mut replay, &antigravity(""));
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible
+        );
+    }
+}
+
 #[test]
 fn the_enter_of_a_message_left_on_the_line_is_written_again_once() {
     for (case, status) in [("at rest", IDLE), ("during a turn", WORKING)] {
