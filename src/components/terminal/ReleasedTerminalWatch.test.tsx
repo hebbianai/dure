@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReleasedTerminalWatchRequest } from "@/lib/terminal/releasedTerminalWatch";
 
 const mocks = vi.hoisted(() => ({
-	stop: vi.fn(),
+	stop: vi.fn(async () => undefined),
+	closing: vi.fn((_request: { retire(): Promise<void>; resume(): void }) => () => {}),
 	watch: vi.fn(),
 	notify: vi.fn(async () => undefined),
 }));
@@ -15,6 +16,9 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("@/lib/terminal/releasedTerminalWatch", () => ({
 	watchReleasedTerminal: mocks.watch,
+}));
+vi.mock("@/lib/terminal/structuredPaneCloseLifetime", () => ({
+	observeStructuredPaneClose: mocks.closing,
 }));
 vi.mock("@/lib/settings/notify", () => ({ systemNotify: mocks.notify }));
 vi.mock("@/components/terminal/structured/StructuredTerminalView", () => ({
@@ -79,6 +83,22 @@ it("has a free terminal shown or watched, never both", () => {
 	view.rerender(pane(false));
 	expect(mocks.stop).toHaveBeenCalledOnce();
 	expect(screen.getByTestId("terminal")).toBeTruthy();
+});
+
+it("stands on the pane's own surface, under the title the terminal has", () => {
+	render(pane(true));
+	expect(request().surfaceId).toBe("window:main:desktop:space-a:pane:pane-a");
+	request().onTitle("deploy");
+	expect(useStore.getState().sessionTitle["session-a"]).toBe("deploy");
+});
+
+it("lets go before the pane closes, and watches again if it stays", async () => {
+	render(pane(true));
+	const close = mocks.closing.mock.calls[0]?.[0];
+	await close?.retire();
+	expect(mocks.stop).toHaveBeenCalledOnce();
+	close?.resume();
+	expect(mocks.watch).toHaveBeenCalledTimes(2);
 });
 
 it("watches no terminal that something else follows", () => {

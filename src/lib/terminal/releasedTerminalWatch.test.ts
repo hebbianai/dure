@@ -24,7 +24,7 @@ const terminal = (body: unknown): StructuredTerminalCarrierRecord =>
 		encodedByteLength: 1,
 	}) as never;
 const frame = (throughEventId: bigint) =>
-	terminal({ case: "viewportFrame", value: { throughEventId } });
+	terminal({ case: "viewportFrame", value: { throughEventId, title: "deploy" } });
 const bell = (eventId: bigint) =>
 	terminal({ case: "event", value: { eventId, event: { case: "bell", value: {} } } });
 const adapter = (record: unknown): StructuredTerminalCarrierRecord =>
@@ -53,16 +53,22 @@ function attachment(...initial: StructuredTerminalCarrierRecord[]) {
 }
 
 const binding = hmuxStandaloneBinding("session-a", "workspace-a");
-let stop: (() => void) | undefined;
+let stop: (() => Promise<void>) | undefined;
 
 function watch() {
 	const seen = {
 		onEvent: vi.fn(),
+		onTitle: vi.fn(),
 		onFact: vi.fn(),
 		onExit: vi.fn(),
 		onConnecting: vi.fn(),
 	};
-	stop = watchReleasedTerminal({ binding, sshHosts: () => [], ...seen });
+	stop = watchReleasedTerminal({
+		surfaceId: "pane-surface",
+		binding,
+		sshHosts: () => [],
+		...seen,
+	});
 	return seen;
 }
 
@@ -74,7 +80,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	stop?.();
+	void stop?.();
 	stop = undefined;
 	vi.useRealTimers();
 });
@@ -85,8 +91,13 @@ it("reports each new event once, and none from before it connected", async () =>
 	const seen = watch();
 	await settle();
 	expect(mocks.attach).toHaveBeenCalledWith(
-		expect.objectContaining({ access: "alerts", binding }),
+		expect.objectContaining({
+			access: "alerts",
+			binding,
+			surfaceId: "pane-surface",
+		}),
 	);
+	expect(seen.onTitle).toHaveBeenCalledWith("deploy");
 
 	session.send(bell(4n));
 	await settle();
@@ -155,7 +166,21 @@ it("lets go of the connection when the pane shows its terminal again", async () 
 	}));
 	const seen = watch();
 	await settle();
-	stop?.();
+	let released = false;
+	let letGo = () => {};
+	mocks.detach.mockReturnValueOnce(
+		new Promise((resolve) => {
+			letGo = () => resolve(undefined);
+		}),
+	);
+	void stop?.().then(() => {
+		released = true;
+	});
+	await settle();
+	expect(released).toBe(false);
+	letGo();
+	await settle();
+	expect(released).toBe(true);
 	await vi.advanceTimersByTimeAsync(120_000);
 	expect(mocks.detach).toHaveBeenCalledOnce();
 	expect(mocks.detach.mock.calls[0]?.[0]).toBe(

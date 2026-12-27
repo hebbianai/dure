@@ -4,6 +4,7 @@ import { useStructuredTerminalEvents } from "@/components/terminal/structured/us
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
 import type { SessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { watchReleasedTerminal } from "@/lib/terminal/releasedTerminalWatch";
+import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLifetime";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 
@@ -15,7 +16,12 @@ export type ReleasedTerminalWatchProps = Pick<
 	| "onProviderConversationIdentity"
 	| "onWorkingDirectory"
 	| "onHmuxSessionExit"
-> & { readonly binding: HmuxPaneBindingV1 };
+	| "paneApi"
+> & {
+	readonly binding: HmuxPaneBindingV1;
+	readonly surfaceId: string;
+	readonly desktopId?: string;
+};
 
 /** Stands for a free terminal while its view is released, so that a program in
  * it that needs the person still says so. An agent's own terminal needs none:
@@ -24,6 +30,7 @@ export function useReleasedTerminalWatch(
 	props: ReleasedTerminalWatchProps,
 ): void {
 	const { binding, sessionId, providerHint, onRemoteManagedStarted } = props;
+	const { surfaceId, desktopId, paneApi } = props;
 	const nowhere = useRef<HTMLDivElement | null>(null);
 	const onEvent = useStructuredTerminalEvents({
 		sessionId,
@@ -46,7 +53,8 @@ export function useReleasedTerminalWatch(
 			observation?.dispose();
 			observation = undefined;
 		};
-		const stop = watchReleasedTerminal({
+		const start = () => watchReleasedTerminal({
+			surfaceId,
 			binding: watched,
 			sshHosts: () => useStore.getState().sshHosts,
 			onConnecting: () => {
@@ -56,6 +64,8 @@ export function useReleasedTerminalWatch(
 					.beginSessionAgentRuntimeObservation(watchedSession);
 			},
 			onEvent: (event) => latest.current.onEvent(event),
+			onTitle: (title) =>
+				useStore.getState().setSessionTitle(watchedSession, title),
 			onExit: (receipt) => latest.current.onHmuxSessionExit?.(receipt),
 			onFact: (record, terminalEpoch) => {
 				const store = useStore.getState();
@@ -93,9 +103,22 @@ export function useReleasedTerminalWatch(
 				});
 			},
 		});
+		let stop = start();
+		let mounted = true;
+		// A close waits until this let go, as it does for the pane's view.
+		const stopObservingClose = observeStructuredPaneClose({
+			desktopId,
+			paneApi,
+			binding: watched,
+			retire: () => stop(),
+			resume: () => {
+				if (mounted) stop = start();
+			},
+		});
 		return () => {
-			stop();
+			mounted = false;
 			forget();
+			void stop().then(stopObservingClose);
 		};
-	}, [bindingKey]);
+	}, [bindingKey, surfaceId, desktopId, paneApi]);
 }

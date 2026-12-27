@@ -24,9 +24,14 @@ import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import type { SshHostConfig } from "@/types";
 
 export interface ReleasedTerminalWatchRequest {
+	/** The pane's own surface, as its view attaches it: whoever asks for the
+	 * pane's attachment or closes the pane finds this one. */
+	readonly surfaceId: string;
 	readonly binding: HmuxPaneBindingV1;
 	readonly sshHosts: () => readonly SshHostConfig[];
 	readonly onEvent: (event: TerminalEvent) => void;
+	/** The title as it is when the watch connects. */
+	readonly onTitle: (title: string) => void;
 	/** The Host's facts about the session, each from this attachment's epoch. */
 	readonly onFact: (
 		record: StructuredTerminalAdapterRecord,
@@ -41,93 +46,99 @@ export interface ReleasedTerminalWatchRequest {
  * throws when the connection has to be made again. */
 async function follow(
 	request: ReleasedTerminalWatchRequest,
+	observerId: string,
 	signal: AbortSignal,
 	attached: () => void,
 ): Promise<void> {
-	const observerId = `released-terminal-${crypto.randomUUID()}`;
-	try {
-		const attachment = await attachStructuredTerminalRecords({
-			observerId,
-			surfaceId: `${observerId}-surface`,
-			access: "alerts",
-			binding: request.binding,
-			sshHosts: request.sshHosts(),
-			signal,
-			isCurrent: () => !signal.aborted,
-			// Its first frame says which events were there before.
-			requireInitialViewportFrame: true,
-		});
-		let cursor = createTerminalViewportEventCursor();
-		/** True once the session exited. */
-		const consume = (carrier: StructuredTerminalCarrierRecord): boolean => {
-			if (carrier.kind === "failure") throw new Error(carrier.reason);
-			if (carrier.kind === "terminal") {
-				const { terminalEpoch, body } = carrier.decoded.record;
-				if (body.case === "viewportFrame") {
-					cursor = observeTerminalViewportEventHighWater(
-						cursor,
-						terminalEpoch,
-						body.value.throughEventId,
-					);
-				} else if (body.case === "event") {
-					const next = reduceTerminalViewportEvent(
-						cursor,
-						terminalEpoch,
-						body.value,
-					);
-					if (next.status === "reattach_required") {
-						throw new Error(next.reason ?? "terminal event diverged");
-					}
-					cursor = next.cursor;
-					if (next.status === "applied") request.onEvent(next.event);
+	const attachment = await attachStructuredTerminalRecords({
+		observerId,
+		surfaceId: request.surfaceId,
+		access: "alerts",
+		binding: request.binding,
+		sshHosts: request.sshHosts(),
+		signal,
+		isCurrent: () => !signal.aborted,
+		// Its first frame says which events were there before.
+		requireInitialViewportFrame: true,
+	});
+	let cursor = createTerminalViewportEventCursor();
+	/** True once the session exited. */
+	const consume = (carrier: StructuredTerminalCarrierRecord): boolean => {
+		if (carrier.kind === "failure") throw new Error(carrier.reason);
+		if (carrier.kind === "terminal") {
+			const { terminalEpoch, body } = carrier.decoded.record;
+			if (body.case === "viewportFrame") {
+				cursor = observeTerminalViewportEventHighWater(
+					cursor,
+					terminalEpoch,
+					body.value.throughEventId,
+				);
+				if (body.value.title !== undefined) request.onTitle(body.value.title);
+			} else if (body.case === "event") {
+				const next = reduceTerminalViewportEvent(
+					cursor,
+					terminalEpoch,
+					body.value,
+				);
+				if (next.status === "reattach_required") {
+					throw new Error(next.reason ?? "terminal event diverged");
 				}
-				return false;
+				cursor = next.cursor;
+				if (next.status === "applied") request.onEvent(next.event);
 			}
-			const { record } = carrier;
-			if (record.kind === "closed") {
-				throw new Error(record.code ?? record.message ?? "closed");
-			}
-			if (record.kind === "control") {
-				if (record.body?.kind === "exit") {
-					request.onExit(decodeHmuxSessionExitReceipt(record.body.payload));
-					return true;
-				}
-				if (record.body?.kind === "error") {
-					throw new Error(record.body.message ?? "terminal Host error");
-				}
-				return false;
-			}
-			request.onFact(record, attachment.terminalEpoch);
 			return false;
-		};
-		for (const record of attachment.startDelivery()) {
-			if (consume(record)) return;
 		}
-		attached();
-		while (!signal.aborted) {
-			const record = await attachment.readRecord();
-			if (signal.aborted || consume(record)) return;
+		const { record } = carrier;
+		if (record.kind === "closed") {
+			throw new Error(record.code ?? record.message ?? "closed");
 		}
-	} finally {
-		// An attach can fail after the native side accepted it; an unknown id is
-		// harmless there.
-		void hmux.detachStructuredTerminal(observerId).catch(() => undefined);
+		if (record.kind === "control") {
+			if (record.body?.kind === "exit") {
+				request.onExit(decodeHmuxSessionExitReceipt(record.body.payload));
+				return true;
+			}
+			if (record.body?.kind === "error") {
+				throw new Error(record.body.message ?? "terminal Host error");
+			}
+			return false;
+		}
+		request.onFact(record, attachment.terminalEpoch);
+		return false;
+	};
+	for (const record of attachment.startDelivery()) {
+		if (consume(record)) return;
+	}
+	attached();
+	while (!signal.aborted) {
+		const record = await attachment.readRecord();
+		if (signal.aborted || consume(record)) return;
 	}
 }
 
-/** Watches until the session exits, is gone or the returned stop runs. */
+/** Watches until the session exits, is gone or the returned stop runs. The
+ * stop settles once the native side let go of the terminal. */
 export function watchReleasedTerminal(
 	request: ReleasedTerminalWatchRequest,
-): () => void {
+): () => Promise<void> {
 	const abort = new AbortController();
+	let detach = () => Promise.resolve();
 	let failures = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const connect = async () => {
 		request.onConnecting();
+		const observerId = `released-terminal-${crypto.randomUUID()}`;
+		let detached: Promise<void> | undefined;
+		// An attach can fail after the native side accepted it; an unknown id is
+		// harmless there.
+		const detachThis = () =>
+			(detached ??= hmux
+				.detachStructuredTerminal(observerId)
+				.catch(() => undefined));
+		detach = detachThis;
 		try {
-			await follow(request, abort.signal, () => {
+			await follow(request, observerId, abort.signal, () => {
 				failures = 0;
-			});
+			}).finally(detachThis);
 		} catch (cause) {
 			if (abort.signal.aborted) return;
 			request.onConnecting();
@@ -151,5 +162,6 @@ export function watchReleasedTerminal(
 	return () => {
 		abort.abort();
 		clearTimeout(timer);
+		return detach();
 	};
 }
