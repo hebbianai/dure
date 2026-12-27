@@ -7,6 +7,7 @@
 //
 // Pure: no store, i18n or React.
 
+import { shallow } from "zustand/shallow";
 import type { AgentTierInputs, HmuxStateInput } from "@/lib/agents/agentStateModel";
 import type {
 	DureAgentActivityV1,
@@ -75,6 +76,36 @@ export function structuredAgentHmuxState(
 	};
 }
 
+function currentActivity(
+	agent: Pick<Agent, "id" | "interactionProfile">,
+	tiers: StructuredAgentRuntimeTiers,
+): DureAgentActivityV1 | undefined {
+	const profile = agent.interactionProfile;
+	if (profile?.kind !== "structured_protocol") return undefined;
+	const activity = tiers[profile.backendProfileId]?.[agent.id];
+	if (!activity) return undefined;
+	return activity.interactionSessionId === profile.interactionSessionId
+		? activity
+		: undefined;
+}
+
+/** Keep sidebar rows stable across feed updates that leave compaction times unchanged. */
+export function createChatCompactionTimes() {
+	let previous = new Map<string, number>();
+	return (
+		agents: readonly Pick<Agent, "id" | "interactionProfile">[],
+		tiers: StructuredAgentRuntimeTiers,
+	): ReadonlyMap<string, number> => {
+		const next = new Map<string, number>();
+		for (const agent of agents) {
+			const since = currentActivity(agent, tiers)?.compactingSinceUnixMs;
+			if (since !== undefined) next.set(agent.id, since);
+		}
+		if (!shallow(previous, next)) previous = next;
+		return previous;
+	};
+}
+
 /** The Host-like tier inputs of a chat Agent, or `undefined` for an Agent on
  * a terminal, whose Host owns them.
  *
@@ -88,12 +119,12 @@ export function structuredAgentTierInputs(
 	/** The presentation lifecycle an open pane publishes, if any. */
 	heuristic: AgentActivity | undefined,
 ): Pick<AgentTierInputs, "hmux" | "hmuxObserved"> | undefined {
-	const profile = agent.interactionProfile;
-	if (profile?.kind !== "structured_protocol") return undefined;
-	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	if (activity?.interactionSessionId === profile.interactionSessionId) {
+	const activity = currentActivity(agent, tiers);
+	if (activity) {
 		return { hmux: structuredAgentHmuxState(activity), hmuxObserved: true };
 	}
+	if (agent.interactionProfile?.kind !== "structured_protocol")
+		return undefined;
 	return { hmuxObserved: heuristic === undefined ? false : undefined };
 }
 
@@ -112,12 +143,8 @@ export function structuredAgentWait(
 	agent: Pick<Agent, "id" | "interactionProfile">,
 	tiers: StructuredAgentRuntimeTiers,
 ): StructuredAgentWait | undefined {
-	const profile = agent.interactionProfile;
-	if (profile?.kind !== "structured_protocol") return undefined;
-	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	return activity?.wait &&
-		activity.attentionId !== undefined &&
-		activity.interactionSessionId === profile.interactionSessionId
+	const activity = currentActivity(agent, tiers);
+	return activity?.wait && activity.attentionId !== undefined
 		? { ...activity.wait, attentionId: activity.attentionId }
 		: undefined;
 }
