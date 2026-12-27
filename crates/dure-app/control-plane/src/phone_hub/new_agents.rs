@@ -571,7 +571,7 @@ mod tests {
     #[tokio::test]
     async fn new_agent_account_observation_falls_back_to_records_when_provider_check_hangs() {
         let root = tempfile::tempdir().unwrap();
-        let dure_home = root.path().join(".dure");
+        let dure_home = root.path().to_path_buf();
         dure_private_files::create_private_directory(&dure_home.join("accounts")).unwrap();
         dure_private_files::create_private_directory(&dure_home.join("accounts/claude-work"))
             .unwrap();
