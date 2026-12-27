@@ -110,10 +110,19 @@ impl Drop for CatalogProcess {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CATALOG_FAILURE: &'static str;
+}
+
 pub(crate) async fn read(
     body: Value,
     chat_runtimes: &StructuredProviderRuntimeRegistry,
 ) -> Result<Value, BackendDispatchError> {
+    #[cfg(test)]
+    if let Ok(code) = CATALOG_FAILURE.try_with(|code| *code) {
+        return Err(code.into());
+    }
     let request: CatalogRequest = serde_json::from_value(body)
         .map_err(|_| BackendDispatchError::from("provider_catalog_request_invalid"))?;
     if request.schema_version != 1 {

@@ -344,6 +344,8 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
         ("absent-probe", Some("codex"), None, false),
         ("signed-out", Some("codex"), None, false),
         ("closed-early", Some("claude"), None, false),
+        ("failed-list", Some("codex"), None, false),
+        ("wrong-home", Some("codex"), None, false),
     ] {
         state.credential_profiles = Arc::new(
             provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
@@ -369,17 +371,28 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
         wire.body = json!({"schemaVersion":1,"idempotencyKey":key,"note":"Compare options",
             "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
             "worktree":{"kind":"project_root"},"prepareOnly":true});
-        if key == "closed-early" {
-            // This runtime has no catalog probe, like a server that closes
-            // before answering. There is no evidence of spare room.
+        if matches!(key, "closed-early" | "failed-list" | "wrong-home") {
             wire.body["model"] = json!("fixture-model");
         }
-        let answer = dispatch(state, &wire).await;
-        if paid || key == "signed-out" {
+        let failure = if key == "wrong-home" {
+            "provider_catalog_credential_invalid"
+        } else {
+            "provider_catalog_closed"
+        };
+        let answer = crate::provider_model_catalog::CATALOG_FAILURE
+            .scope(failure, dispatch(state, &wire))
+            .await;
+        if paid || matches!(key, "signed-out" | "wrong-home") {
             assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
             continue;
         }
         let answer = answer.unwrap();
+        if key == "failed-list" {
+            assert_eq!(
+                answer["receipt"]["plan"]["request"]["model"],
+                "fixture-model"
+            );
+        }
         let notice = &answer["providerNotice"];
         if key == "quick" {
             assert_eq!(notice["reason"], "room");

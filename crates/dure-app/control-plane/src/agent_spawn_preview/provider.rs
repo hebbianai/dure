@@ -238,10 +238,7 @@ async fn check(
         };
         let listing = async {
             if needs_catalog {
-                catalog(state, candidate, account)
-                    .await
-                    .map(Some)
-                    .ok_or_else(unconfirmed)
+                catalog(state, candidate, account).await
             } else {
                 Ok(None)
             }
@@ -250,7 +247,11 @@ async fn check(
             tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
         inconclusive = !sign_in.unwrap_or(Ok(false))?;
         match listing {
-            Ok(result) => result?,
+            Ok(result) => {
+                let models = result?;
+                inconclusive |= needs_catalog && models.is_none();
+                models
+            }
             Err(_) => {
                 inconclusive = true;
                 None
@@ -517,7 +518,7 @@ async fn catalog(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
     account: Option<&ProviderRecoveryAccountV1>,
-) -> Option<Value> {
+) -> Result<Option<Value>, Value> {
     let mut body = json!({"schemaVersion":1,"providerId":request.provider_id});
     if let Some(account) = account {
         let profile = &account.profile;
@@ -526,17 +527,33 @@ async fn catalog(
             .provider_credential_profile(&profile.provider_id, &profile.reference_id)
             .await
         else {
-            return None;
+            return Err(json!({"reason":"unconfirmed"}));
         };
         if registration.profile != *profile {
-            return None;
+            return Err(json!({"reason":"unconfirmed"}));
         }
         body["credentialProfile"] = json!({"referenceId":profile.reference_id,
             "profileDirectoryName":registration.profile_directory_name.as_str()});
     }
-    provider_model_catalog::read(body, &state.structured_runtimes)
-        .await
-        .ok()
+    match provider_model_catalog::read(body, &state.structured_runtimes).await {
+        Ok(listing) => Ok(Some(listing)),
+        Err(error) if crate::provider_executable::provider_executable_missing(&error) => {
+            Err(json!({"reason":"not_installed"}))
+        }
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "provider_catalog_credential_invalid"
+                    | "provider_catalog_home_unavailable"
+                    | "provider_catalog_request_invalid"
+            ) =>
+        {
+            Err(json!({"reason":"unconfirmed"}))
+        }
+        // The program failed to answer. Only a sole ordinary login can
+        // proceed without the listing, just as when the check times out.
+        Err(_) => Ok(None),
+    }
 }
 
 fn offers(catalog: &Value, model: Option<&str>, effort: Option<&str>, chat: bool) -> bool {
