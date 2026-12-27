@@ -569,7 +569,19 @@ describe("the Codex usage view: limits", () => {
 				group: null,
 				period: null,
 			},
-			// A model's budget stays one row: its weekly window.
+			// The ring's 77% is the model's five hours, so they have a row.
+			{
+				id: "codex_bengalfox/5h",
+				kind: "model",
+				label: `${t("usage.window.fiveHour")} · GPT-5.3-Codex-Spark`,
+				value: "77%",
+				pct: 77,
+				reached: false,
+				reset: t("usage.reset.standalone", { reset: "2 hr" }),
+				resetsIn: "in 2 hr",
+				group: "GPT-5.3-Codex-Spark",
+				period: t("usage.window.fiveHour"),
+			},
 			{
 				id: "codex_bengalfox",
 				kind: "model",

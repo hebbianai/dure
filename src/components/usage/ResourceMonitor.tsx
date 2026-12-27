@@ -99,7 +99,14 @@ export function ResourceMonitor() {
 				]),
 	];
 	return (
-		<AgentCleanupDiagnostics>
+		<AgentCleanupDiagnostics
+			title={
+				<HoverFacts
+					heading={t("usage.cleanup.title")}
+					groups={[{ facts }]}
+				/>
+			}
+		>
 			<Button
 				type="button"
 				variant="ghost"
@@ -108,12 +115,6 @@ export function ResourceMonitor() {
 				aria-description={facts
 					.map(({ label, value }) => `${label} ${value}`)
 					.join(", ")}
-				title={
-					<HoverFacts
-						heading={t("usage.cleanup.title")}
-						groups={[{ facts }]}
-					/>
-				}
 				className="gap-3 px-2 font-normal text-muted-foreground"
 			>
 				{metrics.map(({ label, icon: Icon, value }) => (

@@ -169,17 +169,32 @@ function separateLimitRows(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
 ): UsageLimitRow[] {
-	return meters.map((meter) => {
-		const view = separateLimitView(meter, fallbackName);
-		return limitRow({
-			id: view.id,
-			kind: "model",
-			label: view.label,
-			pct: view.pct,
-			reset: resetIn(view.resetLabel),
-			resetsIn: usageResetsInLabel(view.resetLabel),
-			group: view.name,
-			period: usageWindowLabel(view.window),
+	return meters.flatMap((meter) => {
+		// The ring counts a model's five hours too, so they get their own row.
+		const windows: NamedLimitMeter[] =
+			meter.window === "5h" && meter.weeklyPct != null
+				? [
+						{
+							...meter,
+							limitId: `${meter.limitId}/5h`,
+							weeklyPct: null,
+							weeklyResetLabel: null,
+						},
+						meter,
+					]
+				: [meter];
+		return windows.map((window) => {
+			const view = separateLimitView(window, fallbackName);
+			return limitRow({
+				id: view.id,
+				kind: "model",
+				label: view.label,
+				pct: view.pct,
+				reset: resetIn(view.resetLabel),
+				resetsIn: usageResetsInLabel(view.resetLabel),
+				group: view.name,
+				period: usageWindowLabel(view.window),
+			});
 		});
 	});
 }

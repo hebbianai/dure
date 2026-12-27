@@ -137,6 +137,52 @@ describe("the usage ring's hover", () => {
 		]);
 	});
 
+	it("shows a plan's one limit alone", () => {
+		const { groups, spoken } = hover("grok", {
+			grokLogins: [
+				servedLogin(null, {
+					capturedAt: NOW,
+					source: "check",
+					weekly: { usedPercent: 27.5, resetsAt: NOW + DAY },
+				}),
+			],
+		});
+		expect(groups).toHaveLength(1);
+		expect(groups[0].facts).toHaveLength(1);
+		expect(groups[0].facts[0]).toMatchObject({
+			detail: "in 1 day",
+			value: "28% used",
+		});
+		expect(spoken).toHaveLength(1);
+	});
+
+	it("shows the full five hours of a model beside its week", () => {
+		const { view, groups } = hover("codex", {
+			codex: {
+				...tokens,
+				usedPercent: 12,
+				rateLimits: [
+					{
+						limitId: "spark",
+						limitName: "Spark",
+						usedPercent: 100,
+						usedPercentWeekly: 10,
+						resetsAt: NOW + HOUR,
+						weeklyResetsAt: NOW + DAY,
+					},
+				],
+			},
+		});
+		expect(view.pct).toBe(100);
+		expect(groups[1]).toMatchObject({
+			name: "Spark",
+			facts: [
+				{ label: "5 hours", detail: "in 1 hr", share: { reached: true } },
+				{ label: "Weekly", detail: "in 1 day", share: { reached: false } },
+			],
+		});
+	});
+
 	it("keeps one limit of a model in a single row that names the model", () => {
 		const { groups } = claude({
 			weekly: { usedPercent: 10, resetsAt: null },
@@ -169,5 +215,9 @@ describe("the usage ring's hover", () => {
 			{ facts: [{ id: "note", label: t("usage.collector.installedNotice") }] },
 		]);
 		expect(spoken).toEqual([view.notices[0]]);
+
+		const antigravity = hover("antigravity", {}, { id: "acc", name: "work" });
+		expect(antigravity.view.notices[0]).toBeTruthy();
+		expect(antigravity.spoken).toEqual([antigravity.view.notices[0]]);
 	});
 });

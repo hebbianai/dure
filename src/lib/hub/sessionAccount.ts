@@ -47,6 +47,7 @@ import {
 	type AccountUsageMeter,
 	providerAccountMeter,
 	registeredLoginMeter,
+	limitsByGroup,
 	separateLimitSummary,
 } from "@/lib/usage/accountUsageMeter";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
@@ -144,9 +145,13 @@ function wireUsage(
 ): Pick<SessionAccountChoiceReply, "usage" | "separateLimits"> {
 	if (!meter) return {};
 	// An account with no limit over every model shows the one limit that sums
-	// it up, as the desktop's account menu does.
+	// it up, as the desktop's account menu does. Groups of models each send
+	// theirs: this side does not say which group the agent's model is in, so
+	// a full one stays in sight.
 	const summary = separateLimitSummary(meter);
-	const separateLimits = (summary ? [summary] : meter.separate).map(
+	const separateLimits = (
+		summary && summary.group === undefined ? [summary] : limitsByGroup(meter)
+	).map(
 		(limit): SessionAccountSeparateLimitReply => {
 			const reading = separateLimitReading(limit);
 			return {

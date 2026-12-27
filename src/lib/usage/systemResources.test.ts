@@ -73,8 +73,10 @@ describe("resourceFacts", () => {
 	});
 
 	it("leaves out only the disk when it can't be measured", () => {
-		expect(
-			rows({ ...base, diskFreeBytes: null }, 0).map(([label]) => label),
-		).toEqual(["CPU", "Memory", "Sessions"]);
+		expect(rows({ ...base, diskFreeBytes: null }, 0)).toEqual([
+			["CPU", "12%"],
+			["Memory", "4.5GB / 16GB"],
+			["Sessions", "0"],
+		]);
 	});
 });

@@ -478,6 +478,29 @@ describe("account usage meters", () => {
 			},
 		);
 
+		it("does not call a login full while a group's windows reset unread", () => {
+			const summary = (claude: number) => {
+				const meter = providerAccountMeter(
+					"antigravity",
+					report([
+						servedLogin("acc-g", {
+							capturedAt: nowSec - 7_200,
+							groupWindows: [
+								quota("Gemini Models", "5h", 40, nowSec - 60),
+								quota("Claude and GPT models", "weekly", claude, nowSec + 86_400),
+							],
+						}),
+					]),
+					"acc-g",
+					undefined,
+					nowSec,
+				);
+				return meter && separateLimitSummary(meter);
+			};
+			expect(summary(100)).toBeNull();
+			expect(summary(60)).toMatchObject({ pct: 60 });
+		});
+
 		it("has no meter for an account it never checked, nor the person's own login", () => {
 			expect(
 				providerAccountMeter("antigravity", report([snapshot]), "acc-x", undefined, nowSec),

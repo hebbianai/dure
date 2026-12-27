@@ -115,11 +115,7 @@ export function ButtonBase({
   disabled,
   className,
   ...props
-}: Omit<React.ComponentProps<"button">, "title"> & {
-  asChild?: boolean
-  /** The hover: a text, or the rows of HoverFacts. */
-  title?: React.ReactNode
-}) {
+}: React.ComponentProps<"button"> & { asChild?: boolean }) {
   const Comp = asChild ? Slot.Root : "button"
   const explain = disabled && !!title
   return (
@@ -164,7 +160,7 @@ function Button({
         className
       )}
       title={title}
-      aria-label={ariaLabel ?? (size?.startsWith("icon") && typeof title === "string" && title ? title : undefined)}
+      aria-label={ariaLabel ?? (size?.startsWith("icon") && title ? title : undefined)}
       {...props}
     />
   )

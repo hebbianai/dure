@@ -20,6 +20,7 @@ import {
 	codexModelMeters,
 	type CodexMeter,
 	fmtReset,
+	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
 } from "@/lib/usage/usageMeter";
@@ -49,6 +50,9 @@ export interface AccountUsageMeter extends CodexMeter {
 	separate: readonly NamedLimitMeter[];
 	resetWindows: readonly ResetWindow[];
 	unchecked: UncheckedUsage | null;
+	/** A group of models has no current reading: its windows reset since the
+	 * last one, so nothing says that it is used up. */
+	unreadGroup?: boolean;
 }
 
 function accountMeter(
@@ -304,39 +308,52 @@ export function registeredLoginMeter(
 			),
 			group: window.group,
 		}));
-	return withSwitchLimit({ ...meter, separate: [...meter.separate, ...quotas] }, usage, model, nowSec);
+	const unreadGroup = [...groups, ...usage.quotaGroups].some(
+		(name) => !quotas.some(({ group }) => group === name),
+	);
+	return withSwitchLimit(
+		{
+			...meter,
+			separate: [...meter.separate, ...quotas],
+			...(unreadGroup ? { unreadGroup } : {}),
+		},
+		usage,
+		model,
+		nowSec,
+	);
 }
 
 const fuller = (a: NamedLimitMeter, b: NamedLimitMeter) =>
 	(b.pct ?? -1) > (a.pct ?? -1) ? b : a;
 
+/** An account's separate limits, each group of models by its fullest window
+ * alone: that one decides whether the group runs. */
+export function limitsByGroup(meter: AccountUsageMeter): NamedLimitMeter[] {
+	const limits = new Map<string, NamedLimitMeter>();
+	for (const limit of meter.separate) {
+		const key = limit.group ?? limit.limitId;
+		const fullest = limits.get(key);
+		limits.set(key, fullest ? fuller(fullest, limit) : limit);
+	}
+	return [...limits.values()];
+}
+
 /** What sums up an account with no limit over every model: its fullest
  * limit. Quotas that each cover a group of models, such as Antigravity's,
- * count by the group with the most room, at that group's fullest window: the
- * account runs on while one group has room. Null for an account with a
- * general reading, or with no limit read. */
+ * count by the group with the most room: the account runs on while one group
+ * has room. Null for an account with a general reading, with no limit read,
+ * or whose groups that were read are full while another was not. */
 export function separateLimitSummary(
 	meter: AccountUsageMeter,
 ): NamedLimitMeter | null {
-	if (meter.pct != null) return null;
-	const groups = new Map<string, NamedLimitMeter>();
-	const binding: NamedLimitMeter[] = [];
-	for (const limit of meter.separate) {
-		if (limit.group === undefined) {
-			binding.push(limit);
-			continue;
-		}
-		const fullest = groups.get(limit.group);
-		groups.set(limit.group, fullest ? fuller(fullest, limit) : limit);
-	}
-	if (groups.size > 0) {
-		binding.push(
-			[...groups.values()].reduce((roomiest, group) =>
-				(group.pct ?? -1) < (roomiest.pct ?? -1) ? group : roomiest,
-			),
-		);
-	}
-	return binding.length > 0 ? binding.reduce(fuller) : null;
+	const limits = limitsByGroup(meter);
+	if (meter.pct != null || limits.length === 0) return null;
+	const groups = limits.filter((limit) => limit.group !== undefined);
+	if (groups.length === 0) return limits.reduce(fuller);
+	const roomiest = groups.reduce((a, b) =>
+		(b.pct ?? -1) < (a.pct ?? -1) ? b : a,
+	);
+	return meter.unreadGroup && limitReached(roomiest.pct) ? null : roomiest;
 }
 
 type ProviderAccountMeterResolver = (
