@@ -28,6 +28,7 @@
 #![cfg(all(unix, feature = "local-runtime"))]
 
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use crate::{
     AgentRuntimeActivity, AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome,
     DISCOVERY_ROOT_ENV, LocalSessionCatalog, ManagedAgentStateReporter, ManagedAttachRequest,
@@ -306,7 +307,7 @@ impl Computer {
         let _ = fs::remove_file(self.hold(session));
         let catalog = LocalSessionCatalog::new(self.discovery_root());
         let selector = SessionSelector::new(session, Some(WORKSPACE.into()));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + STATE_WAIT;
         while !catalog
             .find(&selector)
             .is_ok_and(|descriptor| descriptor.lifecycle == SessionLifecycle::Exited)

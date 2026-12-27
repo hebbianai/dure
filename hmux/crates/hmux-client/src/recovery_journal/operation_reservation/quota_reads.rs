@@ -57,6 +57,7 @@ pub(super) fn read_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_wait::STATE_WAIT;
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
@@ -89,7 +90,7 @@ mod tests {
                 gate.notify_all();
             }
             let (mut state, timeout) = gate
-                .wait_timeout_while(state, Duration::from_millis(500), |state| !state.2)
+                .wait_timeout_while(state, STATE_WAIT, |state| !state.2)
                 .unwrap();
             if timeout.timed_out() {
                 state.2 = true;
