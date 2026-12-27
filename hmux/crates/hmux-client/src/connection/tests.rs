@@ -198,6 +198,38 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+/// The Host reads the Hello, closes, and says nothing.
+#[cfg(all(unix, feature = "local-runtime"))]
+#[test]
+fn a_host_that_closes_before_it_answers_is_worth_another_attach() {
+    use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
+    use std::os::unix::net::UnixStream;
+
+    #[derive(Debug)]
+    struct NoopInterrupt;
+    impl TransportInterrupt for NoopInterrupt {
+        fn interrupt(&self) {}
+    }
+
+    let (client, mut host) = UnixStream::pair().unwrap();
+    let reader = FdFrameReader::new(client.try_clone().unwrap());
+    let writer = UnixSocketFrameWriter::new(client);
+    let host_thread = std::thread::spawn(move || codec().read_for_dispatch(&mut host).is_ok());
+
+    let error = LocalConnection::attach_over_transport(
+        AttachedTransport::relayed(Box::new(reader), Box::new(writer), Arc::new(NoopInterrupt)),
+        fence(),
+        "attach-secret".to_string(),
+        ConnectionOptions::new(LocalAttachRole::Observer, None),
+    )
+    .map(drop)
+    .expect_err("a Host that says nothing attaches nothing");
+
+    assert!(host_thread.join().unwrap(), "the Host read the Hello");
+    assert_eq!(error.code(), "hmux_unexpected_frame");
+    assert_eq!(error.retry_directive(), crate::RetryDirective::Reconnect);
+}
+
 /// The HelloAck and the snapshot after it share one absolute handshake
 /// deadline.
 ///

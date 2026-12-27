@@ -2,12 +2,12 @@ use super::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// Stands a shell script in for Git.
 #[cfg(unix)]
 #[path = "authority_tests/creation_commit_tests.rs"]
 mod creation_commit_tests;
 #[path = "authority_tests/creation_tests.rs"]
 mod creation_tests;
-#[cfg(unix)]
 #[path = "authority_tests/execution_tests.rs"]
 mod execution_tests;
 #[path = "authority_tests/registration_tests.rs"]
@@ -42,7 +42,7 @@ fn git(repository: &Path, args: &[&str]) -> String {
 
 fn fixture_with_init_args(init_args: &[&str]) -> Option<Fixture> {
     let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(temporary.path()).unwrap();
     let repository = root.join("repository");
     fs::create_dir(&repository).unwrap();
     let output = git_result(&repository, init_args);
@@ -55,6 +55,7 @@ fn fixture_with_init_args(init_args: &[&str]) -> Option<Fixture> {
         &["config", "user.email", "checkout-use@example.invalid"],
     );
     git(&repository, &["config", "commit.gpgsign", "false"]);
+    git(&repository, &["config", "core.autocrlf", "false"]);
     fs::write(repository.join("tracked.txt"), "base\n").unwrap();
     git(&repository, &["add", "tracked.txt"]);
     git(&repository, &["commit", "-m", "base"]);

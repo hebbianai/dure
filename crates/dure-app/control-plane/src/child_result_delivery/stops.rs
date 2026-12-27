@@ -139,20 +139,31 @@ async fn heard_at_stop(
     }
 }
 
-pub(super) async fn reported_turn(
+/// Why a stop at rest is no news to the parent: it heard the turn the child
+/// rested after, or its policy reports no turns, so it chose not to hear of a
+/// child that rests (#4626). None when the parent is to be told.
+pub(super) async fn quiet_stop(
     state: &ServiceState,
     run: &OperationIdV1,
     parent: &LinkedParent,
     close: &OperationIdV1,
     interface: AgentInterface,
-) -> Result<Option<String>, BackendDispatchError> {
+    turns_reported: bool,
+) -> Result<Option<Observation>, BackendDispatchError> {
     let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
     let resting = state
         .store
         .resting_turn_at_close(close)
         .await
         .map_err(unavailable)?;
-    if !quiet_stop(interface, resting.as_ref()) {
+    let quiet = match resting {
+        Some(resting) if heard_rest(interface, Some(&resting)) => {
+            resting.heard_turn.map(Observation::QuietStop)
+        }
+        Some(_) if !turns_reported => Some(Observation::HeldStop),
+        Some(_) | None => None,
+    };
+    if quiet.is_none() {
         return Ok(None);
     }
     if let LinkedParent::Client(parent) = parent {
@@ -163,12 +174,12 @@ pub(super) async fn reported_turn(
             .await
             .map_err(unavailable)?;
     }
-    Ok(resting.and_then(|turn| turn.heard_turn))
+    Ok(quiet)
 }
 
 /// A terminal's turn count increases only within its own epoch. Chat row
 /// IDs are opaque, so a closed conversation proves only an exact match.
-fn quiet_stop(interface: AgentInterface, evidence: Option<&RestingTurn>) -> bool {
+fn heard_rest(interface: AgentInterface, evidence: Option<&RestingTurn>) -> bool {
     let Some(RestingTurn {
         turn: resting,
         heard_turn: Some(heard),
@@ -195,7 +206,7 @@ mod tests {
     #[test]
     fn quiet_only_after_the_parent_heard_at_least_the_resting_turn_in_its_epoch() {
         let quiet = |turn: &str, heard: Option<&str>| {
-            quiet_stop(
+            heard_rest(
                 AgentInterface::Terminal,
                 Some(&RestingTurn {
                     turn: turn.into(),
@@ -210,8 +221,8 @@ mod tests {
         assert!(!quiet(later, Some(turn)));
         assert!(!quiet(turn, Some("turn_completed:other:10")));
         assert!(!quiet(turn, None));
-        assert!(!quiet_stop(AgentInterface::Terminal, None));
-        assert!(!quiet_stop(
+        assert!(!heard_rest(AgentInterface::Terminal, None));
+        assert!(!heard_rest(
             AgentInterface::Chat,
             Some(&RestingTurn {
                 turn: turn.into(),

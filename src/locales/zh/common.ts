@@ -135,7 +135,7 @@ export const common: Record<string, string> = {
 	"common.typeIntoPrompt": "插入到提示词",
 	"common.typedIntoPromptPressEnter": "已插入智能体提示词 — 按 Enter 发送",
 	"common.unavailable": "不可用",
-	"common.unifiedSearch": "原生搜索",
+	"common.unifiedSearch": "命令面板",
 	"common.unknown": "未知",
 	"common.unverified": "无法确认",
 	"common.update": "更新",

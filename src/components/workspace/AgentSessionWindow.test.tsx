@@ -432,6 +432,7 @@ vi.mock("@/lib/platform/windowAppearance", () => ({
 	useNativeWindowTheme: vi.fn(),
 }));
 vi.mock("@/lib/workspace/window/windowShellShape", () => ({
+	secondaryTitleInset: () => 82,
 	shellChromeClass: () => "rounded-shell shadow-shell",
 	shellEdgeOverlayClass: () =>
 		"pointer-events-none absolute inset-0 z-50 rounded-shell inset-ring-1 inset-ring-foreground/15",
