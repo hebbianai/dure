@@ -257,4 +257,186 @@ describe("normalizePersistedPaneLayout", () => {
 			normalized,
 		);
 	});
+
+	it.each([
+		["contentComponent", "github"],
+		["contentComponent", "githubissue"],
+		["contentComponent", "githubWorkspace"],
+		["contentComponent", "githubIssue"],
+		["component", "github"],
+		["component", "githubissue"],
+		["component", "githubWorkspace"],
+		["component", "githubIssue"],
+	])(
+		"drops retired GitHub panels written with %s=%s and prunes empty groups",
+		(key, component) => {
+			const layout = {
+				grid: {
+					root: {
+						type: "branch",
+						data: [
+							{
+								type: "leaf",
+								size: 500,
+								data: {
+									id: "group-keep",
+									views: ["term:keep"],
+									activeView: "term:keep",
+								},
+							},
+							{
+								type: "leaf",
+								size: 500,
+								data: {
+									id: "group-retired",
+									views: ["pane-gh"],
+									activeView: "pane-gh",
+								},
+							},
+						],
+					},
+					width: 1000,
+					height: 600,
+					orientation: "HORIZONTAL",
+				},
+				panels: {
+					"term:keep": {
+						id: "term:keep",
+						contentComponent: "terminal",
+						params: { sessionId: "s" },
+					},
+					"pane-gh": {
+						id: "pane-gh",
+						[key]: component,
+						params: { projectId: "project-1" },
+					},
+				},
+				activeGroup: "group-retired",
+			};
+
+			const normalized = normalizePersistedPaneLayout(layout) as {
+				grid: { root: { data: Array<{ data: { id: string; views: string[] }; size: number }> } };
+				panels: Record<string, unknown>;
+				activeGroup?: string;
+			};
+
+			expect(Object.keys(normalized.panels)).toEqual(["term:keep"]);
+			expect(normalized.grid.root.data).toHaveLength(1);
+			expect(normalized.grid.root.data[0].data.id).toBe("group-keep");
+			expect(normalized.grid.root.data[0].size).toBe(1000);
+			expect(normalized.activeGroup).toBeUndefined();
+			expect(normalizePersistedPaneLayout(normalized)).toBe(normalized);
+		},
+	);
+
+	it("keeps a surviving sibling in a shared group and updates activeView when dropping a retired GitHub panel", () => {
+		const layout = {
+			grid: {
+				root: {
+					type: "branch",
+					data: [
+						{
+							type: "leaf",
+							size: 1000,
+							data: {
+								id: "group-shared",
+								views: ["term:keep", "pane-gh-issue"],
+								activeView: "pane-gh-issue",
+							},
+						},
+					],
+				},
+				width: 1000,
+				height: 600,
+				orientation: "HORIZONTAL",
+			},
+			panels: {
+				"term:keep": {
+					id: "term:keep",
+					contentComponent: "terminal",
+					params: { sessionId: "s" },
+				},
+				"pane-gh-issue": {
+					id: "pane-gh-issue",
+					contentComponent: "githubissue",
+					params: { row: { number: 42 } },
+				},
+			},
+			floatingGroups: [
+				{
+					data: {
+						id: "float-gh",
+						views: ["pane-gh-float"],
+						activeView: "pane-gh-float",
+					},
+					position: { left: 20, top: 20, width: 400, height: 300 },
+				},
+			],
+			activeGroup: "group-shared",
+		};
+		(layout.panels as Record<string, unknown>)["pane-gh-float"] = {
+			id: "pane-gh-float",
+			contentComponent: "githubWorkspace",
+			params: {},
+		};
+
+		const normalized = normalizePersistedPaneLayout(layout) as {
+			grid: {
+				root: {
+					data: Array<{ data: { views: string[]; activeView: string } }>;
+				};
+			};
+			panels: Record<string, unknown>;
+			floatingGroups: unknown[];
+			activeGroup: string;
+		};
+
+		expect(Object.keys(normalized.panels)).toEqual(["term:keep"]);
+		expect(normalized.grid.root.data[0].data.views).toEqual(["term:keep"]);
+		expect(normalized.grid.root.data[0].data.activeView).toBe("term:keep");
+		expect(normalized.floatingGroups).toEqual([]);
+		expect(normalized.activeGroup).toBe("group-shared");
+	});
+
+	it("leaves an empty valid root branch when a layout contained only retired GitHub panels", () => {
+		const layout = {
+			grid: {
+				root: {
+					type: "branch",
+					data: [
+						{
+							type: "leaf",
+							size: 1000,
+							data: {
+								id: "group-only",
+								views: ["pane-gh"],
+								activeView: "pane-gh",
+							},
+						},
+					],
+				},
+				width: 1000,
+				height: 600,
+				orientation: "HORIZONTAL",
+			},
+			panels: {
+				"pane-gh": {
+					id: "pane-gh",
+					contentComponent: "github",
+					params: {},
+				},
+			},
+			activeGroup: "group-only",
+		};
+
+		const normalized = normalizePersistedPaneLayout(layout) as {
+			grid: { root: { type: string; data: unknown[] } };
+			panels: Record<string, unknown>;
+			activeGroup?: string;
+		};
+
+		expect(normalized.panels).toEqual({});
+		expect(normalized.grid.root).toEqual({ type: "branch", data: [] });
+		expect(normalized.activeGroup).toBeUndefined();
+	});
 });

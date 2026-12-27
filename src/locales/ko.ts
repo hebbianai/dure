@@ -18,7 +18,6 @@ import { ipc } from "@/locales/ko/ipc";
 import { hmux } from "@/locales/ko/hmux";
 import { theme } from "@/locales/ko/theme";
 import { files } from "@/locales/ko/files";
-import { github } from "@/locales/ko/github";
 import { feedback } from "@/locales/ko/feedback";
 import { platform } from "@/locales/ko/platform";
 import { updates } from "@/locales/ko/updates";
@@ -53,7 +52,6 @@ export const ko: Record<string, string> = {
 	...hmux,
 	...theme,
 	...files,
-	...github,
 	...feedback,
 	...platform,
 	...updates,
