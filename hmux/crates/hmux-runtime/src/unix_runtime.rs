@@ -62,8 +62,9 @@ use hmux_client::recovery_journal::{
 };
 use hmux_client::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, LocalProcessGenerationStatus, LocalSession,
-    LocalSessionCatalog, ProcessDescriptor, SessionSelector, prepare_managed_attach_receipt,
-    probe_local_process_generation, serve_catalog_census, serve_exact_discovery_lookup,
+    LocalSessionCatalog, ProcessDescriptor, SessionSelector, managed_attach_refusal_code,
+    prepare_managed_attach_receipt, probe_local_process_generation, serve_catalog_census,
+    serve_exact_discovery_lookup,
 };
 use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ExitedManifest,
@@ -132,7 +133,7 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedCreateBrokerResponse,
+    ManagedAttachBrokerResponse, ManagedCreateBrokerResponse,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
     ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostBrokerResponse,
     ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
@@ -1096,14 +1097,12 @@ fn managed_attach_broker() -> Result<()> {
 fn prepare_managed_attach(
     request: &hmux_runtime_contract::ManagedAttachRequest,
 ) -> ManagedAttachBrokerResponse {
-    let prepared = (|| -> Result<ManagedAttachReceipt> {
-        let catalog = LocalSessionCatalog::from_environment()?;
-        Ok(prepare_managed_attach_receipt(&catalog, request)?)
-    })();
+    let prepared = LocalSessionCatalog::from_environment()
+        .and_then(|catalog| prepare_managed_attach_receipt(&catalog, request));
     match prepared {
         Ok(receipt) => ManagedAttachBrokerResponse::prepared(receipt),
         Err(error) => ManagedAttachBrokerResponse::refused(
-            "hmux_managed_attach_unavailable",
+            managed_attach_refusal_code(&error),
             error.to_string(),
         ),
     }
