@@ -65,7 +65,7 @@ test("the macOS build stages the CLI after the sidecars it carries, then the fro
   // with one compiler, not two.
   expect(scripts["build:implementation"]).toBe([
     "node scripts/side-by-side.mjs",
-    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend'",
+    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && node scripts/permission-test/stage.mjs && pnpm typecheck && pnpm build:frontend'",
     "--lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
   ].join(" "));
 });

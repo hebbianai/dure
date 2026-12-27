@@ -119,12 +119,6 @@ static void check_permissions(const char *home) {
 	// Only Full Disk Access opens this folder.
 	check_folder(home, "Library/Safari");
 	note("screen recording: %s", CGPreflightScreenCaptureAccess() ? "allowed" : "BLOCKED");
-	AEAddressDesc finder;
-	static const char identifier[] = "com.apple.finder";
-	AECreateDesc(typeApplicationBundleID, identifier, sizeof identifier - 1, &finder);
-	OSStatus answer = AEDeterminePermissionToAutomateTarget(&finder, typeWildCard, typeWildCard, false);
-	AEDisposeDesc(&finder);
-	note("control of Finder: %s (%d)", answer == noErr ? "allowed" : answer == -1744 ? "macOS would ask" : "BLOCKED", (int)answer);
 }
 #endif
 
