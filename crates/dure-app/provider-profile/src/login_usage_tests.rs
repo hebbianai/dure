@@ -403,6 +403,24 @@ fn grok_keeps_a_reading_through_a_failed_check_but_not_without_an_account() {
         assert_eq!(reading.signed_out, signed_out, "{error}");
         assert_eq!(read_grok_account(home.path(), NOW_MS), None, "{error}");
     }
+    // Without a reset, a reading is dropped once its period can have ended.
+    const DAY_S: i64 = 24 * 60 * 60;
+    for (period, days, served) in [
+        (Value::from("monthly"), 27, true),
+        (Value::from("monthly"), 29, false),
+        (Value::Null, 0, true),
+        (Value::Null, 2, false),
+    ] {
+        let home = grok_home(serde_json::json!({
+            "period": period, "resetsAt": null,
+            "capturedAt": NOW_MS / 1000 - days * DAY_S, "error": "grok_usage_timeout",
+        }));
+        assert_eq!(
+            grok_usage(home.path(), &[]).usage.other_windows.len(),
+            usize::from(served),
+            "{period} {days}"
+        );
+    }
     // A check that never read the login has no share to serve.
     let never = grok_home(serde_json::json!({
         "capturedAt": null, "usedPercent": null, "error": "grok_usage_timeout",

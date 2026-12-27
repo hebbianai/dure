@@ -636,6 +636,8 @@ fn window_length_ms(kind: &str) -> Option<i64> {
     match kind {
         "fiveHour" | "5h" => Some(5 * HOUR_MS),
         "weekly" | "modelWeekly" => Some(7 * 24 * HOUR_MS),
+        // The shortest month.
+        "monthly" => Some(28 * 24 * HOUR_MS),
         _ => None,
     }
 }
@@ -996,6 +998,7 @@ fn grok_check(
     location: &LoginUsageLocation<'_>,
     observed_at_ms: i64,
 ) -> LoginUsageReading {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
     let (snapshot, attempt) = grok_reading(cache, location, observed_at_ms);
     let period = snapshot
         .and_then(|(_, reading)| text(reading.get("period")))
@@ -1011,6 +1014,13 @@ fn grok_check(
             captured_at_ms,
             observed_at_ms,
         )
+        // With neither a reset nor a known length it may have started over
+        // at any time since: a day-old one says nothing about now.
+        .filter(|window| {
+            window.resets_at_ms.is_some()
+                || window_length_ms(&period).is_some()
+                || observed_at_ms.saturating_sub(captured_at_ms) <= DAY_MS
+        })
     });
     let (weekly, other) = if period == "weekly" {
         (window, None)

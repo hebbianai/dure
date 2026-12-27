@@ -1,5 +1,7 @@
 import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
 import { describe, expect, it } from "vitest";
+import type { UsageRecentReport } from "@/lib/ipc";
+import { servedLogin } from "@/test/loginUsageFixture";
 import { type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
 import { t } from "@/lib/i18n";
@@ -33,9 +35,15 @@ describe("Settings by subject", () => {
   });
 
   it("finds every ring that can be shown for these accounts", () => {
-    for (const p of usageProviders([], null)) {
+    const grokRead = {
+      grokLogins: [servedLogin(null, { capturedAt: 1_000 })],
+    } as unknown as UsageRecentReport;
+    const read = settingsNavigationGroups(true, true, true, false, [], [], grokRead);
+    expect(usageProviders([], grokRead)).toContain("grok");
+    for (const p of usageProviders([], grokRead)) {
       const label = t("settings.appearance.usage.title", { provider: usageProviderName(p) });
-      expect(filterSettingsNavigation(nav, label)[0].items[0].target).toBe("usage");
+      expect(filterSettingsNavigation(read, label)[0].items[0].target).toBe("usage");
+      expect(filterSettingsNavigation(nav, label).length > 0).toBe(p !== "grok");
     }
   });
 

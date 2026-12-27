@@ -46,7 +46,9 @@ pub struct GrokUsage<L>(PhantomData<fn() -> L>);
 impl<L: Launches + Send + Sync + 'static> AccountUsageReader for GrokUsage<L> {
     const PROVIDER: &'static str = PROVIDER;
     const CACHE_FILE_NAME: &'static str = crate::login_usage::GROK_USAGE_CHECK;
+    // Not a refusal: grok_usage_home_unavailable
     const HOME_UNAVAILABLE: &'static str = "grok_usage_home_unavailable";
+    // Not a refusal: grok_usage_credential_unavailable
     const CREDENTIAL_UNAVAILABLE: &'static str = "grok_usage_credential_unavailable";
     type Reading = GrokUsageReading;
     /// The programs found under the names it goes by.
@@ -102,10 +104,7 @@ fn require_login_file(directory: &Path) -> Result<(), &'static str> {
 }
 
 fn read_plan(programs: &[LaunchCommand], home: &Path) -> Result<GrokUsageReading, &'static str> {
-    let program = programs
-        .iter()
-        .find(|program| reports_plan_usage(program, home))
-        .ok_or(GROK_UNAVAILABLE_HERE)?;
+    let program = supported_program(programs, home)?;
     let output = run(program, home, &["usage", "--json"], READ_TIMEOUT)?;
     if !output.status.success() {
         // It says so in words only.
@@ -126,12 +125,26 @@ fn read_plan(programs: &[LaunchCommand], home: &Path) -> Result<GrokUsageReading
     Ok(reading)
 }
 
-/// Whether the program is the one that has `usage --json`.
-fn reports_plan_usage(program: &LaunchCommand, home: &Path) -> bool {
-    run(program, home, &["--version"], VERSION_TIMEOUT)
-        .ok()
-        .filter(|output| output.status.success())
-        .is_some_and(|output| supported_version(&String::from_utf8_lossy(&output.stdout)))
+/// The first program that has `usage --json`. That there is none is said only
+/// once each one named another version: one that could not be asked, as on a
+/// busy computer, fails this check alone and the last reading stays.
+fn supported_program<'a>(
+    programs: &'a [LaunchCommand],
+    home: &Path,
+) -> Result<&'a LaunchCommand, &'static str> {
+    let mut none = GROK_UNAVAILABLE_HERE;
+    for program in programs {
+        match run(program, home, &["--version"], VERSION_TIMEOUT) {
+            Ok(output) if !output.status.success() => none = UNAVAILABLE,
+            Ok(output) => {
+                if supported_version(&String::from_utf8_lossy(&output.stdout)) {
+                    return Ok(program);
+                }
+            }
+            Err(code) => none = code,
+        }
+    }
+    Err(none)
 }
 
 /// `grok 2.0.25 (d45bc0d81417, …) [unified]`, under every name it goes by. An
@@ -159,6 +172,7 @@ fn run(
         MAX_OUTPUT_BYTES,
     )
     .map_err(|failure| match failure {
+        // Not a refusal: grok_usage_timeout
         CommandFailure::Timeout(_) => "grok_usage_timeout",
         CommandFailure::OutputLimit => "grok_usage_output_too_large",
         CommandFailure::Spawn | CommandFailure::ProgramNotFound => "grok_usage_spawn_failed",

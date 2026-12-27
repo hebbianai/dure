@@ -163,8 +163,8 @@ fn install(home: &Path, name: &str, version: &str, usage: &str) {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     crate::fixture_executable::write_fixture_executable(
-        &bin.join(name),
-        &format!(
+        bin.join(name),
+        format!(
             r#"#!/bin/sh
 if [ "$1" = --version ]; then echo '{version}'; exit 0; fi
 echo "{name} $*" >> "$HOME/calls"
@@ -239,6 +239,22 @@ async fn an_older_program_is_never_asked_for_usage() {
         calls(home.path()),
         ["cursor-agent usage --json", "cursor-agent about --json"]
     );
+}
+
+/// A program that could not say its version is not taken for an older one,
+/// which would drop the last reading.
+#[tokio::test]
+async fn a_program_that_could_not_be_asked_is_not_called_missing() {
+    let home = signed_in_home();
+    install(home.path(), "cursor-agent", "2026.12.23-045d656", "exit 0");
+    crate::fixture_executable::write_fixture_executable(
+        home.path().join("bin/grok"),
+        "#!/bin/sh\nexit 1\n",
+    );
+    assert_eq!(check(home.path()).await, Err(UNAVAILABLE));
+    // The other name still answers.
+    install(home.path(), "cursor-agent", UNIFIED, &prints(&answer()));
+    assert!(check(home.path()).await.is_ok());
 }
 
 #[tokio::test]

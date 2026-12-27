@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 import { settingsEnglishTranslations } from "@/locales/en/settings";
+import type { UsageRecentReport } from "@/lib/ipc";
 import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
 import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
@@ -36,7 +37,7 @@ export function betaSetting(label: string) {
   ].includes(label);
 }
 
-export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = []) {
+export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null) {
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
   return [
     { group: t("work.title"), items: [
@@ -52,7 +53,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("common.provider"), t("common.install"), t("common.update"), "notify", "CLI", "provider"],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
           t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],
-        usage: [...labels("stats"), ...usageProviders(accounts, null).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
+        usage: [...labels("stats"), ...usageProviders(accounts, usage).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
           t("settings.stats.usage.overviewLabel"), t("settings.stats.tokens.compositionTitle"), t("settings.nav.rings")],
       }),
       page("terminal", TerminalSquare, t("settings.nav.terminal"), {
