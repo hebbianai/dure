@@ -87,12 +87,12 @@ export function ciEvidenceGaps(listing) {
 }
 
 // Files a release runs from its workflow commit, or that set how they run,
-// besides every workflow, every script but tests and Cargo's configuration
-// (the source is checked out below the workflow checkout, and Cargo reads the
-// configuration of every folder above it): the toolchain and package pins,
-// what the launch check reads from the workflow checkout, and what the release
-// workflows' scripts import from outside scripts/ (release-gate.test.mjs keeps
-// that list whole).
+// besides every workflow, every script but tests and their data, and Cargo's
+// configuration (the source is checked out below the workflow checkout, and
+// Cargo reads the configuration of every folder above it): the toolchain and
+// package pins, what the launch check reads from the workflow checkout, and
+// what the release workflows' scripts import from outside scripts/
+// (release-gate.test.mjs keeps that list whole).
 const RELEASE_TOOLING_FILES = new Set([
   ".node-version",
   "Cargo.lock",
@@ -119,7 +119,20 @@ const RELEASE_TOOLING_FILES = new Set([
  */
 export function isReleaseTooling(path) {
   if (RELEASE_TOOLING_FILES.has(path) || path.startsWith(".github/") || path.startsWith(".cargo/")) return true;
-  return path.startsWith("scripts/") && !/\.test\.[cm]?[jt]sx?$/.test(path);
+  return path.startsWith("scripts/") && !isScriptTestFile(path);
+}
+
+/**
+ * What lives under scripts/ but no release job runs or reads: tests, the
+ * fixtures tests and QA runs load, and the baseline the architecture check
+ * compares with. release-gate.test.mjs shows that no file the release
+ * workflows run names one, unless it only sorts paths and reads no file.
+ */
+function isScriptTestFile(path) {
+  return /\.test\.[cm]?[jt]sx?$/.test(path)
+    || /\/fixtures\//.test(path)
+    || /\.fixture\.[^/]+$/.test(path)
+    || path === "scripts/architecture-fitness-baseline.json";
 }
 
 /**
