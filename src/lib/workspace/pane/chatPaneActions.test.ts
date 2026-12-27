@@ -58,6 +58,14 @@ describe("chatPaneActionEntry", () => {
 		);
 		expect(locked.status).toBe("turn_active");
 		expect(locked.actions).toEqual({});
+
+		const withoutStop = chatPaneActionEntry(
+			identity,
+			{ ...idle, activeTurn: { turnId: "turn-1" }, stops: false },
+			{ interrupt },
+		);
+		expect(withoutStop.status).toBe("turn_active");
+		expect(withoutStop.actions).toEqual({});
 	});
 
 	it("reports a ready session that is backing off to resubscribe as connecting", () => {
