@@ -217,6 +217,8 @@ fn only_the_main_windows_own_page_answers_a_key_card() {
 #[test]
 fn only_the_main_windows_own_page_answers_for_the_person() {
     let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
+        crate::cloud_push::cloud_push_allow,
+        crate::cloud_push::cloud_push_take_back,
         crate::folder_trust::folder_trust_give,
         crate::folder_trust::folder_trust_take_back,
         crate::hub::phone_answers::hub_phone_answers,
@@ -238,6 +240,8 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
     let question = json!({ "folder": "/nowhere", "provider": "none", "account": null });
     let grant = json!({ "folder": "/nowhere", "provider": "none", "account": null, "answeredOn": "window", "atMs": 1 });
     let calls = [
+        ("cloud_push_allow", json!({ "repository": "none", "seenBy": "public" }), "that is no GitHub repository"),
+        ("cloud_push_take_back", json!({ "repository": "none" }), "that is no GitHub repository"),
         ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
         ("hub_phone_answers", json!({ "deviceId": "device_none", "allow": true }), "no longer paired"),
