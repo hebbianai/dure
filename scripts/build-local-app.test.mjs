@@ -77,7 +77,7 @@ test("the macOS package links the Hmux programs to the one copy in its CLI paylo
   // Tauri copies a sidecar over a link of its name, so the two never meet.
   expect(overlay.externalBin).toEqual([]);
   expect(Object.keys(overlay.macOS.files)).toEqual(["MacOS"]);
-  const [payload] = Object.keys(read("tauri.macos.conf.json").macOS.files);
+  const payload = Object.keys(read("tauri.macos.conf.json").macOS.files).find((path) => posix.basename(path) === "dure-cli");
   const programs = read("tauri.conf.json").externalBin.map((program) => posix.basename(program)).sort();
   // Read from Git, which has the links also where a checkout can't make them.
   const links = execFileSync("git", ["ls-files", "--stage", "--", overlay.macOS.files.MacOS], { cwd: tauriRoot, encoding: "utf8" })
