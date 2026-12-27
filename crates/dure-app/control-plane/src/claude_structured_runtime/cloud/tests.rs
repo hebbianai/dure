@@ -804,6 +804,39 @@ fi
     monitor.restore().await.unwrap();
     // Restoring a second time must not duplicate the unconfirmed notice.
     monitor.restore().await.unwrap();
+    let restored_third = Arc::new(ClaudeCloud {
+        program: program.clone(),
+        profiles: Arc::new(ProviderCredentialProfileRegistry::new(
+            dir.path().into(),
+            store.clone(),
+        )),
+        first_message: first.client_message_id.clone(),
+        monitor: Mutex::new(monitor),
+    });
+    let third_registry = Arc::new(AgentConversationRuntimeRegistry::default());
+    third_registry
+        .register_attached(&service, &completed.binding, restored_third)
+        .await
+        .unwrap();
+    let third_api = AgentConversationApi::new(service.clone(), third_registry);
+    let third_replay = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": third.interaction_session_id,
+        "turnId": third.turn_id,
+        "clientMessageId": third.client_message_id,
+        "input": third.input,
+        "requestedAtMs": third.requested_at_ms,
+    });
+    let third_receipt = third_api
+        .dispatch(DELIVER_INPUT_OPERATION, &third_replay)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third_receipt["delivery"], "unconfirmed");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("followups")).unwrap(),
+        third.input
+    );
     let after_third_restore = newest_page(&service, &binding).await;
     assert_eq!(unconfirmed_errors(&after_third_restore, &third.turn_id), 1);
 
