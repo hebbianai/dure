@@ -515,7 +515,9 @@ async fn a_question_the_cloud_never_confirms_reports_the_loss() {
     let chat = Cloud::new().await;
     chat.lose().await;
     chat.flag("eof");
-    chat.step().await;
+    // The step that asks hears that its input may not have arrived.
+    let asked = advance(&chat.state, &chat.binding.agent_id, None).await;
+    assert!(asked.is_err());
     chat.step().await;
     assert!(chat.page().await.queued_inputs.inputs.is_empty());
     assert_eq!(lost_reading(&chat).await, (true, false));
