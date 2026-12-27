@@ -82,13 +82,38 @@ fn archived_writer(state: &std::path::Path, terminal_epoch: &str) -> ManagedCrea
         )
         .unwrap();
     let lock = session.acquire_lifetime_lock().unwrap();
-    let common = manifest_common(
-        &request,
-        ProcessProof {
+    let common = ManifestCommon {
+        schema_version: 1,
+        host_build_version: "fixture-legacy".into(),
+        supported_protocol: VersionRange {
+            minimum: ProtocolVersion { major: 1, minor: 0 },
+            maximum: ProtocolVersion { major: 1, minor: 0 },
+        },
+        capabilities: vec!["screen_snapshot".into()],
+        lifetime: HostLifetimeIdentity {
+            workspace_id: request.workspace_id().into(),
+            session_id: request.session_id().into(),
+            runner_principal: "principal".into(),
+            runner_instance: "runner".into(),
+            channel_epoch: 1,
+        },
+        host_instance_id: "host".into(),
+        provider_id: "fixture".into(),
+        runtime_context: RuntimeContext::default(),
+        claim_linkage: ClaimLinkage {
+            claim_id: None,
+            kickoff_action_id: Some(request.idempotency_key().into()),
+        },
+        host_process: ProcessProof {
             process_id: 100,
             start_marker: "fixture-not-a-live-process".into(),
         },
-    );
+        created_unix_ms: 1,
+        session_class: SessionClass::Managed,
+        session_name: None,
+        retirement_policy: None,
+        launch_program: None,
+    };
     session
         .publish_starting(
             &lock,
@@ -138,42 +163,6 @@ fn archived_writer(state: &std::path::Path, terminal_epoch: &str) -> ManagedCrea
         .unwrap();
     assert!(!session.manifest_path().exists());
     request
-}
-
-/// What a Host that serves `request` publishes about itself.
-pub(super) fn manifest_common(
-    request: &ManagedCreateRequest,
-    host_process: ProcessProof,
-) -> ManifestCommon {
-    ManifestCommon {
-        schema_version: 1,
-        host_build_version: "fixture-legacy".into(),
-        supported_protocol: VersionRange {
-            minimum: ProtocolVersion { major: 1, minor: 0 },
-            maximum: ProtocolVersion { major: 1, minor: 0 },
-        },
-        capabilities: vec!["screen_snapshot".into()],
-        lifetime: HostLifetimeIdentity {
-            workspace_id: request.workspace_id().into(),
-            session_id: request.session_id().into(),
-            runner_principal: "principal".into(),
-            runner_instance: "runner".into(),
-            channel_epoch: 1,
-        },
-        host_instance_id: "host".into(),
-        provider_id: "fixture".into(),
-        runtime_context: RuntimeContext::default(),
-        claim_linkage: ClaimLinkage {
-            claim_id: None,
-            kickoff_action_id: Some(request.idempotency_key().into()),
-        },
-        host_process,
-        created_unix_ms: 1,
-        session_class: SessionClass::Managed,
-        session_name: None,
-        retirement_policy: None,
-        launch_program: None,
-    }
 }
 
 #[test]

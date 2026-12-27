@@ -96,7 +96,7 @@ fn managed_host_listing_none_of_its_class_names_fixture() {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "printf '%s|%s' \"$CODEX_HOME\" \"${OPENAI_API_KEY-removed}\" > \"$1\"; sleep 60"
+                    "printf '%s|%s' \"$CODEX_HOME\" \"${OPENAI_API_KEY-removed}\" > \"$1\"; sleep 120"
                         .into(),
                     "--".into(),
                     marker.to_string_lossy().into_owned(),
@@ -158,7 +158,7 @@ fn host_listing_only_agent_state_reports_fixture() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )

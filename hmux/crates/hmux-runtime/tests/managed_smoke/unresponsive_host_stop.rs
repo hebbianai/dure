@@ -594,7 +594,7 @@ fn provider_with_session_member(published: &std::path::Path) -> Vec<String> {
     vec![
         "/bin/sh".into(),
         "-c".into(),
-        "trap '' HUP; /bin/sleep 600 & echo $! > \"$1\"; exec /bin/sleep 30".into(),
+        "trap '' HUP; /bin/sleep 600 & echo $! > \"$1\"; exec /bin/sleep 120".into(),
         "provider".into(),
         published.to_string_lossy().into_owned(),
     ]

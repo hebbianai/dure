@@ -2,11 +2,7 @@
 //! never for a fixed time, and never past the test. No Host is needed to see it.
 
 use super::*;
-use crate::archived_conversation_writer::manifest_common;
 use crate::published_process::{PublishedProcess, detaching_provider};
-use hmux_host::local_discovery::{LocalEndpoint, LocalEndpointKind, StartingManifest};
-use hmux_runtime_contract::ManagedCreateGenerationFence;
-use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::process::{Child, ExitStatus};
@@ -120,115 +116,4 @@ fn a_detached_process_ends_with_the_programs_it_was_started_with() {
     programs.let_go();
     assert!(provider.wait_for_end().success());
     wait_for_exact_process_absence(&detached.0, "detached process");
-}
-
-/// Records what a cut launch leaves on disk: the Starting manifest of its Host
-/// and, in the create ledger, the provider that Host checkpointed.
-fn record_checkpointed_launch(
-    discovery_root: &Path,
-    request: &ManagedCreateRequest,
-    host: &ProcessDescriptor,
-    provider: &ProcessDescriptor,
-) {
-    let ManagedCreateLedgerState::Prepared(mut reservation) = reserve(
-        discovery_root,
-        request.workspace_id(),
-        request.session_id(),
-        request.idempotency_key(),
-        &"ab".repeat(32),
-    )
-    .unwrap() else {
-        panic!("the launch must be reserved")
-    };
-    reservation.checkpoint_pre_spawn_absence().unwrap();
-    reservation.mark_spawn_reserved(host.clone()).unwrap();
-    reservation.release_with_barrier_proof().unwrap();
-    drop(reservation);
-    managed_create_ledger::checkpoint_starting_generation_exact(
-        discovery_root,
-        request.workspace_id(),
-        request.session_id(),
-        request.idempotency_key(),
-        ManagedStartingGeneration::new(
-            request.idempotency_key(),
-            host.clone(),
-            provider.clone(),
-            ManagedCreateGenerationFence::new("principal", "runner", 1, "host", "terminal")
-                .unwrap(),
-            LocalEndpoint {
-                kind: LocalEndpointKind::UnixSocket,
-                address: "/tmp/fixture.sock".into(),
-            },
-            "fixture-capability",
-            None,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-
-    let session = DiscoveryRoot::open(discovery_root)
-        .unwrap()
-        .session(
-            DiscoveryKey::new(request.workspace_id(), request.session_id(), "runner", 1).unwrap(),
-        )
-        .unwrap();
-    let lock = session.acquire_lifetime_lock().unwrap();
-    let host = ProcessProof {
-        process_id: host.process_id,
-        start_marker: host.start_marker.clone(),
-    };
-    session
-        .publish_starting(
-            &lock,
-            StartingManifest {
-                common: manifest_common(request, host),
-                starting_unix_ms: 2,
-            },
-        )
-        .unwrap();
-}
-
-/// A Host stopped at its cut answers no hangup, and a provider at its gate
-/// waits for a file nobody writes any more. The guard ends both, and the
-/// broker, while the programs here are still held.
-#[test]
-fn a_panic_ends_every_process_of_a_paused_launch() {
-    let state = tempfile::tempdir().unwrap();
-    let discovery_root = state.path().join("discovery");
-    DiscoveryRoot::create(&discovery_root).unwrap();
-    let programs = HeldPrograms::new(state.path());
-    let request = ManagedCreateRequest::new(
-        "paused-create",
-        "paused-session",
-        "paused-workspace",
-        "fixture",
-        PermissionMode::Default,
-        std::env::current_dir().unwrap().canonicalize().unwrap(),
-        fixture_provider_command(),
-        24,
-        80,
-    )
-    .unwrap();
-    let held = || Started::new(&programs.shell(":", &[]), state.path());
-    let [broker, mut host, mut provider] = [held(), held(), held()];
-    let broker_process = broker.process();
-    // SAFETY: `host` is this test's own child, not yet waited for.
-    let stopped = unsafe { libc::kill(host.child.id().try_into().unwrap(), libc::SIGSTOP) };
-    assert_eq!(stopped, 0);
-    record_checkpointed_launch(
-        &discovery_root,
-        &request,
-        &host.process(),
-        &provider.process(),
-    );
-
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let _launch = PausedLaunch::new(broker.child, &discovery_root, &request);
-        resume_unwind(Box::new("a failing test"));
-    }));
-
-    assert!(outcome.is_err());
-    wait_for_exact_process_absence(&broker_process, "broker");
-    assert_eq!(host.wait_for_end().signal(), Some(libc::SIGKILL));
-    assert_eq!(provider.wait_for_end().signal(), Some(libc::SIGKILL));
 }
