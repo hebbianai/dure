@@ -43,7 +43,6 @@ pub(crate) enum InputAdmission {
     /// The Host's own Enter for a sender whose Enter the program never read
     /// (`resubmit`), admitted only while the text still waits on that Enter
     /// alone (`SessionHost::resubmit_admitted`).
-    #[cfg(unix)]
     Resubmit,
 }
 
@@ -268,8 +267,9 @@ impl InputAdmission {
     /// `hmux`, or the app's route). A draft
     /// resolution is the person's own Enter on the line as it stands. Every
     /// other admitted kind writes for a sender, a fresh agent's brief among
-    /// them, and the Host's own Enter writes for the sender it was claimed for. An attention answer records no submit (its keys are
-    /// a write only), so it never reaches the Host as one.
+    /// them, and the Host's own Enter writes for the sender it was claimed for.
+    /// An attention answer records no submit (its keys are a write only), so it
+    /// never reaches the Host as one.
     pub(crate) fn submit_write(&self, text_before_submit: bool) -> SubmitWrite {
         match self {
             Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
@@ -291,9 +291,12 @@ impl InputAdmission {
                 _ => SubmitWrite::Admitted,
             },
             Self::DraftGuarded { .. } | Self::AttentionResponse(_) | Self::QuestionAnswers(_) => {
-                SubmitWrite::Admitted
+                if text_before_submit {
+                    SubmitWrite::Admitted
+                } else {
+                    SubmitWrite::AdmittedEnter
+                }
             }
-            #[cfg(unix)]
             Self::Resubmit => SubmitWrite::Resubmit,
         }
     }
@@ -319,7 +322,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
             Self::Resubmit => None,
         }
     }
@@ -413,7 +415,6 @@ impl InputAdmission {
                 expected_draft_revision,
             } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
                 .then_some(OperationReceiptReason::DraftChanged),
-            #[cfg(unix)]
             Self::Resubmit => (!host.resubmit_admitted(fence)?)
                 .then_some(OperationReceiptReason::AgentRuntimeChanged),
             Self::Ordinary | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => None,
@@ -458,7 +459,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
             Self::Resubmit => None,
         }
     }
@@ -474,7 +474,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
             Self::Resubmit => None,
         }
     }
@@ -502,7 +501,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => false,
-            #[cfg(unix)]
             Self::Resubmit => false,
         }
     }
@@ -614,7 +612,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
-            #[cfg(unix)]
             Self::Resubmit => AgentPromptAdmission::Eligible,
         })
     }

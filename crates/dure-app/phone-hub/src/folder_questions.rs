@@ -46,13 +46,13 @@ impl FolderQuestionState {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// Replace the whole: the app publishes every question each time.
+    /// Replace the whole: the app publishes every question each time. Those of
+    /// servers leave the computer's own their room.
     pub fn set(&self, published: Vec<HubFolderQuestion>) {
-        *self.held() = published
-            .into_iter()
-            .filter_map(shown)
-            .take(MAX_FOLDER_QUESTIONS)
-            .collect();
+        let (mut here, on_servers) = by_place(published.into_iter().filter_map(shown).collect());
+        here.truncate(MAX_FOLDER_QUESTIONS);
+        here.extend(on_servers.into_iter().take(MAX_FOLDER_QUESTIONS));
+        *self.held() = here;
     }
 
     /// The app is gone: no question may be answered through this hub.
@@ -73,6 +73,7 @@ impl FolderQuestionState {
                 && question.folder == answer.folder
                 && question.provider_id == answer.provider_id
                 && question.account == answer.account
+                && question.server.as_ref().map(|server| &server.id) == answer.server.as_ref()
                 && !(answer.trust && question.account_gone)
         })
     }
@@ -94,8 +95,9 @@ impl FolderQuestions {
     /// Put the questions in a phone's catalog. The hub takes an answer while
     /// it has a question to answer.
     pub fn serve(&self, catalog: &mut HubCatalog) {
-        catalog.folder_questions = self.state.get();
-        catalog.folder_answer = !catalog.folder_questions.is_empty();
+        let questions = self.state.get();
+        catalog.folder_answer = !questions.is_empty();
+        (catalog.folder_questions, catalog.server_folder_questions) = by_place(questions);
     }
 
     /// The answer of `phone`. One to no question this hub serves now is stale
@@ -114,9 +116,19 @@ impl FolderQuestions {
     }
 }
 
-/// The question as a phone may show it, or None when its folder, its Agent,
-/// its schedule or who asked can't be shown whole and as written: the person then answers it on
-/// the computer. The ID stands for a provider's or an account's name that
+/// The computer's own questions, then those on servers.
+#[must_use]
+pub fn by_place(
+    questions: Vec<HubFolderQuestion>,
+) -> (Vec<HubFolderQuestion>, Vec<HubFolderQuestion>) {
+    questions
+        .into_iter()
+        .partition(|question| question.server.is_none())
+}
+
+/// The question as a phone may show it, or None when its folder, its Agent, its
+/// schedule, its server or who asked can't be shown whole and as written: the
+/// person then answers it on the computer. The ID stands for a provider's or an account's name that
 /// can't be.
 fn shown(question: HubFolderQuestion) -> Option<HubFolderQuestion> {
     let whole = question.folder.len() <= MAX_FOLDER_QUESTION_PATH_BYTES
@@ -124,10 +136,12 @@ fn shown(question: HubFolderQuestion) -> Option<HubFolderQuestion> {
         && std::iter::once(&question.agent_name)
             .chain(&question.asked_by)
             .chain(&question.schedule)
+            .chain(question.server.as_ref().map(|server| &server.name))
             .all(|name| is_shown_name(name));
     let named = [&question.operation_id, &question.provider_id]
         .into_iter()
         .chain(&question.account)
+        .chain(question.server.as_ref().map(|server| &server.id))
         .all(|text| is_shown_word(text));
     (whole && named).then(|| HubFolderQuestion {
         provider_name: question.provider_name.filter(|name| is_shown_name(name)),

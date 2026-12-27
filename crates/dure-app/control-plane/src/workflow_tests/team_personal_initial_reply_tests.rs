@@ -367,6 +367,36 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
 #[path = "personal_reply_recovery_tests.rs"]
 mod recovery;
 
+#[tokio::test]
+async fn a_terminal_wait_preserves_the_refused_first_message_on_the_same_page() {
+    use team_personal_tests::{command, post};
+    let start = TerminalStart::held().await;
+    start.report("working", "none", 0);
+    let state = &start.state;
+    let run = recorded(state, "terminal-start").await;
+    let dm = serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    command(state, None, &post(&dm, "What changed?", "follow-up"))
+        .await
+        .unwrap();
+    let (opened, _) = personal_ops::opened(state, None).await.unwrap();
+    let deliveries = opened.message_deliveries(dm, vec![1, 2]).await.unwrap();
+    let first = deliveries.iter().find(|d| d.seq == 1).unwrap();
+    let second = deliveries.iter().find(|d| d.seq == 2).unwrap();
+    // The earlier structured prompt already has a final outcome.
+    let mut waits = vec![(first, "delivery.failed")];
+    crate::phone_hub::personal_delivery::waiting(
+        state,
+        &opened,
+        run.plan.agent_id,
+        vec![second],
+        false,
+        &mut waits,
+    )
+    .await;
+    assert_eq!(waits[1].1, "agent.step");
+    assert_eq!(waits[0].1, "delivery.failed");
+}
+
 async fn follow_up(start: &mut TerminalStart) -> String {
     use team_personal_tests::{command, post};
 
@@ -2049,7 +2079,7 @@ async fn recovered_order(check_unread: bool) {
     );
     let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
     assert_eq!(
-        personal_replies::conclude(&state, &opened, &home, agent, &first, Some(next))
+        personal_replies::conclude(&state, &opened, &home, agent, &first, (Some(next), None))
             .await
             .unwrap(),
         personal_replies::TurnAnswer::Posted
@@ -2291,4 +2321,157 @@ async fn old_order_from_another_computer_leaves_notices_and_questions_unread() {
     assert_eq!(row["unread"], 0);
     assert_eq!(row["lastReadSeq"], 4);
     assert_eq!(row["asking"], 1);
+}
+
+async fn late_work_start(accepted: bool, lost: bool) {
+    use dure_app::{
+        AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
+        AgentTurnEffectStateV1,
+    };
+    let (_root, mut state, _, _) = backend().await;
+    let provider = crate::workflow_tests::schedule_runtime_tests::late_prompt::install(&mut state);
+    let state = Arc::new(state);
+    let mut request = note("late", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    let task = tokio::spawn({
+        let state = state.clone();
+        async move { start(&state, request).await.unwrap() }
+    });
+    tokio::time::timeout(HANG_DEADLINE, provider.first.notified())
+        .await
+        .unwrap();
+    clock_advances(Duration::from_secs(31)).await;
+    let sent = task.await.unwrap();
+    let run = recorded(&state, "late").await;
+    let agent = &run.plan.agent_id;
+    let (turn, id) = dure_app::structured_prompt_identity(&run.operation_id).unwrap();
+    let conversation = sent["conversation"]["conversation"].clone();
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let page = || messages(&state, conversation.clone());
+    let finish = || personal_replies::finish(&state, &opened, &home, agent, true);
+    assert_eq!(sent["receipt"]["state"], "prompt_delivery_uncertain");
+    assert!(!finish().await.unwrap().posted);
+    assert_eq!(
+        page().await[0]["notDelivered"][0]["limit"],
+        "delivery.waiting"
+    );
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    team_personal_tests::check_prepared_wait(&state, &binding, &id, async || {
+        page().await[0]["notDelivered"][0]["limit"].clone()
+    })
+    .await;
+    provider.lost.store(lost, Ordering::SeqCst);
+    provider.accept.store(accepted, Ordering::SeqCst);
+    provider.closed.notify_one();
+    eventually(async || {
+        state
+            .store
+            .agent_input_effect(&binding.interaction_session_id, &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            != AgentTurnEffectStateV1::Prepared
+    })
+    .await
+    .unwrap();
+    assert!(!finish().await.unwrap().posted);
+    let deliveries = opened
+        .message_deliveries(
+            serde_json::from_value(conversation.clone()).unwrap(),
+            vec![1],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        deliveries[0].state,
+        if lost {
+            DeliveryState::Held
+        } else if accepted {
+            DeliveryState::Taken
+        } else {
+            DeliveryState::Dropped
+        }
+    );
+    assert_eq!(recorded(&state, "late").await.state, run.state);
+    if !accepted {
+        assert_eq!(
+            page().await[0]["notDelivered"][0]["limit"],
+            if lost {
+                "delivery.unconfirmed"
+            } else {
+                "delivery.failed"
+            }
+        );
+        return;
+    }
+    let mut chat = children::ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let row = |mut row: AgentTimelineMutationV1| {
+        let AgentTimelineMutationV1::Append { item } = &mut row else {
+            unreachable!()
+        };
+        item.turn_id = Some(turn.clone());
+        item.client_message_id = Some(id.clone());
+        item.created_at_ms = now_ms().unwrap();
+        row
+    };
+    chat.commit(
+        &state,
+        vec![row(chat.message(
+            "reply",
+            AgentTimelineMessageRoleV1::Assistant,
+            "The release notes are ready.",
+        ))],
+    )
+    .await;
+    let progress = personal_ops::dispatch(
+        &state,
+        "team.personal_query",
+        &json!({
+            "schemaVersion":1,
+            "query":{"read":"timeline","conversation":conversation,"range":"latest","limit":50}
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        progress["answer"]["with"]["progress"].is_object(),
+        "{progress}"
+    );
+    chat.commit(
+        &state,
+        vec![row(chat.lifecycle(
+            "end",
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+        ))],
+    )
+    .await;
+    assert!(finish().await.unwrap().posted);
+    assert!(!finish().await.unwrap().posted);
+    assert_eq!(page().await[1]["body"], "The release notes are ready.");
+}
+
+#[tokio::test]
+async fn late_work_start_acceptance() {
+    late_work_start(true, false).await;
+}
+#[tokio::test]
+async fn late_work_start_refusal() {
+    late_work_start(false, false).await;
+}
+
+#[tokio::test]
+async fn late_work_start_lost() {
+    late_work_start(false, true).await;
 }

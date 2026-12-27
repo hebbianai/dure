@@ -40,6 +40,20 @@ pub struct AgentTurnFailureCauseV1 {
 }
 
 impl AgentTurnFailureCauseV1 {
+    /// Whether the fault passes by itself, so that the same turn can go on
+    /// (#4529): the provider answered with a server error or was overloaded,
+    /// or the request got no answer, which Claude also calls a
+    /// `server_error`, with no status. A request that was refused, or a class
+    /// that says nothing, fails the same way again.
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        self.required_runtime_version.is_none()
+            && match self.status {
+                Some(status) => status == 408 || status >= 500,
+                None => matches!(self.error.as_deref(), Some("server_error" | "overloaded")),
+            }
+    }
+
     /// The cause `body` holds when it is a failed turn's cause evidence that
     /// reads as one; `None` for any other body.
     #[must_use]
@@ -101,6 +115,31 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn only_a_lost_connection_or_a_server_fault_passes_by_itself() {
+        for (error, status, passes) in [
+            (Some("server_error"), None, true),
+            (Some("overloaded"), None, true),
+            (Some("overloaded"), Some(529), true),
+            (Some("unknown"), Some(502), true),
+            (None, Some(408), true),
+            (Some("server_error"), Some(400), false),
+            (Some("invalid_request"), Some(400), false),
+            (Some("model_not_found"), Some(404), false),
+            (None, Some(403), false),
+            (Some("max_output_tokens"), None, false),
+            (Some("unknown"), None, false),
+            (None, None, false),
+        ] {
+            let cause = AgentTurnFailureCauseV1 {
+                error: error.map(str::to_owned),
+                status,
+                required_runtime_version: None,
+            };
+            assert_eq!(cause.passes(), passes, "{cause:?}");
+        }
     }
 
     /// The value keeps the shape released readers take: `error` and `status`

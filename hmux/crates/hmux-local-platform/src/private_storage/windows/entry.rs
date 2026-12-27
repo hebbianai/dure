@@ -5,7 +5,10 @@
 //! made, an entry inherited from a private folder counts here too: a provider
 //! writes its own files into the folder this product made for it.
 
-use super::{PathOwner, SecurityInfo, StorageError, administrators_sid, current_sids, owner_of};
+use super::{
+    PathOwner, SecurityInfo, StorageError, administrators_sid, current_sids, owner_of,
+    well_known_sid,
+};
 use crate::windows_security::OwnedSid;
 use std::ffi::{OsString, c_void};
 use std::fs::File;
@@ -14,18 +17,19 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce, INHERIT_ONLY_ACE,
-    OWNER_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_DELETE_CHILD,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileIdInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT, WRITE_DAC, WRITE_OWNER,
+    FILE_READ_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo,
+    FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT,
+    WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
@@ -61,6 +65,10 @@ pub struct EntryFacts {
     /// Whether anyone may change it, or who may, besides those of
     /// [`EntryAccess::OwnerOnly`] and Windows' own installer.
     pub others_may_write: bool,
+    /// Whether anyone else may read or change it, or what is made in it later.
+    /// Of a folder a person chose: rights that do neither, and Windows' stand-ins
+    /// for whoever owns or makes an entry, don't count.
+    pub others_may_open: bool,
     /// When anything about it last changed, its name or its access list too, in
     /// steps of 100 nanoseconds from the year 1601 on.
     pub changed: i64,
@@ -183,6 +191,7 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
             EntryAccess::Others
         },
         others_may_write: !access_lists || named.others_may_write,
+        others_may_open: !access_lists || named.others_may_open,
         changed: changed(path, handle)?,
     })
 }
@@ -254,12 +263,14 @@ struct Named {
     /// None but [`EntryAccess::OwnerOnly`]'s.
     only_this_account: bool,
     others_may_write: bool,
+    others_may_open: bool,
 }
 
 impl Named {
     const ANYONE: Self = Self {
         only_this_account: false,
         others_may_write: true,
+        others_may_open: true,
     };
 }
 
@@ -276,6 +287,9 @@ const WRITES: u32 = FILE_WRITE_DATA
     | GENERIC_WRITE
     | GENERIC_ALL;
 
+/// Every right that reads a file, or the names in a folder.
+const READS: u32 = FILE_READ_DATA | GENERIC_READ;
+
 /// Whom the list gives access. No list at all gives it to everyone.
 fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
     if security.dacl.is_null() {
@@ -284,9 +298,12 @@ fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
     let (current, system) = current_sids(path)?;
     let administrators = administrators_sid(path)?;
     let installer = installer_sid(path)?;
+    let creator = well_known_sid(WinCreatorOwnerSid, "CREATOR OWNER", path)?;
+    let owner = well_known_sid(WinCreatorOwnerRightsSid, "OWNER RIGHTS", path)?;
     let mut named = Named {
         only_this_account: true,
         others_may_write: false,
+        others_may_open: false,
     };
     // SAFETY: the list is non-null and belongs to the live descriptor.
     let count = unsafe { (*security.dacl).AceCount };
@@ -321,6 +338,7 @@ fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
         // the folder itself.
         let applies = u32::from(header.AceFlags) & INHERIT_ONLY_ACE == 0;
         named.others_may_write |= applies && entry.Mask & WRITES != 0 && !is(&installer);
+        named.others_may_open |= entry.Mask & (WRITES | READS) != 0 && !is(&creator) && !is(&owner);
     }
     Ok(named)
 }

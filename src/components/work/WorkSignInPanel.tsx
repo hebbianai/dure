@@ -35,6 +35,7 @@ export function SignInTerminal({ shell, exited, onFirstPaint }: Pick<WorkSignIn,
 			<TerminalView
 				key={shell.sessionId}
 				kind="pty" sessionId={shell.sessionId} surfaceId={shell.ownerId} binding={shell.binding}
+				plainClickLinks
 				onHmuxSessionExit={({ exitCode }) => exited(exitCode)}
 				onFirstPaint={onFirstPaint}
 			/>

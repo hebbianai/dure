@@ -67,7 +67,7 @@ pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
     stored_file_name,
 };
-pub use open_under::open_owned_file_under;
+pub use open_under::{open_owned_file_judged, open_owned_file_under};
 pub use owned_read::read_owned_file;
 #[cfg(unix)]
 pub use owner_only::owner_only;
@@ -135,21 +135,26 @@ pub fn create_private_directory(path: &Path) -> std::io::Result<()> {
 
 /// Create `path` and any missing folder above it, each new one private; one
 /// that exists keeps its mode.
-fn create_private_folders(path: &Path) -> Result<(), String> {
+///
+/// # Errors
+/// When one of them can't be created.
+pub fn create_private_folders(path: &Path) -> std::io::Result<()> {
     let missing: Vec<&Path> = path
         .ancestors()
         .take_while(|folder| !folder.as_os_str().is_empty() && !folder.is_dir())
         .collect();
     for folder in missing.into_iter().rev() {
         match create_private_directory(folder) {
-            Err(error) if !folder.is_dir() => {
-                return Err(format!("dropped_files_directory_create_failed: {error}"));
-            }
+            Err(error) if !folder.is_dir() => return Err(error),
             // Made here, or by another writer meanwhile.
             _ => {}
         }
     }
     Ok(())
+}
+
+fn folder_not_made(error: std::io::Error) -> String {
+    format!("dropped_files_directory_create_failed: {error}")
 }
 
 /// Create a new private directory under `root` whose name starts with
@@ -274,7 +279,7 @@ impl PrivateFiles {
     /// # Errors
     /// When the folder cannot be created.
     pub fn create(root: &Path, prefix: &str) -> Result<Self, String> {
-        create_private_folders(root)?;
+        create_private_folders(root).map_err(folder_not_made)?;
         Ok(Self {
             directory: create_unique_directory(root, prefix)?,
             names: Names::Numbered,
@@ -308,7 +313,7 @@ impl PrivateFiles {
     /// When the folder cannot be created, is a link or not a folder, or
     /// belongs to another account.
     pub fn in_folder(directory: &Path) -> Result<Self, String> {
-        create_private_folders(directory)?;
+        create_private_folders(directory).map_err(folder_not_made)?;
         keep_folder_private(directory)?;
         let directory = fs::canonicalize(directory)
             .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;

@@ -23,6 +23,8 @@ pub struct FolderAnswerInput {
     folder: String,
     provider_id: String,
     account: Option<String>,
+    /// The server the start waits on, by the ID the computer gave it.
+    server: Option<String>,
     trust: bool,
 }
 
@@ -33,6 +35,7 @@ fn folder_answer_request(input: FolderAnswerInput) -> HubRequest {
             folder: input.folder,
             provider_id: input.provider_id,
             account: input.account,
+            server: input.server,
             trust: input.trust,
         },
     }
@@ -66,15 +69,21 @@ mod tests {
             "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
         ))
         .unwrap();
-        let asked = &vector["catalog"]["folder_questions"][0];
-        let input = serde_json::from_value(json!({
-            "operationId": asked["operation_id"], "folder": asked["folder"],
-            "providerId": asked["provider_id"], "account": asked["account"], "trust": true,
-        }))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(folder_answer_request(input)).unwrap(),
-            vector["request"]
-        );
+        for (questions, request) in [
+            ("folder_questions", "request"),
+            ("server_folder_questions", "server_request"),
+        ] {
+            let asked = &vector["catalog"][questions][0];
+            let input = serde_json::from_value(json!({
+                "operationId": asked["operation_id"], "folder": asked["folder"],
+                "providerId": asked["provider_id"], "account": asked["account"],
+                "server": asked["server"]["id"], "trust": true,
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(folder_answer_request(input)).unwrap(),
+                vector[request]
+            );
+        }
     }
 }

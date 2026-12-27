@@ -124,6 +124,7 @@ async fn a_refused_child_notice_drain_keeps_its_notice_in_the_fallback() {
         let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         crate::agent_queued_steer::requeue_refused_on(
             &mut tx,
+            false,
             &interaction_binding(),
             &prepared,
             at,
