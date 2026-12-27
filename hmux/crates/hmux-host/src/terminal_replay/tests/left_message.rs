@@ -20,11 +20,17 @@ fn shows(replay: &mut TerminalReplay, lines: &[&str]) {
     draws(replay, &input_box(30, 100, lines));
 }
 
-/// Claude at its empty prompt, which last reported `status`.
-fn at_its_prompt(status: &[u8]) -> TerminalReplay {
+/// Claude at its empty prompt, which has reported no status.
+fn at_a_silent_prompt() -> TerminalReplay {
     let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
     let (mut replay, _) = provider_ready(replay);
     shows(&mut replay, EMPTY);
+    replay
+}
+
+/// The same, which last reported `status`.
+fn at_its_prompt(status: &[u8]) -> TerminalReplay {
+    let mut replay = at_a_silent_prompt();
     draws(&mut replay, status);
     replay
 }
@@ -146,7 +152,7 @@ fn an_enter_that_may_answer_something_else_is_not_written() {
         "a command"
     );
 
-    let mut silent = at_its_prompt(b"");
+    let mut silent = at_a_silent_prompt();
     submits(&mut silent, SubmitWrite::Admitted);
     shows(&mut silent, LEFT);
     assert_eq!(
