@@ -230,21 +230,11 @@ exec cat > "$typed"
     hosted.end().await;
 }
 
-/// With no app running, a phone answers the question of a real Hmux Host's
-/// agent by the label its card shows (#2011): the Host finds that option in
-/// the question it holds and types its key. A label or a question it does not
-/// hold is refused with nothing typed, and of two answers sent at once one is
-/// typed and the other hears that the question was answered.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
-async fn phone_hub_answers_a_question_once_from_real_hmux_with_no_app() {
-    use dure_phone_hub::conversation::{
-        ConversationSink, LocalConversations, QuestionAnswerRequest,
-    };
-    use dure_phone_hub::permission::PhonePermission;
-    let hosted = hosted(|root| {
-        format!(
-            r#"#!/bin/sh
+/// A provider that draws Claude's dialog for "Which database?" once
+/// `typed`.ask appears, and records in `typed` what is typed into it.
+pub(super) fn asking_provider(typed: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
 stty raw -echo
 rule() {{ printf "$1%.0s" $(seq "$(stty size | cut -d' ' -f2)"); }}
 typed='{}'
@@ -259,10 +249,23 @@ exec 3<&0
 ) &
 exec cat > "$typed"
 "#,
-            root.join("typed-into-claude").display()
-        )
-    })
-    .await;
+        typed.display()
+    )
+}
+
+/// With no app running, a phone answers the question of a real Hmux Host's
+/// agent by the label its card shows (#2011): the Host finds that option in
+/// the question it holds and types its key. A label or a question it does not
+/// hold is refused with nothing typed, and of two answers sent at once one is
+/// typed and the other hears that the question was answered.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
+async fn phone_hub_answers_a_question_once_from_real_hmux_with_no_app() {
+    use dure_phone_hub::conversation::{
+        ConversationSink, LocalConversations, QuestionAnswerRequest,
+    };
+    use dure_phone_hub::permission::PhonePermission;
+    let hosted = hosted(|root| asking_provider(&root.join("typed-into-claude"))).await;
     let Hosted {
         hmux,
         source,

@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { WorkListAgent, WorkRow } from "@/components/work/useWorkConversations";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
@@ -18,7 +19,8 @@ import { useStore } from "@/store";
 const NO_NAMES: readonly string[] = [];
 
 /** What search found in the Work list (#2651): every agent and conversation
- * that holds what the person typed, the managed and ended ones too.
+ * that holds what the person typed, the managed and ended ones too. What was
+ * said is found beside them (`WorkMessageMatches`).
  * Undefined while there is nothing to search for. */
 export function useWorkFound(
 	list: Pick<WorkConversationList<WorkListAgent, DirectConversation>, "every">,
@@ -46,6 +48,7 @@ export function useWorkFound(
 				{
 					name: names[index],
 					project: projects.find((each) => each.id === row.agent?.app.projectId)?.name,
+					messagesSearched: row.direct !== undefined && directConversations().searches(row.direct.source.profile),
 				},
 			]),
 		);

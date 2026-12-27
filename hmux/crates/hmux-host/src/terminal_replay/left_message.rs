@@ -28,7 +28,8 @@
 //! until the person sends or clears it.
 //!
 //! The prompt shows empty until large pictures are read, so the Host goes on
-//! looking until it has been empty for `MESSAGE_TAKEN`.
+//! looking until it has been empty for `MESSAGE_TAKEN`, or until a key: what
+//! then stands there is the person's text, which their draft holds.
 use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
@@ -94,8 +95,12 @@ impl TerminalReplay {
         });
     }
 
-    /// A key reached the program: the Host writes no Enter for the message.
+    /// A key reached the program: the Host writes no Enter for the message. At
+    /// a prompt that shows empty, the text that follows is the person's, not
+    /// the message, so the Host stops following it.
     pub(super) fn leave_sent_message_to_person(&mut self) {
+        self.sent_message
+            .take_if(|sent| sent.line == Some(MessageLine::Empty));
         if let Some(sent) = &mut self.sent_message {
             sent.enter = HostEnter::Spent;
         }

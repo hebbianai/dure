@@ -1,8 +1,10 @@
 import {
 	type AgentSessionWindowCommandBackend,
+	AgentSessionWindowClosedError,
 	type AgentSessionWindowRoute,
 	requestAgentSessionPaneChannelStep,
 } from "./agentSessionWindowCommand";
+import { AgentSessionWindowCommandError } from "./agentSessionWindowCommandRefusal";
 import {
 	type AgentSessionChatPaneMirror,
 	agentSessionChatPaneMirror,
@@ -12,6 +14,7 @@ import {
 	agentSessionLaunchSelectionMirror,
 } from "./agentSessionWindowLaunchSelection";
 import type { AgentSessionPaneChannelStep } from "./agentSessionWindowPaneChannels";
+import { agentSessionRehost } from "./agentSessionWindowRehost";
 import { parseLargeViewSourcePaneOwnerId } from "./largeViewReturnSourceCoordinator";
 
 /** A large window's view of a surface its source pane publishes, followed as
@@ -24,14 +27,38 @@ function sourcePaneMirror<Command extends AgentSessionPaneChannelStep, Mirror>(
 		send: (command: Command) => Promise<{ readonly kind: string }>,
 	) => Mirror,
 	transport?: AgentSessionWindowCommandBackend,
+	key?: string,
 ): Mirror | undefined {
 	const source = route.sourcePaneOwnerId
 		? parseLargeViewSourcePaneOwnerId(route.sourcePaneOwnerId)
 		: undefined;
 	if (!source) return undefined;
 	return mirror(
-		{ sourceWindowLabel: route.sourceWindowLabel, paneId: source.panelId },
-		(command) => requestAgentSessionPaneChannelStep(route, command, transport),
+		{ sourceWindowLabel: route.sourceWindowLabel, paneId: key ?? source.panelId },
+		async (command) => {
+			try {
+				return await requestAgentSessionPaneChannelStep(
+					route,
+					command,
+					transport,
+				);
+			} catch (error) {
+				// A closed window or a pane that refused the watch has no
+				// presentation. Silence from an older window proves neither.
+				if (
+					command.step === "watch" &&
+					(error instanceof AgentSessionWindowClosedError ||
+						error instanceof AgentSessionWindowCommandError)
+				) {
+					return {
+						kind: `${command.action}_watched`,
+						sequence: 0,
+						presentation: null,
+					};
+				}
+				throw error;
+			}
+		},
 	);
 }
 
@@ -51,4 +78,11 @@ export function agentSessionWindowChatPane(
 	transport?: AgentSessionWindowCommandBackend,
 ): AgentSessionChatPaneMirror | undefined {
 	return sourcePaneMirror(route, agentSessionChatPaneMirror, transport);
+}
+
+export function agentSessionWindowRehost(
+	route: AgentSessionWindowRoute,
+	transport?: AgentSessionWindowCommandBackend,
+) {
+	return sourcePaneMirror(route, agentSessionRehost.mirror, transport, route.agentId);
 }

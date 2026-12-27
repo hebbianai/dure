@@ -48,6 +48,22 @@ pub fn main_checkout_of_worktree(worktree: &Path, project: &Path) -> Option<Path
     .then_some(main)
 }
 
+/// The folder to trust when the person chose `folder` as a project: that folder
+/// itself, or the main folder of the repository it is a worktree of. Only the
+/// repository's own record says so; what Git reports there follows files in the
+/// folder.
+///
+/// None for the home folder and those above it. Claude trusts what lies below a
+/// trusted plain folder, so one choice would cover almost everything.
+pub fn project_folder_to_trust(home: &Path, folder: &Path) -> Result<Option<PathBuf>, String> {
+    let resolve = |path: &Path| {
+        dunce::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let folder = resolve(folder)?;
+    let folder = linked_worktree_repository(&folder).unwrap_or(folder);
+    Ok((!resolve(home)?.starts_with(&folder)).then_some(folder))
+}
+
 /// The one line of a Git pointer file; a link or another kind of file is none.
 fn read_pointer(path: &Path) -> Option<String> {
     let metadata = fs::symlink_metadata(path).ok()?;

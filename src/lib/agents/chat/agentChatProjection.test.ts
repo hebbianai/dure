@@ -1190,6 +1190,25 @@ describe("agent chat projection", () => {
 		// The start of the turn is on an earlier page.
 		expect(kinds([...rows.slice(1), ended])).toEqual(["turn", "provider_evidence"]);
 		expect(kinds(rows)).toEqual(["turn"]);
+		// So do changes that the turn left in the cloud.
+		const left = row(4);
+		left.item.body = {
+			...result.item.body,
+			kind: "cloud_changes_waiting",
+			value: { branch: "codex/dure-1", repository: "public" },
+		};
+		expect(kinds([...rows.slice(0, 2), left, ended])).toEqual(["turn", "provider_evidence"]);
+		// The agent's own line saying so is left out, and nothing else is.
+		const words = (markdown: string, waits = true) => {
+			const answer = row(3);
+			answer.item.body = { type: "message", role: "assistant", markdown };
+			const [turn] = projectAgentChatTranscript([rows[0], answer, ...(waits ? [left] : []), ended]);
+			return turn?.kind === "turn" && turn.assistantMarkdown;
+		};
+		expect(words("Fixed.\n\n**Changes not pushed.**\n")).toBe("Fixed.");
+		expect(words("Changes not pushed.")).toBe("");
+		expect(words("Changes not pushed.\n\nThey wait.")).toBe("Changes not pushed.\n\nThey wait.");
+		expect(words("Fixed.\n\nChanges not pushed.", false)).toBe("Fixed.\n\nChanges not pushed.");
 		// It stays with its own turn when another follows.
 		const next = [
 			lifecycleRow(6, "turn_started", { turnId: "turn-2", clientMessageId: "message-2" }),
