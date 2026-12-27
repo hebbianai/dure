@@ -92,7 +92,6 @@ function useAccountLoginParts(
 	usageNote?: AccountLogin["usageNote"];
 	signInNote?: ReactNode;
 	setupId?: string;
-	hasSetupButton?: boolean;
 	menu?: ReactNode;
 } {
 	const descriptionId = useId();
@@ -134,7 +133,6 @@ function useAccountLoginParts(
 	return {
 		...actions,
 		setupId,
-		hasSetupButton: !!finish,
 		usageNote: finish && usageNote,
 		desc: finish ? (
 			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -155,7 +153,7 @@ function useAccountLoginParts(
 				size="xs"
 				variant={active && !finish ? "default" : "outline"}
 				wrap={!!finish}
-				className={finish ? "max-w-[48cqw] text-center" : "shrink-0"}
+				className={finish ? "text-center @md:max-w-[48cqw]" : "shrink-0"}
 				aria-label={label}
 				aria-describedby={setupId}
 				onClick={(event) => {
@@ -199,13 +197,13 @@ function AccountRow({
 	note?: string;
 	editor?: ReactNode;
 }) {
-	const { desc, trailing, usageNote, signInNote, menu, setupId, hasSetupButton } = useAccountLoginParts(login, active, items);
+	const { desc, trailing, usageNote, signInNote, menu, setupId } = useAccountLoginParts(login, active, items);
 	return (
 		<div
 			onClick={onSelect}
 			className={cn(
 				"grid w-full cursor-pointer items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2",
-				hasSetupButton ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto] @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]",
+				"grid-cols-[auto_minmax(0,1fr)_auto] @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]",
 			)}
 			role="radio"
 			aria-checked={active}
@@ -237,7 +235,7 @@ function AccountRow({
 			</span>
 			<div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{editor ?? login.name}</div>
 			{desc && <div className="col-start-2 col-end-[-1] text-xs text-muted-foreground [overflow-wrap:anywhere]">{desc}</div>}
-			<div className={hasSetupButton ? "col-start-3 row-start-1" : "col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end"}>{trailing}</div>
+			<div className="col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end">{trailing}</div>
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
 			<span
 				aria-hidden={menu ? undefined : true}
