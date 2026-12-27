@@ -47,10 +47,10 @@ pub fn this_box_label() -> String {
     }
     #[cfg(not(unix))]
     {
-        if let Ok(name) = std::env::var("COMPUTERNAME") {
-            if !name.is_empty() {
-                return name;
-            }
+        if let Ok(name) = std::env::var("COMPUTERNAME")
+            && !name.is_empty()
+        {
+            return name;
         }
     }
     "This computer".to_string()
