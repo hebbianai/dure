@@ -1,4 +1,3 @@
-import { wakePaneSpace } from "@/lib/workspace/desktop/wakePaneSpace";
 import { unmountedPaneActionRefusal } from "@/lib/workspace/pane/paneAction";
 import {
 	type PaneActionSnapshot,
@@ -50,6 +49,9 @@ async function wakePane(
 	timeoutMs: number,
 	dependencies: CliPaneActionDependencies,
 ): Promise<void> {
+	const { wakePaneSpace } = await import(
+		"@/lib/workspace/desktop/wakePaneSpace"
+	);
 	if (!wakePaneSpace(paneId)) return;
 	for (let waitedMs = 0; waitedMs < timeoutMs; waitedMs += WAKE_RECHECK_MS) {
 		const status = paneActionSnapshot(paneId)?.status;
