@@ -258,6 +258,20 @@ export function useOlderAgents(includeRestarting = false): AgentUpdateCandidate[
 	);
 }
 
+/** The agents whose large windows can have something to show. Use the
+ * unfiltered rows here so a restart remains visible as the Host changes. */
+export function useAgentUpdateSources(older: AgentUpdateCandidate[]): Agent[] {
+	const rows = useSyncExternalStore(
+		subscribeAgentUpdateRun,
+		() => getAgentUpdateRun().rows,
+	);
+	const agents = useStore((state) => state.agents);
+	return useMemo(() => {
+		const ids = new Set([...older, ...rows].map((row) => row.agentId));
+		return agents.filter((agent) => ids.has(agent.id));
+	}, [agents, older, rows]);
+}
+
 /** The update `agentId`'s pane offers: while the agent runs an older Dure
  * than its backend starts Hosts on, as Update agents counts it. Reads only
  * the agent, its project and the backends' reads, so a pane wakes for
@@ -402,12 +416,11 @@ export function useAgentUpdateAutomaticSwitch(): {
  * background work, and every one while "Update agents after each update" is
  * on and the backend can wait for scheduled tasks: a server's agent only when
  * that server can wait for them too. The main window runs this once. */
-export function useAutomaticAgentUpdate(): void {
+export function useAutomaticAgentUpdate(older: AgentUpdateCandidate[]): void {
 	const [on] = useAgentUpdateAutomatic();
 	const supported = useAutomaticAgentUpdateSupport();
 	const all = on && supported === true;
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
-	const older = useOlderAgents();
 	useEffect(
 		() =>
 			startAutomaticAgentUpdate(
