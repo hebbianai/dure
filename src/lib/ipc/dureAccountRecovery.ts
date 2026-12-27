@@ -317,7 +317,7 @@ export function createAccountRecoveryClient(
 				!faultsOver
 			)
 				invalid();
-			// Only a phone's rows say it, so an odd list costs nothing else.
+			// It only says when a limit resets, so an odd list costs nothing else.
 			const chatLimitsReached = (parseRecoveryLimitsReached(response.result.chatLimitsReached) ?? [])
 				.filter(({ resetsAtMs }) => resetsAtMs > 0);
 			const offers = response.result.limitMoves;

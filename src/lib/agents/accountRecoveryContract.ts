@@ -310,9 +310,9 @@ export interface RecoveryWaits {
 	 * a backend that predates the list. */
 	limitsReached?: RecoveryLimitReached[];
 	/** Every Chat Agent whose last turn a usage limit stopped, while that
-	 * limit holds it (#4588): for the phone's rows alone, as this app's own
-	 * card reads the limit itself. Absent or empty from a backend that
-	 * predates the list. */
+	 * limit holds it (#4588): when it resets, for the phone's rows and this
+	 * app's card (#4740). `attentionId` is the failed item. Absent or
+	 * empty from a backend that predates the list, and while it lists none. */
 	chatLimitsReached?: RecoveryLimitReached[];
 	faults?: RecoveryFault[];
 	faultsOver?: RecoveryFaultOver[];

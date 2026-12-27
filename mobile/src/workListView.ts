@@ -211,6 +211,7 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	const stop = workItemStop(item, now);
+	if (stop === "limit" && !limitSaid(item, now)) return { text: t(AGENT_STATUS_MARK.limit.labelKey), namesState: true };
 	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
 	if (stop) return undefined;
 	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
@@ -295,7 +296,12 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
-	if (workItemStop(item, model.now) || (!item.talk && limitSaid(item, model.now))) item$.classList.add("work-row--stopped");
+	if (
+		workItemStop(item, model.now) ||
+		(!item.talk && (limitSaid(item, model.now) || item.view?.displayState === "limit"))
+	) {
+		item$.classList.add("work-row--stopped");
+	}
 	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	// It stands under its lead, the row before it.

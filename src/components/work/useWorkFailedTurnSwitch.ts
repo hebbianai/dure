@@ -21,8 +21,8 @@ export function useWorkFailedTurnSwitch(
 	observed: RecoveryObservation | null | undefined,
 	/** The model the agent runs, none while it isn't known. */
 	model: string | null,
-	/** Reset time the backend already reported for this episode (#4592). */
-	fallbackResetAtMs?: number,
+	/** When the backend says a terminal agent's limit resets (#4592). */
+	terminalResetAtMs?: number,
 ): {
 	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limit">;
 	/** Why the last press didn't move it, or that its switch waits. */
@@ -41,12 +41,13 @@ export function useWorkFailedTurnSwitch(
 			account.id === currentId || recoveryGroupAllows(currentId, account.id),
 	);
 	const limit = useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: currentId,
 		model,
 		pool: accounts,
 		failure: failedTurn,
-		fallbackResetAtMs,
+		terminalResetAtMs,
 	});
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,

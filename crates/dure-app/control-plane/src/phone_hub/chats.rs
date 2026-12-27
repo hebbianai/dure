@@ -237,6 +237,9 @@ async fn all(backend: &ServiceState) -> ListedChats {
                 rest: u64::try_from(since_ms).ok().map(|since_ms| Rest {
                     since_ms,
                     after_failure: after_failure.is_some(),
+                    at_limit: after_failure
+                        .and_then(|failure| failure.reason)
+                        .is_some_and(crate::limit_stop::is_limit),
                 }),
                 ..chat_agent(agent)
             }),
