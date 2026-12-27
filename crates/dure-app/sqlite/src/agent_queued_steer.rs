@@ -505,6 +505,47 @@ pub(crate) async fn requeue_refused_on(
     Ok(())
 }
 
+/// Takes back an unrun fallback copy (`<original>-queued`) of an input whose
+/// provider's own event stream later confirmed acceptance on the same runtime
+/// (#4301). Both `queued` and already-`canceled` copies (from an older
+/// backend) are removed so they cannot resurface as a refused steer or
+/// withdrawal; a copy already `dispatched` into a turn is left intact.
+/// Returns whether a copy was removed.
+pub(crate) async fn take_back_fallback_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    original: &AgentClientMessageIdV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Ok(fallback) =
+        AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(original.as_str()))
+    else {
+        return Ok(false);
+    };
+    let Some(queued) = receipt_on(connection, session, &fallback).await? else {
+        return Ok(false);
+    };
+    if queued.state == AgentQueuedTurnStateV1::Dispatched {
+        return Ok(false);
+    }
+    sqlx::query(
+        "DELETE FROM agent_queued_turns \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND state IN ('queued', 'canceled')",
+    )
+    .bind(session.as_str())
+    .bind(fallback.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("take_back_queued_fallback", error))?;
+    crate::remote_message_notices::drop_on(connection, session, &fallback).await?;
+    crate::agent_sent_inputs::drop_on(connection, &queued.intent).await?;
+    crate::agent_person_inputs::drop_on(connection, session, &fallback).await?;
+    crate::child_result_refused::requeue_on(connection, session, &fallback, original, at_ms)
+        .await?;
+    Ok(true)
+}
+
 /// Keeps `queued`, the input that waits again for `first`, the notice of
 /// Dure's own that `first` was, so the turn that takes it records that
 /// notice and the queue shows it as one. A notice of children's outcomes

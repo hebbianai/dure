@@ -604,15 +604,34 @@ async fn record_on(
         "{}:{}",
         intent.interaction_session_id, intent.client_message_id
     );
+    let base_item_id = format!("input-{token}-{:x}", Sha256::digest(&identity));
+    // A fallback copy taken back after host confirmation (`take_back_fallback_on`)
+    // leaves its historical timeline row behind. If a later cut turn requeues the
+    // same `<id>-queued` ID at a newer timestamp, mint a revision-scoped item ID
+    // so `append_item_on` does not collide with the superseded row (#4301).
+    let item_id = if dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+        .is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+             WHERE interaction_session_id = ?1 AND item_id = ?2 AND created_at_ms != ?3)",
+        )
+        .bind(intent.interaction_session_id.as_str())
+        .bind(&base_item_id)
+        .bind(at_ms)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_queued_input_item", error))?
+    {
+        format!("{base_item_id}-r{}", binding.binding_revision)
+    } else {
+        base_item_id
+    };
     append_item_on(
         connection,
         binding,
         &AgentTimelineItemDraftV1 {
-            item_id: AgentTimelineItemIdV1::new(format!(
-                "input-{token}-{:x}",
-                Sha256::digest(identity)
-            ))
-            .map_err(|error| corrupt_identifier("queued input identity", error))?,
+            item_id: AgentTimelineItemIdV1::new(item_id)
+                .map_err(|error| corrupt_identifier("queued input identity", error))?,
             turn_id: Some(intent.turn_id.clone()),
             client_message_id: Some(intent.client_message_id.clone()),
             provider_message_id: None,
