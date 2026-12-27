@@ -6,6 +6,13 @@ use crate::timeline_bridge_test_support::{
 use cloud::repository::Repository;
 use tempfile::TempDir;
 
+fn request(branch: &str, repository: &Repository, allowed: bool) -> String {
+    result::request(
+        branch,
+        &cloud::push_request::push_request(branch, repository, allowed),
+    )
+}
+
 fn unknown() -> Repository {
     Repository {
         name: None,
@@ -156,7 +163,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
         format!(
             "hello first\n\n\n{}hello again\n",
-            result::request(&cloud::result_branch(&binding), &unknown(), false)
+            request(&cloud::result_branch(&binding), &unknown(), false)
         )
     );
 }
@@ -857,7 +864,7 @@ echo '{{"type":"turn.completed"}}'
         let page = finished(&provider, &binding).await;
 
         let branch = cloud::result_branch(&binding);
-        let request = result::request(&branch, &repository, false);
+        let request = request(&branch, &repository, false);
         assert_eq!(
             std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
             format!("{order}\n\n{request}")

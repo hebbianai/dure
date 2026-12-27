@@ -52,12 +52,13 @@ Use dure read NAME --json for the session link and any verified branch or PR.
 Follow-ups are queued from standard input. Open Claude to
 read replies or stop the remote session. Set up environments at https://claude.ai/code.
 Only Codex accepts --env.
-Codex starts from what's pushed to GitHub. When the project's repository on
-GitHub is private, or you chose Always for this repository in the app, Dure asks Codex to push its changes to a branch that Dure names, unless the
-task says not to publish. Otherwise, also when Dure can't tell, it asks Codex to push only if
-the task asks for it. --push adds a request to push to the task, --no-push one not to publish;
-both work for Codex and Claude. Dure brings the pushed branch into the project when the turn
-ends, without changing its checkout. Otherwise the changes stay in Codex. --json says what
+Codex starts from what's pushed to GitHub. When the project's repository on GitHub is private,
+Dure asks the agent to push its changes to a branch that Dure names, unless the task says not
+to publish. Otherwise, also when Dure can't tell, it asks for a push only if the task does.
+For Codex, choosing Always for a repository in the app counts as private does.
+--push adds a request to push to the task, --no-push one not to publish.
+Dure brings the pushed branch into the project when the turn
+ends, without changing its checkout. Otherwise the changes stay in the cloud. --json says what
 Dure asked in summary.cloud.pushRequest, or null when it couldn't read that back. Dure sees
 that a Claude agent is done only by its push or PR. Use --account to select
 the login that owns the environment. --list-environments shows its published names and marks

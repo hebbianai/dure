@@ -114,6 +114,7 @@ impl Monitor {
         id: &str,
         watch: Watch,
         delivery: &str,
+        added: Option<AgentCloudPushRequestV1>,
     ) -> Result<(), CommandError> {
         let mut changes = Vec::new();
         if delivery == "sent" {
@@ -138,6 +139,9 @@ impl Monitor {
                 value: json!({"delivery":delivery,"watch":watch}),
             },
         )?);
+        if let Some(added) = added {
+            changes.push(append(&turn, "push-request", added.into_body())?);
+        }
         self.journal.commit(changes).await?;
         self.follow(turn, watch);
         Ok(())

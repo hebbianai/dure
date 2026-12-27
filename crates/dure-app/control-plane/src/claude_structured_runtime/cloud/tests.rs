@@ -212,6 +212,7 @@ async fn launch_queue_reattach_and_confirm_only_a_new_github_result() {
         dir.path(),
         "gh",
         r#"
+case "$*" in *repos/sample/repo*) echo private; exit;; esac
 case "$*" in *"owner=sample"*"repo=repo"*"head=refs/heads/claude/dure-"*) ;; *) exit 2;; esac
 if [ -r /proc/$$/stat ]; then cut -d ' ' -f 19 /proc/$$/stat; else ps -o nice= -p $$; fi >> ../nice
 cat ../snapshot
@@ -266,8 +267,24 @@ fi
     let receipt = service.start_turn(&provider, &first, None).await.unwrap();
     assert_eq!(receipt.provider_receipt.unwrap()["delivery"], "sent");
     let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
-    assert!(launch.contains(&branch) && launch.contains(&first.input));
+    let asked = format!(
+        "commit them and push the commit to the branch {branch} of sample/repo. Push to no other branch, never force a push, and open a pull request only if the user asks for one. {PUSH_ONCE}\n\n{}\n",
+        first.input
+    );
+    assert!(launch.ends_with(&asked), "{launch}");
     let page = newest_page(&service, &binding).await;
+    // The conversation says what Dure added.
+    let added = AgentCloudPushRequestV1 {
+        branch: branch.clone(),
+        repository: AgentCloudRepositoryV1::Private,
+        allowed: false,
+    }
+    .into_body();
+    let says = |page: &AgentTimelinePageV1| {
+        let rows = page.rows.iter();
+        rows.filter(|row| row.item.body == added).count()
+    };
+    assert_eq!(says(&page), 1);
     assert_eq!(
         page.binding.provider_conversation_ref.as_deref(),
         Some("cse_fixture")
@@ -392,7 +409,9 @@ fi
         .await
         .unwrap();
     sleep(Duration::from_millis(250)).await;
-    assert!(newest_page(&service, &binding).await.active_turn.is_some());
+    let page = newest_page(&service, &binding).await;
+    assert!(page.active_turn.is_some());
+    assert_eq!(says(&page), 1);
     assert_eq!(
         fs::read_to_string(dir.path().join("launch")).unwrap(),
         launch

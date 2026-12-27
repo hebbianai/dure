@@ -102,23 +102,23 @@ under its lead. Pass `--space` to open one. Closing a pane never stops its agent
 `--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
-When the project's GitHub repository is private, or the person chose Always for this
-repository in the app, Dure asks Codex to push its changes
-to a branch that Dure names, `codex/dure-…`, unless the task says not to publish.
-Otherwise, also when Dure can't tell, it asks Codex to push only if the task asks for it.
-`--push` adds a request to push to the task, `--no-push` one not to publish; both work
-with Claude too. A push to a public repository can't be taken back, so pass `--push`
-there only when your own task calls for it. Dure brings the pushed branch into the
+When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
+to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
+unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
+push only if the task does. For Codex, the person choosing Always for a repository in the
+app counts as private does.
+`--push` adds a request to push to the task, `--no-push` one not to publish. A push to a
+public repository can't be taken back, so pass `--push` there only when your own task calls for it. Dure brings the pushed branch into the
 project when the turn ends, without changing its checkout. Otherwise the changes stay
-in Codex. `dure run --json` says what Dure asked in `summary.cloud.pushRequest`;
+in the cloud. `dure run --json` says what Dure asked in `summary.cloud.pushRequest`;
 `null` there means only that it couldn't be read back.
 
 `--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
 Start from a clean checkout of GitHub's main branch. Claude may upload
 history across all branches. Use a clone with only published commits. The backend
 passes the initial task on the Claude Code command line even with `--prompt-file`.
-Keep secrets out of the task. Ask for a push or PR to get a result in Work;
-Dure brings the pushed branch into the project. Dure sees that a Claude agent is
+Keep secrets out of the task. In a repository that isn't private, ask for a push or PR
+to get a result in Work. Dure sees that a Claude agent is
 done only by its push or PR, so one started with `--no-push` keeps reading as working.
 `dure send` queues follow-ups. `dure read NAME --json` shows the session link and any
 observed branch or PR. Open Claude to read replies or stop the remote session.

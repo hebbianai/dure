@@ -7,7 +7,7 @@ import { agentDisplayName, agentPlacement, matchingAgents } from "./client-regis
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { remoteCloudSession } from "./contracts/remote-cloud.mjs";
 import { claudeCloudSession } from "./contracts/claude-cloud.mjs";
-import { codexCloudSession } from "./contracts/codex-cloud.mjs";
+import { cloudPushRequest } from "./contracts/cloud-push-request.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
@@ -222,9 +222,11 @@ export async function collectBackendAgentTranscript({
         invalid("The Agent transcript read response is invalid.");
       }
       if (request.direction === "tail" && response.result.read?.type === "page") {
-        cloud = claudeCloudSession(response.result.place, response.result.read.page) ??
-          remoteCloudSession(response.result.place, response.result.read.page) ??
-          codexCloudSession(response.result.place, response.result.read.page);
+        const { place, read: { page } } = response.result;
+        const pushRequest = cloudPushRequest(place, page);
+        cloud = claudeCloudSession(place, page) ?? remoteCloudSession(place, page) ??
+          (pushRequest && { provider: page.binding.providerId });
+        if (pushRequest) cloud = { ...cloud, pushRequest };
       }
       return response.result.read;
     },
@@ -236,8 +238,9 @@ export function formatBackendAgentTranscript(transcript, { json = false } = {}) 
   const { cloud } = transcript;
   const text = formatAgentTranscript(transcript, { json });
   if (json || !cloud) return text;
-  if (cloud.provider === "codex") return `${cloud.pushRequest.message}\n\n${text}`;
+  const asked = cloud.pushRequest ? `${cloud.pushRequest.message}\n\n` : "";
   if (cloud.provider === "antigravity") return `${cloud.message}\n\n${text}`;
+  if (!cloud.url) return `${asked}${text}`;
   const status = cloud.status === "working" ? "Working in Claude’s cloud" : cloud.result ?? "Sent";
-  return `${status} · [Open in Claude](${cloud.url})\n${cloud.stop}\n\n${text}`;
+  return `${status} · [Open in Claude](${cloud.url})\n${cloud.stop}\n\n${asked}${text}`;
 }

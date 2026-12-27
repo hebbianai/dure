@@ -12,8 +12,11 @@ pub(crate) struct Repository {
     pub(crate) seen_by: AgentCloudRepositoryV1,
 }
 
+fn budget() -> Budget {
+    Budget::new(Duration::from_secs(10), 4096)
+}
+
 pub(crate) async fn read(directory: &Path, forge: &Forge) -> Repository {
-    let budget = || Budget::new(Duration::from_secs(10), 4096);
     let cwd = directory.to_owned();
     let origin = tokio::task::spawn_blocking(move || {
         GitReader::new(&cwd, budget()).read(&["remote", "get-url", "--all", "origin"])
@@ -29,6 +32,11 @@ pub(crate) async fn read(directory: &Path, forge: &Forge) -> Repository {
             seen_by: Unknown,
         };
     };
+    named(directory, forge, name).await
+}
+
+/// The repository `name` on GitHub.
+pub(crate) async fn named(directory: &Path, forge: &Forge, name: String) -> Repository {
     let path = format!("repos/{name}");
     let arguments = [
         "api",
