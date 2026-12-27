@@ -146,6 +146,15 @@ pub struct HubPersonal {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub secret_until_v1: bool,
+    /// A phone may ask which message is a newer version of which
+    /// ([`PersonalQuery::Timeline`]'s `reads`, #4573). A computer from before
+    /// refuses a question that names it.
+    #[serde(
+        default,
+        rename = "messagesReplaceV1",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub messages_replace_v1: bool,
 }
 
 impl HubPersonal {
@@ -155,6 +164,7 @@ impl HubPersonal {
         answers: true,
         secret_v1: false,
         secret_until_v1: false,
+        messages_replace_v1: true,
     };
 
     /// Whether a phone of this build reads what it serves.
@@ -187,6 +197,10 @@ pub enum PersonalQuery {
         conversation: String,
         range: PersonalRange,
         limit: u32,
+        /// What the phone reads of a message beyond what every backend sends,
+        /// by the names the backend lists. The hub reads nothing in it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reads: Vec<String>,
     },
     /// The bytes of a file that the message `seq` carries, from `offset` on.
     File {

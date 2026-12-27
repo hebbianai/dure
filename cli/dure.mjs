@@ -30,7 +30,7 @@ import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-resu
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { checkHome } from "./lib/home-check.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -220,7 +220,8 @@ function groupSubcommand(group, args, runs, literalStart) {
 async function resolveLogsAgent(reg, query) {
   if (!query) fail("An agent name is required.");
   const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
-  const agent = await callerScopedAgent(reg, query, "logs", fail, { listedOnly: true });
+  const agent = await callerScopedAgent(reg, query, "logs", fail,
+    { listedOnly: true, backendOf: recordedAgentBackend, requestBackend: requestWithin({ deadlineMs: 2500 }) });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -1298,14 +1299,11 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const { listedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
-  // --backend says where the Agent runs, so a same-named Agent the app places
-  // elsewhere is not the one it names.
-  const { agent, error } = listedTranscriptAgent(
-    loadRegistryOptional() ?? { agents: [] },
-    query,
-    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json },
-  );
+  const { resolveListedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
+  const { agent, error } = await resolveListedTranscriptAgent(loadRegistryOptional() ?? { agents: [] }, query, {
+    workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json,
+    ...(opts.backendSpecified ? { backend: await backendProfileQueryContext(opts) } : {}),
+  });
   if (error) fail(error);
   if (agent && agent.interactionProfile?.kind !== "structured_protocol") {
     await writeNativeTranscript(agent, opts);
@@ -3802,7 +3800,7 @@ async function main() {
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
-      expectedOperationId: opts.expectedOperationId,
+      expectedOperationId: opts.expectedOperationId, model: opts.model, effort: opts.effort,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),

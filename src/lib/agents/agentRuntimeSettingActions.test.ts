@@ -268,4 +268,62 @@ describe("shared runtime setting actions", () => {
 		});
 		expect(busy.launch.switchSelection).not.toHaveBeenCalled();
 	});
+
+	it("accepts a typed model ID when allowCustomModel is set and refuses invalid IDs", async () => {
+		const { launch } = fixture();
+		const { actions } = agentRuntimeSettingActions({
+			provider: "grok",
+			launch: { ...launch, model: null, effort: null },
+			models: [],
+			observedModel: null,
+			busy: false,
+			allowCustomModel: true,
+		});
+		expect(
+			actions["settings.model"].definition.parameters.value,
+		).toEqual({
+			type: "string",
+			required: true,
+			nullable: true,
+		});
+		expect(
+			await actions["settings.model"]({ value: "bad model!" }),
+		).toMatchObject({
+			outcome: "refused",
+			error: { code: "pane_action_arguments_invalid" },
+		});
+		expect(launch.switchSelection).not.toHaveBeenCalled();
+
+		expect(
+			await actions["settings.model"]({ value: "grok-4.5" }),
+		).toMatchObject({ outcome: "applied" });
+		const [update] = vi.mocked(launch.switchSelection).mock.calls[0];
+		expect(
+			update({ model: null, effort: "high", permissionMode: "default" }),
+		).toEqual({ model: "grok-4.5", effort: null, permissionMode: "default" });
+
+		expect(await actions["settings.model"]({ value: null })).toMatchObject({
+			outcome: "applied",
+		});
+		expect(launch.switchSelection).toHaveBeenCalledTimes(2);
+
+		// Still guards a restarting custom model pick during a running turn.
+		const duringTurn = agentRuntimeSettingActions({
+			provider: "grok",
+			launch: { ...launch, model: "grok-3", effort: "high" },
+			models: [],
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+			allowCustomModel: true,
+		});
+		expect(
+			await duringTurn.actions["settings.model"]({ value: "grok-4.5" }),
+		).toMatchObject({
+			outcome: "refused",
+			error: { code: "pane_action_busy" },
+		});
+		expect(launch.switchSelection).toHaveBeenCalledTimes(2);
+	});
 });

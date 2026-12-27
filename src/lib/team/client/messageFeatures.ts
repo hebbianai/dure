@@ -3,7 +3,8 @@
 // does not list the feature refuses a request that names it (#4573).
 
 /** A message can be a newer version of an earlier one. */
-const MESSAGE_FEATURES = ["messages.replace.v1"];
+export const MESSAGES_REPLACE = "messages.replace.v1";
+const MESSAGE_FEATURES = [MESSAGES_REPLACE];
 
 /** The features a request names, of those a backend lists as `offered`. */
 export function messageFeatures(offered: unknown): { reads?: readonly string[] } {

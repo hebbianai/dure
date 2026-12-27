@@ -13,12 +13,12 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 import { exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { AGENT_MANAGER_CAPABILITY, LINKS_OPERATION, isDirectIdentity, listedNow } from "./listed-agent-names.mjs";
 import { registryAgent } from "./run-parent.mjs";
 
-export const AGENT_MANAGER_CAPABILITY = "agent_manager.v1";
+export { AGENT_MANAGER_CAPABILITY };
 export const AGENT_MANAGER_SERVERS_CAPABILITY = "agent_manager.servers.v1";
 const CHOOSE_OPERATION = "agent_manager.choose";
-const LINKS_OPERATION = "agent_manager.links";
 
 /** What each of the backend's refusals means to the person who asked. */
 const REFUSALS = {
@@ -86,10 +86,10 @@ async function askedHere(backend, resolveAppBackend) {
  * out when there is no list to ask. `elsewhere` is the backend that list
  * names for it, when that is another than `backend`, which may run it all
  * the same: two profiles can reach one server. */
-function namedAgent(selector, registry, backend, code) {
+function namedAgent(selector, registry, backend, code, scopedBackend) {
   let agent;
   try {
-    agent = registryAgent(selector, registry, { code, exactAgentId: true });
+    agent = registryAgent(selector, registry, { code, exactAgentId: true, backend: scopedBackend });
   } catch (error) {
     throw new AgentManagerError(error.code, error.message);
   }
@@ -145,12 +145,26 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
   resolveAppBackend, requestBackend }) {
   const named = new Map();
   try {
+    const localHere = parent !== undefined && backendProfileId(backend) !== APP_BACKEND_ID && resolveAppBackend
+      ? await resolveAppBackend().catch((error) => ({ error }))
+      : null;
+    const inputs = [...selectors, ...(parent === undefined ? [] : [parent])];
+    const allIds = inputs.every((selector) => isDirectIdentity(registry, selector));
+    const now = allIds ? registry : await listedNow({
+      registry,
+      backends: localHere?.profile && !localHere.error ? [backend, localHere] : [backend],
+      requestBackend,
+    });
     for (const selector of selectors) {
-      const agent = namedAgent(selector, registry, backend, "agent");
+      const agent = namedAgent(selector, now, backend, "agent", backend);
       named.set(agent.agentId, agent);
     }
-    const manager = parent === undefined ? null : namedAgent(parent, registry, backend, "manager");
-    const here = await askedHere(backend, resolveAppBackend);
+    const manager = parent === undefined ? null : namedAgent(parent, now, backend, "manager");
+    const here = localHere
+      ? (localHere.error
+        ? (() => { throw requestFailure(localHere.error, { backend: localHere, server: backendProfileId(backend) }); })()
+        : { backend: localHere, server: backendProfileId(backend) })
+      : await askedHere(backend, resolveAppBackend);
     const managerHere = here !== undefined && manager?.here === true;
     const moving = [...named.values()];
     if (managerHere && moving.some((agent) => agent.here)) throw agentsNotFound(moving);
