@@ -887,6 +887,8 @@ async fn prepare_control_plane(
         Arc::clone(&structured_runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
+    // Before any answer can come in.
+    crate::phone_hub::answer_files::started_at_ms();
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
         // Whose own Claude login the usage check reads, and the `HOME` it
@@ -958,6 +960,7 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        schedule_review: Default::default(),
         agent_directory_root: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)

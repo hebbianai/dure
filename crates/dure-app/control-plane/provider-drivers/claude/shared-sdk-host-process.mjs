@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { once } from "node:events";
 
+import { isEndpoint, privateDirectory, privateFile } from "./program-launch.mjs";
+
 export function sharedSdkHostProcessArguments(arguments_) {
 	const values = new Map();
 	for (let index = 0; index < arguments_.length; index += 2) {
@@ -35,19 +37,16 @@ export function sharedSdkHostProcessArguments(arguments_) {
 	if (values.has("--owner-lifetime") && values.get("--owner-lifetime") !== "stdin") {
 		throw new Error("dure_claude_shared_sdk_host_invalid_arguments");
 	}
+	// Validate pipe names before path resolution can rewrite them.
+	const endpoint = values.get("--endpoint");
+	if (!isEndpoint(endpoint)) throw new Error("dure_claude_shared_sdk_host_invalid_arguments");
 	const stateDirectory = path.resolve(values.get("--state-dir"));
-	const metadata = fs.lstatSync(stateDirectory);
-	if (
-		!metadata.isDirectory() ||
-		metadata.isSymbolicLink() ||
-		metadata.mode & 0o077 ||
-		(typeof process.geteuid === "function" && metadata.uid !== process.geteuid())
-	) {
+	if (!privateDirectory(fs.lstatSync(stateDirectory))) {
 		throw new Error("dure_claude_shared_sdk_host_unsafe_state_directory");
 	}
 	return Object.freeze({
 		capabilityFile: path.resolve(values.get("--capability-file")),
-		endpoint: path.resolve(values.get("--endpoint")),
+		endpoint: process.platform === "win32" ? endpoint : path.resolve(endpoint),
 		hostGeneration: values.get("--host-generation"),
 		ownerLifetime: values.get("--owner-lifetime") ?? null,
 		retiredIdentitiesFile: values.has("--retired-identities-file")
@@ -90,14 +89,7 @@ function observeOwnerLifetime(ownerLifetime) {
 
 export function readRetiredSdkHostIdentities(target) {
 	if (!target) return [];
-	const metadata = fs.lstatSync(target);
-	if (
-		!metadata.isFile() ||
-		metadata.isSymbolicLink() ||
-		metadata.mode & 0o077 ||
-		metadata.size > 64 * 1024 ||
-		(typeof process.geteuid === "function" && metadata.uid !== process.geteuid())
-	) {
+	if (!privateFile(fs.lstatSync(target), { max: 64 * 1024 })) {
 		throw new Error("dure_claude_shared_sdk_host_retired_identities_unsafe");
 	}
 	const identities = JSON.parse(fs.readFileSync(target, "utf8"));
@@ -145,7 +137,10 @@ export async function serveSharedSdkHostProcess(configuration) {
 	};
 	const stop = () => server.close();
 	const ownerLifetime = observeOwnerLifetime(options.ownerLifetime);
-	process.on("SIGUSR1", writeMarker);
+	// A Windows test child can be sampled over Node IPC. The supervisor
+	// has no IPC channel and needs only the initial marker there.
+	const sample = process.platform === "win32" ? "message" : "SIGUSR1";
+	process.on(sample, writeMarker);
 	process.once("SIGTERM", stop);
 	process.once("SIGINT", stop);
 	writeMarker();
@@ -160,7 +155,7 @@ export async function serveSharedSdkHostProcess(configuration) {
 			await server.close();
 		}
 	} finally {
-		process.off("SIGUSR1", writeMarker);
+		process.off(sample, writeMarker);
 		process.off("SIGTERM", stop);
 		process.off("SIGINT", stop);
 		ownerLifetime.dispose();

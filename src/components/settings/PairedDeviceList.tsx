@@ -128,11 +128,13 @@ export function DeviceRow({
 export function DeviceList({
 	devices,
 	onAdd,
+	adding,
 	onRevoke,
 	revoking,
 }: {
 	devices: readonly PairedDevice[];
 	onAdd: () => void;
+	adding?: boolean;
 	onRevoke: (device: PairedDevice) => void;
 	revoking: string | undefined;
 }) {
@@ -142,11 +144,12 @@ export function DeviceList({
 				<h3 className="text-sm font-medium text-foreground">
 					{t("settings.mobile.devices.title")}
 				</h3>
-				<Button variant="outline" onClick={onAdd}>
+				<Button variant="outline" onClick={onAdd} disabled={adding} aria-busy={adding}>
 					<Plus data-icon="inline-start" />
 					{t("settings.mobile.devices.add")}
 				</Button>
 			</div>
+			{adding && <span role="status" className="text-sm">{t("settings.mobile.qr.building")}</span>}
 			<ul className="flex list-none flex-col rounded-xl border border-border">
 				{devices.map((device) => (
 					<li

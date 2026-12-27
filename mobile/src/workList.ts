@@ -35,7 +35,8 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
-import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
+import type { AgentNow } from "@/lib/work/agentNow";
+import { type RowAgentAway, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
 import { needsPersonOnWork, unansweredBy } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, quietSince, type WorkFinishFacts } from "@/lib/work/finishedAgents";
@@ -394,7 +395,7 @@ export function workRowState(view: HomeRow): AgentDisplayState {
  * agent no listing names, as an unreachable computer's names none, the
  * computer that keeps it. A row with no conversation says what ended it as
  * before. */
-export function workItemAway(item: WorkItem): WorkItemAway | undefined {
+export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 	const talk = item.talk;
 	if (!talk) return undefined;
 	const view = item.view;
@@ -419,11 +420,40 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 			exitedAlone: exitedOnItsOwn(view?.need),
 		},
 	);
-	return now?.kind === "responding" ? undefined : now;
+	return now && "messageWaits" in now ? now : undefined;
 }
 
-/** An agent that isn't running or can't be reached, as its row says it. */
-export type WorkItemAway = Exclude<RowAgentNow, { kind: "responding" }>;
+/** That a row's conversation gives way to why its agent stopped, or that its
+ * computer moves it on by itself, by the desktop row's rule (`rowAgentNow`,
+ * #4550). `continues`: the row's state words say when, or that it switches
+ * account (`rowStateWords`). Only a computer that answers says either, and
+ * an ended agent's row says that instead (`workItemAway`). */
+export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
+	const { talk, view } = item;
+	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
+	// A computer's open app sends an agent it continues as waiting, and its
+	// hub alone sends the error.
+	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
+	const now: AgentNow | undefined =
+		view.need?.reason === "error"
+			? { kind: "waits", display: "error" }
+			: view.need !== undefined
+				? undefined
+				: view.switchingAccount
+					? { kind: "responding", display: "connecting", switchingAccount: true }
+					: continues !== undefined && continues > nowMs
+						? { kind: "continues", atMs: continues }
+						: undefined;
+	const said = rowAgentNow(now, {
+		words: true,
+		messageWaits: readerMessageWaits(talk.row),
+		unanswered: readerMessageUnanswered(talk.row),
+		wordsWait: waitsForPerson(talk.row),
+		asks: (talk.row.asking ?? 0) > 0,
+		unreachable: false,
+	});
+	return said && (said.kind === "stopped" ? "stopped" : "continues");
+}
 
 /** The paired computer whose list or conversations hold the row. */
 export function workItemComputer(item: WorkItem): string | undefined {
