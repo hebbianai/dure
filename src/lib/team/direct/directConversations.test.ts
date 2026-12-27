@@ -166,6 +166,77 @@ afterEach(() => {
 });
 
 describe("the conversations with the person's agents", () => {
+	it("finds the selected local DM once, then forgets it on a watch gap", async () => {
+		const local = backend("local", Array.from({ length: 1_001 }, (_, i) => ({
+			conversation: `dm-${i}`, atMs: NOW - i,
+		})));
+		local.status.mockResolvedValue({ ...local.says, directWith: true } as WorkspaceStatus);
+		const { query } = local.calls;
+		const lookups: unknown[] = [];
+		local.calls.query = async (asked) => {
+			if ((asked as { read: string }).read !== "direct_with") return query(asked);
+			lookups.push(asked);
+			return query({ read: "recent", limit: 1, after: { atMs: NOW - 999 } });
+		};
+		const { made } = list({ local });
+		made.setSources(sources("local"));
+		const stop = made.watch();
+		await settle();
+		const find = () => made.findWith("local", "agent-dm-1000");
+		await Promise.all([find(), find()]);
+		expect(lookups).toEqual([{ read: "direct_with", agentId: "agent-dm-1000" }]);
+		expect(made.getState().rows).toHaveLength(51);
+		const listed = await made.workspaceOf("local")?.client.query("org-local", { read: "conversations", limit: 100 });
+		expect(listed).toMatchObject({ answer: "conversations", items: expect.arrayContaining([
+			expect.objectContaining({ conversation: expect.objectContaining({ id: "dm-1000" }) }),
+		]) });
+		await local.tell(true);
+		expect(made.getState().rows).toHaveLength(50);
+		expect(local.open).not.toHaveBeenCalled();
+		stop();
+	});
+
+	it("rechecks a distant unread DM after a gap until it was read elsewhere", async () => {
+		const old = { conversation: "later", atMs: NOW - 9_000, unread: 1 };
+		const local = backend("local", [
+			...Array.from({ length: 50 }, (_, i) => ({ conversation: `new-${i}`, atMs: NOW - i })),
+			old,
+		]);
+		local.status.mockResolvedValue({ ...local.says, directWith: true } as WorkspaceStatus);
+		const { query } = local.calls;
+		local.calls.query = async (asked) => (asked as { read: string }).read === "direct_with"
+			? query({ read: "recent", limit: 1, after: { atMs: NOW - 8_999 } }) : query(asked);
+		const { made } = list({ local });
+		made.setSources(sources("local"));
+		const stop = made.watch();
+		await settle();
+		await made.findWith("local", "agent-later");
+		expect(made.getState().unread).toBe(1);
+		await local.tell(true);
+		expect(made.getState().unread).toBe(1);
+		old.unread = 0;
+		await local.tell(true);
+		expect(made.getState().unread).toBe(0);
+		expect(made.getState().rows.find((row) => row.conversation === "later")).toMatchObject({ unread: 0 });
+		stop();
+	});
+
+	it("does not accept another agent's row as a missing conversation or as the answer", async () => {
+		const build = backend("build", [{ conversation: "other", atMs: NOW }]);
+		build.status.mockResolvedValue({ ...build.says, directWith: true } as WorkspaceStatus);
+		const { query } = build.calls;
+		build.calls.query = async (asked) => (asked as { read: string }).read === "direct_with"
+			? query({ read: "recent", limit: 1 }) : query(asked);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(await made.findWith("build", "agent-mine")).not.toBe(true);
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["other"]);
+		expect(build.open).not.toHaveBeenCalled();
+		stop();
+	});
+
 	it("starts the quiet interval only after status confirms the server is there", async () => {
 		const build = backend("build");
 		build.calls.watch = vi.fn().mockRejectedValueOnce(UNREACHED).mockReturnValue(new Promise(() => {}));
@@ -705,6 +776,25 @@ describe("the conversations with the person's agents", () => {
 		const { rows, unread, more } = made.getState();
 		expect({ rows: rows.length, unread, more }).toEqual({ rows: 51, unread: 1, more: true });
 		expect(rows[50].conversation).toBe("old");
+		stop();
+	});
+
+	it("shares one older page between two open columns without paging a different backend", async () => {
+		const rows = Array.from({ length: 120 }, (_, i) => ({ conversation: `dm-${i}`, atMs: 1_000 - i }));
+		const local = backend("local", rows);
+		const server = backend("build", rows);
+		const { made } = list({ local, build: server });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		await Promise.all([made.more("local"), made.more("local")]);
+		expect(local.queries).toHaveLength(2);
+		expect(server.queries).toHaveLength(1);
+		expect(made.getState().sources.map(({ next }) => next?.conversation)).toEqual(["dm-99", "dm-49"]);
+		await made.more("local");
+		expect(made.getState().sources.map(({ next }) => next?.conversation)).toEqual([undefined, "dm-49"]);
+		expect(local.open).not.toHaveBeenCalled();
+		expect(server.open).not.toHaveBeenCalled();
 		stop();
 	});
 

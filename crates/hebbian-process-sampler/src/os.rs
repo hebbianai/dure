@@ -1,10 +1,16 @@
 //! Probes of one live process, read by pid when asked: cwd, argv, start time,
 //! CPU time, session id, descriptors and threads. [`listing`] lists them all.
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) mod listing;
 pub(crate) mod naming;
 pub(crate) mod programs;
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(windows)]
+pub use windows::{
+    process_argv, process_cpu_time, process_resources, process_start_time, process_start_unix_ms,
+};
 
 use crate::ForegroundProcess;
 #[cfg(target_os = "linux")]
@@ -14,6 +20,7 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::io::Read;
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::time::Duration;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -175,7 +182,7 @@ fn linux_stat_cpu_ticks(stat: &str) -> Option<u64> {
         .try_fold(0_u64, |total, ticks| total.checked_add(ticks))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[must_use]
 pub fn process_cpu_time(_pid: u32) -> Option<Duration> {
     None
@@ -367,7 +374,7 @@ pub(crate) fn process_file(pid: u32, file: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_PROCESS_ARGUMENT_BYTES).then_some(bytes)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[must_use]
 pub fn process_argv(_pid: u32) -> Option<Vec<String>> {
     None
@@ -460,7 +467,7 @@ pub fn process_state(pid: u32) -> Option<ProcessState> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
 #[must_use]
 pub fn process_start_time(_pid: u32) -> Option<u64> {
     None
@@ -495,7 +502,7 @@ pub fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", windows)))]
 #[must_use]
 pub fn process_start_unix_ms(_process_start_time: u64) -> Option<u64> {
     None
@@ -602,7 +609,7 @@ pub fn process_resources(pid: u32) -> ProcessResources {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
 #[must_use]
 pub fn process_resources(_pid: u32) -> ProcessResources {
     ProcessResources::default()
