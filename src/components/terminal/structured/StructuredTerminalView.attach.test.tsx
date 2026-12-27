@@ -2398,9 +2398,10 @@ describe("StructuredTerminalView resize transaction", () => {
 			);
 			expect(mocks.attach).toHaveBeenCalledOnce();
 			expect(onExit).toHaveBeenCalledTimes(2);
-			expect(onExit).toHaveBeenLastCalledWith(
-				expect.objectContaining({ exitCode: 3 }),
-			);
+			expect(onExit.mock.calls.map(([receipt]) => receipt)).toEqual([
+				{ exitCode: 3 },
+				{ exitCode: 3, repeated: true },
+			]);
 			expect(shown.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
 			expect(mocks.send).not.toHaveBeenCalled();
 			shown.unmount();

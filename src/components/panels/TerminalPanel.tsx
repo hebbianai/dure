@@ -268,8 +268,6 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       ) {
         return;
       }
-      // Shown again, the pane reports the same end once more: the event id
-      // tells it once.
       if (endedByItself(receipt)) {
         void notifyTerminalEvent(ended, "exited", t("app.notifications.terminalEnded"), `terminal-ended:${ended}`);
       }

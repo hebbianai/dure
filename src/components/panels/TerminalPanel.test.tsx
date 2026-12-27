@@ -818,6 +818,8 @@ describe("TerminalPanel", () => {
     );
     act(() => mocks.hmuxExitHandler?.({ exitCode: 1, reason: "provider Job terminated by Host" }));
     act(() => mocks.hmuxExitHandler?.({ reason: "hmux_session_exited" }));
+    // The person may have seen it end; showing its last lines again is no news.
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 3, reason: "provider exited with status 3", repeated: true }));
     expect(mocks.notifyTerminalEvent).not.toHaveBeenCalled();
     act(() => mocks.hmuxExitHandler?.({ exitCode: 3, reason: "provider exited with status 3" }));
     expect(mocks.notifyTerminalEvent.mock.calls).toEqual([
