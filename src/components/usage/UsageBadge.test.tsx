@@ -909,8 +909,10 @@ describe("UsageBadge", () => {
 		const modelLimits = document.querySelectorAll(
 			'[data-slot="codex-model-limit"]',
 		);
-		expect(modelLimits).toHaveLength(1);
-		expect(modelLimits[0]?.textContent).toContain("81%");
+		// The model's five hours, which the ring counts, then its week.
+		expect(modelLimits).toHaveLength(2);
+		expect(modelLimits[0]?.textContent).toContain("77%");
+		expect(modelLimits[1]?.textContent).toContain("81%");
 	});
 
 	it("계정 행을 클릭하면 그 provider의 활성 계정이 바뀌고, 활성 행은 클릭할 수 없다", async () => {
