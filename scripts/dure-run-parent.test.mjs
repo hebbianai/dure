@@ -1118,6 +1118,32 @@ describe("the children request", () => {
     expect(sent.at(-1).request.body).toEqual({ schemaVersion: 1, parentAgent: PARENT_AGENT });
   });
 
+  it.each(["any", "all", "next"])("reports the turn after a second send for --children %s", async (mode) => {
+    const firstPrompt = { state: "let_go", reason: "write_failed" };
+    const launchState = "prompt_delivery_uncertain";
+    const child = (settlement) => reported("a", settlement, { launchState, firstPrompt });
+    const prior = await waitOnReported("any", [[child({ state: "working", turnCompletedCount: "0" })]]).result;
+    const requestBackend = vi.fn(async () => ({ result: page([child({ state: "turn_completed", turnCompletedCount: "1" })]) }));
+    const { result } = waitOnReported(mode === "next" ? [mode, "--after", prior.observation.cursor] : mode, [], {
+      runBackend: async () => backend({ capabilities: [...REPORTS, "agent_spawn.first_prompt.v1"] }),
+      readChildren: (query) => readChildren({ ...query, requestBackend }),
+    });
+    expect(await result).toMatchObject({ state: "completed", observation: { children: [
+      { launchState, firstPrompt, state: "turn_completed" },
+    ] } });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a sign-in while held and a finished turn after a resume", async () => {
+    const child = (prompt, state) => reported("a", { state }, {
+      launchState: "prompt_delivery_uncertain", firstPrompt: { state: prompt },
+    });
+    expect(await waitOnReported("all", [[child("held", "input_required")]]).result)
+      .toMatchObject({ exitCode: 1, observation: { children: [{ state: "attention_required" }] } });
+    expect(await waitOnReported("all", [[child("unknown", "turn_completed")]]).result)
+      .toMatchObject({ exitCode: 0, observation: { children: [{ state: "turn_completed" }] } });
+  });
+
   it("refuses a listing that names another parent or a malformed settlement", async () => {
     const answer = (runs) => readChildren({
       backend: reporting, parent: PARENT, requestBackend: async () => ({ result: page(runs) }),

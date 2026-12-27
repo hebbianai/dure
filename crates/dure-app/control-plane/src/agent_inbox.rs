@@ -655,7 +655,7 @@ async fn type_message(
             start_wait: None,
         }
     } else {
-        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None)
+        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None, false)
             .await
             .map_err(BackendDispatchError::from)?
     };
@@ -663,7 +663,12 @@ async fn type_message(
         typing.record(true).await?;
     }
     let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
-        Ok(_) => TypingOutcome::Accepted,
+        Ok(_) => {
+            if let Some(prompt) = prompt {
+                *prompt = FirstPrompt::Written;
+            }
+            TypingOutcome::Accepted
+        }
         // The Host keeps this prompt and types it once the agent can take
         // one, or lets it go. One that can't say which has accepted it, as
         // before a Host could.

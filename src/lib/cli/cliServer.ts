@@ -17,6 +17,7 @@ import {
   spaceNotMountedError,
 } from "@/lib/workspace/pane/paneCommandError";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
+import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
 import { openMobileSimulatorPanel } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { openHmuxTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
@@ -94,7 +95,13 @@ const cliDesktopPaneDependencies = {
     state.setActiveSpace(spaceId, "reveal");
     const api = await waitForDesktopDockview(spaceId);
     if (!api) throw new Error(`Space ${spaceId} is not mounted`);
-    return openMobileSimulatorPanel(api);
+    // Saved here: the Space saves its own changes only while this window has the focus.
+    return commitExplicitDockviewMutation({
+      desktopId: spaceId,
+      api,
+      mutate: () => openMobileSimulatorPanel(api),
+      targetChangedError: () => new Error(`Space ${spaceId} is not mounted`),
+    });
   },
   routeToSpaceOwner: routeCliRequestToSpaceOwner,
   claim: claimCliRequest,
@@ -132,8 +139,6 @@ export async function startCliServer(
   let stopPaneOwnerReporter: UnlistenFn | undefined;
   let unlistenRequests: UnlistenFn | undefined;
   try {
-    stopSpaceOwnerReporter = await installCliSpaceOwnerReporter();
-    stopPaneOwnerReporter = await installMountedPaneWindowReporter();
     unlistenRequests = await listen<CliRequest>("cli:request", async (e) => {
       const { reqId, action, params } = e.payload;
       if (action === "work.list") {
@@ -313,6 +318,11 @@ export async function startCliServer(
         await completeCliRequest(reqId, result, "app.diagnostics");
 			} else if (await dispatchWorkspaceImportCliRequest(action, params, reqId)) return;
     });
+    // Only now does this window tell the others which Spaces and panes it
+    // shows: a request handed to it on such an answer, while its page still
+    // loaded, was heard by no window (#3635).
+    stopSpaceOwnerReporter = await installCliSpaceOwnerReporter();
+    stopPaneOwnerReporter = await installMountedPaneWindowReporter();
     stopObservers = await startCliServerObservers();
   } catch (error) {
     stopObservers?.();

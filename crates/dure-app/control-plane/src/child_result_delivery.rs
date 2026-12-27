@@ -58,10 +58,11 @@ use std::sync::Arc;
 
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
-    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1,
-    ChildOutcomeV1, ChildResultNoticeV1, ChildResultNotifyV1, ClientOutboxContentV1,
-    ClientOutboxSenderV1, OperationIdV1, client_outbox_child_response,
+    AgentInteractionSessionIdV1, AgentSpawnJournalReceiptV1, AgentSpawnParentClientV1,
+    AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
+    CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1, ChildOutcomeV1, ChildResultNoticeV1,
+    ChildResultNotifyV1, ClientOutboxContentV1, ClientOutboxSenderV1, OperationIdV1,
+    client_outbox_child_response,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -86,6 +87,9 @@ use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake}
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
+#[path = "../../../../hmux/crates/hmux-cli/src/first_prompt_words.rs"]
+mod first_prompt_words;
+use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
@@ -283,7 +287,13 @@ impl ChildResultDeliveries {
                 Due::Every => true,
                 Due::These(due) => due.contains(&child.agent_id),
             } {
-                child.terminal = None;
+                if !child
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|held| state.host_absences.archives(&held.authority))
+                {
+                    child.terminal = None;
+                }
                 // A backed-off uninspected terminal whose Host pass just
                 // finished (for example recording a missing Host record)
                 // should be re-observed promptly rather than sitting on its
@@ -1190,77 +1200,95 @@ async fn observe_child(
         // One between runtimes reports once it settles.
         ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
-    let lost = |host: Option<&HmuxSessionInspection>| {
-        if child.held_epoch.as_ref() != Some(&authority.terminal_epoch)
-            || host.is_some_and(|h| h.turn_completed_count().unwrap_or(0) > 0)
-        {
-            return None;
-        }
-        let epoch = &authority.terminal_epoch;
-        let crate::first_prompt::FirstPrompt::LetGo(reason) =
-            state.first_prompts.standing(epoch, host)
-        else {
-            return None;
-        };
-        let words: Value =
-            serde_json::from_str(include_str!("../../../../cli/lib/first-prompt-words.json"))
-                .ok()?;
-        let why = words[json!(reason).as_str()?]
-            .as_str()?
-            .replace("{name}", &child.name);
-        Some(Observation::Outcome(ObservedOutcome {
-            outcome: ChildOutcomeV1::Error,
-            interface: AgentInterface::Terminal,
-            marker: format!("first_prompt:{epoch}"),
-            result: None,
-            diagnostic: Some(format!(
-                "{why}\n\ndure send {} --file PROMPT_FILE",
-                child.agent_id
-            )),
-            cloud_result: None,
-            wait: None,
-        }))
+    let epoch = &authority.terminal_epoch;
+    let archived = state.host_absences.archives(&authority);
+    child.terminal = match held.filter(|held| held.authority == authority) {
+        Some(held) => Some(held),
+        None if archived => None,
+        None => inspect_terminal(state, &selection, &authority)
+            .await?
+            .map(|inspection| TerminalReading {
+                authority: authority.clone(),
+                inspection,
+            }),
     };
-    // The Host pass recorded this exact Host generation gone (`not_found` or
-    // `exited`): treat it as exited instead of retrying forever (#2180). A
-    // resumed child gets a new generation that the absence does not name.
-    if state.host_absences.archives(&authority) {
-        if let Some(loss) = lost(None) {
-            return Ok(loss);
+    let host = child.terminal.as_ref().map(|held| &held.inspection);
+    let outcome = if archived {
+        Some(ChildOutcomeV1::Exited)
+    } else {
+        host.and_then(classify)
+    };
+
+    let turns = host
+        .and_then(HmuxSessionInspection::turn_completed_count)
+        .unwrap_or(0);
+    // The Host keeps the loss for the epoch, even after someone sends again.
+    // A later question, approval or turn is the news the parent needs.
+    if matches!(outcome, None | Some(ChildOutcomeV1::Exited))
+        && child.held_epoch.as_ref() == Some(epoch)
+        && child.heard_turn.is_none()
+        && turns == 0
+    {
+        let marker = format!("first_prompt:{epoch}");
+        if let answer @ FirstPrompt::LetGo(_) = state.first_prompts.standing(epoch, host) {
+            let answer = answer.wire().expect("a lost prompt carries a reason");
+            let (why, send) =
+                first_prompt_words::prompt_words(&answer, &child.name, child.agent_id.as_str());
+            return Ok(Observation::Outcome(ObservedOutcome {
+                outcome: ChildOutcomeV1::Error,
+                interface: AgentInterface::Terminal,
+                marker,
+                result: None,
+                diagnostic: Some(format!("{why}\n\n{}", send.unwrap_or_default())),
+                cloud_result: None,
+                wait: None,
+            }));
         }
-        let prior = held
-            .filter(|held| held.authority == authority)
-            .map(|held| held.inspection);
-        let result = terminal_source(&selection, &authority, prior.as_ref());
+        // A restart can lose the Host's answer. The existing notice or inbox
+        // entry still proves this zero-turn exit was reported as a loss.
+        if outcome == Some(ChildOutcomeV1::Exited) {
+            let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
+            let sent = child.delivered.as_ref() == Some(&marker)
+                || match &child.parent {
+                    LinkedParent::Here(parent) => !state
+                        .store
+                        .orchestration_message_progress(&interaction_id(run, parent, &marker))
+                        .await
+                        .map_err(unavailable)?
+                        .is_empty(),
+                    LinkedParent::Client(parent) => state
+                        .store
+                        .client_outbox_status(
+                            &client_entry_id(run, parent, &marker),
+                            now_ms()
+                                .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+                        )
+                        .await
+                        .map_err(unavailable)?
+                        .is_some(),
+                };
+            if sent {
+                child.finished = true;
+                child.settled = true;
+                return Ok(Observation::Unknown);
+            }
+        }
+    }
+    if archived {
         return Ok(Observation::Outcome(ObservedOutcome {
             outcome: ChildOutcomeV1::Exited,
             interface: AgentInterface::Terminal,
-            marker: format!("exited:{}", authority.terminal_epoch),
-            result,
+            marker: format!("exited:{epoch}"),
+            result: terminal_source(&selection, &authority, host),
             diagnostic: None,
             cloud_result: None,
             wait: None,
         }));
     }
-    let inspection = match held.filter(|held| held.authority == authority) {
-        Some(held) => held.inspection,
-        None => match inspect_terminal(state, &selection, &authority).await? {
-            Some(inspection) => inspection,
-            None => return Ok(lost(None).unwrap_or(Observation::Unknown)),
-        },
+    let Some(inspection) = host else {
+        return Ok(Observation::Unknown);
     };
-    if let Some(loss) = lost(Some(&inspection)) {
-        return Ok(loss);
-    }
-    let inspection = &child
-        .terminal
-        .insert(TerminalReading {
-            authority: authority.clone(),
-            inspection,
-        })
-        .inspection;
-    let Some(outcome) = classify(inspection) else {
-        // A Host that reports no response state says nothing either way.
+    let Some(outcome) = outcome else {
         return Ok(if inspection.agent_runtime_state.is_some() {
             Observation::Working
         } else {
@@ -1274,7 +1302,7 @@ async fn observe_child(
         child.heard_turn.as_deref(),
         turns_reported,
     );
-    let count = inspection.turn_completed_count().unwrap_or(0);
+    let count = turns;
     let marker = outcome_marker(outcome, &authority.terminal_epoch, inspection);
     // Only an answered turn has a final response; a pending question or
     // approval is the provider's prompt, not its result.
@@ -1463,11 +1491,21 @@ pub(crate) struct ChildSettlement {
 }
 
 pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> ChildSettlement {
+    settlement_with_prompt(state, agent_id, None).await
+}
+
+/// Both answers use the same inspection and share the child's deadline.
+pub(crate) async fn settlement_with_prompt(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    prompt: Option<(&AgentSpawnJournalReceiptV1, &mut FirstPrompt)>,
+) -> ChildSettlement {
     let unavailable = |code: &str| ChildSettlement {
         reading: json!({ "state": "unavailable", "errorCode": code }),
         outcome_id: None,
     };
-    match tokio::time::timeout(settlement_timeout(), read_settlement(state, agent_id)).await {
+    let read = read_settlement(state, agent_id, prompt);
+    match tokio::time::timeout(settlement_timeout(), read).await {
         Ok(Ok((reading, marker))) => ChildSettlement {
             reading,
             outcome_id: marker.as_deref().map(outcome_id),
@@ -1481,16 +1519,33 @@ pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> Ch
 async fn read_settlement(
     state: &ServiceState,
     agent_id: &AgentIdV1,
+    prompt: Option<(&AgentSpawnJournalReceiptV1, &mut FirstPrompt)>,
 ) -> Result<(Value, Option<String>), BackendDispatchError> {
     let working = (json!({ "state": "working" }), None);
     Ok(match child_runtime(state, agent_id).await? {
-        ChildRuntime::Stopped { operation_id, .. } => (
-            json!({ "state": ChildOutcomeV1::Stopped.code() }),
-            Some(stopped_marker(&operation_id)),
-        ),
+        ChildRuntime::Stopped { operation_id, .. } => {
+            if let Some((receipt, answer)) = prompt {
+                *answer = crate::agent_spawn_apply::first_prompt_of_stopped(state, receipt).await;
+            }
+            (
+                json!({ "state": ChildOutcomeV1::Stopped.code() }),
+                Some(stopped_marker(&operation_id)),
+            )
+        }
         ChildRuntime::Gone | ChildRuntime::Changing => working,
         ChildRuntime::Terminal(selection, authority) => {
-            if state.host_absences.archives(&authority) {
+            let archived = state.host_absences.archives(&authority);
+            let host = if archived {
+                None
+            } else {
+                inspect_terminal(state, &selection, &authority).await?
+            };
+            if let Some((receipt, answer)) = prompt {
+                use crate::agent_spawn_apply::first_prompt_on;
+                *answer =
+                    first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await;
+            }
+            if archived {
                 return Ok((
                     json!({
                         "state": ChildOutcomeV1::Exited.code(),
@@ -1500,7 +1555,7 @@ async fn read_settlement(
                 ));
             }
             // Another provider runs in the Session now.
-            let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
+            let Some(inspection) = host else {
                 return Ok(working);
             };
             let outcome = classify(&inspection);

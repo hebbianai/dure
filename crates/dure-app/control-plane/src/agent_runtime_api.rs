@@ -212,14 +212,16 @@ pub(super) async fn dispatch(
             use agent_runtime_transition_apply::deferred::{wake, wake_reporting};
             let mut prompt = crate::first_prompt::FirstPrompt::NotSaid;
             let observation = if request.asks_first_prompt() {
-                boxed_operation(|| wake_reporting(state, &request.request_id, body, &mut prompt))
-                    .await
-                    .map_err(|mut error| {
-                        if error.code == "agent_runtime_wake_without_inbox" {
-                            error.code = "agent_runtime_wake_first_prompt_only".into();
-                        }
-                        error
-                    })?
+                boxed_operation(|| {
+                    wake_reporting(state, &request.request_id, body, Some(&mut prompt))
+                })
+                .await
+                .map_err(|mut error| {
+                    if error.code == "agent_runtime_wake_without_inbox" {
+                        error.code = "agent_runtime_wake_first_prompt_only".into();
+                    }
+                    error
+                })?
             } else {
                 boxed_operation(|| wake(state, &request.request_id, body)).await?
             };

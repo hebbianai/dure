@@ -9,6 +9,7 @@ import {
   completeDelegatedWorkflow,
   currentHmuxSessionGeneration,
   readDelegatedWorkflow,
+  formatWorkflowReceipt,
 } from "../cli/lib/workflow-completion.mjs";
 import {
   identityFileAuth,
@@ -465,4 +466,18 @@ describe("delegated workflow completion", () => {
       terminalEpoch: session.terminalEpoch,
     });
   });
+});
+
+it("names the remote backend when resending a lost first prompt", () => {
+  const text = formatWorkflowReceipt({ taskId, dispatchId, generation: 1, profile: { id: "remote" },
+    receipt: { status: "active", session: { sessionId: "worker", workspaceId: "project" } },
+    firstPrompt: { state: "let_go", reason: "write_failed" } });
+  expect(text).toContain("dure send --backend remote worker --workspace project --file");
+});
+
+it("keeps a local worker's resend out of the inbox that --backend requires", () => {
+  const text = formatWorkflowReceipt({ taskId, dispatchId, generation: 1, profile: { id: "local" },
+    receipt: { status: "active", session: { sessionId: "worker", workspaceId: "project" } },
+    firstPrompt: { state: "let_go", reason: "write_failed" } });
+  expect(text).toContain("dure send worker --workspace project --file");
 });

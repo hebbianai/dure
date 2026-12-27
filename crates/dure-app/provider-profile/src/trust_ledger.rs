@@ -1,8 +1,9 @@
 //! The entries Dure itself added to a provider's trusted folders, so that it
 //! can take back those and never one the person made.
 
+use crate::platform::ledger_id;
+use dure_private_files::Entry;
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -61,7 +62,7 @@ struct Worktree {
 impl Claim {
     pub(crate) fn copy(settings: &Path, entry: &str) -> Self {
         Self {
-            settings: settings.into(),
+            settings: dunce::simplified(settings).into(),
             entry: entry.into(),
             state: ClaimState::Changing,
             worktree: None,
@@ -73,12 +74,13 @@ impl Claim {
         entry: &str,
         repository: &Path,
     ) -> Result<Self, String> {
-        let folder = std::fs::symlink_metadata(entry).map_err(|error| error.to_string())?;
+        let folder = Entry::at(Path::new(entry)).map_err(|error| error.to_string())?;
+        let (device, inode) = ledger_id(&folder);
         Ok(Self {
             worktree: Some(Worktree {
-                repository: repository.into(),
-                device: folder.dev(),
-                inode: folder.ino(),
+                repository: dunce::simplified(repository).into(),
+                device,
+                inode,
             }),
             ..Self::copy(settings, entry)
         })
@@ -96,8 +98,10 @@ impl Claim {
     /// worktree. A copy is about the text alone, as the person's entry is.
     pub(crate) fn names_its_folder(&self) -> bool {
         self.worktree.as_ref().is_none_or(|worktree| {
-            std::fs::symlink_metadata(&self.entry).is_ok_and(|folder| {
-                folder.is_dir() && (folder.dev(), folder.ino()) == (worktree.device, worktree.inode)
+            Entry::at(Path::new(&self.entry)).is_ok_and(|folder| {
+                folder.metadata().is_dir()
+                    && !folder.is_link()
+                    && ledger_id(&folder) == (worktree.device, worktree.inode)
             }) && dure_git_checkout::linked_worktree_repository(Path::new(&self.entry)).as_ref()
                 == Some(&worktree.repository)
         })
@@ -261,7 +265,7 @@ fn read<T>(path: &Path, list: fn(&Value) -> Result<Vec<T>, String>) -> Result<Ve
 }
 
 fn path(dure_home: &Path) -> PathBuf {
-    dure_home.join("worktree-trust/antigravity.json")
+    dunce::simplified(dure_home).join("worktree-trust/antigravity.json")
 }
 
 fn file(path: &Path) -> TrustFile<'_> {

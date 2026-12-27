@@ -316,7 +316,7 @@ describe("a new agent in an SSH project", () => {
 		});
 		const named = {
 			code,
-			message: t(key, { host: host.name }),
+			message: t(key, { host: host.name, page: t("settings.nav.servers") }),
 			details: failure.details,
 			cause: failure,
 		};
@@ -326,7 +326,7 @@ describe("a new agent in an SSH project", () => {
 			runCanonicalAddAgentPresenting(policy, pane),
 		).rejects.toMatchObject(named);
 
-		// Settings → Backends, which the sentence names, shows it at once.
+		// Settings → Servers, which the sentence names, shows it at once.
 		expect(mocks.recheckBackends).toHaveBeenCalledTimes(1);
 
 		mocks.hostRoute.mockRejectedValue(failure);
@@ -346,9 +346,10 @@ describe("a new agent in an SSH project", () => {
 				(error: Error) => error.message,
 			);
 		const { profileId } = await mocks.hostRoute();
-		const gone = t("agents.hostBackend.gone", { host: host.name });
+		const gone = t("agents.hostBackend.gone", { host: host.name, page: t("settings.nav.servers") });
 		const unreachable = t("agents.hostBackend.unreachable", {
 			host: host.name,
+			page: t("settings.nav.servers"),
 		});
 
 		failWith("backend_transport_ssh_failed", { gateway: "notFound" });
@@ -366,7 +367,7 @@ describe("a new agent in an SSH project", () => {
 		page.backends = [{ profileId, kind: "gone" }];
 		failWith("backend_transport_generation_mismatch");
 		expect(await said()).toBe(
-			t("agents.hostBackend.replaced", { host: host.name }),
+			t("agents.hostBackend.replaced", { host: host.name, page: t("settings.nav.servers") }),
 		);
 		page.backends = [];
 	});
@@ -402,7 +403,7 @@ describe("a new agent in an SSH project", () => {
 			}),
 		);
 		await expect(prepareCanonicalAddAgentRun(unsupported)).rejects.toThrow(
-			t("agents.hostBackend.unreachable", { host: host.name }),
+			t("agents.hostBackend.unreachable", { host: host.name, page: t("settings.nav.servers") }),
 		);
 	});
 

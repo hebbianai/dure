@@ -157,6 +157,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.draftNotRestored": "O Dure manteve uma edição não salva deste arquivo, mas não conseguiu lê-la: {error}",
 	"panels.fileViewer.draftTooLarge": "Esta edição não salva é grande demais para ser mantida se você fechar o arquivo ou se o Dure reiniciar. Salve o arquivo.",
 	"panels.fileViewer.editSource": "Editar código-fonte",
+	"panels.fileViewer.showSource": "Mostrar código-fonte",
 	"panels.fileViewer.editVersion": "Sua edição não salva",
 	"panels.fileViewer.fileGone": "Este arquivo não está mais lá — pode ter sido movido ou apagado",
 	"panels.fileViewer.htmlScriptsBlocked": "Esta pré-visualização não executa scripts — partes interativas podem não funcionar",

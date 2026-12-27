@@ -74,18 +74,26 @@ pub(crate) async fn list(
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
         run[*field] = parent.clone();
-        let prompt = if observe_prompt {
-            crate::agent_spawn_apply::first_prompt(state, receipt).await
-        } else {
-            crate::first_prompt::FirstPrompt::NotSaid
-        };
-        if let Some(answer) = prompt.wire() {
-            run["firstPrompt"] = answer;
+        let mut prompt = crate::first_prompt::FirstPrompt::NotSaid;
+        let session = observe_prompt
+            .then(|| crate::agent_spawn_apply::session_holding_prompt(receipt))
+            .flatten();
+        if let Some(session) = &session {
+            prompt = state.first_prompts.standing(&session.terminal_epoch, None);
         }
-        if receipt.state == AgentSpawnJournalStateV1::Succeeded
-            || prompt == crate::first_prompt::FirstPrompt::Written
-        {
-            let settlement = child_result_delivery::settlement(state, &receipt.plan.agent_id).await;
+        let succeeded = receipt.state == AgentSpawnJournalStateV1::Succeeded;
+        if succeeded || session.is_some() {
+            let settlement = child_result_delivery::settlement_with_prompt(
+                state,
+                &receipt.plan.agent_id,
+                session.map(|_| (receipt, &mut prompt)),
+            )
+            .await;
+            if let Some(answer) = prompt.wire() {
+                run["firstPrompt"] = answer;
+            } else if !succeeded {
+                return run;
+            }
             run["settlement"] = settlement.reading;
             if let Some(outcome_id) = settlement.outcome_id {
                 run["outcomeId"] = json!(outcome_id);

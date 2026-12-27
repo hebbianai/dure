@@ -117,7 +117,7 @@ impl FirstPrompts {
     /// is watched once, however often the start is asked for again.
     pub(crate) fn follow(&self, session: WorkflowSessionGenerationV1, sender: HeldFor) {
         let mut known = self.known();
-        if matches!(sender, HeldFor::Start) {
+        if matches!(sender, HeldFor::Start | HeldFor::Delegation(_)) {
             let epoch = &session.terminal_epoch;
             let settled = known
                 .answers
@@ -191,6 +191,9 @@ impl FirstPrompts {
         terminal_epoch: &str,
         host: Option<&HmuxSessionInspection>,
     ) -> FirstPrompt {
+        if host.is_none() && self.known().starts.contains(terminal_epoch) {
+            return FirstPrompt::Held;
+        }
         let said = host.map_or(FirstPrompt::NotSaid, |host| {
             host.first_prompt(terminal_epoch)
         });
@@ -312,6 +315,7 @@ mod tests {
         prompts.follow(session(), HeldFor::Start);
         prompts.follow(session(), HeldFor::Start);
         assert_eq!(waiting(), 1);
+        assert_eq!(prompts.standing("terminal-1", None), FirstPrompt::Held);
 
         // Nobody could say: asked for again, its Host is asked again.
         prompts.answered("terminal-1", FirstPrompt::Unknown);

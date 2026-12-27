@@ -82,8 +82,10 @@ describe("dure runs show says how far a launch got", () => {
       { error_code: "agent_spawn_waiting_for_folder_trust", error_detail: detail });
     const report = await shown(waiting).collect();
     const { message } = report.launch.error;
-    expect(message).toMatch(/^The agent has not started: Dure is asking the person, in its window or on their paired phone, /u);
-    expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\./u);
+    expect(message).toMatch(/^The agent has not started: Dure is asking the person whether to trust its folder, /u);
+    // A server takes no answer from a phone (#4448).
+    expect(message).toMatch(/for a server in the app on the computer that added it, once that app is connected, /u);
+    expect(message).toMatch(/only they can answer\. They answer in .* paired phone too\. Once they trust it, the agent starts by itself\./u);
     // Its account may have gone by the time someone looks: the app then offers only to end it.
     expect(message).toMatch(/they can only end this start there\.$/u);
     // A schedule or a workflow may have started it, and this is runs show already.
@@ -281,6 +283,11 @@ it("lists a lost first prompt beside the original launch state", async () => {
   const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
   const report = await f.collect("list", { rest: ["list"] }, { capabilities: ["agent_spawn.first_prompt.v1"] });
   expect(report.runs[0]).toMatchObject({ launchState: "prompt_delivery_uncertain", firstPrompt });
+  report.runs.push(...["written", "held", "unknown"].map(state => ({ ...report.runs[0], name: state, firstPrompt: { state } })));
+  const lines = formatRunsCommand(report).split("\n");
+  expect(lines.slice(0, 5).every(line => line.includes("\t"))).toBe(true);
+  expect(lines.join("\n")).not.toContain("First prompt:");
+  expect(lines.join("\n")).toContain("may not have received");
   expect(formatRunsCommand(report)).toContain("Dure couldn't type it");
   expect(formatRunsCommand(report)).toContain("dure send");
 });

@@ -166,6 +166,7 @@ describe("dure send when the backend refused after a start", () => {
   it("names the send without --track for an agent without an inbox", async () => {
     const f = restingBackend({ [WAKE]: refusal("agent_runtime_wake_without_inbox") });
     const c = await command(["worker", "--track", "hello"], { f });
+    expect(c.wakes.map(({ body }) => body.message)).toEqual([{ kind: "follows" }]);
     expect(c.failures).toEqual(["worker rests, and it has no inbox for a message to follow. Nothing was sent. " +
       "Send without --track, which wakes it."]);
   });
@@ -223,12 +224,16 @@ it("names the exact first prompt to follow only for the send the Host held", asy
 it("ends --track when a worker without an inbox gets its held first prompt", async () => {
   const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
   awake.receipt.authority.authority.terminalEpoch = "terminal-1";
+  let slow = true;
   const f = restingBackend({ [WAKE]: ({body}) => body.message.kind === "follows"
     ? refusal("agent_runtime_wake_first_prompt_only") : { ...awake, firstPrompt: { state: "held" } },
-    "sessions.show": () => ({ schemaVersion: 1, session: { ...sessionRow("session-new", "workspace-new"),
+    "sessions.show": () => {
+      if (slow) { slow = false; throw lost; }
+      return { schemaVersion: 1, session: { ...sessionRow("session-new", "workspace-new"),
       agentRuntimeState: { terminal_epoch: "terminal-1", revision: "2", observed_through_output_seq: "12",
         lifecycle: "running", activity: "working", attention: "none", attention_id: null,
-        source: "provider_event", turn_completed_count: "0", fresh_prompt: { state: "written" } } } }),
+        source: "provider_event", turn_completed_count: "0", fresh_prompt: { state: "written" } } } };
+    },
   });
   f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
   const c = await command(["worker", "--track", "--json", "hello"], { f });
@@ -236,6 +241,25 @@ it("ends --track when a worker without an inbox gets its held first prompt", asy
   expect(JSON.parse(c.printed).firstPrompt).toEqual({ state: "written" });
   expect(c.wakes.map(({body}) => body.message.kind)).toEqual(["follows", "given"]);
   expect(c.sendTracked).not.toHaveBeenCalled();
+});
+
+it("reports an immediate write for --track on a terminal without an inbox", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  const f = restingBackend({ [WAKE]: ({ body }) => body.message.kind === "follows"
+    ? refusal("agent_runtime_wake_first_prompt_only") : { ...awake, firstPrompt: { state: "written" } } });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const c = await command(["worker", "--track", "--json", "hello"], { f });
+  expect(JSON.parse(c.printed)).toMatchObject({ ok: true, firstPrompt: { state: "written" } });
+  expect(c.wakes.map(({ body }) => body.message.kind)).toEqual(["follows", "given"]);
+});
+
+it("never reports successful tracking without the promised answer", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  const f = restingBackend({ [WAKE]: ({ body }) => body.message.kind === "follows"
+    ? refusal("agent_runtime_wake_first_prompt_only") : awake });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const c = await command(["worker", "--track", "hello"], { f });
+  expect(c.failures).toHaveLength(1);
 });
 
 it("never bypasses a Run's inbox choice to follow a held first prompt", async () => {

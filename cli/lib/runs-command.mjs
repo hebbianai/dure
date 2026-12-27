@@ -101,9 +101,9 @@ unknown when its backend cannot report it. These are recovery and liveness in --
 An agent that rests was stopped while idle and keeps its conversation; LIVE says for
 how long (restingSinceMs in --json), and a message starts it again where it can.
 launchState describes the original launch, not current process liveness.
-List and show also report what became of a held first prompt (firstPrompt).
-List is
-bounded to 64 records; continue with nextCursor until null. A name shared by
+List and show report what became of a held first prompt (firstPrompt in JSON).
+List prints lost and unknown prompts after the table.
+List is bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
 with a command that selects each candidate. A
 retry_required or failed launch whose Agent never got a runtime does not make
@@ -760,10 +760,10 @@ function runsReportText(report, nowMs) {
   ], reference).join("\n");
   if (report.action === "list") return [
     "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
-    ...report.runs.flatMap((entry) => [
-      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`,
-      ...firstPromptLines(entry.firstPrompt, { name: listedName(entry), selector: entry.agentId, backendId: report.backendProfileId }),
-    ]),
+    ...report.runs.map((entry) =>
+      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+    ...report.runs.flatMap((entry) => ["let_go", "unknown"].includes(entry.firstPrompt?.state)
+      ? firstPromptLines(entry.firstPrompt, { name: listedName(entry), selector: entry.agentId, backendId: report.backendProfileId }) : []),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");

@@ -41,7 +41,8 @@ export function firstPromptLines(firstPrompt, { name, selector, backendId, works
   const line = words[firstPrompt.reason ?? firstPrompt.state].replace("{name}", () => name);
   if (firstPrompt.state === "held" || firstPrompt.state === "written") return [line];
   const reference = { selector, backendId };
-  const send = dureCommandLine(["send", ...(backendId ? ["--backend", backendId] : []), selector,
+  // --backend forces inbox delivery, which a local terminal may not support.
+  const send = dureCommandLine(["send", ...(backendId && backendId !== "local" ? ["--backend", backendId] : []), selector,
     ...(workspaceId ? ["--workspace", workspaceId] : []), "--file"]);
   return [
     line,

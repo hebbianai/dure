@@ -1,5 +1,5 @@
 import { recordedSendDelivery } from "./send-delivery.mjs";
-import { askingFirstPrompt, firstPromptLines } from "./run-first-prompt.mjs";
+import { askingFirstPrompt, firstPromptLines, supportsFirstPrompt } from "./run-first-prompt.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
@@ -368,7 +368,7 @@ export async function sendToRestingAgent(agent, { title, text, track, followProm
     session = agentRuntimeTerminalSession(awake);
   } catch (error) {
     // The inbox check refused before waking it or giving it any text.
-    if (track && followPrompt && error.remoteCode === "agent_runtime_wake_first_prompt_only") {
+    if (track && followPrompt && supportsFirstPrompt(backend.profile) && error.remoteCode === "agent_runtime_wake_first_prompt_only") {
       if (await recordedSendDelivery({ agentIds: [agent.id], backend, requestBackend }) === "inbox") {
         throw sendTargetUnavailable(`${name} needs an inbox to take this message. Nothing was sent.`);
       }
@@ -377,6 +377,10 @@ export async function sendToRestingAgent(agent, { title, text, track, followProm
     failure = error;
   }
   let firstPrompt = asking.answer();
+  if (session && !track && followPrompt && !firstPrompt) {
+    throw sendTargetUnavailable(`The backend woke ${name} but did not report delivery. Check the terminal before sending again.`,
+      { deliveryState: OUTCOME_UNKNOWN });
+  }
   if (session && !track && firstPrompt) {
     const { sessionId, workspaceId } = session;
     const epoch = awake.receipt.authority.authority.terminalEpoch;
@@ -386,10 +390,10 @@ export async function sendToRestingAgent(agent, { title, text, track, followProm
     if (followPrompt && firstPrompt.state === "held") {
       const { collectWait, parseWaitArguments } = await import("./wait-command.mjs");
       const end = await collectWait(parseWaitArguments(args), { backend, requestBackend });
-      firstPrompt = end.firstPrompt ?? { state: "unknown" };
+      firstPrompt = end.firstPrompt ?? firstPrompt;
       exitCode = end.exitCode;
     }
-    const message = firstPromptLines(firstPrompt, { name, selector: agent.id, backendId: backendId === "local" ? undefined : backendId }).join("\n");
+    const message = firstPromptLines(firstPrompt, { name, selector: agent.id, backendId }).join("\n");
     const follow = firstPrompt.state === "held" ? dureCommandLine(["wait", ...args]) : undefined;
     return { ...session, receipt: { kind: "resting_agent", delivery: "sent" }, firstPrompt, exitCode,
       diagnostic: { message, follow } };

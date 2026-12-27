@@ -70,11 +70,13 @@ function isChildOf(run, parent) {
     : sameParent(run.parent, parent);
 }
 
-/** A launched Run carries exactly one settlement, and may name the outcome
- * it reports (`outcomeId`); any other Run carries neither. */
+/** Older backends attach a settlement only after launch or a confirmed write.
+ * A newer one also reports the child while the original prompt is unresolved or lost. */
 function validSettlement(run) {
-  const settlement = run.settlement;
-  if (run.launchState !== "succeeded" && firstPromptAnswer(run.firstPrompt)?.state !== "written") return settlement === undefined && run.outcomeId === undefined;
+  const { settlement, launchState } = run;
+  const prompt = firstPromptAnswer(run.firstPrompt);
+  if (settlement === undefined) return launchState !== "succeeded" && prompt?.state !== "written" && run.outcomeId === undefined;
+  if (launchState !== "succeeded" && !prompt) return false;
   if (run.outcomeId !== undefined && !/^[0-9a-f]{32}$/u.test(run.outcomeId)) return false;
   const turn = (value) => value === undefined || value === null || decimal(value);
   return Object.hasOwn(SETTLEMENT_STATES, settlement?.state) &&
@@ -90,11 +92,14 @@ function validSettlement(run) {
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
   const firstPrompt = firstPromptAnswer(run.firstPrompt);
+  const current = SETTLEMENT_STATES[state];
+  const settled = { ...current, ...detail, ...(firstPrompt ? { firstPrompt } : {}), ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
+  if (current?.state === "attention_required" || state === "turn_completed" ||
+      BigInt(detail.turnCompletedCount ?? detail.turnCompletedSequence ?? 0) > 0n) return settled;
   if (firstPrompt?.state === "held") return { state: "launching", firstPrompt };
   if (firstPrompt?.state === "let_go") return { state: "launch_failed", firstPrompt };
   if (firstPrompt?.state === "unknown") return { state: "unobservable", firstPrompt };
-  return (!firstPrompt && unfinishedLaunch(run)) ||
-    { ...SETTLEMENT_STATES[state], ...detail, ...(firstPrompt ? { firstPrompt } : {}), ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
+  return (!firstPrompt && unfinishedLaunch(run)) || settled;
 }
 
 function invalidResponse() {

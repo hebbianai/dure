@@ -1038,6 +1038,8 @@ pub enum WorkflowPromptDeliveryIntentV1 {
     /// counts the distinct messages waiting behind the recipient's prompt,
     /// which the Host shows while a person's unsent text holds them.
     AgentMessage {
+        /// A single person's message backed by its durable Work receipt.
+        work_message: bool,
         provider_conversation_id: String,
         limit_resets_at_ms: Option<i64>,
         held_messages: Option<HeldMessagesV1>,

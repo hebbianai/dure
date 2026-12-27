@@ -288,3 +288,39 @@ async fn a_held_delegation_records_loss_without_making_up_a_write_receipt() {
         assert_eq!(prompts.requests().len(), 1);
     }
 }
+
+async fn complete_held_task(answer: FirstPrompt) {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let failure = delegate_once(&state, request()).await.unwrap_err();
+    let active = receipt(failure.details.as_ref().unwrap());
+    assert_eq!(settle_all(&state, answer).await, 1);
+    bind_fixture_worker_context(&state, &active).await;
+    let completed = complete_delegate_once(
+        &state,
+        DelegateOnceCompleteBody {
+            schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+            task_id: active.task_id,
+            dispatch_id: active.dispatch_id,
+            generation: active.generation,
+            session: active.session.unwrap(),
+            result: Some("done".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        receipt(&completed).status,
+        WorkflowDispatchStateV1::Completed
+    );
+}
+
+#[tokio::test]
+async fn a_worker_completes_a_held_delegation_after_the_host_types_it() {
+    complete_held_task(FirstPrompt::Written).await;
+}
+
+#[tokio::test]
+async fn a_worker_completes_a_held_delegation_after_a_second_send() {
+    complete_held_task(FirstPrompt::LetGo(WriteFailed)).await;
+}

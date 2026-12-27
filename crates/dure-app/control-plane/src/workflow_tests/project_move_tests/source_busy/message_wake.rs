@@ -567,9 +567,27 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
 
 #[tokio::test]
 async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
+    check_prompt_wake(true, true).await;
+}
+
+#[tokio::test]
+async fn a_wake_without_first_prompt_observation_keeps_inbox_recovery() {
+    check_prompt_wake(false, true).await;
+}
+
+#[tokio::test]
+async fn a_wake_reports_the_first_prompt_written_at_once() {
+    check_prompt_wake(true, false).await;
+}
+
+async fn check_prompt_wake(asks: bool, held: bool) {
     let mut rested = rested_with("claude", false).await;
     let prompts = FakePromptDeliverer::new(vec![
-        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+        if held {
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true)
+        } else {
+            DeliveryOutcome::Succeed
+        },
         DeliveryOutcome::Succeed,
     ]);
     rested.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
@@ -597,17 +615,29 @@ async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
     let request = test_request(
         state,
         "agent_runtime.wake",
-        &["agent_runtime.wake", "agent_spawn.first_prompt.v1"],
+        if asks {
+            &["agent_runtime.wake", "agent_spawn.first_prompt.v1"]
+        } else {
+            &["agent_runtime.wake"]
+        },
         body,
     );
     let request = serde_json::from_value(request).unwrap();
     let result = crate::agent_runtime_api::dispatch(state, &request)
         .await
         .unwrap();
-    assert_eq!(result["firstPrompt"], json!({"state":"held"}));
+    if !held {
+        assert_eq!(result["firstPrompt"], json!({"state":"written"}));
+        return;
+    }
+    if asks {
+        assert_eq!(result["firstPrompt"], json!({"state":"held"}));
+    } else {
+        assert!(result.get("firstPrompt").is_none());
+    }
     let loss = crate::first_prompt::FirstPrompt::LetGo(
         hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt,
     );
     assert_eq!(crate::first_prompt::settle_all(state, loss).await, 1);
-    assert_eq!(prompts.requests().len(), 1);
+    assert_eq!(prompts.requests().len(), if asks { 1 } else { 2 });
 }

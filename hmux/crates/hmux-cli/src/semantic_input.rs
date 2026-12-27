@@ -87,7 +87,7 @@ pub(super) struct CommandInputArgs {
     )]
     pub(super) fresh_agent_prompt_ms: Option<u32>,
 
-    /// Wait for the Host to say what became of a held first prompt.
+    /// Wait for the Host's answer. A lost first prompt exits with an error.
     #[arg(long, requires = "fresh_agent_prompt_ms")]
     pub(super) wait: bool,
 }
@@ -390,38 +390,43 @@ pub(super) fn report_prompt(
     } else {
         observe_prompt(catalog, session, workspace, epoch, send == Some(true))
     };
-    let mut report = json!({"schemaVersion":1,"ok":true});
+    print_prompt(session, workspace, epoch, send, json, answer)
+}
+
+#[path = "first_prompt_words.rs"]
+mod first_prompt_words;
+use first_prompt_words::prompt_words;
+
+fn print_prompt(
+    session: &str,
+    workspace: &str,
+    epoch: &str,
+    send: Option<bool>,
+    json: bool,
+    answer: Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let lost = send == Some(true) && answer["state"] == "let_go";
+    let mut report = json!({"schemaVersion":1,"ok":!lost});
     if send.is_some() {
         report["receipt"] = json!({"state":"held"});
     }
-    if !answer.is_null() {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-        let target = format!("{} --workspace {}", quote(session), quote(workspace));
-        let follow = match answer["state"].as_str() {
-            Some("held") => Some(format!(
-                "hmux session show {target} --first-prompt {}",
-                quote(epoch)
-            )),
-            Some("written") => None,
-            _ => Some(format!("dure send {target} --file PROMPT_FILE")),
-        };
-        if !json {
-            let words: Value =
-                serde_json::from_str(include_str!("../../../../cli/lib/first-prompt-words.json"))?;
-            let key = answer["reason"]
-                .as_str()
-                .unwrap_or_else(|| answer["state"].as_str().unwrap_or_default());
-            cli_println!(
-                "{}",
-                words[key]
-                    .as_str()
-                    .unwrap_or_default()
-                    .replace("{name}", session)
-            )?;
-            if let Some(line) = &follow {
-                cli_println!("{line}")?;
-            }
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let target = format!("{} --workspace {}", quote(session), quote(workspace));
+    let (line, resend) = prompt_words(&answer, session, &target);
+    let follow = match answer["state"].as_str() {
+        Some("held") => Some(format!(
+            "hmux session show {target} --first-prompt {}",
+            quote(epoch)
+        )),
+        _ => resend,
+    };
+    if !json {
+        cli_println!("{line}")?;
+        if let Some(line) = &follow {
+            cli_println!("{line}")?;
         }
+    }
+    if !answer.is_null() {
         report["firstPrompt"] = answer;
         if let Some(line) = follow {
             report["diagnostic"] = json!({"follow":line});
@@ -429,6 +434,9 @@ pub(super) fn report_prompt(
     }
     if json {
         cli_println!("{}", serde_json::to_string_pretty(&report)?)?;
+    }
+    if lost {
+        return Err(Box::new(CliError("hmux_first_prompt_lost".into())));
     }
     Ok(())
 }
@@ -623,6 +631,33 @@ mod tests {
             follow_prompt("one", false, || reports.next().unwrap()),
             json!({"state":"held"})
         );
+    }
+
+    #[test]
+    fn a_lost_first_prompt_fails_the_wait_but_not_a_show() {
+        let answer = json!({"state":"let_go", "reason":"write_failed"});
+        for json in [true, false] {
+            assert!(
+                print_prompt(
+                    "agent",
+                    "project",
+                    "epoch",
+                    Some(true),
+                    json,
+                    answer.clone()
+                )
+                .is_err()
+            );
+            assert!(print_prompt("agent", "project", "epoch", None, json, answer.clone()).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_older_host_has_a_one_line_first_prompt_answer() {
+        let (text, follow) = prompt_words(&Value::Null, "worker", "worker");
+        assert_eq!(follow, None);
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("Host"));
     }
 
     #[test]

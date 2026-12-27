@@ -429,7 +429,7 @@ export function formatWorkflowDelegation(report) {
   return [
     `\x1b[32m✓\x1b[0m ${report.taskId} delegated to a new ${report.providerId} worker (${report.status})`,
     `worker\t${show(sessionId)} (workspace ${show(workspaceId)})`,
-    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: sessionId, workspaceId }),
+    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: sessionId, workspaceId, backendId: report.profile.id }),
     `wait\tdure wait ${taskArguments(report)}`,
     `result\tdure workflow show ${taskArguments(report)}`,
     `watch\tdure read ${show(sessionId)} --workspace ${show(workspaceId)}`,

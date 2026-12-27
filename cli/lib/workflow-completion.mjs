@@ -421,7 +421,7 @@ export function formatWorkflowCompletion(report) {
 export function formatWorkflowReceipt(report) {
   const session = report.receipt.session;
   const header = [`${report.taskId} ${report.receipt.status} (${report.dispatchId}, generation ${report.generation})`,
-    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: session?.sessionId, workspaceId: session?.workspaceId }),
+    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: session?.sessionId, workspaceId: session?.workspaceId, backendId: report.profile.id }),
   ].join("\n");
   return report.receipt.result === undefined
     ? header
