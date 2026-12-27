@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 it("says why the answer was cut off and when it goes on", () => {
-	const time = t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang()) });
+	const time = t("agents.recovery.goesOnAt", { time: clockTimeLabel(at, currentLang()) });
 	const view = render(<AgentContinuesLine atMs={at} fault={fault} />);
 	const cause = t("agents.recovery.fault.connectionLost");
 	expect(line()).toBe(t("agents.recovery.afterCause", { cause, when: time }));
@@ -40,9 +40,10 @@ it("says why the answer was cut off and when it goes on", () => {
 	view.rerender(<AgentContinuesLine atMs={at} fault={{ ...fault, cause: undefined }} />);
 	expect(line()).toBe(time);
 	view.rerender(<AgentContinuesLine atMs={at} fault={{ ...fault, unreached: true }} />);
-	expect(line()).toBe(t("agents.recovery.afterCause", { cause, when: t("agents.row.waitsForProvider") }));
+	expect(line()).toBe(t("agents.recovery.afterCause", { cause, when: t("agents.recovery.goesOnOnceReached") }));
 	// A usage limit's wait has nothing to press here.
 	view.rerender(<AgentContinuesLine atMs={at} />);
+	expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang()) }));
 	expect(screen.queryAllByRole("button")).toEqual([]);
 });
 

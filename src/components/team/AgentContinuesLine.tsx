@@ -8,9 +8,10 @@ import { Button } from "@/components/ui/button";
 import type { RecoveryFault, RecoveryFaultCause } from "@/lib/agents/accountRecoveryContract";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { errorMessage } from "@/lib/payloadGuards";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { Agent } from "@/types";
 
 const CAUSE: Readonly<Record<RecoveryFaultCause, string>> = {
@@ -19,13 +20,20 @@ const CAUSE: Readonly<Record<RecoveryFaultCause, string>> = {
 	server_error: "agents.recovery.fault.serverError",
 };
 
+/** The line speaks in whole sentences, where a row has only words. */
+function faultText(atMs: number, { cause, unreached }: RecoveryFault): string {
+	const when = unreached
+		? t("agents.recovery.goesOnOnceReached")
+		: t("agents.recovery.goesOnAt", { time: clockTimeLabel(atMs, currentLang()) });
+	return cause ? t("agents.recovery.afterCause", { cause: t(CAUSE[cause]), when }) : when;
+}
+
 export function AgentContinuesLine({ atMs, fault }: { atMs: number; fault?: RecoveryFault }) {
 	const agent = useIndexedAgent(fault?.agentId ?? "");
-	const when = agentRecoveryText({ continuesAtMs: atMs, fault }) ?? "";
 	return (
 		<NowLine wraps>
 			<span className="min-w-0">
-				{fault?.cause ? t("agents.recovery.afterCause", { cause: t(CAUSE[fault.cause]), when }) : when}
+				{fault ? faultText(atMs, fault) : agentRecoveryText({ continuesAtMs: atMs })}
 			</span>
 			{fault && agent && <FaultChoice key={fault.attemptId} agent={agent} fault={fault} />}
 		</NowLine>
