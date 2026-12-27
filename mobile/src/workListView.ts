@@ -200,7 +200,7 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	const stop = workItemStop(item, now);
-	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("work.row.turnFailed"), namesState: true };
+	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
 	if (stop) return undefined;
 	if (item.view && workItemWorks(item)) {
 		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)

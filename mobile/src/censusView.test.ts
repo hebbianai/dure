@@ -1114,7 +1114,7 @@ describe("a row whose agent stopped (#4550)", () => {
       [failed("failed"), failed("unread"), failed("limited", { limitResetsAtMs: NOW + 60 * MINUTE }), failed("past", { limitResetsAtMs: NOW - MINUTE })],
       ["failed", "unread", "limited", "past"].map((id) => said(id, "Halfway there.", 4, id === "unread" ? { unread: 2 } : {})),
     );
-    for (const id of ["failed", "unread", "past"]) expect(words(screen, id)).toBe(t("work.row.turnFailed"));
+    for (const id of ["failed", "unread", "past"]) expect(words(screen, id)).toBe(t("agents.chat.lifecycle.turn_failed"));
     expect(words(screen, "limited")).toMatch(/^Limit reached · resets at /);
     expect(words(screen, "limited")).not.toContain("Halfway");
     expect(rowOf(screen, "unread")?.querySelector(".work-row__unread")?.textContent).toBe("2");
@@ -1158,15 +1158,15 @@ describe("a row whose agent stopped (#4550)", () => {
       ["ended", "rests", "named"].map((id) => said(id, "The report is ready.", 4)),
     );
     expect(words(screen, "ended")).toBe("The report is ready.");
-    expect(words(screen, "rests")).toContain(t("work.row.turnFailed"));
+    expect(words(screen, "rests")).toContain(t("agents.chat.lifecycle.turn_failed"));
     expect(words(screen, "rests")).not.toContain("The report");
-    expect(words(screen, "named")).toBe(t("work.row.turnFailed"));
+    expect(words(screen, "named")).toBe(t("agents.chat.lifecycle.turn_failed"));
   });
 
   it("clears once the agent works again, and never calls one it can't reach failed", () => {
     expect(words(draw([agent("back", "working", 1)], [said("back", "Halfway there.", 4)]), "back")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
     const away = draw([failed("away")], [said("away", "Halfway there.", 4)], false);
-    expect(away.textContent).not.toContain(t("work.row.turnFailed"));
+    expect(away.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
   });
 });
 
