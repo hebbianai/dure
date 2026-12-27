@@ -345,12 +345,12 @@ export const WORKING: Readonly<Record<string, Partial<Agent>>> = {
 	"docs-lead": { state: "working", workingMinutes: 65, unconfirmed: true },
 };
 
-/** Agents a usage limit stopped (#2170): one that said something, one that
- * said nothing and whose limit resets on another day, and one whose limit has
+/** Agents a usage limit stopped (#2170): one that said something and whose
+ * limit resets on another day, one that said nothing, and one whose limit has
  * reset since. */
 export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
-	"login-fix": { state: "error", resetsIn: 95 },
-	"token-tests": { state: "error", resetsIn: 5000 },
+	"login-fix": { state: "error", resetsIn: 5000 },
+	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
 };
 
