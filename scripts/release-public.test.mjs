@@ -438,19 +438,24 @@ describe("what people get comes from main and contains the newest published rele
   test("no feed moves to a branch's draft that somebody made public by hand", () => {
     const value = staged({ main: "diverged" });
     const { release, previous } = value.state();
-    // On Beta for two days, so that nothing else stops stable.
+    // On Beta for two days, and offered by its feed, so that nothing else stops stable.
     const published_at = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
-    const feed = JSON.parse(Buffer.from(previous.content, "base64"));
-    const offered = { ...previous, content: Buffer.from(JSON.stringify({ ...feed, version: "0.2.29" })).toString("base64") };
-    value.change({ release: { ...release, draft: false, published_at }, previous: offered });
+    const feed = fs.readFileSync(path.join(value.original, "latest.json"));
+    const offered = {
+      ...previous,
+      content: feed.toString("base64"),
+      sha: createHash("sha1").update(`blob ${feed.length}\0`).update(feed).digest("hex"),
+    };
+    value.change({ release: { ...release, draft: false, published_at } });
     const before = writes(value).length;
-    for (const command of ["metadata-only", "stable"]) {
+    for (const [command, beta] of [["metadata-only", previous], ["stable", offered]]) {
+      value.change({ previous: beta });
       const result = value.run(script, command, "v0.2.29");
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("release_source_outside_main: v0.2.29 was built from ");
+      expect(value.state().previous).toEqual(beta);
     }
     expect(writes(value)).toHaveLength(before);
-    expect(value.state().previous).toEqual(offered);
     expect(value.state().stablePrevious).toBeUndefined();
   });
 
