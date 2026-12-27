@@ -139,6 +139,7 @@ fn every_command(team: &mut Team) -> Vec<Command> {
             client_id: id("c-post"),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         },
         Command::Upload {
@@ -445,6 +446,7 @@ fn revoked_comes_before_frozen() {
         client_id: ClientId::new("c-late").expect("an id"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let sent = team.run("theo", &post);

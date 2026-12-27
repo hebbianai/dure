@@ -158,6 +158,14 @@ pub struct Message {
     /// None once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Answers>,
+    /// The message of the same author it is a newer version of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Replaces>,
+    /// The next version of it, once its author sent one. The message stays
+    /// as it was: a client folds it under the newest version. The one named
+    /// may have been deleted since, when a later version replaced it in turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<u64>,
     /// The device its author posted it with. Beside the author and the
     /// client id it is what names the message in what people sign
     /// ([`MessageName`]), so it stays once the message is deleted. `None`
@@ -174,6 +182,20 @@ pub struct Message {
     /// nobody the page it came in.
     #[serde(flatten)]
     pub signed: Option<SignedAs>,
+}
+
+/// Where a message stands among the versions of what its author sent: each
+/// replaces the one before it, so only one of them is the newest.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replaces {
+    /// The version before it.
+    pub seq: u64,
+    /// The first version, which names them all.
+    pub first: u64,
+    /// How many versions came before it, ones deleted since included: a
+    /// client that says how many there are counts those still there.
+    pub earlier: u32,
 }
 
 /// An author's signature on a message as it now stands.
@@ -218,7 +240,7 @@ impl Message {
     /// its thread began with ([`RootName::of`]).
     ///
     /// `None` when no signature covers it whole: without one, with files, a
-    /// question or an answer, written for someone else, as a reply when that
+    /// question or an answer, as a newer version, written for someone else, as a reply when that
     /// message is not given, in another conversation than `place`, and once
     /// it was deleted if it still says something.
     pub fn written<'a>(
@@ -231,6 +253,7 @@ impl Message {
         let whole = self.attachments.is_empty()
             && self.ask.is_none()
             && self.answers.is_none()
+            && self.replaces.is_none()
             && self.on_behalf_of.is_empty()
             && self.thread_root.is_some() == thread_root.is_some()
             && place.conversation() == &self.conversation;

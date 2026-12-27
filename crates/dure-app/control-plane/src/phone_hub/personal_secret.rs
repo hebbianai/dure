@@ -1191,6 +1191,7 @@ async fn run_command(
         text: ASKS.to_string(),
         attachments: Vec::new(),
         ask: Some(question),
+        replaces: None,
         held: true,
     };
     let receipt = notices::from_agent(state, said, agent, started, resolve_ms).await?;

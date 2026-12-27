@@ -8,7 +8,7 @@
 
 use dure_team::ask::{Answers, Ask};
 use dure_team::conversation::{
-    ConversationKind, DeliveryState, NotDelivered, Reaction, Sender, SignedAs, Visibility,
+    ConversationKind, DeliveryState, NotDelivered, Reaction, Replaces, Sender, SignedAs, Visibility,
 };
 use dure_team::home::{Held, Turn};
 use dure_team::host::Happened;
@@ -53,6 +53,7 @@ const READS: &[(&str, Read)] = &[
     ("message.not_delivered", read::<Vec<NotDelivered>>),
     ("message.on_behalf_of", read::<Vec<PrincipalId>>),
     ("message.reactions", read::<Vec<Reaction>>),
+    ("message.replaces", read::<Replaces>),
     ("message.secret_offer", read::<crate::SecretOffer>),
     ("message.secret_wait", read::<crate::SecretWait>),
     ("message.sent_at_ms", read::<u64>),

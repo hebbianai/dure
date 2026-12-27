@@ -551,6 +551,7 @@ impl World {
             client_id: ClientId::new(format!("c-{}", self.clients)).expect("valid"),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         }
     }

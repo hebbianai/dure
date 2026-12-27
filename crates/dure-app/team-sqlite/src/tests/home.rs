@@ -69,6 +69,7 @@ async fn named(both: &mut Both, mina: &PrincipalId) -> (ResourceId, Deliver) {
         client_id: ClientId::new("c-post").expect("a client id"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     assert!(both.run(&local(mina), &post).await.is_ok());
