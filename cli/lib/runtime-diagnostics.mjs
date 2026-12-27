@@ -17,6 +17,7 @@ import { formatAppExitLines, inspectAppExit } from "./app-run-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
+import { formatRefusalLines } from "./local-refusals.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { resolveChannelCommand, validAppIdentity } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
@@ -527,6 +528,7 @@ export function createDiagnosticReport({
   hmux,
   hub = null,
   runtimeIdentity = null,
+  refusals = null,
   selectedChannel = app.channel ?? null,
   now = Date.now(),
 }) {
@@ -554,6 +556,7 @@ export function createDiagnosticReport({
     hmux,
     ...(hub ? { hub } : {}),
     ...(runtimeIdentity ? { runtimeIdentity } : {}),
+    ...(refusals ? { refusals } : {}),
     selectedChannel,
     recovery: {
       backendHealth: "not_inspected",
@@ -739,6 +742,7 @@ export function formatDiagnosticReport(report) {
     `  compatible: ${label(report.hmux.compatible)}`,
     ...formatHubRunLines(report.hub),
     ...formatRuntimeIdentity(report.runtimeIdentity),
+    ...formatRefusalLines(report.refusals),
     ...checkLines,
     "issues:",
     ...(report.issues.length === 0
