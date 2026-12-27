@@ -477,7 +477,8 @@ fn a_failed_turn_is_an_error_once_recovery_says_so() {
     let (soon, late) = (T0 + 1_000, T0 + 50_000);
     assert_eq!(state("claude", soon, Some(None)), "waiting");
     assert_eq!(state("claude", late, Some(None)), "error");
-    assert_eq!(state("codex", soon, Some(None)), "error");
+    assert_eq!(state("codex", soon, Some(None)), "waiting");
+    assert_eq!(state("gemini", soon, Some(None)), "error");
     assert_eq!(state("claude", soon, None), "error");
     assert_eq!(state("claude", soon, Some(Some(false))), "error");
     assert_eq!(state("claude", late, Some(Some(true))), "waiting");
