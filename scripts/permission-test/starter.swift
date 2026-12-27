@@ -26,12 +26,13 @@ func run(_ tool: String, _ arguments: [String]) -> Int32 {
 }
 
 func note(_ text: String) {
-	guard let file = try? FileHandle(forWritingTo: results) else { return }
-	file.seekToEndOfFile()
+	// Appends, since the session programs write to the same file.
+	let descriptor = open(results.path, O_WRONLY | O_APPEND | O_NOFOLLOW)
+	if descriptor < 0 { return }
+	let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
 	let time = DateFormatter()
 	time.dateFormat = "HH:mm:ss"
 	file.write("\(time.string(from: Date())) window: \(text)\n".data(using: .utf8)!)
-	try? file.close()
 }
 
 final class Window: NSObject, NSApplicationDelegate {
