@@ -32,13 +32,45 @@ pub struct Sought(Vec<String>);
 
 impl Sought {
     pub fn new(text: &str) -> Self {
-        Self(text.split_whitespace().map(str::to_lowercase).collect())
+        Self(text.split_whitespace().map(lowercase).collect())
     }
 
     pub fn is_in(&self, body: &str) -> bool {
-        let body = body.to_lowercase();
+        let body = lowercase(body);
         self.0.iter().all(|word| body.contains(word))
     }
+}
+
+/// `str::to_lowercase`, which slows down several times over from the first
+/// character that is not ASCII. A search may read every message there is.
+fn lowercase(text: &str) -> String {
+    let mut low = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let end = match first {
+            // Its lowercase depends on what stands around it.
+            'Σ' => return text.to_lowercase(),
+            // East Asian scripts, which have no case.
+            '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' => {
+                low.push(first);
+                first.len_utf8()
+            }
+            _ if first.is_ascii() => {
+                let end = rest.bytes().position(|byte| !byte.is_ascii());
+                let end = end.unwrap_or(rest.len());
+                let from = low.len();
+                low.push_str(&rest[..end]);
+                low[from..].make_ascii_lowercase();
+                end
+            }
+            _ => {
+                low.extend(first.to_lowercase());
+                first.len_utf8()
+            }
+        };
+        rest = &rest[end..];
+    }
+    low
 }
 
 /// Where a page of hits ended: the place of its last hit in the one order
@@ -291,6 +323,17 @@ mod tests {
         for count in [2, 1, 0] {
             let last = page(answered(count), &readable, 2, true).expect("fits");
             assert_eq!((last.hits.len() as u64, last.next), (count, None));
+        }
+    }
+
+    #[test]
+    fn lowercase_is_the_standard_one() {
+        for each in char::MIN..=char::MAX {
+            let text = format!("Aé{each}B {each}");
+            assert_eq!(lowercase(&text), text.to_lowercase(), "{each:?}");
+        }
+        for text in ["", "ΟΔΟΣ ΟΔΟΣ", "연결 풀 Pool", "İstanbul", "接続 Pool"] {
+            assert_eq!(lowercase(text), text.to_lowercase());
         }
     }
 
