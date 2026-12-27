@@ -215,6 +215,13 @@ describe("dure schedule", () => {
       .toBe(`run — Blocked: ${words}; inspect with dure runs show spawn-1`);
   });
 
+  it("names the usage limit behind a terminal input dialog", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "usage_limit",
+      runtime: { state: "observed", attention: "input_required" } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe("run — Blocked: provider usage limit reached. Waiting for input; awaiting report");
+  });
+
   it("keeps the question on a blocked run", () => {
     const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "question",
       runtime: { state: "observed", attention: "approval_required" } };
@@ -230,6 +237,8 @@ describe("dure schedule", () => {
     expect(text).toContain("10 minutes");
     expect(text).toContain("before its first turn");
     expect(text).toContain("even after a turn");
+    expect(text).toContain("doesn't report turns to Dure");
+    expect(text).toContain("counts only if it fails to start or waits for folder trust");
     expect(text).toContain("the waiting run starts");
     expect(text).toContain("the schedule stays off");
     expect(text).toContain("dure schedule set ID --enabled --expected-revision N");

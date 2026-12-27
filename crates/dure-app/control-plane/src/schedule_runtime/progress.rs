@@ -72,6 +72,12 @@ async fn check(
 ) -> Result<Option<Reason>, dure_app::DomainStoreErrorV1> {
     let cutoff = now - 10 * MINUTE;
     let mut runs = state.store.schedule_progress_window(id, cutoff).await?;
+    // Share one Host timeout so a frozen terminal cannot starve later Runs.
+    let probes = runs
+        .iter()
+        .filter(|(run, _)| run.launch_state == ScheduleLaunchStateV1::Started)
+        .count();
+    let share = crate::HMUX_QUERY_TIMEOUT / probes.max(1) as u32;
     // Preserve newest-first order within each group. Do not probe young
     // Runs unless a pause is actually imminent.
     runs.sort_by_key(|(r, _)| r.updated_at_ms > cutoff);
@@ -84,10 +90,10 @@ async fn check(
         let Some(stored) = run.progress else { continue };
         let decision = if reported {
             Progress::Progressed
-        } else if stored == Progress::Progressed || run.created_at_ms < now - 1440 * MINUTE {
+        } else if stored == Progress::Progressed {
             stored
         } else {
-            decide(state, &run).await.unwrap_or(stored)
+            decide(state, &run, now, share).await.unwrap_or(stored)
         };
         match decision {
             Progress::Blocked { .. } if young => continue,
@@ -109,10 +115,22 @@ async fn check(
     Ok((blocked.len() == 3).then(|| blocked[0]))
 }
 
-async fn decide(state: &ServiceState, run: &ScheduleOccurrenceRecordV2) -> Option<Progress> {
+async fn decide(
+    state: &ServiceState,
+    run: &ScheduleOccurrenceRecordV2,
+    now: i64,
+    share: Duration,
+) -> Option<Progress> {
     let reason = match run.launch_state {
         ScheduleLaunchStateV1::Started => {
-            return Some(observation::turn(state, run).await?.decision(run.progress));
+            // Launch acceptance can follow a long wait for folder trust.
+            if run.updated_at_ms < now - 1440 * MINUTE {
+                return None;
+            }
+            let turn = tokio::time::timeout(share, observation::turn(state, run))
+                .await
+                .ok()??;
+            return Some(turn.decision(run.progress));
         }
         // A folder hold can end in a launch failure. Keep its original reason.
         _ if run.progress != Some(Progress::Undecided) => return run.progress,

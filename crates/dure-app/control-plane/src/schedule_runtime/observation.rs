@@ -4,6 +4,9 @@ use super::*;
 use crate::agent_conversation_outcome::ConversationAttention;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
+use crate::agent_runtime_transition_apply::{
+    native::login_reading_keeps_waiting, native_source_conversation,
+};
 use crate::hmux_session_inspection::AgentRuntimeAttention;
 use dure_app::{
     AccountRecoveryCauseV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionStateV1,
@@ -370,7 +373,22 @@ async fn stands(
     if signed_out {
         value["signedOut"] = json!(true);
     }
-    Ok((value, terminal_turn(&observed)))
+    let mut turn = terminal_turn(&observed);
+    // Claude's limit dialog has no failure hook. Only the login's existing
+    // reading can distinguish it from an ordinary terminal question.
+    if let Some(turn) = &mut turn
+        && turn.gate == Some(Reason::Question)
+        && observed.terminal_dialog().is_some()
+        && login_reading_keeps_waiting(
+            state,
+            &selection,
+            native_source_conversation(&authority, &observed).as_deref(),
+        )
+        .await
+    {
+        turn.gate = Some(Reason::UsageLimit);
+    }
+    Ok((value, turn))
 }
 
 fn has_turn_hooks(provider: &str) -> bool {

@@ -638,7 +638,11 @@ export function occurrenceStatus(occurrence) {
   if (occurrence.blockedReason) {
     const detail = occurrence.launchState === "failed" || occurrence.run?.blockedBy ||
       ["signedOut", "folderWaits", "inputRequired", "approvalRequired"].includes(status);
-    if (detail) return `Blocked: ${runStatus(occurrence, status)}`;
+    if (detail) {
+      const limit = status === "inputRequired" && occurrence.blockedReason === "usage_limit"
+        ? `${BLOCK_REASONS.usage_limit}. ` : "";
+      return `Blocked: ${limit}${runStatus(occurrence, status)}`;
+    }
     const inspect = isScheduleChatRuntime(occurrence.runtime) ? inspectRun(occurrence) : "";
     return `Blocked: ${BLOCK_REASONS[occurrence.blockedReason]}${inspect}`;
   }

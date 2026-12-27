@@ -393,6 +393,37 @@ async fn a_terminal_question_blocks_only_until_a_turn_starts() {
     }
 }
 
+#[tokio::test]
+async fn claudes_terminal_dialog_needs_its_own_limit_reading_to_override_a_turn() {
+    for (reading, expected) in [
+        (None, Value::Null),
+        (Some(72), Value::Null),
+        (Some(100), json!("usage_limit")),
+    ] {
+        let (root, state, start, path, mut host) = started_on("claude").await;
+        let runtime = &mut host["agentRuntimeState"];
+        runtime["attention"] = json!("input_required");
+        runtime["attention_id"] = json!("dialog");
+        runtime["input_reason"] = json!("terminal_dialog");
+        runtime["turn_completed_count"] = json!("1");
+        fs::write(path, host.to_string()).unwrap();
+        if let Some(used) = reading {
+            let now = now_ms().unwrap() / 1000;
+            fs::write(
+                root.path().join("claude-usage-snapshots.json"),
+                json!({"schemaVersion":1,"snapshots":[{"credentialId":null,
+                    "capturedAt":now,"attemptedAt":now,"error":null,
+                    "windows":[{"id":"week","kind":"weekly","model":null,
+                        "usedPercent":used,"resetsAt":now+3600}]}]})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        tick(&state, start + 10 * MINUTE).await.unwrap();
+        assert_eq!(reason(&state, "run-daily-2").await, expected);
+    }
+}
+
 async fn check_terminal(provider: &str, evidence: &str) {
     let (_root, state, start, path, mut host) = started_on(provider).await;
     if evidence != "conversation" {
@@ -783,7 +814,7 @@ async fn only_a_target_change_restarts_the_count() {
 }
 
 #[tokio::test]
-async fn review_stops_after_a_day_and_excludes_manual_older_and_disabled_runs() {
+async fn review_excludes_manual_older_and_disabled_runs_but_counts_old_start_failures() {
     let (_root, state, _, _) = fixture(vec![]).await;
     for id in ["off", "on", "gone"] {
         three_failures(&state, id).await;
@@ -815,8 +846,98 @@ async fn review_stops_after_a_day_and_excludes_manual_older_and_disabled_runs() 
     assert_eq!(shown(&state, "on").await["enabled"], false);
     three_failures(&state, "old").await;
     tick(&state, 1444 * MINUTE).await.unwrap();
-    assert_eq!(shown(&state, "old").await["enabled"], true);
-    assert_eq!(reason(&state, "run-old-3").await, Value::Null);
+    assert_eq!(shown(&state, "old").await["enabled"], false);
+    assert_eq!(reason(&state, "run-old-3").await, "start_failed");
+}
+
+#[tokio::test]
+async fn a_day_of_probes_starts_at_launch_after_a_long_folder_hold() {
+    use dure_app::{ScheduleBlockReasonV1, ScheduleProgressV1};
+    let (_root, state, start, path, host) = started().await;
+    let launch = start + 2 * 1440 * MINUTE;
+    sqlx::query("UPDATE schedule_occurrences SET updated_at_ms = ? WHERE state = 'started'")
+        .bind(launch)
+        .execute(&database(&state).await)
+        .await
+        .unwrap();
+    let key = "run-daily-2";
+    let (run, _) = state.store.schedule_occurrence(key).await.unwrap().unwrap();
+    state
+        .store
+        .record_schedule_progress(
+            &run,
+            ScheduleProgressV1::Blocked {
+                reason: ScheduleBlockReasonV1::FolderTrust,
+                turn: 0,
+            },
+        )
+        .await
+        .unwrap();
+    fs::write(path, host.to_string()).unwrap();
+    tick(&state, launch + 10 * MINUTE).await.unwrap();
+    let (run, _) = state.store.schedule_occurrence(key).await.unwrap().unwrap();
+    assert_eq!(run.progress, Some(ScheduleProgressV1::Progressed));
+}
+
+#[tokio::test]
+async fn an_unjudged_terminal_older_than_a_day_is_left_alone() {
+    let (_root, state, start, path, host) = started().await;
+    fs::write(path, host.to_string()).unwrap();
+    tick(&state, start + 1441 * MINUTE).await.unwrap();
+    let (run, _) = state
+        .store
+        .schedule_occurrence("run-daily-2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.progress, Some(dure_app::ScheduleProgressV1::Undecided));
+}
+
+#[tokio::test]
+async fn two_frozen_hosts_cannot_keep_the_third_run_out_of_the_review() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
+    prepare_project(&root, &state).await;
+    state
+        .store
+        .put_schedule(&schedule("daily"), 0)
+        .await
+        .unwrap();
+    failed(&state, "daily", 1, "refused").await;
+    for minute in 2..=3 {
+        claim(&state, "daily", minute).await;
+    }
+    tick(&state, 3 * MINUTE).await.unwrap();
+    sqlx::query("UPDATE schedule_occurrences SET updated_at_ms = 180000 WHERE state = 'started'")
+        .execute(&database(&state).await)
+        .await
+        .unwrap();
+    let agents = state.store.scheduled_agents().await.unwrap();
+    assert_eq!(agents.len(), 2);
+    let guard = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    let work = tick(&state, 13 * MINUTE);
+    tokio::pin!(work);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        tokio::select! {
+            _ = &mut work => panic!("review ended before both probes"),
+            _ = async {
+                loop {
+                    if let Some(agent) = agents.iter().find(|id| !seen.contains(*id) && state.agent_operations.in_use(id)) {
+                        seen.insert(agent.clone());
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(1400)).await;
+        tokio::time::resume();
+    }
+    work.await.unwrap();
+    drop(guard);
+    assert_eq!(reason(&state, "run-daily-1").await, "start_failed");
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
 }
 
 async fn independent_schedules(fault: &'static str) {

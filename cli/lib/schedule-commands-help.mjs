@@ -82,7 +82,8 @@ export const SCHEDULE_COMMANDS = Object.freeze({
       text: `A schedule that starts agents pauses itself after three timed runs in a row without progress.
 After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
 folder trust or an answer before its first turn, and a sign-in or usage limit still counts
-even after a turn.
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
 If you trust the folder after the pause, the waiting run starts, but the schedule stays off
 until you run dure schedule set ID --enabled --expected-revision N with the revision from show.`,
     },

@@ -931,13 +931,12 @@ async fn trusting_a_folder_after_an_automatic_pause_starts_only_the_waiting_run(
     assert_eq!(schedule().await, paused);
 }
 
-#[tokio::test]
-async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
+async fn check_scheduled_folder_hold(after_ms: i64) {
     let on = untrusting().await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let run = scheduled(&on).await;
-    ran(state, run.created_at_ms + 600_000).await;
+    ran(state, run.created_at_ms + after_ms).await;
     let form = schedule_runtime::ScheduleForm::of(&["schedule.progress_v1".into()]);
     let body = json!({"schemaVersion":1,"idempotencyKey":run.idempotency_key});
     let shown = schedule_runtime::invoke(state, form, "schedule.inspect", &body)
@@ -946,6 +945,16 @@ async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
     assert_eq!(shown["occurrence"]["launchState"], "pending");
     assert_eq!(shown["occurrence"]["blockedReason"], "folder_trust");
     assert!(on.launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
+    check_scheduled_folder_hold(600_000).await;
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waiting_over_a_day_still_names_folder_trust() {
+    check_scheduled_folder_hold(2 * 86_400_000).await;
 }
 
 /// The answer may come long after the minute it was due.
