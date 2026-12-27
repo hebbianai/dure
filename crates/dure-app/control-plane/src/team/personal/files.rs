@@ -223,7 +223,7 @@ impl Opened {
     /// refused by the rules for its size. Not for an async thread.
     pub(crate) fn stage(
         &self,
-        mut file: File,
+        mut file: &File,
         until: Instant,
     ) -> Result<Option<Staged>, StoreError> {
         let mut incoming = self.store.incoming()?;

@@ -28,7 +28,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dure_app::DomainStore as _;
 use dure_private_files::{Entry, FileId, open_owned_file_judged};
@@ -340,9 +340,36 @@ fn stage(
     finished_at_ms: i64,
     until: Instant,
 ) -> Result<Staged, NotSent> {
-    let file = places.find(path)?.open(places, finished_at_ms)?;
-    let staged = opened.stage(file, until).map_err(|_| NotSent::Failed)?;
+    let (file, before) = places.find(path)?.open(places, finished_at_ms)?;
+    let staged = opened.stage(&file, until).map_err(|_| NotSent::Failed)?;
+    unchanged(&file, before)?;
     staged.ok_or(NotSent::Slow)
+}
+
+/// How long a file is, and when it was last written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Written {
+    bytes: u64,
+    at: SystemTime,
+}
+
+impl Written {
+    fn of(entry: &Entry) -> Result<Self, NotSent> {
+        let at = entry.metadata().modified().map_err(|_| NotSent::Failed)?;
+        let bytes = entry.metadata().len();
+        Ok(Self { bytes, at })
+    }
+}
+
+/// Once `file` is read: a program that still wrote to it, as it can to a
+/// picture that is being saved, leaves half of it in what was read.
+fn unchanged(file: &File, before: Written) -> Result<(), NotSent> {
+    let entry = Entry::of(file).map_err(|_| NotSent::Failed)?;
+    if Written::of(&entry)? == before {
+        Ok(())
+    } else {
+        Err(NotSent::Changed)
+    }
 }
 
 async fn keep(
@@ -476,7 +503,7 @@ impl Places {
 
 impl Found {
     /// Opens it, and judges every folder on the way as it stands open.
-    fn open(&self, places: &Places, finished_at_ms: i64) -> Result<File, NotSent> {
+    fn open(&self, places: &Places, finished_at_ms: i64) -> Result<(File, Written), NotSent> {
         let why = Cell::new(None);
         let refuse = |not_sent| {
             why.set(Some(not_sent));
@@ -519,13 +546,13 @@ impl Found {
         if entry.links() != 1 {
             return Err(NotSent::NotPlain);
         }
-        let written = entry.metadata().modified().ok();
-        let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        let written = written.and_then(|at| i64::try_from(at.as_millis()).ok());
-        if written.is_none_or(|at| at > finished_at_ms.saturating_add(WRITTEN_WITHIN_MS)) {
+        let written = Written::of(&entry)?;
+        let at = written.at.duration_since(UNIX_EPOCH).ok();
+        let at = at.and_then(|at| i64::try_from(at.as_millis()).ok());
+        if at.is_none_or(|at| at > finished_at_ms.saturating_add(WRITTEN_WITHIN_MS)) {
             return Err(NotSent::Changed);
         }
-        let bytes = entry.metadata().len();
+        let bytes = written.bytes;
         if bytes == 0 {
             return Err(NotSent::Empty);
         }
@@ -536,7 +563,7 @@ impl Found {
         if name.is_none_or(|name| check_named(name, bytes).is_err()) {
             return Err(NotSent::Named);
         }
-        Ok(file)
+        Ok((file, written))
     }
 }
 
@@ -774,6 +801,54 @@ mod tests {
         assert!(found.open(&places, written).is_ok());
         let before = found.open(&places, written - 60_000).map(|_| ());
         assert_eq!(before, Err(NotSent::Changed));
+    }
+
+    #[test]
+    fn a_file_still_written_to_while_it_is_read_is_not_sent() {
+        use std::io::Write as _;
+        let computer = Computer::new();
+        let path = computer.write("home/project/chart.png");
+        let places = computer.places("home/project");
+        let found = places.find("chart.png").unwrap();
+        let (file, before) = found.open(&places, i64::MAX).unwrap();
+        assert_eq!(unchanged(&file, before), Ok(()));
+        // As long as before, but written again.
+        let again = File::options().write(true).open(&path).unwrap();
+        again
+            .set_modified(before.at + Duration::from_millis(20))
+            .unwrap();
+        assert_eq!(unchanged(&file, before), Err(NotSent::Changed));
+        again.set_modified(before.at).unwrap();
+        assert_eq!(unchanged(&file, before), Ok(()));
+        // The rest of it comes.
+        let mut rest = File::options().append(true).open(&path).unwrap();
+        rest.write_all(b", second half").unwrap();
+        rest.set_modified(before.at).unwrap();
+        assert_eq!(unchanged(&file, before), Err(NotSent::Changed));
+    }
+
+    /// The folders of the computer this runs on, as an answer's files find
+    /// them.
+    #[test]
+    fn a_file_in_the_real_temporary_folders_is_found_by_every_name() {
+        let computer = Computer::new();
+        let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        let temporary = [std::env::temp_dir(), PathBuf::from("/tmp")];
+        let places = Places::among(None, &temporary, &home, &dure_home).unwrap();
+        for folder in &temporary {
+            // Only this account can write to it, as `mktemp -d` makes one.
+            let mine = tempfile::tempdir_in(folder).unwrap();
+            // The folder's own name starts with a dot, which none may.
+            let named = folder.join(format!("dure-answer-files-{}", std::process::id()));
+            let named = named.with_extension(depth(folder).to_string());
+            fs::rename(mine.keep(), &named).unwrap();
+            fs::write(named.join("chart.png"), "file").unwrap();
+            let in_full = fs::canonicalize(&named).unwrap();
+            let opened = [&named, &in_full]
+                .map(|folder| open(&places, folder.join("chart.png").to_str().unwrap()));
+            fs::remove_dir_all(&named).unwrap();
+            assert_eq!(opened, [Ok(()), Ok(())], "{named:?} {in_full:?}");
+        }
     }
 
     #[tokio::test]
