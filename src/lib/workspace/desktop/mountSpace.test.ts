@@ -41,7 +41,8 @@ it("opens a Space this window hasn't opened, and leaves the one in front", async
 	expect(asked).toEqual(["cold"]);
 	expect(useStore.getState().activeSpaceId).toBe("front");
 	await expect(mountSpace("cold")).resolves.toBe(api);
-	expect(asked).toEqual(["cold"]);
+	// Asked for again, so that it stays for the second command.
+	expect(asked).toEqual(["cold", "cold"]);
 });
 
 it("opens no Space that is gone or that only its own window shows", async () => {

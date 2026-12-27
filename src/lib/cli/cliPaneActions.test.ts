@@ -128,6 +128,28 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { paneId: "term:cold" } });
 		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);
 	});
+	it("waits for an action that a pane of an opened Space offers only once it connected", async () => {
+		const resume = vi.fn(async () => {});
+		const deps = dependencies({
+			delay: async () => {
+				if (!paneMounted) return;
+				unregister?.();
+				unregister = registerPaneActions({ owner: {}, paneId: "term:connects", status: "attach_failed", error: "gone", actions: { resume } });
+			},
+		});
+		let paneMounted = false;
+		resolvePaneById.mockImplementationOnce(async () => {
+			unregister = registerPaneActions({ owner: {}, paneId: "term:connects", status: "connecting", actions: {} });
+			paneMounted = true;
+			return undefined;
+		});
+		await dispatchCliPaneActionRequest(
+			{ reqId: "connects", action: "pane.act", params: { targetPanelId: "term:connects", actionId: "resume" } },
+			deps,
+		);
+		expect(resume).toHaveBeenCalledOnce();
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true });
+	});
 	it("opens nothing for a request another window answered", async () => {
 		resolvePaneById.mockClear();
 		const deps = dependencies({ claim: vi.fn().mockResolvedValue(false) });

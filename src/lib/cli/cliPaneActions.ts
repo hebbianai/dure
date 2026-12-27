@@ -27,8 +27,8 @@ export interface CliPaneActionDependencies {
 
 const DETACHED_GRACE_MS = 450;
 const NOT_MOUNTED_GRACE_MS = 900;
-/** Within what the server waits for each once it is claimed: 2 s for a state,
- * 45 s for an action. */
+/** Well within the 45 s the server waits once a request is claimed. A state is
+ * a read, so it doesn't wait long for a slow attach. */
 const WAKE_TIMEOUT_MS = { "pane.state": 1_200, "pane.act": 3_000 };
 const WAKE_RECHECK_MS = 50;
 const REGISTER_TIMEOUT_MS = 1_000;
@@ -44,17 +44,19 @@ function answerGraceMs(
 	return snapshot.status === "detached" ? DETACHED_GRACE_MS : 0;
 }
 
-/** Waits for the terminal of a pane whose Space rests, for as long as an
- * attach usually takes. One that takes longer answers as it then stands. */
+/** Waits for the terminal of a pane whose Space rests or was just `opened`, for
+ * as long as an attach usually takes. One that takes longer answers as it then
+ * stands. */
 async function wakePane(
 	paneId: string,
+	opened: boolean,
 	timeoutMs: number,
 	dependencies: CliPaneActionDependencies,
 ): Promise<void> {
 	const { wakePaneSpace } = await import(
 		"@/lib/workspace/desktop/wakePaneSpace"
 	);
-	if (!wakePaneSpace(paneId)) return;
+	if (!wakePaneSpace(paneId) && !opened) return;
 	for (let waitedMs = 0; waitedMs < timeoutMs; waitedMs += WAKE_RECHECK_MS) {
 		const status = paneActionSnapshot(paneId)?.status;
 		if (status !== "detached" && status !== "connecting") return;
@@ -159,7 +161,7 @@ export async function dispatchCliPaneActionRequest(
 	if (action === "pane.state") {
 		if (!opened && !(await dependencies.claim(reqId))) return true;
 		// Whether the terminals of a Space it just opened attach is the deck's call.
-		if (rests && !opened) await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
+		if (rests && !opened) await wakePane(paneId, false, WAKE_TIMEOUT_MS[action], dependencies);
 		const { readCliPaneDiagnostics } = await import("./cliPaneDiagnostics");
 		const current = paneActionSnapshot(paneId);
 		await dependencies.complete(
@@ -178,8 +180,8 @@ export async function dispatchCliPaneActionRequest(
 	let run = preparePaneAction(paneId, actionId, params.arguments);
 	if (!opened && !(await dependencies.claim(reqId))) return true;
 	// What the pane offers without its terminal needs no wake.
-	if (rests && !snapshot.actions.includes(actionId)) {
-		await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
+	if ((rests || opened) && !snapshot.actions.includes(actionId)) {
+		await wakePane(paneId, opened, WAKE_TIMEOUT_MS[action], dependencies);
 		run = preparePaneAction(paneId, actionId, params.arguments);
 	}
 	if (!actionId) {

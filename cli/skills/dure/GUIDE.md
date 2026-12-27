@@ -1389,10 +1389,9 @@ To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
 session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, without
 opening anything. `client pane state` and `pane act` open the Space of a pane no
 window has opened yet, and `pane create` opens the Space it names; none of them
-brings it to the front. While Work is in front, a pane of a Space opened this
-way can read `detached`. That status is a mounted pane that
-shows no terminal now: it is too small and shows a status card, it is hidden
-behind another tab or window, or its large window has the terminal. That
+brings it to the front. Status `detached` is a pane that shows no terminal
+now: it is too small and shows a status card, it is hidden behind another tab or
+window, its Space is not on screen, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
 need no terminal. `terminal.input` is one of them: without a terminal it takes
 one line at a time and goes through the session's Host. A Space behind another

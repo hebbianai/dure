@@ -16,9 +16,12 @@ export async function mountSpace(
 	timeoutMs?: number,
 ): Promise<DockviewApi | undefined> {
 	const mounted = getDockview(spaceId);
-	if (mounted) return mounted;
-	const space = useStore.getState().spaces.find((row) => row.id === spaceId);
-	if (!space || !thisWindowShows(space)) return undefined;
+	if (!mounted) {
+		const space = useStore.getState().spaces.find((row) => row.id === spaceId);
+		if (!space || !thisWindowShows(space)) return undefined;
+	}
+	// Also for a mounted one, which then stays while the command works in it.
 	requestDesktopPrewarm(spaceId);
+	if (mounted) return mounted;
 	return waitForDesktopDockview(spaceId, timeoutMs);
 }

@@ -875,7 +875,7 @@ describe("selectWorkspaceCacheTiers", () => {
     expect(opened.frozen).toContain("cold");
     expect(opened.mounted).toContain(active);
     expect(opened.mounted).toHaveLength(places);
-    // It stays through later reconciles, until another Space is asked for.
+    // It stays through later reconciles while it is asked for.
     expect(select(opened.mounted, ["cold"]).mounted).toContain("cold");
     const next = select(opened.mounted, ["colder"]);
     expect(next.mounted).toContain("colder");

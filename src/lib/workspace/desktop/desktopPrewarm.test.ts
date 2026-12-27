@@ -47,7 +47,7 @@ describe("neighborDesktopIds", () => {
 });
 
 describe("DesktopMountRequests", () => {
-  it("keeps each Space for a minute, and the newest until another is asked for", () => {
+  it("keeps each Space for a minute after it was last asked for", () => {
     vi.useFakeTimers();
     const requests = new DesktopMountRequests();
     requests.add("a");
@@ -56,8 +56,11 @@ describe("DesktopMountRequests", () => {
     expect(requests.ids()).toEqual(["a", "b"]);
     requests.add("a");
     expect(requests.ids()).toEqual(["b", "a"]);
-    vi.advanceTimersByTime(120_000);
-    expect(requests.ids()).toEqual(["a"]);
+    vi.advanceTimersByTime(45_000);
+    requests.add("c");
+    expect(requests.ids()).toEqual(["b", "a", "c"]);
+    vi.advanceTimersByTime(30_000);
+    expect(requests.ids()).toEqual(["c"]);
     vi.useRealTimers();
   });
 });
