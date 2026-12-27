@@ -29,7 +29,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.shortLimit": "Limite de 5 heures atteinte",
 	"settings.agents.weeklyLimit": "Limite hebdomadaire atteinte",
 	"settings.agents.readAgo": "Relevé il y a {ago}",
-	"settings.agents.unread": "Pas encore de relevé",
 	"settings.agents.empty": "Aucun agent installé",
 	"settings.agents.any": "Tout compte ayant de la marge",
 	"settings.agents.chosen": "Comptes choisis · {count}",

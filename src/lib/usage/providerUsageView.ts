@@ -270,10 +270,12 @@ function claudeTip(facts: ClaudeFacts): string {
 	].join("\n");
 }
 
+/** `inline` is the form that stands after another text on the same line. */
 export function weekdayResetLabel(
 	resetAt: number | null,
 	nowSec: number,
 	language: Lang,
+	inline = false,
 ): string | null {
 	if (!resetAt || resetAt <= nowSec) return null;
 	const date = new Date(resetAt * 1000);
@@ -284,7 +286,7 @@ export function weekdayResetLabel(
 		hour: "numeric",
 		minute: "2-digit",
 	}).format(date);
-	return t("usage.reset.atWeekdayTime", { weekday, time });
+	return t(inline ? "usage.reset.inlineWeekdayTime" : "usage.reset.atWeekdayTime", { weekday, time });
 }
 
 /** The check's windows that reset since its last reading, beside the

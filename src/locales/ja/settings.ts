@@ -29,7 +29,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.shortLimit": "5時間の上限に到達",
 	"settings.agents.weeklyLimit": "週間上限に到達",
 	"settings.agents.readAgo": "{ago}前に確認",
-	"settings.agents.unread": "未確認",
 	"settings.agents.empty": "インストール済みのエージェントはありません",
 	"settings.agents.any": "空きのあるすべてのアカウント",
 	"settings.agents.chosen": "選択したアカウント {count}件",

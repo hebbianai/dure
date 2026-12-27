@@ -58,7 +58,7 @@ export function agentAccountUsage(
 		lines.push({
 			id: full.window,
 			label: weekly
-				? [limit, weekdayResetLabel(reset, now, currentLang())].filter(Boolean).join(" · ")
+				? [limit, weekdayResetLabel(reset, now, currentLang(), true)].filter(Boolean).join(" · ")
 				: withInlineReset(limit, fmtReset(reset, now)),
 			pct: null,
 		});
@@ -144,7 +144,7 @@ export function accountUsageSummary(
 	const row = systemNext ? undefined : rows[0];
 	const single = row ? row.use : system;
 	if (row?.blocked || !single) return;
-	if (single.unchecked) return t("settings.agents.unread");
+	if (single.unchecked) return t("usage.account.notCheckedYet");
 	if (single.used < 0) return;
 	return single.lines.map((line) => (line.pct === null ? line.label : `${line.label} ${Math.round(line.pct)}%`)).join(" · ");
 }

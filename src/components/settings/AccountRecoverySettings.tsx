@@ -257,7 +257,7 @@ export function RecoveryRule({ state, expanded }: {
 			{signIn.actions && (
 				<Button size="sm" variant="outline" disabled={busy} onClick={signIn.actions.add}>
 					<Plus />
-					{t("agents.account.add")}
+					{t("settings.accounts.add")}
 				</Button>
 			)}
 			{signIn.dialog}

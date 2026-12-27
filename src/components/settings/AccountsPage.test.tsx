@@ -345,7 +345,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.queryByText(/3일 후 재설정|resets in 3 days/i)).toBeNull();
+		expect(scope.queryByText(/3일 후 초기화|resets in 3 days/i)).toBeNull();
 	});
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
@@ -1408,7 +1408,7 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		expect(rows[8].textContent).toMatch(/weekly limit.*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i);
 		const goose = screen.getByText(PROVIDERS.goose.label).closest("section")!;
 		expect(goose.querySelector('[data-slot^="account-usage-"]')).toBeNull();
-		expect(goose.textContent).not.toContain(t("settings.agents.unread"));
+		expect(goose.textContent).not.toContain(t("usage.account.notCheckedYet"));
 		expect(useStore.getState().activeAccounts).toEqual({claude:"slot-2"});
 		expect(recoveryPut).not.toHaveBeenCalled();
 		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
@@ -1425,7 +1425,7 @@ it("shows a missing folder in place of usage and keeps keyboard selection availa
 	render(<AccountsPage embedded />);
 	const missing = await screen.findByText(t("settings.agents.missing"));
 	expect(missing.closest("section")?.querySelector("summary")?.textContent).toContain(t("settings.agents.folderOne"));
-	expect(missing.closest('[role=radio]')?.textContent).not.toContain(t("settings.agents.unread"));
+	expect(missing.closest('[role=radio]')?.textContent).not.toContain(t("usage.account.notCheckedYet"));
 	expect(within(missing.closest<HTMLElement>('[role=radio]')!).getByRole("button",{name:t("settings.accounts.removeFromApp")})).toBeTruthy();
 	const row = screen.getByRole("radio", {name:"Birch"});
 	row.focus();
@@ -1673,7 +1673,7 @@ it("warns only for a signed-out login and counts an idle account as unread", asy
 		const summary = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
 		await waitFor(() => expect(summary.textContent).toContain("1 signed out"));
 		expect(summary.querySelector(".text-status-warn")?.textContent).toBe("1 signed out");
-		expect(summary.textContent).toContain("1 with room, 1 not read yet");
+		expect(summary.textContent).toContain("1 with room, 1 not checked yet");
 	} finally {
 		setLang("ko");
 	}
@@ -1714,7 +1714,7 @@ it("offers recovery from System login and Add account on a server with one accou
 	const section = screen.getByText(PROVIDERS.codex.label).closest("section")!;
 	const remote = within(section);
 	expect(await remote.findByText("Office")).toBeTruthy();
-	expect(await remote.findByRole("button", { name: t("agents.account.add") })).toBeTruthy();
+	expect(await remote.findByRole("button", { name: t("settings.accounts.add") })).toBeTruthy();
 	expect(remote.getByRole("switch", { name: t("settings.recovery.title") })).toBeTruthy();
 	expect(remote.getByRole("checkbox", { name: "Office" })).toBeTruthy();
 	expect(remote.getByText(t("settings.recovery.oneAccount", { account: "Office" }))).toBeTruthy();

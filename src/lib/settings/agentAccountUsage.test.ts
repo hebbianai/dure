@@ -15,7 +15,7 @@ it("separates missing and reset readings from known room", () => {
 	const rows = [...Array(7).fill(use(now + 60)), use(now - 1), use(now - 1), agentAccountUsage("claude", "desk", now, null)].map(
 		(use) => ({ blocked: false, use }),
 	);
-	expect(accountUsageSummary(rows, undefined)).toBe("7 with room, 3 not read yet");
+	expect(accountUsageSummary(rows, undefined)).toBe("7 with room, 3 not checked yet");
 });
 it("does not label loading or windowless observations as unread", () => {
 	expect(agentAccountUsage("claude", "desk", now)).toBeUndefined();
@@ -59,7 +59,7 @@ it("counts idle accounts without windows as unread without requesting attention"
 	}));
 	const rows = [{ blocked: false, use }, { blocked: false, use }];
 	expect(accountAttention(rows)).toEqual([]);
-	expect(accountUsageSummary(rows, undefined)).toBe("0 with room, 2 not read yet");
+	expect(accountUsageSummary(rows, undefined)).toBe("0 with room, 2 not checked yet");
 });
 
 it("retains live numbers for an idle account but reports unread usage in the closed row", () => {
@@ -71,9 +71,9 @@ it("retains live numbers for an idle account but reports unread usage in the clo
 	}));
 	const rows = [good, idle].map((use) => ({ blocked: false, use }));
 	expect(idle?.lines.map((line) => line.pct)).toEqual([20]);
-	expect(accountUsageSummary(rows, undefined)).toBe("1 with room, 1 not read yet");
-	expect(accountUsageSummary([rows[1]], undefined)).toBe("Not read yet");
-	expect(accountUsageSummary([], idle)).toBe("Not read yet");
+	expect(accountUsageSummary(rows, undefined)).toBe("1 with room, 1 not checked yet");
+	expect(accountUsageSummary([rows[1]], undefined)).toBe("Not checked yet");
+	expect(accountUsageSummary([], idle)).toBe("Not checked yet");
 	expect(accountUsageSummary([{ blocked: true, use: idle }], undefined)).toBeUndefined();
 });
 
@@ -86,4 +86,13 @@ it("keeps only the still-running weekly window when the idle account's short win
 	}));
 	expect(idle?.lines.map((line) => line.pct)).toEqual([23]);
 	expect(idle?.full).toBe(false);
+});
+
+it("says when a full account resets in the same form after the dot for both windows", () => {
+	setLang("en");
+	const line = (window: "fiveHour" | "weekly", resetsAt: number) =>
+		agentAccountUsage("claude", "desk", now, null, reading({ capturedAt: now - 60, [window]: { usedPercent: 100, resetsAt } }))
+			?.lines[0].label;
+	expect(line("fiveHour", now + 3_600)).toBe("At its 5-hour limit · resets in 1 hr");
+	expect(line("weekly", now + 2 * 86_400)).toMatch(/^At its weekly limit · resets \w+ at /);
 });

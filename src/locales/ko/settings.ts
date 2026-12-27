@@ -29,7 +29,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.shortLimit": "5시간 한도 도달",
 	"settings.agents.weeklyLimit": "주간 한도 도달",
 	"settings.agents.readAgo": "{ago} 전 확인",
-	"settings.agents.unread": "아직 확인하지 않음",
 	"settings.agents.empty": "설치된 에이전트 없음",
 	"settings.agents.any": "여유 있는 모든 계정",
 	"settings.agents.chosen": "선택한 계정 {count}개",
