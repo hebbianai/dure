@@ -8,6 +8,7 @@ import { createContext, type ReactNode, useContext } from "react";
 import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
+import { Titled } from "@/components/ui/tooltip";
 import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
@@ -88,24 +89,32 @@ export function FailedTurnBar({
 }) {
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
-	const { text, atMs } = failure ? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs } : stopWords(stop);
+	const { text, atMs, recoveries } = failure
+		? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs, recoveries: failure.recoveries }
+		: stopWords(stop);
+	const detail = failure?.detail && resolveText(failure.detail);
+	// The sentence of a fault that may pass says it all; the provider's code
+	// for it is there on hover.
+	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
 		<WaitBar slot="team-agent-now" tone="danger" stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
-				<span role="status" className="min-w-0 font-semibold text-status-error">
-					{text}
-				</span>
+				<Titled title={coded}>
+					<span role="status" className="min-w-0 font-semibold text-status-error">
+						{text}
+					</span>
+				</Titled>
 				{atMs !== undefined && (
 					<span className="shrink-0 text-muted-foreground tabular-nums">{momentLabel(atMs, Date.now())}</span>
 				)}
 				<Quote message={reported} emphasis />
-				{failure?.detail && (
+				{detail && !coded && (
 					<span data-selectable className="mt-0.5 basis-full break-words text-muted-foreground">
-						{resolveText(failure.detail)}
+						{detail}
 					</span>
 				)}
 				{children}
-				<ChatTurnFailureActions failure={failure}>
+				<ChatTurnFailureActions failure={{ recoveries }}>
 					{openWork && (
 						<Button
 							type="button"

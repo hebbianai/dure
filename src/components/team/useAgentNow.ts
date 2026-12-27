@@ -11,6 +11,7 @@ import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents
 import { restingText } from "@/lib/agents/restingWords";
 import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import type { TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
@@ -97,18 +98,23 @@ export function useAppAgentNow(
 }
 
 /** Why an agent stopped, for its row and the line under its conversation
- * alike (#4550), and when, where the words name no time of their own. */
+ * alike (#4550), when, where the words name no time of their own, and what
+ * its person can do about it. */
 export function stopWords(
 	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
 	nowMs = Date.now(),
-): { text: string; atMs?: number } {
-	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits") };
+): { text: string; atMs?: number; recoveries: readonly TurnFailureRecovery[] } {
+	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
 	const limit =
 		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
 			? agentRecoveryText({ limitResetsAtMs }, nowMs)
 			: undefined;
-	if (limit) return { text: limit };
-	return { text: t("agents.chat.lifecycle.turn_failed"), ...(sinceMs === undefined ? {} : { atMs: sinceMs }) };
+	if (limit) return { text: limit, recoveries: [] };
+	return {
+		text: t("agents.chat.lifecycle.turn_failed"),
+		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
+		recoveries: ["go_on"],
+	};
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it

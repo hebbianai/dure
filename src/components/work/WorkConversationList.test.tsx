@@ -14,7 +14,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import { compactDuration, momentLabel } from "@/lib/ui/moment";
+import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListViewStore } from "@/lib/work/workListViewStore";
@@ -373,7 +373,7 @@ describe("a Work row whose agent works (#2651)", () => {
 		for (const key of ["unread", "rests", "approval"]) expect(words(key)).toBe(`${key} says`);
 	});
 
-	it("says why its agent stopped and since when, or when it continues, until it works again (#4550)", () => {
+	it("says why its agent stopped, or when it continues, until it works again (#4550)", () => {
 		const now = Date.now();
 		runsHere(["failed", "limited", "continues", "moves", "asks"], 3 * MINUTE);
 		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
@@ -397,9 +397,8 @@ describe("a Work row whose agent works (#2651)", () => {
 			switchingAccount: { moves: true },
 		});
 		render(<WorkConversationList />);
-		const failed = t("agents.chat.lifecycle.turn_failed");
 		const resets = clockTimeLabel(now + 60 * MINUTE, currentLang(), now);
-		expect(words("failed")).toBe(`${failed} · ${momentLabel(now, now)}`);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
 		expect(words("limited")).toBe(t("agents.row.limitReached", { time: resets }));
 		expect(words("continues")).toBe(t("agents.row.continuesAt", { time: resets }));
 		expect(words("moves")).toBe(t("agents.row.switchingAccount"));

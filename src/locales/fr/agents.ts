@@ -272,6 +272,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.runtimeOutdated": "Échec du tour : ce modèle nécessite un runtime Claude plus récent que celui inclus dans cette version de Dure.",
 	"agents.chat.turnFailure.runtimeReplaced": "Échec du tour : l'environnement de session a été remplacé.",
 	"agents.chat.recovery.switchTo": "Passer à «\u00a0{name}\u00a0»…",
+	"agents.chat.recovery.goOn": "Continuer",
+	"agents.chat.recovery.goOnMessage": "Continue là où tu t'es arrêté.",
 	"agents.chat.recovery.goOnWith": "Continuer avec {provider}",
 	"agents.chat.recovery.goOnWithNote": "{provider} reprend cette conversation.",
 	"agents.chat.recovery.goOnWithMoving": "Passage à {provider}…",

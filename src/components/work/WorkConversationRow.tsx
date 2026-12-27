@@ -22,7 +22,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
-import { clockTime, daysBefore, momentLabel } from "@/lib/ui/moment";
+import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
@@ -95,10 +95,8 @@ function useAgentWords(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
 	if (!now) return {};
-	if (now.kind === "stopped") {
-		const { text, atMs } = stopWords(now);
-		return { words: atMs === undefined ? text : `${text} · ${momentLabel(atMs, Date.now())}`, stopped: true };
-	}
+	// The row has one time, its newest message's.
+	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
 		const said = !resting

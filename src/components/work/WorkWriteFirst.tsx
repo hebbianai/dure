@@ -3,6 +3,8 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { WorkConversationAway } from "@/components/work/WorkConversationWait";
 import { AgentContinuesLine, AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
@@ -70,13 +72,15 @@ export function WorkWriteFirst({
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
+	const agent = useIndexedAgent(agentId);
+	const waits = now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	return (
 		<FileDropArea
 			className={placement === "standalone" ? "@container/chat flex min-h-0 min-w-0 flex-1 flex-col" : "@container/chat min-w-0"}
 			style={{ fontSize, lineHeight }}
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
-			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />}
+			{waits && agent && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} />}
 			<WorkConversationAway profile={profile} />
 			<MessageComposer

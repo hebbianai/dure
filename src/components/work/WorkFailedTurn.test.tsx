@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
@@ -12,11 +13,12 @@ import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
+import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
@@ -26,7 +28,9 @@ const calls = vi.hoisted(() => ({
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
+	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 }));
+vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
 vi.mock("@/components/work/useWorkLaunchSelection", () => ({
 	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false }),
 }));
@@ -127,7 +131,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
-	useStore.setState({ projects: [], agents: [], accounts: [], sshHosts: [] });
+	useStore.setState({ projects: [], agents: [], accounts: [], sshHosts: [], sessionAgentRuntimeState: {}, sessionAgentRuntimeObservers: {} });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useWorkSideStore.setState({ byRow: new Map() });
 	usage = [];
@@ -391,6 +395,52 @@ it.each([false, true])("shows the pane's own notice, not an older failure, while
 	failed("usage_limit", { runtimeWait: wait }, agent, beside);
 	expect(screen.queryByText(t("agents.chat.turnFailure.usageLimit"))).toBeNull();
 	expect(screen.getByRole("button", { name: t("agents.chat.resumeSession") })).toBeTruthy();
+});
+
+const goOn = t("agents.chat.recovery.goOn");
+const terminalAgent = { ...agent, interactionProfile: undefined, runtimeBinding: managedBindingFixture({ sessionId: "s-chatty" }) };
+
+/** The conversation of an agent in a terminal that stands at an error, at a
+ * limit that `limitResetsAtMs` ends where it is known. */
+function stopped(limitResetsAtMs?: number) {
+	useStore.setState({ agents: [terminalAgent] });
+	useAgentAttention.setState({ displayStates: { chatty: "error" } });
+	return render(
+		<WorkConversationArea rowKey="row" sideOpen>
+			<WorkAgentAsks agent={terminalAgent} line={<AgentWaitBar display="error" stop={{ sinceMs: 5, limitResetsAtMs }} />} />
+		</WorkConversationArea>,
+	);
+}
+
+it("tells an agent in a terminal to go on, once, and says why that did not go (#4550)", async () => {
+	calls.tell.mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable" } });
+	stopped();
+	await press(goOn);
+	expect(calls.tell).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(), { profile: "local", agentId: "chatty" }, t("agents.chat.recovery.goOnMessage"),
+	);
+	expect(screen.getByText(noticeText({ reason: "unavailable" }, undefined))).toBeTruthy();
+	calls.tell.mockResolvedValueOnce({ taken: true });
+	await press(goOn);
+	expect(screen.queryByText(noticeText({ reason: "unavailable" }, undefined))).toBeNull();
+	expect(screen.getByRole<HTMLButtonElement>("button", { name: goOn }).disabled).toBe(true);
+	await press(goOn);
+	expect(calls.tell).toHaveBeenCalledTimes(2);
+});
+
+it("tells no agent at its limit to go on (#4550)", () => {
+	stopped(Date.now() + 3_600_000);
+	expect(screen.queryByRole("button", { name: goOn })).toBeNull();
+});
+
+it("tells a Chat to go on after a fault nobody can name, not after a conversation too long for its model (#4550)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	failed("provider_error");
+	await press(goOn);
+	expect(calls.tell).toHaveBeenCalledOnce();
+	cleanup();
+	failed("context_window_exceeded");
+	expect(screen.queryByRole("button", { name: goOn })).toBeNull();
 });
 
 it("keeps the line while the session holds no reason, or works again", () => {
