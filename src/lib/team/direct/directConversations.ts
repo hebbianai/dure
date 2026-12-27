@@ -28,7 +28,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
-import { firstMessageTime, newestIsReaders } from "@/lib/team/recentConversations";
+import { firstMessageTime, newestIsReaders, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation, SecretSupport } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
@@ -298,6 +298,16 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		return undefined;
 	};
 	const asFirstSeen = (row: TeamRecentConversation) => firstMessageTime(rows, row);
+	/** Only an empty page or one DM with exactly the requested agent can
+	 * answer the lookup. A broken reply does not establish absence. */
+	const readWith = async (agentId: string) => {
+		const page = await ask(undefined, agentId);
+		if (!page) return;
+		const [item] = page.items;
+		if (!page.next && page.items.length <= 1 &&
+			(!item || (item.kind === "dm" && item.with.length === 1 && recentAgent(item)?.agentId === agentId))) return page;
+		missed({ refused: { reason: "unreadable" } });
+	};
 	/** How far the person read each conversation in this window, which the
 	 * backend may not have been told yet when it is next read. */
 	const heard = new Map<string, number>();
@@ -311,6 +321,22 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	/** Reads on another screen, withdrawals and resends change neither the
 	 * order nor the sequence. A watch gap can carry any of them. */
 	const refreshOlder = async (older: TeamRecentConversation[], cursor?: TeamRecentPlace) => {
+		// A watch gap can change a read mark or withdraw the last message
+		// without changing the order. Recheck only previously known badges
+		// and waits. A quiet row is resolved when its column opens.
+		if (workspace?.directWith) {
+			const refreshed: TeamRecentConversation[] = [];
+			for (const row of older) {
+				if (!row.unread && !row.asking && !newestIsReaders(row)) continue;
+				const agentId = recentAgent(row)?.agentId;
+				if (!agentId) continue;
+				const page = await readWith(agentId);
+				if (!page) return undefined;
+				const [item] = page.items;
+				if (item?.conversation === row.conversation) refreshed.push(asFirstSeen(item));
+			}
+			return refreshed;
+		}
 		const pending = new Map<string, number>();
 		older.forEach((row, index) => {
 			if (row.unread > 0 || newestIsReaders(row)) pending.set(row.conversation, index);
@@ -344,14 +370,11 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			// beyond any other there may be more that is new.
 			const newest = new Map(rows.map((row) => [row.conversation, row.newest.seq]));
 			const joins = items.some((item) => newest.get(item.conversation) === item.newest.seq);
-			const older =
-				end && joins ? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
-			// On a gap, an individually read DM may have changed or become
-			// inaccessible. Only the open columns need to find theirs again.
-			const refresh = gap && older.length > 0;
-			const retained = !refresh ? older : workspace?.directWith ? [] : await refreshOlder(older, end);
+			const older = end && (joins || (gap && workspace?.directWith))
+				? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
+			const retained = gap && older.length ? await refreshOlder(older, end) : older;
 			if (!retained || mine !== run) return;
-			if (retained.length === 0) next = end;
+			if (retained.length === 0 || (gap && workspace?.directWith)) next = end;
 			rows = [...items, ...retained].slice(0, MOST).map(asHeard);
 			since ??= performance.now();
 			if (rows.length > 0) options.shown(profile);
@@ -405,14 +428,9 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			mine.turn = mine.turn.then(async () => {
 				if (run !== mine || state !== "ready" || !workspace?.directWith) return;
 				if (rows.some((row) => row.with.some((party) => party.agentId === agentId))) return;
-				const page = await ask(undefined, agentId);
+				const page = await readWith(agentId);
 				if (!page) return;
 				const [item] = page.items;
-				if (page.next || page.items.length > 1 || (item && (item.kind !== "dm" || item.with.length !== 1 ||
-					item.with[0].kind !== "agent" || item.with[0].agentId !== agentId))) {
-					missed({ refused: { reason: "unreadable" } });
-					return;
-				}
 				if (!item) {
 					absent = true;
 					return;

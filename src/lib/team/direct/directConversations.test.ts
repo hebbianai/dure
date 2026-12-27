@@ -196,6 +196,31 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("rechecks a distant unread DM after a gap until it was read elsewhere", async () => {
+		const old = { conversation: "later", atMs: NOW - 9_000, unread: 1 };
+		const local = backend("local", [
+			...Array.from({ length: 50 }, (_, i) => ({ conversation: `new-${i}`, atMs: NOW - i })),
+			old,
+		]);
+		local.status.mockResolvedValue({ ...local.says, directWith: true } as WorkspaceStatus);
+		const { query } = local.calls;
+		local.calls.query = async (asked) => (asked as { read: string }).read === "direct_with"
+			? query({ read: "recent", limit: 1, after: { atMs: NOW - 8_999 } }) : query(asked);
+		const { made } = list({ local });
+		made.setSources(sources("local"));
+		const stop = made.watch();
+		await settle();
+		await made.findWith("local", "agent-later");
+		expect(made.getState().unread).toBe(1);
+		await local.tell(true);
+		expect(made.getState().unread).toBe(1);
+		old.unread = 0;
+		await local.tell(true);
+		expect(made.getState().unread).toBe(0);
+		expect(made.getState().rows.at(-1)?.conversation).toBe("later");
+		stop();
+	});
+
 	it("does not accept another agent's row as a missing conversation or as the answer", async () => {
 		const build = backend("build", [{ conversation: "other", atMs: NOW }]);
 		build.status.mockResolvedValue({ ...build.says, directWith: true } as WorkspaceStatus);
