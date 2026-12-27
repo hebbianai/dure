@@ -283,6 +283,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithFailed": "{provider}로 옮기지 못했습니다. {reason}",
 	"agents.chat.recovery.goOnWithModel": "{model} 모델로 이어가기",
 	"agents.chat.recovery.goOnWithModelMoving": "{model} 모델로 바꾸는 중…",
+	"agents.chat.recovery.goOnWithModelUntold": "에이전트를 {model} 모델로 바꿨지만 이어가라는 메시지는 보내지 못했습니다. {reason}",
 	"agents.chat.recovery.chooseAccount": "계정 변경",
 	"agents.chat.recovery.manageAccounts": "계정 관리…",
 	"agents.chat.recovery.signIn": "다시 로그인…",

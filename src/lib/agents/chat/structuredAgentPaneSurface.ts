@@ -238,8 +238,7 @@ function modelGroups(value: unknown): value is ModelGroups {
 	return (
 		groups !== null &&
 		groups !== undefined &&
-		hasOnlyKeys(groups, ["own", "names", "withRoom"]) &&
-		identifier(groups.own) &&
+		hasOnlyKeys(groups, ["names", "withRoom"]) &&
 		[groups.names, groups.withRoom].every((names) => Array.isArray(names) && names.every(identifier))
 	);
 }

@@ -797,7 +797,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				waits: {},
 				signedOutSwitches: {},
 				unknown: {},
-				limitsReached: { [agent.id]: 1_700_000_900_000 },
+				limitsReached: { [agent.id]: { agentId: agent.id, terminalEpoch: "epoch-1", attentionId: "stop-1", resetsAtMs: 1_700_000_900_000 } },
 			}),
 		);
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(1_700_000_900_000);

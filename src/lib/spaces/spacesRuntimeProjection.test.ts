@@ -120,9 +120,10 @@ describe("Spaces runtime record projections", () => {
 				.recoveryHeld,
 		).toEqual({ agent: "other_organization" });
 		// So does when the group whose limit stopped it runs again.
-		expect(
-			select({ ...state, recoveryLimits: { agent: 9_000 } }).recoveryLimits,
-		).toEqual({ agent: 9_000 });
+		const recoveryLimits = {
+			agent: { agentId: "agent", terminalEpoch: "epoch-1", attentionId: "stop-1", resetsAtMs: 9_000 },
+		};
+		expect(select({ ...state, recoveryLimits }).recoveryLimits).toEqual(recoveryLimits);
 		// So does a sign-out the watcher reads as recovery switching account.
 		expect(
 			select({ ...state, switchingAccount: { agent: true } }).switchingAccount,

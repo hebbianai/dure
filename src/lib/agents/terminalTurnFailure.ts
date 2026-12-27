@@ -1,3 +1,4 @@
+import type { RecoveryLimitReached } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 
 /** Why a terminal agent's turn ended on an API error, as its provider's
@@ -22,16 +23,18 @@ export function parseTerminalTurnFailure(
 export function terminalTurnFailure(
 	runtime:
 		| {
+				readonly terminalEpoch?: string;
 				readonly attentionId?: string;
 				readonly attentionSinceUnixMs?: number;
 				readonly turnFailure?: TerminalTurnFailure;
 		  }
 		| undefined,
-	/** Its backend found the limit that stopped a turn the Host gives no
-	 * reason for, in the login's usage (`agent_recovery.waits`, #1925). */
-	limitRead = false,
+	/** The stop its backend found a limit for in the login's usage, where the
+	 * Host gives no reason (`agent_recovery.waits`, #1925). */
+	limit?: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId">,
 ): LatestTurnFailure | undefined {
-	const reason = runtime?.turnFailure ?? (limitRead ? "usage_limit" : undefined);
+	const limited = limit?.terminalEpoch === runtime?.terminalEpoch && limit?.attentionId === runtime?.attentionId;
+	const reason = runtime?.turnFailure ?? (limit && limited ? "usage_limit" : undefined);
 	if (!reason || !runtime?.attentionId || runtime.attentionSinceUnixMs === undefined) {
 		return undefined;
 	}

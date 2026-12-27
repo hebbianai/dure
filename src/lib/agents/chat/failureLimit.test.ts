@@ -26,11 +26,23 @@ describe("the limit that stopped a turn (#4493)", () => {
 		}
 	});
 
-	it("is the model's group where the login has limits per group, also before a reading shows it full (#4621)", () => {
-		const groups = { own: "Claude and GPT models", names: ["Claude and GPT models", "Gemini Models"], withRoom: ["Gemini Models"] };
+	describe("on a login with limits per group (#4621)", () => {
+		const claude = "Claude and GPT models";
+		const gemini = "Gemini Models";
+		const names = [claude, gemini];
 		const words = "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset.";
-		const model = "claude-opus-5.5";
-		expect(failureLimitOf({ words, model, observed: { groups, full: { model: groups.own, resetsAtMs: 9 } } })).toEqual({ model: groups.own, groups, resetsAtMs: 9 });
-		expect(failureLimitOf({ words, model, observed: { groups } })).toEqual({ model: groups.own, groups });
+		const limitOf = (own: string, readAtMs: number, full: { group: string; resetsAtMs?: number }[], withRoom: string[]) =>
+			failureLimitOf({ words, model: "any", failedAtMs: 100, observed: { groups: { own, names, withRoom, full, readAtMs } } });
+
+		it("is the group of the model, also before a reading shows it full", () => {
+			expect(limitOf(claude, 200, [{ group: claude, resetsAtMs: 900 }], [gemini])).toEqual({ model: claude, groups: { names, withRoom: [gemini] }, resetsAtMs: 900 });
+			expect(limitOf(claude, 50, [], names)).toEqual({ model: claude, groups: { names, withRoom: names } });
+			// The other group was full before; this turn stopped at the model's.
+			expect(limitOf(claude, 50, [{ group: gemini, resetsAtMs: 900 }], [claude])).toMatchObject({ model: claude });
+		});
+
+		it("stays the one that is full once the agent's model has changed", () => {
+			expect(limitOf(gemini, 200, [{ group: claude, resetsAtMs: 900 }], [gemini])).toEqual({ model: claude, groups: { names, withRoom: [gemini] }, resetsAtMs: 900 });
+		});
 	});
 });

@@ -284,6 +284,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithFailed": "无法转到 {provider}。{reason}",
 	"agents.chat.recovery.goOnWithModel": "用 {model} 继续",
 	"agents.chat.recovery.goOnWithModelMoving": "正在切换到 {model}…",
+	"agents.chat.recovery.goOnWithModelUntold": "代理已切换到 {model}，但未能通知它继续。{reason}",
 	"agents.chat.recovery.chooseAccount": "切换账号",
 	"agents.chat.recovery.manageAccounts": "管理账户…",
 	"agents.chat.recovery.signIn": "重新登录…",

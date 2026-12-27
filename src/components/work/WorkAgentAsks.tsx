@@ -100,9 +100,7 @@ function TerminalAgentAsks({
 	onOpenTerminal?: (() => void) | null;
 }) {
 	const { runtime, state } = useNativeAgentResponseState(agent);
-	const limitRead = useAgentAttention(
-		({ recoveryLimits, recoveryWaits }) => (recoveryLimits[agent.id] ?? recoveryWaits[agent.id]) !== undefined,
-	);
+	const limitRead = useAgentAttention(({ recoveryLimits }) => recoveryLimits[agent.id]);
 	// This conversation's one answer, kept for the agent's terminal
 	// generation as its Chat keeps its own.
 	const [requestAnswer, setRequestAnswer] =

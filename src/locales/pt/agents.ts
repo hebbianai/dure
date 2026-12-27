@@ -283,6 +283,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithFailed": "Não foi possível passar para {provider}. {reason}",
 	"agents.chat.recovery.goOnWithModel": "Continuar com {model}",
 	"agents.chat.recovery.goOnWithModelMoving": "Mudando para {model}…",
+	"agents.chat.recovery.goOnWithModelUntold": "O agente agora usa {model}, mas não recebeu o pedido para continuar. {reason}",
 	"agents.chat.recovery.chooseAccount": "Trocar de conta",
 	"agents.chat.recovery.manageAccounts": "Gerenciar contas…",
 	"agents.chat.recovery.signIn": "Entrar novamente…",

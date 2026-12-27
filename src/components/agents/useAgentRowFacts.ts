@@ -291,7 +291,7 @@ export function useAgentRecovery(
 	);
 	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
 	const limitResetsAtMs = useAgentAttention(
-		(state) => state.recoveryLimits[agentId],
+		(state) => state.recoveryLimits[agentId]?.resetsAtMs,
 	);
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],

@@ -98,11 +98,11 @@ describe("a model that goes on with the same login (#4621)", () => {
 
 	it("is the first one the provider lists in a group with room", () => {
 		const groups = modelGroups(read([[claude, 100, 2_000], [gemini, 2, 2_000]]), "claude-opus-5.5", 1_000_000);
-		expect(groups).toEqual({ own: claude, names: [claude, gemini], withRoom: [gemini] });
-		expect(groups && modelWithRoom(groups, models)?.value).toBe("gemini-4-neon");
+		expect(groups).toMatchObject({ own: claude, names: [claude, gemini], withRoom: [gemini], full: [{ group: claude, resetsAtMs: 2_000_000 }] });
+		expect(groups && modelWithRoom(groups, claude, models)?.value).toBe("gemini-4-neon");
 		// The other way round, too.
 		const other = modelGroups(read([[claude, 2, 2_000], [gemini, 100, 2_000]]), "gemini-4-neon", 1_000_000);
-		expect(other && modelWithRoom(other, models)?.value).toBe("claude-opus-5.5");
+		expect(other && modelWithRoom(other, gemini, models)?.value).toBe("claude-opus-5.5");
 	});
 
 	it("is none where the other group is used up, unread, or full with no reset", () => {
@@ -113,7 +113,7 @@ describe("a model that goes on with the same login (#4621)", () => {
 		]) {
 			const groups = modelGroups(usage, "claude-opus-5.5", 1_000_000);
 			expect(groups?.withRoom).toEqual([]);
-			expect(groups && modelWithRoom(groups, models)).toBeUndefined();
+			expect(groups && modelWithRoom(groups, claude, models)).toBeUndefined();
 		}
 		// A full window that has reset since stops nothing.
 		expect(modelGroups(read([[claude, 100, 2_000], [gemini, 100, 900]]), "claude-opus-5.5", 1_000_000)?.withRoom).toEqual([gemini]);

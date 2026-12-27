@@ -43,49 +43,59 @@ export function exhaustedQuotaGroup(
 	return full ? { group: full.group, resetsAt: full.resetsAtMs / 1000 } : null;
 }
 
-/** The groups a login's limits cover, for an agent that runs a model of
- * `own`: every group the latest reading names, and those it shows room in,
- * where another model goes on with the same login (#4621). */
+/** The groups of models a login's limits cover: every one its latest reading
+ * names, and those it shows room in, where another model goes on with the
+ * same login (#4621). */
 export interface ModelGroups {
-	readonly own: string;
 	readonly names: readonly string[];
 	readonly withRoom: readonly string[];
 }
 
+/** Those groups around the model an agent runs. */
+export interface ObservedModelGroups extends ModelGroups {
+	/** The group of that model. */
+	readonly own: string;
+	/** The used-up ones, and when each runs again, where that is known. */
+	readonly full: readonly { readonly group: string; readonly resetsAtMs?: number }[];
+	readonly readAtMs: number | null;
+}
+
 /** The groups of `usage` around `model`; none for a login without limits per
- * group, or a model of no known group. A group with no reading, or a full
- * window that doesn't say when it resets, shows no room. */
+ * group, or a model of no known group. A group with no reading, or with a
+ * full window that doesn't say when it resets, has no room. */
 export function modelGroups(
 	usage: RegisteredLoginUsage,
 	model: string | null | undefined,
 	nowMs: number,
-): ModelGroups | undefined {
-	const names = [
-		...new Set([...(usage.quotaGroups ?? []), ...(usage.groupWindows ?? []).map(({ group }) => group)]),
-	];
+): ObservedModelGroups | undefined {
+	const windows = usage.groupWindows ?? [];
+	const names = [...new Set([...(usage.quotaGroups ?? []), ...windows.map(({ group }) => group)])];
 	const own = quotaGroupForModel(model, names);
 	if (own === null) return undefined;
-	const withRoom = names.filter((name) => {
-		const windows = usage.groupWindows.filter(({ group }) => group === name);
-		return (
-			name !== own &&
-			windows.length > 0 &&
-			windows.every(
-				({ usedPercent, resetsAtMs }) => usedPercent < 100 || (resetsAtMs !== null && resetsAtMs <= nowMs),
-			)
+	const withRoom: string[] = [];
+	const full: { group: string; resetsAtMs?: number }[] = [];
+	for (const group of names) {
+		const read = windows.filter((window) => window.group === group);
+		const stops = read.filter(
+			({ usedPercent, resetsAtMs }) => usedPercent >= 100 && (resetsAtMs === null || resetsAtMs > nowMs),
 		);
-	});
-	return { own, names, withRoom };
+		if (stops.length > 0) {
+			const resets = stops.map(({ resetsAtMs }) => resetsAtMs);
+			full.push({ group, ...(resets.every((at) => at !== null) && { resetsAtMs: Math.max(...resets) }) });
+		} else if (read.length > 0) withRoom.push(group);
+	}
+	return { own, names, withRoom, full, readAtMs: usage.capturedAtMs };
 }
 
 /** The first of `models`, in the provider's own order, that a group with room
- * covers. */
+ * covers, beside the group `usedUp`. */
 export function modelWithRoom<M extends { readonly value: string }>(
 	groups: ModelGroups,
+	usedUp: string | undefined,
 	models: readonly M[],
 ): M | undefined {
 	return models.find(({ value }) => {
 		const group = quotaGroupForModel(value, groups.names);
-		return group !== null && groups.withRoom.includes(group);
+		return group !== null && group !== usedUp && groups.withRoom.includes(group);
 	});
 }

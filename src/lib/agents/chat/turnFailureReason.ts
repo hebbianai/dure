@@ -269,7 +269,7 @@ export function stoppedByLimit(
 					copy: groups ? "agents.chat.turnFailure.groupLimit" : "agents.chat.turnFailure.modelLimit",
 					vars: { model },
 					// With every other group used up too, no other model goes on.
-					...(groups?.withRoom.length !== 0 && {
+					...((!groups || groups.withRoom.some((group) => group !== model)) && {
 						recoveries: [...failure.recoveries, "choose_model" as const],
 					}),
 				}),

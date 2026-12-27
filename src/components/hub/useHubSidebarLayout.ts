@@ -252,7 +252,7 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs: recoveryLimits[agent.id],
+			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],

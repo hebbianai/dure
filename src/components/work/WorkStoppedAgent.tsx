@@ -17,10 +17,16 @@ import type { Agent } from "@/types";
  * and a new stop is a new one to go on from. */
 const useToldStops = create<Record<string, string | undefined>>(() => ({}));
 
+/** A press that also answers why it didn't reach the agent, for one that
+ * changes the bar it stood in. */
+export interface WorkGoOn extends ChatGoOn {
+	readonly run: () => Promise<string | undefined>;
+}
+
 /** Tells `agent` to go on in its conversation with the person, as a message
  * they typed there would. `stop` names the stop it goes on from; without one
  * there is nothing to press. */
-export function useGoOn(agent: Agent, stop: string | undefined): ChatGoOn | undefined {
+export function useGoOn(agent: Agent, stop: string | undefined): WorkGoOn | undefined {
 	const profile = agentBackendProfileId(agent);
 	const place = JSON.stringify([profile, agent.id]);
 	const told = useToldStops((stops) => stop !== undefined && stops[place] === stop);
@@ -31,15 +37,16 @@ export function useGoOn(agent: Agent, stop: string | undefined): ChatGoOn | unde
 			told,
 			...(refused?.stop === stop && { note: noticeText(refused.notice, undefined) }),
 			run: () => {
-				if (useToldStops.getState()[place] === stop) return;
+				if (useToldStops.getState()[place] === stop) return Promise.resolve(undefined);
 				useToldStops.setState({ [place]: stop });
 				setRefused(undefined);
-				void writeFirst(directConversations(), { profile, agentId: agent.id }, t("agents.chat.recovery.goOnMessage")).then(
+				return writeFirst(directConversations(), { profile, agentId: agent.id }, t("agents.chat.recovery.goOnMessage")).then(
 					(outcome) => {
 						// One this device keeps goes by itself later.
-						if (outcome.taken || outcome.notice.reason === NOT_SENT) return;
+						if (outcome.taken || outcome.notice.reason === NOT_SENT) return undefined;
 						if (useToldStops.getState()[place] === stop) useToldStops.setState({ [place]: undefined });
 						setRefused({ stop, notice: outcome.notice });
+						return noticeText(outcome.notice, undefined);
 					},
 				);
 			},
@@ -49,7 +56,7 @@ export function useGoOn(agent: Agent, stop: string | undefined): ChatGoOn | unde
 
 /** That press for a terminal agent, while its Host reports the error it
  * stands at. */
-export function useTerminalGoOn(agent: Agent): ChatGoOn | undefined {
+export function useTerminalGoOn(agent: Agent): WorkGoOn | undefined {
 	const { runtime } = useNativeAgentResponseState(agent);
 	const stop =
 		runtime?.lifecycle === "running" && runtime.attention === "error"

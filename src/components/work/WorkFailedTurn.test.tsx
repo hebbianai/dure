@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
@@ -32,6 +33,11 @@ const calls = vi.hoisted(() => ({
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
+	toast: vi.fn(),
+}));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showErrorToast: calls.toast,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
 vi.mock("@/components/work/useWorkLaunchSelection", () => ({
@@ -750,9 +756,13 @@ function groupLimit(gemini: number, launch: Partial<ReturnType<typeof agentLaunc
 	return switchSelection;
 }
 /** The backend read the limit; the Host gave no reason. */
-const stoppedAtGroup = (failedAtMs: number) => {
-	useAgentAttention.setState({ recoveryLimits: { chatty: resetsAtMs } });
-	return failedInTerminal(undefined, true, failedAtMs, grouped);
+const stoppedAtGroup = (failedAtMs: number, over: { attentionId?: string } = {}) => {
+	const shown = failedInTerminal(undefined, true, failedAtMs, grouped);
+	const stop = Object.values(useStore.getState().sessionAgentRuntimeState)[0];
+	if (!stop?.attentionId) throw new Error("the Host reports the stop");
+	const { terminalEpoch, attentionId } = stop;
+	act(() => useAgentAttention.setState({ recoveryLimits: { chatty: { agentId: "chatty", terminalEpoch, attentionId, resetsAtMs, ...over } } }));
+	return shown;
 };
 const choices = () => screen.getAllByRole("button").map((button) => button.textContent);
 
@@ -782,7 +792,8 @@ it.each(["failed", "pending"] as const)("tells the agent nothing while its model
 	await screen.findByRole("button", { name: withNeon });
 	await press(withNeon);
 	expect(calls.tell).not.toHaveBeenCalled();
-	expect(screen.getByText(t("agents.runtime.pickFailed"))).toBeTruthy();
+	// An error of the launch settings that this press didn't cause isn't its own.
+	expect(screen.queryByText(t("agents.runtime.pickFailed")) !== null).toBe(outcome === "failed");
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
 });
 
@@ -791,4 +802,48 @@ it("offers no model where the login's other group is used up too (#4621)", async
 	stoppedAtGroup(14_005);
 	expect(await screen.findByText(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }))).toBeTruthy();
 	expect(choices()).toEqual([t("agents.chat.recovery.chooseAccount")]);
+});
+
+it("says so where the model changed and the agent wasn't told, on the card or once it is gone (#4621)", async () => {
+	const notice = { reason: "unavailable" as const };
+	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon", reason: noticeText(notice, undefined) });
+	calls.tell.mockResolvedValue({ taken: false, notice });
+	groupLimit(2);
+	failed("usage_limit", {}, groupedChat, true, 14_006);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(await screen.findByText(untold)).toBeTruthy();
+	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
+	cleanup();
+
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	const card = stoppedAtGroup(14_007);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	card.unmount();
+	await act(async () => answer({ taken: false, notice }));
+	expect(calls.toast).toHaveBeenCalledWith(untold);
+});
+
+it("keeps the group that stopped the turn, and reads which others have room while the card stands (#4621)", async () => {
+	groupLimit(100);
+	const failure = { itemId: "failed-room", createdAtMs: 14_009, reason: "usage_limit" as const };
+	const account = (reading?: unknown) => ({ id: "acc-team", name: "Team", reading }) as never;
+	const { result, rerender } = renderHook(
+		({ pool, model }: { pool: never[]; model: string }) =>
+			useFailureLimit({ provider: "antigravity", currentCredentialId: "acc-team", model, pool, failure }),
+		{ initialProps: { pool: [account()], model: "claude-opus-5.5" } },
+	);
+	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs }));
+	groupLimit(0);
+	rerender({ pool: [account({ signedIn: true, usage: null })], model: "gemini-4-neon" });
+	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: ["Gemini Models"] }, resetsAtMs }));
+});
+
+it("doesn't call another failure of the terminal agent a limit (#4621)", () => {
+	groupLimit(2);
+	stoppedAtGroup(14_008, { attentionId: "an-earlier-stop" });
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByText(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }))).toBeNull();
 });

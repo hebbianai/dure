@@ -3,6 +3,7 @@ import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
   RecoveryHold,
+  RecoveryLimitReached,
   SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
@@ -53,9 +54,9 @@ export interface AgentRecoveryFacts {
    *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
   readonly kept?: Record<string, boolean>;
-  /** agentId → when the quota group whose limit stopped the terminal Agent
-   *  runs again (Unix ms), while nothing continues it by itself. */
-  readonly limitsReached?: Record<string, number>;
+  /** agentId → the stop at a quota group's limit of the terminal Agent, and
+   *  when the group runs again, while nothing continues it by itself. */
+  readonly limitsReached?: Record<string, RecoveryLimitReached>;
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
@@ -125,7 +126,7 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → when the quota group whose limit stopped the Agent runs
    *  again, as its backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
-  recoveryLimits: Record<string, number>;
+  recoveryLimits: Record<string, RecoveryLimitReached>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
   /** The resting Agents whose last turn failed; the attention watcher reads
@@ -165,6 +166,22 @@ function sameRecord<T>(
   return (
     keys.length === Object.keys(right).length &&
     keys.every((key) => left[key] === right[key])
+  );
+}
+
+function sameLimitsReached(
+  left: AgentAttentionStore["recoveryLimits"],
+  right: AgentAttentionStore["recoveryLimits"],
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        left[key].terminalEpoch === right[key]?.terminalEpoch &&
+        left[key].attentionId === right[key]?.attentionId &&
+        left[key].resetsAtMs === right[key]?.resetsAtMs,
+    )
   );
 }
 
@@ -237,7 +254,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
-      if (!sameRecord(s.recoveryLimits, limitsReached)) {
+      if (!sameLimitsReached(s.recoveryLimits, limitsReached)) {
         next.recoveryLimits = limitsReached;
       }
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;

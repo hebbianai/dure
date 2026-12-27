@@ -146,7 +146,7 @@ describe("the account on a Work row (#3901)", () => {
 
 	it("names it by its label at its usage limit: in the accent when the limit stopped it, quietly while it waits for the reset", () => {
 		listed.rows = [onWork("stopped", "error"), onWork("waits", "error")];
-		useAgentAttention.setState({ recoveryLimits: { stopped: RESET }, recoveryWaits: { waits: RESET } });
+		useAgentAttention.setState({ recoveryLimits: { stopped: { agentId: "stopped", terminalEpoch: "epoch-1", attentionId: "stop-1", resetsAtMs: RESET } }, recoveryWaits: { waits: RESET } });
 		render(<WorkConversationList />);
 		expect(account("stopped")?.textContent).toBe("Work");
 		expect(named("stopped").textContent).toContain(`Work · ${agentRecoveryText({ limitResetsAtMs: RESET })}`);
@@ -392,7 +392,7 @@ describe("a Work row whose agent works (#2651)", () => {
 			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
 		);
 		useAgentAttention.setState({
-			recoveryLimits: { limited: now + 60 * MINUTE },
+			recoveryLimits: { limited: { agentId: "limited", terminalEpoch: "epoch-1", attentionId: "stop-1", resetsAtMs: now + 60 * MINUTE } },
 			recoveryWaits: { continues: now + 60 * MINUTE },
 			switchingAccount: { moves: true },
 		});

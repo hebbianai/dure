@@ -11,20 +11,31 @@ const LIMIT_WORDS = /^\s*You've hit your (.{1,60}?) limit/;
 export function failureLimitOf({
 	words,
 	model,
+	failedAtMs,
 	observed,
 }: {
 	readonly words: TurnFailureDetail | null | undefined;
 	/** The model the agent runs, none while it isn't known. */
 	readonly model: string | null | undefined;
+	/** When the turn failed. */
+	readonly failedAtMs?: number;
 	readonly observed: Pick<AccountUsageObservation, "full" | "modelWindows" | "groups"> | undefined;
 }): FailureLimit | undefined {
 	const full = observed?.full;
 	if (full && full.model === undefined) return full;
-	// Such a login has no limit but its groups', so the model's group is the one
-	// that stopped the turn, also while the reading is from before it was full.
-	const groups = observed?.groups;
-	if (groups) {
-		return { model: groups.own, groups, ...(full?.model === groups.own && { resetsAtMs: full.resetsAtMs }) };
+	// Such a login has no limit but its groups'. The model's own stopped the
+	// turn, also while the reading is from before it was full. A later reading
+	// that shows only another one full says the model has changed since.
+	if (observed?.groups) {
+		const { own, names, withRoom, full: usedUp, readAtMs } = observed.groups;
+		const readSince = failedAtMs !== undefined && readAtMs !== null && readAtMs >= failedAtMs;
+		const stopped =
+			usedUp.find(({ group }) => group === own) ?? (readSince && usedUp.length === 1 ? usedUp[0] : undefined);
+		return {
+			model: stopped?.group ?? own,
+			groups: { names, withRoom },
+			...(stopped?.resetsAtMs !== undefined && { resetsAtMs: stopped.resetsAtMs }),
+		};
 	}
 	const named = typeof words === "string" ? LIMIT_WORDS.exec(words)?.[1] : undefined;
 	if (named === undefined) return full;
