@@ -270,7 +270,9 @@ export function installAgentRecoveryWaitRuntime(
 		publish();
 	};
 
-	const read = (profileId: string) => {
+	// `asked`: between two refreshes, so its failure is not one of those in a
+	// row a backend's lists outlive.
+	const read = (profileId: string, asked = false) => {
 		if (inflight.has(profileId)) return;
 		inflight.add(profileId);
 		const covers = new Set(
@@ -289,6 +291,7 @@ export function installAgentRecoveryWaitRuntime(
 				// keeps what it last said for a while, then says nothing.
 				() => {
 					const previous = reported.get(profileId);
+					if (asked && previous) return;
 					const failed = (previous?.failures ?? 0) + 1;
 					const failures = deps.awaited(profileId) ? Math.min(failed, RECOVERY_FAILED_READS_KEPT) : failed;
 					reported.set(
@@ -301,7 +304,7 @@ export function installAgentRecoveryWaitRuntime(
 			)
 			.finally(() => {
 				inflight.delete(profileId);
-				if (again.delete(profileId)) read(profileId);
+				if (again.delete(profileId)) read(profileId, true);
 				readUnknown();
 			});
 	};
@@ -324,7 +327,7 @@ export function installAgentRecoveryWaitRuntime(
 		if (disposed || !recoveryWaitProfiles(deps.readState()).includes(profileId))
 			return;
 		if (inflight.has(profileId)) again.add(profileId);
-		else read(profileId);
+		else read(profileId, true);
 	});
 	const timer = deps.setInterval(refresh, RECOVERY_WAIT_REFRESH_MS);
 	refresh();

@@ -473,6 +473,22 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		stop();
 	});
 
+	it("does not count reads asked for between two refreshes as failures in a row", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)]));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		await settle();
+		run.readWaits.mockRejectedValue(new Error("reconnecting"));
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT + 2; read += 1) {
+			run.refresh("local");
+			await settle();
+		}
+		expect(run.readWaits).toHaveBeenCalledTimes(RECOVERY_FAILED_READS_KEPT + 3);
+		expect(last(run.published)?.waits).toEqual({ a: 10 });
+		stop();
+	});
+
 	/** #976 review: a backend still starting fails its first reads; its
 	 * Agents stay unknown meanwhile, and one that never answers says nothing
 	 * after as many failures as a known list would outlive. */

@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dure_app::{AgentIdV1, AgentPassingFaultCauseV1};
+use dure_app::{AgentIdV1, AgentNativeTurnFailureV1, AgentPassingFaultCauseV1};
 
 use crate::provider_login_observation::UsageCheckStampV1;
 
@@ -41,8 +41,6 @@ pub(crate) enum LimitDecisionV1 {
     /// message of its own (#2662), or its provider error does not pass by
     /// itself (#4529).
     NeverALimit,
-    /// A person left the agent stopped after a passing fault (#4529).
-    LeftStopped,
     /// The model's group ran out and recovery does not continue the agent:
     /// the reading captured at `read_at_ms` says it runs again at
     /// `resets_at_ms`, until a newer one says otherwise.
@@ -56,7 +54,7 @@ impl LimitDecisionV1 {
         match self {
             Self::Undecided { read_at_ms } => Some(read_at_ms),
             Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
-            Self::NeverALimit | Self::LeftStopped | Self::Unread { .. } => None,
+            Self::NeverALimit | Self::Unread { .. } => None,
         }
     }
 }
@@ -121,19 +119,23 @@ pub(crate) struct LimitEpisodes {
     /// provider its limit stopped reads as working on that same turn, with
     /// no attention, and the episode stays the dialog's (#2662).
     dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, DialogTurn>>>,
-    /// What the owner knows of the passing fault each Agent waits after. A
-    /// restarted backend reads it anew at the next fault; until then the wait
-    /// is shown without its cause.
+    /// What the owner knows of each Agent's last passing fault. A restarted
+    /// backend reads it anew at its next look; until then the wait is shown
+    /// without its cause.
     faults: Arc<Mutex<BTreeMap<AgentIdV1, PassingFaultV1>>>,
 }
 
 /// A passing fault, as `agent_recovery.waits` names it beside its wait.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PassingFaultV1 {
+    terminal_epoch: String,
+    attention_id: String,
     pub(crate) cause: AgentPassingFaultCauseV1,
     /// The provider did not answer when the wait was over, so there is no
     /// time to name.
     pub(crate) unreached: bool,
+    /// When the agent was told to go on.
+    went_on_at_ms: Option<i64>,
 }
 
 impl LimitEpisodes {
@@ -141,14 +143,52 @@ impl LimitEpisodes {
         self.faults.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn saw_fault(&self, agent_id: &AgentIdV1, cause: AgentPassingFaultCauseV1) {
-        self.faults().insert(
+    /// Every look at the same fault keeps what the owner found out since.
+    pub(super) fn saw_fault(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+        cause: AgentPassingFaultCauseV1,
+    ) {
+        let mut faults = self.faults();
+        if faults.get(agent_id).is_some_and(|fault| {
+            fault.terminal_epoch == terminal_epoch && fault.attention_id == attention_id
+        }) {
+            return;
+        }
+        faults.insert(
             agent_id.clone(),
             PassingFaultV1 {
+                terminal_epoch: terminal_epoch.to_owned(),
+                attention_id: attention_id.to_owned(),
                 cause,
                 unreached: false,
+                went_on_at_ms: None,
             },
         );
+    }
+
+    /// The Agent was told to go on after its passing fault.
+    pub(super) fn went_on(&self, agent_id: &AgentIdV1, at_ms: i64) {
+        if let Some(fault) = self.faults().get_mut(agent_id) {
+            fault.went_on_at_ms = Some(at_ms);
+        }
+    }
+
+    /// When the Agent was told to go on after `failure`, by this process.
+    pub(super) fn went_on_at_ms(
+        &self,
+        agent_id: &AgentIdV1,
+        failure: &AgentNativeTurnFailureV1,
+    ) -> Option<i64> {
+        self.faults()
+            .get(agent_id)
+            .filter(|fault| {
+                fault.terminal_epoch == failure.terminal_epoch
+                    && fault.attention_id == failure.attention_id
+            })?
+            .went_on_at_ms
     }
 
     pub(super) fn provider_answered(&self, agent_id: &AgentIdV1, answered: bool) {
@@ -158,7 +198,7 @@ impl LimitEpisodes {
     }
 
     pub(crate) fn fault(&self, agent_id: &AgentIdV1) -> Option<PassingFaultV1> {
-        self.faults().get(agent_id).copied()
+        self.faults().get(agent_id).cloned()
     }
 
     fn decided(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, Decided>> {
@@ -350,20 +390,15 @@ impl LimitEpisodes {
     }
 
     /// The error episodes decided for good, in Agent order.
-    pub(crate) fn over(&self) -> Vec<AgentFaultOverV1> {
+    pub(super) fn over(&self) -> Vec<AgentFaultOverV1> {
         self.decided()
             .iter()
-            .filter(|(_, decided)| {
-                matches!(
-                    decided.decision,
-                    LimitDecisionV1::NeverALimit | LimitDecisionV1::LeftStopped
-                )
-            })
+            .filter(|(_, decided)| decided.decision == LimitDecisionV1::NeverALimit)
             .map(|(agent_id, decided)| AgentFaultOverV1 {
                 agent_id: agent_id.clone(),
                 terminal_epoch: decided.terminal_epoch.clone(),
                 attention_id: decided.attention_id.clone(),
-                left: decided.decision == LimitDecisionV1::LeftStopped,
+                left: false,
             })
             .collect()
     }

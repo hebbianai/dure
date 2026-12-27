@@ -81,12 +81,18 @@ fn over(claude: &Claude, attention: &str, left: bool) -> Value {
 impl Claude {
     /// Whether the error `attention`, seen for `age_ms`, calls the person's phone.
     async fn calls(&self, attention: &str, age_ms: u64) -> FaultCallV1 {
+        self.calls_after(attention, age_ms, 0).await
+    }
+
+    /// The same, asked `later_ms` from now.
+    async fn calls_after(&self, attention: &str, age_ms: u64, later_ms: i64) -> FaultCallV1 {
         calls_person(
             self.state(),
             &self.agent_id,
             "g-terminal",
             attention,
             age_ms,
+            now_ms().unwrap() + later_ms,
         )
         .await
         .unwrap()
@@ -195,7 +201,20 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
          where you left off; before you run a command again that you had started, check what it \
          has done."
     );
-    // The Host still shows the error until the prompt starts its turn.
+    // The Host still shows the error until the prompt starts its turn, which
+    // is no news for a minute.
+    let lists = claude.waits().await;
+    assert_eq!(lists["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(lists["faults"], json!([]));
+    assert_eq!(lists["faultsOver"], json!([]));
+    assert_eq!(
+        claude.calls_after("cut-1", 90_000, 0).await,
+        FaultCallV1::NotYet
+    );
+    assert_eq!(
+        claude.calls_after("cut-1", 90_000, 61_000).await,
+        FaultCallV1::Now
+    );
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert_eq!(claude.prompts.requests().len(), 1);
 }
@@ -299,6 +318,12 @@ async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
     );
     assert!(!claude.is_no_news(0).await);
     assert_eq!(claude.prompts.requests().len(), 5);
+    // The screens hear it from the attempt, also after a restart.
+    assert_eq!(
+        claude.waits().await["faultsOver"],
+        json!([over(&claude, "cut-6", false)])
+    );
+    assert_eq!(claude.calls("cut-6", 0).await, FaultCallV1::Now);
 
     // Once a turn completed, the next fault is a first one again.
     let mut later = provider_error("cut-7");
@@ -432,14 +457,21 @@ async fn a_person_leaves_it_stopped() {
     claude.advance().await.unwrap();
     let listed = claude.waits().await;
     assert!(claude.settle(&listed, false).await);
-    for _ in 0..2 {
+    for ago_ms in [1_000, 61 * MINUTE_MS] {
+        claude.record(&[api_error("server_error", None, ago_ms)]);
         assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        let lists = claude.waits().await;
+        assert_eq!(lists["waits"], json!([]));
+        assert_eq!(lists["faultsOver"], json!([over(&claude, "cut-1", true)]));
+        assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
+        // A Host pass, or a restart, forgets what is only in memory.
+        claude
+            .state()
+            .native_limits
+            .retain_open(&std::collections::BTreeSet::new());
+        assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
     }
     assert!(claude.prompts.requests().is_empty());
-    let lists = claude.waits().await;
-    assert_eq!(lists["waits"], json!([]));
-    assert_eq!(lists["faultsOver"], json!([over(&claude, "cut-1", true)]));
-    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
     assert!(!claude.settle(&listed, true).await);
 }
 
@@ -452,4 +484,11 @@ async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
     assert_eq!(claude.calls("cut-1", 45_000).await, FaultCallV1::Now);
     claude.advance().await.unwrap();
     assert_eq!(claude.calls("cut-1", 60_000).await, FaultCallV1::NotYet);
+    // An outage of more than an hour changes nothing while it still waits.
+    claude.record(&[api_error("server_error", None, 61 * MINUTE_MS)]);
+    claude.advance().await.unwrap();
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::NotYet);
+    let lists = claude.waits().await;
+    assert_eq!(lists["faults"].as_array().unwrap().len(), 1);
+    assert_eq!(lists["faultsOver"], json!([]));
 }

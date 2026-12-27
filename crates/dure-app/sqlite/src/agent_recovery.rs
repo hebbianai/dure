@@ -1613,7 +1613,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         attempt_id: &'a str,
         go_on: bool,
         now_ms: i64,
-    ) -> DomainStoreFuture<'a, Option<AgentNativeTurnFailureV1>> {
+    ) -> DomainStoreFuture<'a, bool> {
         Box::pin(async move {
             let mut transaction = self
                 .pool
@@ -1621,10 +1621,10 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("settle_passing_fault", error))?;
             let Some(mut attempt) = read_on(&mut transaction, attempt_id).await? else {
-                return Ok(None);
+                return Ok(false);
             };
             let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
-            let failure = match &mut attempt {
+            match &mut attempt {
                 AgentRecoveryAttemptV1::Native(record)
                     if repairs
                         && record.stopped.is_none()
@@ -1635,16 +1635,36 @@ impl AgentRecoveryStore for SqliteDomainStore {
                     } else {
                         record.stopped = Some(AgentRecoveryStopV1::Superseded);
                     }
-                    record.native_failure.clone()
                 }
-                _ => return Ok(None),
-            };
+                _ => return Ok(false),
+            }
             save_on(&mut transaction, &attempt).await?;
             transaction
                 .commit()
                 .await
                 .map_err(|error| map_sqlx("settle_passing_fault", error))?;
-            Ok(Some(failure))
+            Ok(true)
+        })
+    }
+
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
+            let mut settled = Vec::new();
+            for (_, unfinished, source) in latest_native_attempts_on(&mut connection).await? {
+                let attempt = decode(&source)?;
+                if unfinished || !attempt.repairs_passing_fault() {
+                    continue;
+                }
+                if let AgentRecoveryAttemptV1::Native(record) = attempt {
+                    settled.push(*record);
+                }
+            }
+            Ok(settled)
         })
     }
 

@@ -758,6 +758,7 @@ impl Watch {
             &shown.reading.terminal_epoch,
             attention_id,
             rows.wait_age(&shown.key, &shown.reading, rows.now_ms()),
+            i64::try_from(rows.now_ms()).unwrap_or(i64::MAX),
         )
         .await
         .unwrap_or(FaultCallV1::Now)

@@ -11,12 +11,14 @@
 use std::time::Duration;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentNativeTurnFailureV1,
-    AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStore as _,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentNativeRecoveryContinuationV1,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentPassingFaultCauseV1,
+    AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _, AgentRecoveryWaitV1,
     AgentRuntimeSelectionV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, DomainStoreErrorV1,
 };
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
+use super::limit_episodes::AgentFaultOverV1;
 use super::{LimitDecisionV1, NativeObservationV1, unread};
 use crate::ServiceState;
 use crate::account_usage::BackendHttp;
@@ -37,6 +39,8 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long recovery gets to take up a new fault: a Host pass, and the time
 /// Claude gets to write its record.
 const DECIDES_WITHIN_MS: i64 = 45_000;
+/// How long the turn of an agent told to go on gets to start.
+const STARTS_WITHIN_MS: i64 = 60_000;
 /// How long after a try was due its error stays no news, by the time this
 /// backend ran. One that still waits for the provider then goes on waiting,
 /// but whoever started the agent may have a way to go on without it.
@@ -64,7 +68,9 @@ pub(super) async fn observe(
         Some(error) if let Some(cause) = passing(&error, observed_at_ms) => {
             // The attempt owns the episode now.
             state.native_limits.forget(agent_id);
-            state.native_limits.saw_fault(agent_id, cause);
+            state
+                .native_limits
+                .saw_fault(agent_id, epoch, attention_id, cause);
             let last_turn_finished_at_ms = match &conversation {
                 Some(conversation) => last_turn_finished_at(state, source, conversation).await,
                 None => None,
@@ -132,9 +138,9 @@ pub(crate) async fn is_repaired(
     let attempt = attempt_after(state, agent_id, &host.terminal_epoch, attention_id).await?;
     Ok(match attempt {
         Some(attempt) => {
-            attempt.stopped().is_none()
+            attempt.stopped.is_none()
                 && attempt
-                    .resume_at_ms()
+                    .resume_at_ms
                     .is_some_and(|at| now_ms.saturating_sub(at.max(since_ms)) < REPAIRS_WITHIN_MS)
         }
         None => now_ms.saturating_sub(since_ms) < DECIDES_WITHIN_MS,
@@ -146,13 +152,20 @@ async fn attempt_after(
     agent_id: &AgentIdV1,
     terminal_epoch: &str,
     attention_id: &str,
-) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
+) -> Result<Option<AgentNativeRecoveryRecordV1>, DomainStoreErrorV1> {
     let attempts = state.store.agent_recovery_attempts(agent_id).await?;
-    Ok(attempts.into_iter().rev().find(|attempt| {
-        matches!(attempt, AgentRecoveryAttemptV1::Native(record)
-            if record.native_failure.terminal_epoch == terminal_epoch
-                && record.native_failure.attention_id == attention_id)
-    }))
+    Ok(attempts
+        .into_iter()
+        .rev()
+        .find_map(|attempt| match attempt {
+            AgentRecoveryAttemptV1::Native(record)
+                if record.native_failure.terminal_epoch == terminal_epoch
+                    && record.native_failure.attention_id == attention_id =>
+            {
+                Some(*record)
+            }
+            _ => None,
+        }))
 }
 
 /// Whether an error calls the person.
@@ -165,6 +178,30 @@ pub(crate) enum FaultCallV1 {
     Never,
 }
 
+/// Whether the error `record` was made for calls the person.
+fn call_after(
+    state: &ServiceState,
+    record: &AgentNativeRecoveryRecordV1,
+    now_ms: i64,
+) -> FaultCallV1 {
+    match (&record.stopped, &record.continuation) {
+        (Some(AgentRecoveryStopV1::Superseded), _) => FaultCallV1::Never,
+        (Some(_), _) => FaultCallV1::Now,
+        // The Host shows the error until the turn starts.
+        (None, AgentNativeRecoveryContinuationV1::Delivered { .. }) => {
+            let went_on = state
+                .native_limits
+                .went_on_at_ms(&record.agent_id, &record.native_failure);
+            if went_on.is_some_and(|at| now_ms.saturating_sub(at) < STARTS_WITHIN_MS) {
+                FaultCallV1::NotYet
+            } else {
+                FaultCallV1::Now
+            }
+        }
+        (None, _) => FaultCallV1::NotYet,
+    }
+}
+
 /// Whether the provider error `attention_id`, seen for `age_ms`, calls the
 /// person, by the rule the desktop holds one back by (`faultHeld`).
 pub(crate) async fn calls_person(
@@ -173,31 +210,80 @@ pub(crate) async fn calls_person(
     terminal_epoch: &str,
     attention_id: &str,
     age_ms: u64,
+    now_ms: i64,
 ) -> Result<FaultCallV1, DomainStoreErrorV1> {
     let agent = state.store.agent(agent_id).await?;
     if !agent.is_some_and(|agent| writes_api_errors(&agent.provider_id)) {
         return Ok(FaultCallV1::Now);
     }
-    if let Some(over) = state.native_limits.over().into_iter().find(|over| {
+    if let Some(record) = attempt_after(state, agent_id, terminal_epoch, attention_id).await? {
+        return Ok(call_after(state, &record, now_ms));
+    }
+    let lasts = state.native_limits.over().iter().any(|over| {
         over.agent_id == *agent_id
             && over.terminal_epoch == terminal_epoch
             && over.attention_id == attention_id
-    }) {
-        return Ok(if over.left {
-            FaultCallV1::Never
-        } else {
-            FaultCallV1::Now
-        });
-    }
-    let waits = match attempt_after(state, agent_id, terminal_epoch, attention_id).await? {
-        Some(attempt) => attempt.stopped().is_none(),
-        None => age_ms < DECIDES_WITHIN_MS.unsigned_abs(),
-    };
-    Ok(if waits {
-        FaultCallV1::NotYet
-    } else {
+    });
+    Ok(if lasts || age_ms >= DECIDES_WITHIN_MS.unsigned_abs() {
         FaultCallV1::Now
+    } else {
+        FaultCallV1::NotYet
     })
+}
+
+/// The provider errors that wait for nothing any more, beside `waits`: the
+/// Agents just told to go on, whose Host shows the error until their turn
+/// starts, and the errors nothing goes on after.
+pub(crate) async fn settled(
+    state: &ServiceState,
+    waits: &[AgentRecoveryWaitV1],
+    now_ms: i64,
+) -> Result<(Vec<AgentRecoveryWaitV1>, Vec<AgentFaultOverV1>), DomainStoreErrorV1> {
+    let mut over = state.native_limits.over();
+    let mut going_on = Vec::new();
+    for record in state.store.settled_passing_faults().await? {
+        // It went on since `waits` was read.
+        if waits
+            .iter()
+            .any(|wait| wait.attempt_id == record.attempt_id)
+        {
+            continue;
+        }
+        let call = call_after(state, &record, now_ms);
+        if call == FaultCallV1::NotYet {
+            going_on.push(AgentRecoveryWaitV1 {
+                agent_id: record.agent_id,
+                attempt_id: record.attempt_id,
+                resume_at_ms: record.resume_at_ms.unwrap_or(now_ms),
+                repairs_passing_fault: true,
+            });
+            continue;
+        }
+        let settled = AgentFaultOverV1 {
+            agent_id: record.agent_id,
+            terminal_epoch: record.native_failure.terminal_epoch,
+            attention_id: record.native_failure.attention_id,
+            left: call == FaultCallV1::Never,
+        };
+        match over
+            .iter_mut()
+            .find(|over| over.agent_id == settled.agent_id)
+        {
+            // A later error of the same Agent.
+            Some(open)
+                if (&open.terminal_epoch, &open.attention_id)
+                    != (&settled.terminal_epoch, &settled.attention_id) => {}
+            Some(open) => *open = settled,
+            None => over.push(settled),
+        }
+    }
+    over.retain(|over| {
+        !waits
+            .iter()
+            .chain(&going_on)
+            .any(|wait| wait.repairs_passing_fault && wait.agent_id == over.agent_id)
+    });
+    Ok((going_on, over))
 }
 
 /// A person chose for the Agent that waits in `attempt_id`: it goes on as
@@ -210,25 +296,14 @@ pub(crate) async fn settle(
     go_on: bool,
     now_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let Some(failure) = state
+    let settled = state
         .store
         .settle_passing_fault(agent_id, attempt_id, go_on, now_ms)
-        .await?
-    else {
-        return Ok(false);
-    };
-    if go_on {
+        .await?;
+    if settled && go_on {
         state.goal_wakeup.notify_one();
-    } else {
-        state.native_limits.decide(
-            agent_id,
-            &failure.terminal_epoch,
-            &failure.attention_id,
-            LimitDecisionV1::LeftStopped,
-            None,
-        );
     }
-    Ok(true)
+    Ok(settled)
 }
 
 /// Whether the provider answers over the network this computer is on now. A

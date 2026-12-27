@@ -1920,6 +1920,9 @@ async fn continue_native(
                 .settle_native_agent_recovery_continuation(&record.attempt_id, Some(&evidence))
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?;
+            if let (true, Ok(now)) = (attempt.repairs_passing_fault(), now_ms()) {
+                state.native_limits.went_on(&record.agent_id, now);
+            }
             Ok(AgentRecoveryHoldV1::Owned)
         }
         Err(failure) if !failure.may_have_written => {

@@ -354,10 +354,10 @@ describe("deriveAttentionResolution", () => {
 
     it("calls nobody while it is not said, nor while the backend goes on", () => {
       const first = look(failed());
-      expect(first).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: true });
+      expect(first).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: ["a"] });
       expect(first.recheckAtMs).toBe(6_000);
       const waits = look(failed({ continuesAtMs: 60_000 }), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first);
-      expect(waits).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: false });
+      expect(waits).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: [] });
       const gaveUp = look(failed(), 300_000, waits);
       expect(gaveUp.displayStates.a).toBe("error");
       expect(gaveUp.bumps).toEqual([expect.objectContaining({ agentId: "a", kind: "failure" })]);
@@ -371,7 +371,7 @@ describe("deriveAttentionResolution", () => {
         // An earlier error's end says nothing of this one.
         look(failed({ faultOver: { ...over, attentionId: "cut-0" } }), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first),
       ]) {
-        expect(after).toMatchObject({ displayStates: { a: "error" }, faultsHeld: false });
+        expect(after).toMatchObject({ displayStates: { a: "error" }, faultsHeld: [] });
         expect(after.bumps).toHaveLength(1);
       }
       expect(look(failed({ faultOver: { ...over, attentionId: "cut-0" } })).displayStates.a).toBe("waiting");
@@ -380,6 +380,34 @@ describe("deriveAttentionResolution", () => {
     it("shows the error the person left it stopped at, and calls nobody", () => {
       const left = look(failed({ faultOver: { ...over, left: true } }), 2_000, look(failed()));
       expect(left).toMatchObject({ displayStates: { a: "error" }, bumps: [] });
+    });
+
+    it("calls nobody again for an error that was there as the window opened", () => {
+      const opened = deriveAttentionResolution(
+        prev({}),
+        [{ ...failed({ faultOver: undefined }), recoveryUnknown: true }],
+        {},
+        { baseline: true, nowMs: 1_000 },
+      );
+      expect(opened.displayStates.a).toBe("error");
+      // Its backend answers before it looked at that error, then says it lasts.
+      const answered = look(failed(), 2_000, opened);
+      expect(answered).toMatchObject({ displayStates: { a: "error" }, bumps: [], faultsHeld: [] });
+      expect(look(failed({ faultOver: over }), 3_000, answered).bumps).toEqual([]);
+      // One it still goes on after reads as waiting, and calls once it gave up.
+      const waits = look(failed({ continuesAtMs: 60_000 }), 3_000, answered);
+      expect(waits.displayStates.a).toBe("waiting");
+      expect(look(failed({ faultOver: over }), 90_000, waits).bumps).toHaveLength(1);
+    });
+
+    it("holds an error whose backend has not answered for the agent yet", () => {
+      const unknown = look({ ...failed({ faultOver: undefined }), recoveryUnknown: true });
+      expect(unknown).toMatchObject({ bumps: [], heldEpisodes: ["a"] });
+      const known = deriveAttentionResolution(prev({ a: "working" }), [failed()], {}, {
+        nowMs: 2_000,
+        episodesSeen: unknown.episodesSeen,
+      });
+      expect(known).toMatchObject({ displayStates: { a: "waiting" }, bumps: [] });
     });
 
     it("holds back no other error, nor one of a backend that repairs none", () => {
@@ -406,7 +434,7 @@ describe("deriveAttentionResolution", () => {
     );
     expect(held.displayStates.a).toBe("signedOut");
     expect(held.bumps).toEqual([]);
-    expect(held.heldSignOuts).toEqual(["a"]);
+    expect(held.heldEpisodes).toEqual(["a"]);
     // A first round sets baselines and holds nothing.
     const baseline = deriveAttentionResolution(
       prev({}),
@@ -414,7 +442,7 @@ describe("deriveAttentionResolution", () => {
       {},
       { baseline: true },
     );
-    expect(baseline.heldSignOuts).toEqual([]);
+    expect(baseline.heldEpisodes).toEqual([]);
   });
 
   it("says nothing about a move for an agent that is only starting or has exited", () => {
