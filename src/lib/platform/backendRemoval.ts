@@ -279,6 +279,28 @@ const kindIn = (
 ): BackendStatus["kind"] | undefined =>
 	backends.find((backend) => backend.profileId === profileId)?.kind;
 
+/** Whether the server may still be deleting the last files by itself: nobody
+ * has seen this removal stop. */
+export const mayFinishByItself = (run: BackendRemovalRun): boolean =>
+	run.phase === "stopped" && run.stage === "files" && run.goesOn;
+
+/** The server finished by itself; its answer never came. */
+function finishedByItself(
+	profileId: string,
+	{ confirmed }: Extract<BackendRemovalRun, { phase: "stopped" }>,
+) {
+	const { hostId, keptPath, phones, stays } = confirmed;
+	put("runs", profileId, {
+		phase: "done",
+		hostId,
+		keptPath,
+		untoldPhones: [],
+		maybeUntoldPhones: phones,
+		stays,
+		profilesLeft: [profileId],
+	});
+}
+
 useBackendCompatibilityStore.subscribe(({ backends }, previous) => {
 	if (backends === previous.backends) return;
 	for (const { profileId, kind } of backends) {
@@ -293,17 +315,7 @@ useBackendCompatibilityStore.subscribe(({ backends }, previous) => {
 			else
 				keep(profileId, was === "gone" ? withoutService(run.lost) : run.lost);
 		} else if (kind === "gone" && run.phase === "stopped" && run.goesOn) {
-			// The server finished by itself; its answer never came.
-			const { hostId, keptPath, phones, stays } = run.confirmed;
-			put("runs", profileId, {
-				phase: "done",
-				hostId,
-				keptPath,
-				untoldPhones: [],
-				maybeUntoldPhones: phones,
-				stays,
-				profilesLeft: [profileId],
-			});
+			finishedByItself(profileId, run);
 		}
 	}
 });
@@ -352,6 +364,9 @@ export interface BackendRemoval {
 		},
 		plan: BackendRemovalPlan,
 	) => void;
+	/** Reads the server of a removal that may still finish by itself once more,
+	 * so that its run says whether it finished or stopped. */
+	readonly lookAgain: (profileId: string) => Promise<void>;
 	/** Takes the backend's profile, its pinned key, its link and its consents
 	 * off this computer; nothing on the server changes. */
 	readonly forget: (profileId: string) => void;
@@ -422,6 +437,36 @@ async function remove(
 	recheckBackends();
 }
 
+/** Between the two reads of a look. A server that still deletes frees some of
+ * what is left in that time. */
+const LOOK_MS = 3_000;
+
+async function lookAgain(profileId: string): Promise<void> {
+	const run = runOf(profileId);
+	if (run?.phase !== "stopped") return;
+	let before: string | null = null;
+	for (;;) {
+		const read = await readDureBackendRemovalPlan(profileId);
+		// The person, or a check of the backends, was faster.
+		if (runOf(profileId) !== run) return;
+		// Nobody can say more than before.
+		if (read.kind !== "plan") break;
+		if (backendRemovalRefusal(read.plan) === "gone") {
+			finishedByItself(profileId, run);
+			break;
+		}
+		const left = JSON.stringify(read.plan.removes);
+		if (before !== null) {
+			if (left === before)
+				put("runs", profileId, { ...run, goesOn: false });
+			break;
+		}
+		before = left;
+		await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+	}
+	recheckBackends();
+}
+
 async function forget(profileId: string): Promise<void> {
 	put("notForgotten", profileId, null);
 	const outcome = await removeDureBackendProfile(profileId);
@@ -452,5 +497,6 @@ async function forget(profileId: string): Promise<void> {
 export const backendRemoval: BackendRemoval = {
 	readPlan: readDureBackendRemovalPlan,
 	remove: (subject, plan) => void remove(subject, plan),
+	lookAgain,
 	forget: (profileId) => void forget(profileId),
 };

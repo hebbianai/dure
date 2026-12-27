@@ -7,9 +7,13 @@ import type {
 	RemovalLoss,
 } from "@/lib/ipc/dureBackendRemoval";
 
-const mocks = vi.hoisted(() => ({ removeBackend: vi.fn(), recheck: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	readPlan: vi.fn(),
+	removeBackend: vi.fn(),
+	recheck: vi.fn(),
+}));
 vi.mock("@/lib/ipc/dureBackendRemoval", () => ({
-	readDureBackendRemovalPlan: vi.fn(),
+	readDureBackendRemovalPlan: mocks.readPlan,
 	removeDureBackend: mocks.removeBackend,
 }));
 vi.mock(
@@ -300,6 +304,52 @@ describe("a removal", () => {
 		await run(failed({ step: "files", reason: "backend_remove_files_left" }));
 		there("gone");
 		expect(runOf()).toMatchObject({ phase: "stopped", goesOn: false });
+	});
+
+	describe("a look at a server that may still finish by itself", () => {
+		const left = (bytes: number) => ({
+			kind: "plan",
+			plan: { ...plan({ chatRuntime: { bytes } }), continues: true },
+		});
+		const nothing = {
+			kind: "plan",
+			plan: plan({ code: "backend_remove_nothing_there" }),
+		};
+		async function look(...reads: unknown[]) {
+			await run(failed({ step: "files" }));
+			mocks.recheck.mockClear();
+			mocks.readPlan.mockReset();
+			for (const read of reads) mocks.readPlan.mockResolvedValueOnce(read);
+			vi.useFakeTimers();
+			try {
+				const looked = backendRemoval.lookAgain("build");
+				await vi.runAllTimersAsync();
+				await looked;
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(mocks.readPlan).toHaveBeenCalledTimes(reads.length);
+			expect(mocks.recheck).toHaveBeenCalledOnce();
+		}
+
+		it("says that it finished once nothing is there", async () => {
+			await look(nothing);
+			expect(runOf()).toMatchObject({ phase: "done", profilesLeft: ["build"] });
+			await look(left(50), nothing);
+			expect(runOf()).toMatchObject({ phase: "done" });
+		});
+
+		it("says that it stopped only when nothing more goes meanwhile", async () => {
+			await look(left(50), left(20));
+			expect(runOf()).toMatchObject({ phase: "stopped", goesOn: true });
+			await look(left(20), left(20));
+			expect(runOf()).toMatchObject({ phase: "stopped", goesOn: false });
+		});
+
+		it("says nothing new when the server can't be read", async () => {
+			await look({ kind: "unreachable", message: "" });
+			expect(runOf()).toMatchObject({ phase: "stopped", goesOn: true });
+		});
 	});
 
 	it("is through also when the connection ended before the files, once the backend is gone", async () => {

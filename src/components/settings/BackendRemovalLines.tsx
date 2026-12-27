@@ -11,6 +11,7 @@ import type { RemovalLoss } from "@/lib/ipc/dureBackendRemoval";
 import {
 	type BackendRemovalRun,
 	dismissKeptBackendNote,
+	mayFinishByItself,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
 
@@ -42,19 +43,17 @@ function removalLine(run: ShownRun): RowLine {
 		case "stopped":
 			return {
 				text: t(`settings.backends.remove.stopped.${stoppedAt(run)}`),
-				tone: "failed",
+				// Not a failure while the server may still finish by itself.
+				tone: mayFinishByItself(run) ? "progress" : "failed",
 			};
 	}
 }
 
 /** What is known of a backend whose removal stopped. */
-function stoppedAt({
-	stage,
-	goesOn,
-}: Extract<BackendRemovalRun, { phase: "stopped" }>) {
-	if (stage === null) return "unknown";
-	if (stage !== "files") return "running";
-	return goesOn ? "goesOn" : "files";
+function stoppedAt(run: Extract<BackendRemovalRun, { phase: "stopped" }>) {
+	if (run.stage === null) return "unknown";
+	if (run.stage !== "files") return "running";
+	return mayFinishByItself(run) ? "goesOn" : "files";
 }
 
 /** One sentence for each thing that stays, as the person may be about to hand

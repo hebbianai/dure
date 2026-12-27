@@ -372,6 +372,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.refused.system": "여기서는 Linux 서버의 백엔드만 제거할 수 있습니다.",
 	"settings.backends.remove.refused.unknown": "그곳에 있는 것을 일부 읽지 못해 무엇이 멈추고 무엇이 지워질지 알 수 없습니다. 아무것도 바꾸지 않았습니다.",
 	"settings.backends.remove.goOn": "이어서 제거…",
+	"settings.backends.remove.lookAgain": "다시 확인",
 	"settings.backends.remove.stage.starting": "그곳에 바뀐 것이 없는지 확인하는 중…",
 	"settings.backends.remove.stage.settings": "그곳의 에이전트 설정에서 Dure 항목을 빼는 중…",
 	"settings.backends.remove.stage.service": "부팅할 때 시작하는 서비스를 없애는 중…",

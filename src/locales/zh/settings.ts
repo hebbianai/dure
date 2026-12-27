@@ -369,6 +369,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.refused.system": "从这里只能移除 Linux 服务器上的后端。",
 	"settings.backends.remove.refused.unknown": "那里有一部分内容无法读取，因此 Dure 无法说明哪些会停止或被移除。没有更改任何内容。",
 	"settings.backends.remove.goOn": "继续移除…",
+	"settings.backends.remove.lookAgain": "再次查看",
 	"settings.backends.remove.stage.starting": "正在确认那里没有变化…",
 	"settings.backends.remove.stage.settings": "正在从那里的智能体设置中去掉 Dure…",
 	"settings.backends.remove.stage.service": "正在移除它的开机服务…",

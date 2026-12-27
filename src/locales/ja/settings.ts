@@ -369,6 +369,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.refused.system": "ここから削除できるのは Linux サーバーのバックエンドだけです。",
 	"settings.backends.remove.refused.unknown": "そこにあるものの一部を読み取れず、何が止まり何が消えるかを示せません。何も変更していません。",
 	"settings.backends.remove.goOn": "削除を続ける…",
+	"settings.backends.remove.lookAgain": "もう一度確認",
 	"settings.backends.remove.stage.starting": "そこで何も変わっていないか確認しています…",
 	"settings.backends.remove.stage.settings": "そこのエージェントの設定から Dure を外しています…",
 	"settings.backends.remove.stage.service": "起動時に始まるサービスを外しています…",

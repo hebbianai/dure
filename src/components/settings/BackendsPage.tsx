@@ -67,7 +67,9 @@ import type {
 import {
 	type BackendRemoval,
 	backendRemoval,
+	type BackendRemovalRun,
 	forgetNotBegunRemoval,
+	mayFinishByItself,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -210,9 +212,12 @@ export function BackendsPage({
 			<SettingsSection first>
 				<ThisComputerRow />
 				{rows.length === 0 ? (
-					<p className="font-mono text-xs text-muted-foreground">
-						{t("settings.backends.empty")}
-					</p>
+					// The last words of the last backend's removal say it all.
+					removedAlone.length === 0 && (
+						<p className="text-xs text-muted-foreground">
+							{t("settings.backends.empty")}
+						</p>
+					)
 				) : (
 					rows.map((row) =>
 						row.kind === "backend" ? (
@@ -224,6 +229,7 @@ export function BackendsPage({
 								appVersion={appVersion}
 								onKeyCard={onClose}
 								onLeave={(ask) => startLeaving(ask, row.backend, row.host)}
+								onLookAgain={() => removal.lookAgain(row.backend.profileId)}
 							>
 								{serverIds.notices
 									.filter(({ profileId }) => profileId === row.backend.profileId)
@@ -289,6 +295,7 @@ export function BackendsPage({
 								onContinue={(backend) =>
 									startLeaving("remove", backend, row.host)
 								}
+								onLookAgain={removal.lookAgain}
 								backend={backends.find(
 									({ profileId }) =>
 										row.setup.kind === "offer" &&
@@ -433,11 +440,39 @@ function RowControls({
 const canBeLookedAt = (kind: BackendStatus["kind"]) =>
 	kind !== "gone" && kind !== "notPinned";
 
-/** Goes on with a removal that stopped. */
-function ContinueButton({ onClick }: { onClick: () => void }) {
+/** The next step of a removal that stopped: to go on with it, or to look at the
+ * server once more while that may still finish by itself. */
+function StoppedButton({
+	run,
+	onContinue,
+	onLookAgain,
+}: {
+	run: BackendRemovalRun;
+	onContinue: () => void;
+	onLookAgain: () => Promise<void>;
+}) {
+	const [looking, setLooking] = useState(false);
+	if (!mayFinishByItself(run))
+		return (
+			<Button size="sm" variant="outline" onClick={onContinue}>
+				{t("settings.backends.remove.goOn")}
+			</Button>
+		);
 	return (
-		<Button size="sm" variant="outline" onClick={onClick}>
-			{t("settings.backends.remove.goOn")}
+		<Button
+			size="sm"
+			variant="outline"
+			className="aria-busy:pointer-events-none"
+			aria-busy={looking}
+			aria-disabled={looking}
+			onClick={() => {
+				if (looking) return;
+				setLooking(true);
+				void onLookAgain().finally(() => setLooking(false));
+			}}
+		>
+			{looking ? <DureLoader decorative /> : <RefreshCw className="size-3" />}
+			{t("settings.backends.remove.lookAgain")}
 		</Button>
 	);
 }
@@ -449,6 +484,7 @@ function BackendRow({
 	appVersion,
 	onKeyCard,
 	onLeave,
+	onLookAgain,
 	children,
 }: {
 	/** The Host it is the backend of, or its profile when it serves none. */
@@ -462,6 +498,8 @@ function BackendRow({
 	onKeyCard: () => void;
 	/** Asks before removing the backend, or forgetting it here. */
 	onLeave: (ask: "remove" | "forget") => void;
+	/** Reads the server of its removal once more. */
+	onLookAgain: () => Promise<void>;
 	/** What the row says below its status, such as its messages line. */
 	children?: ReactNode;
 }) {
@@ -564,7 +602,11 @@ function BackendRow({
 					action={removal ? null : action}
 					instead={
 						removal?.phase === "stopped" ? (
-							<ContinueButton onClick={() => onLeave("remove")} />
+							<StoppedButton
+								run={removal}
+								onContinue={() => onLeave("remove")}
+								onLookAgain={onLookAgain}
+							/>
 						) : unreachable ? (
 							<Button
 								size="sm"
@@ -641,6 +683,7 @@ function HostRow({
 	onSetUp,
 	onForget,
 	onContinue,
+	onLookAgain,
 }: {
 	host: SshHostConfig;
 	setup: HostSetup;
@@ -650,6 +693,8 @@ function HostRow({
 	onForget: (backend: BackendStatus) => void;
 	/** Goes on with the removal of its backend that stopped. */
 	onContinue: (backend: BackendStatus) => void;
+	/** Reads the server of that removal once more. */
+	onLookAgain: (profileId: string) => Promise<void>;
 }) {
 	const removed = useBackendRemovalStore((state) =>
 		Object.values(state.runs).find(
@@ -711,7 +756,11 @@ function HostRow({
 		>
 			<SettingRow title={host.name} wrapsNarrow>
 				{halfway?.phase === "running" ? null : stopped && backend && !acting ? (
-					<ContinueButton onClick={() => onContinue(backend)} />
+					<StoppedButton
+						run={stopped}
+						onContinue={() => onContinue(backend)}
+						onLookAgain={() => onLookAgain(backend.profileId)}
+					/>
 				) : (
 					<RowControls
 						status={status && t(status)}

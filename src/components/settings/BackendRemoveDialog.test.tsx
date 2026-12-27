@@ -93,6 +93,7 @@ function open(
 ) {
 	const spies = {
 		remove: vi.fn(),
+		lookAgain: vi.fn(),
 		forget: vi.fn(),
 		onForget: vi.fn(),
 		onClose: vi.fn(),
@@ -107,7 +108,7 @@ function open(
 			profileId="build"
 			hostId="ssh-1"
 			version="0.2.118"
-			removal={{ readPlan, remove: spies.remove, forget: spies.forget }}
+			removal={{ readPlan, ...spies }}
 			agentName={(id) => (id === "s-login" ? "Fix the login flow" : undefined)}
 			onUpdate={onUpdate}
 			onForget={spies.onForget}
@@ -347,6 +348,7 @@ describe("the dialog that removes a backend", () => {
 				removal={{
 					readPlan: async () => read(),
 					remove: vi.fn(),
+					lookAgain: vi.fn(),
 					forget: vi.fn(),
 				}}
 				agentName={() => undefined}

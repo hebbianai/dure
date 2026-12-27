@@ -369,6 +369,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.refused.system": "Seul le backend d'un serveur Linux peut être retiré d'ici.",
 	"settings.backends.remove.refused.unknown": "Une partie de ce qui s'y trouve n'a pas pu être lue : Dure ne peut pas dire ce qui s'arrêterait ou disparaîtrait. Rien n'a été modifié.",
 	"settings.backends.remove.goOn": "Continuer le retrait…",
+	"settings.backends.remove.lookAgain": "Vérifier à nouveau",
 	"settings.backends.remove.stage.starting": "Vérification que rien n'y a changé…",
 	"settings.backends.remove.stage.settings": "Retrait de Dure des réglages des agents là-bas…",
 	"settings.backends.remove.stage.service": "Retrait de son service de démarrage…",

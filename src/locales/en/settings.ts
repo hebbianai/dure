@@ -375,6 +375,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.remove.refused.system": "Only a Linux server's backend can be removed from here.",
 	"settings.backends.remove.refused.unknown": "Some of what is there couldn't be read, so Dure can't say what would stop or go. Nothing was changed.",
 	"settings.backends.remove.goOn": "Continue removing…",
+	"settings.backends.remove.lookAgain": "Look again",
 	"settings.backends.remove.stage.starting": "Checking that nothing changed there…",
 	"settings.backends.remove.stage.settings": "Taking Dure out of the agents' settings there…",
 	"settings.backends.remove.stage.service": "Taking its boot service off…",

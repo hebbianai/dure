@@ -1421,6 +1421,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(
 				document.querySelector('[data-backend-removed="build"]')?.textContent,
 			).toContain("Sign-ins and history are still in ~/.dure there.");
+			expect(screen.queryByText("No SSH backends")).toBeNull();
 			// Settings keeps the page for it, though nothing else is on it.
 			const shown = renderHook(() => useBackendsPageShown());
 			expect(shown.result.current).toBe(true);
@@ -1551,6 +1552,15 @@ describe("BackendsPage with SSH Hosts", () => {
 			const { end } = await removeIt();
 			await end(stopped({ step: "files", lost: [] }));
 			expect(row("build")?.textContent).toContain("The server may still finish that by itself");
+			// Nothing has failed yet, and going on is for one that stopped.
+			expect(row("build")?.querySelector(".text-destructive")).toBeNull();
+			expect(screen.queryByRole("button", { name: "Continue removing…" })).toBeNull();
+			vi.mocked(readDureBackendRemovalPlan).mockReturnValue(new Promise(() => {}));
+			await press("Look again");
+			expect(readDureBackendRemovalPlan).toHaveBeenCalledTimes(2);
+			expect(
+				screen.getByRole("button", { name: "Look again" }).getAttribute("aria-busy"),
+			).toBe("true");
 			act(() =>
 				useBackendCompatibilityStore.setState({
 					backends: [{ profileId: "build", remote, kind: "gone" }],

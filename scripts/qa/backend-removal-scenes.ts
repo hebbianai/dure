@@ -182,6 +182,7 @@ export const removalIn = (scene: string): BackendRemoval => ({
 		return answer ? Promise.resolve(answer) : new Promise(() => {});
 	},
 	remove: () => {},
+	lookAgain: () => Promise.resolve(),
 	forget: () => {},
 });
 
