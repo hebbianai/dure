@@ -669,10 +669,7 @@ pub(crate) async fn conclude(
         given(to).is_some()
             || initial.is_some() && started_with.is_some_and(|id| to.contains(id.as_str()))
     };
-    let ids = turn.inputs.iter();
-    let mut last_to: BTreeSet<_> = ids
-        .filter_map(|input| input.client_message_id.as_deref())
-        .collect();
+    let mut last_to = inputs.clone();
     let mut said = Vec::new();
     for answer in &turn.earlier {
         let to: BTreeSet<_> = answer.to.iter().map(String::as_str).collect();

@@ -86,17 +86,23 @@ impl Claude {
         turn: &AgentStartTurnIntentV1,
         message: String,
     ) -> AgentStartTurnIntentV1 {
-        let intent = self.intent(turn.turn_id.as_str(), message);
-        let effect = self
-            .mentioned
-            .state
-            .agent_conversations
-            .service()
-            .steer_turn(self.commands.as_ref(), &intent, None)
-            .await
-            .unwrap();
-        assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+        let (intent, accepted) = self.steers(turn, message).await;
+        assert!(accepted);
         intent
+    }
+
+    async fn steers(
+        &self,
+        turn: &AgentStartTurnIntentV1,
+        message: String,
+    ) -> (AgentStartTurnIntentV1, bool) {
+        let intent = self.intent(turn.turn_id.as_str(), message);
+        let service = self.mentioned.state.agent_conversations.service();
+        let effect = service
+            .steer_turn(self.commands.as_ref(), &intent, None)
+            .await;
+        let accepted = dure_app::AgentTurnEffectStateV1::Accepted;
+        (intent, effect.is_ok_and(|effect| effect.state == accepted))
     }
 
     /// Claude ends something of its own and goes on in the same turn.
@@ -434,6 +440,25 @@ async fn an_answer_to_somebody_else_after_the_persons_is_not_the_persons() {
     claude.says("For somebody else").await;
     claude.completes(&one).await;
     assert_eq!(claude.page().await, ["Question", "First answer"]);
+}
+
+#[tokio::test]
+async fn a_message_claude_never_took_does_not_open_somebody_elses_answer() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("First answer").await;
+    claude.joins(&one, "not-from-work".into()).await;
+    claude.answers(&[&one]).await;
+    claude.commands.refuse_steers("turn_not_running");
+    let two = claude.writes("two").await;
+    let (_, accepted) = claude.steers(&one, two).await;
+    assert!(!accepted);
+    claude.says("For somebody else").await;
+    claude.completes(&one).await;
+    assert_eq!(
+        claude.page().await,
+        ["Question", "Question", "First answer"]
+    );
 }
 
 #[tokio::test]
