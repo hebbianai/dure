@@ -2071,6 +2071,90 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn runtime_state_only_requires_a_confirming_read_only_ack() {
+    let mut ack = hello_ack(&["agent_runtime_state_v1"]);
+    let attach = |ack| {
+        let (transport, _host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+        LocalConnection::attach_over_transport(
+            transport,
+            fence(),
+            "secret".into(),
+            ConnectionOptions::runtime_state_only(),
+        )
+    };
+    assert!(matches!(
+        attach(ack.clone()),
+        Err(ClientError::MissingCapability {
+            capability: "agent_runtime_state_only_v1"
+        })
+    ));
+    ack.selected_capabilities
+        .push("agent_runtime_state_only_v1".into());
+    ack.lifecycle = LifecycleState::Controlling;
+    assert!(matches!(
+        attach(ack),
+        Err(ClientError::InconsistentStream { .. })
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn runtime_state_only_commits_at_ack_and_advances_without_a_viewport() {
+    use hmux_session_protocol::{
+        ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+    };
+    let ack = hello_ack(&[
+        "agent_runtime_state_only_v1",
+        "agent_runtime_state_v1",
+        "provider_conversation_identity_v1",
+    ]);
+    let (transport, mut host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+    let mut connection = LocalConnection::attach_over_transport(
+        transport,
+        fence(),
+        "secret".into(),
+        ConnectionOptions::runtime_state_only()
+            .with_optional_capabilities(&["provider_conversation_identity_v1"]),
+    )
+    .unwrap();
+    assert_eq!(connection.attach_replay(), &AttachReplay::RuntimeStateOnly);
+    assert!(connection.initial_snapshot().is_none());
+    assert!(matches!(
+        connection.require_initial_snapshot(),
+        Err(ClientError::InconsistentStream {
+            reason: "This attach has no seeding snapshot"
+        })
+    ));
+    assert!(connection.initial_terminal_state().is_none());
+    assert!(connection.terminal_projection_handle().is_err());
+    assert!(connection.terminal_input_writer_capability().is_none());
+    let request = host.read_frame(&codec()).unwrap().unwrap();
+    let FrameBody::Hello(hello) = &request.frame().body else {
+        panic!("missing hello")
+    };
+    assert!(hello.requests_runtime_state_only() && hello.valid_runtime_state_request());
+    let identity =
+        FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+            fence: fence(),
+            revision: 1,
+            observed_through_output_seq: 500,
+            provider_id: "codex".into(),
+            conversation_id: "conversation".into(),
+            source: ProviderConversationIdentitySource::ProviderEvent,
+        });
+    host.write_frame(&codec().encode(&frame(2, identity.clone())).unwrap())
+        .unwrap();
+    assert_eq!(connection.read_body().unwrap(), identity);
+    host.write_frame(&codec().encode(&frame(3, identity)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        connection.read_body(),
+        Err(ClientError::InconsistentStream { .. })
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn viewport_attach_does_not_require_legacy_snapshot_or_output_capabilities() {
     use hmux_runtime_contract::{
         TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
