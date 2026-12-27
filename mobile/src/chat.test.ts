@@ -18,6 +18,7 @@ import {
   defaultSessionView,
   offersServerChat,
   opensChatOnly,
+  resumableAgentId,
   promptAdmission,
   refreshMark,
   sendsNow,
@@ -137,6 +138,21 @@ describe("offersServerChat", () => {
       expect(offersServerChat(agent({ capabilities }))).toBe(false);
     }
   });
+});
+
+it("offers resume only for the current unexpected exit on a capable computer", () => {
+  const failure = { code: "provider_exited", terminal_epoch: "terminal-1", occurred_unix_ms: "1000" };
+  const ended = {
+    ...serverAgent({ ready: false, lifecycle: "exited", failure }),
+    last_conversation: true, resume_session: true, presentation: { agentId: "agent" },
+  };
+  expect(resumableAgentId(ended)).toBe("agent");
+  for (const difference of [
+    { resume_session: undefined }, { ready: true }, { agent_chat: true }, { last_conversation: false },
+    { presentation: { ...ended.presentation, restingSinceMs: 100 } }, { presentation: undefined },
+    { failure: { ...failure, code: "provider_exited_at_sign_in" } },
+    { failure: null }, { terminal_epoch: "new" },
+  ]) expect(resumableAgentId({ ...ended, ...difference })).toBeUndefined();
 });
 
 describe("opensChatOnly", () => {

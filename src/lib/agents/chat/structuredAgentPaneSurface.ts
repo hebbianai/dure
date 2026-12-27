@@ -46,6 +46,9 @@ interface StructuredAgentPaneRecoveryV1 {
 	readonly signInDirectory: string | null;
 	/** The failure was already answered by a move to another account. */
 	readonly answered: boolean;
+	/** The one model whose own limit the latest failed turn reached; the
+	 * account has room for others (#4493). */
+	readonly limitedModel?: string;
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
@@ -245,6 +248,7 @@ function parseRecovery(
 			"signIn",
 			"signInDirectory",
 			"answered",
+			"limitedModel",
 			"continuesAtMs",
 			"held",
 			"moves",
@@ -255,6 +259,7 @@ function parseRecovery(
 		!nullableText(candidate.signIn) ||
 		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
+		(candidate.limitedModel !== undefined && !identifier(candidate.limitedModel)) ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -277,6 +282,9 @@ function parseRecovery(
 		signIn: candidate.signIn as string | null,
 		signInDirectory: candidate.signInDirectory as string | null,
 		answered: candidate.answered,
+		...(candidate.limitedModel !== undefined && {
+			limitedModel: candidate.limitedModel as string,
+		}),
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,

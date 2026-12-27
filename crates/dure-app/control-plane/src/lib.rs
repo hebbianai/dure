@@ -314,7 +314,7 @@ const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
 pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
-static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());
+use workflow_tests::hmux_query::HMUX_TEST_QUERY_LOCK;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PERSISTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 // Response deadlines bound client waiting. request_execution keeps admitted,
@@ -4954,6 +4954,9 @@ fn agent_conversation_api_error(
             _ => error.code().into(),
         },
         details: match error {
+            AgentConversationApiErrorV1::WorkspaceUnavailable => Some(json!({
+                "reasonCode": agent_conversation_recover::WORKSPACE_UNAVAILABLE
+            })),
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
@@ -4978,6 +4981,7 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)

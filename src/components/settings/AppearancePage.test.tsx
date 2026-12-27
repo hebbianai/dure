@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const systemFontFamiliesMock = vi.fn();
+const usageRecentMock = vi.fn();
 vi.mock("@/lib/ipc", () => ({
   systemFontFamilies: () => systemFontFamiliesMock(),
+  usageRecent: () => usageRecentMock(),
+  accountUsageCheckBehind: async () => false,
 }));
 vi.mock("@/components/terminal/TerminalFontPreview", () => ({
   TerminalFontPreview: () => null,
@@ -15,6 +18,7 @@ vi.mock("@/components/settings/ThemeSchemePicker", () => ({
 
 import { TextSettings, AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
 import { t } from "@/lib/i18n";
+import { servedLogin } from "@/test/loginUsageFixture";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
 const setFont = (name: string) => {
@@ -26,6 +30,7 @@ const triggerText = () =>
   screen.getByRole("combobox", { name: "글꼴군" }).textContent ?? "";
 
 beforeEach(() => {
+  usageRecentMock.mockResolvedValue({ grokLogins: [] });
   // Glass/split sections are pro surfaces; basic (fresh-store default)
   // folds them.
   useStore.setState((state) => ({
@@ -148,6 +153,30 @@ describe("Usage indicators", () => {
     });
     render(<UsageIndicators />);
     expect(usageSwitch("Antigravity")).toBeTruthy();
+  });
+
+  it("has a switch for Grok Build once its plan was read, also while it is hidden", async () => {
+    const { unmount } = render(<UsageIndicators />);
+    await waitFor(() => expect(usageRecentMock).toHaveBeenCalled());
+    expect(usageSwitch("Grok Build")).toBeNull();
+    unmount();
+
+    usageRecentMock.mockResolvedValue({
+      grokLogins: [
+        servedLogin(null, {
+          capturedAt: 1_000,
+          weekly: { usedPercent: 0, resetsAt: null },
+        }),
+      ],
+    });
+    useStore.getState().setUiPrefs({ hiddenUsageProviders: ["grok"] });
+    render(<UsageIndicators />);
+    const toggle = await screen.findByRole("switch", {
+      name: t("settings.appearance.usage.title", { provider: "Grok Build" }),
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(useStore.getState().uiPrefs.hiddenUsageProviders).toEqual([]);
   });
 
   it("hides and shows one ring without changing another's choice", () => {
