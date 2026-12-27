@@ -16,7 +16,6 @@ use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::not_served;
 use dure_phone_hub::screen_link::server_messages::ServerMessages;
 use dure_team::frame::Cursor;
-use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, MAX_PAGE_ITEMS};
 use dure_team::id::PrincipalId;
 use serde_json::{json, Value};
@@ -25,7 +24,7 @@ use tauri::AppHandle;
 use super::backend_hub::{PhoneHubRequests, ProfileBackend};
 use super::desktop_host::wait_for;
 use super::personal::PersonalOperation;
-use super::server_workspace::Backend;
+use super::server_workspace::{Backend, MESSAGE_FEATURES};
 use crate::dure_backend_transport::now_ms;
 use crate::team::commands::TeamError;
 
@@ -120,10 +119,22 @@ impl<R: PhoneHubRequests> Server<R> {
             body.remove("schemaVersion");
         }
         let (backend, personal) = self.backend(operation).await?;
-        // The phone asks this computer, whose server may be older.
-        if !offers(&personal, MESSAGES_REPLACE) {
-            if let Some(body) = body.as_object_mut() {
-                body.remove("reads");
+        // The phone may be newer than this app, and the server older: what
+        // one of them doesn't know is left out, and the question still goes.
+        if let Some(body) = body.as_object_mut() {
+            if let Some(asked) = body.remove("reads") {
+                let reads: Vec<_> = MESSAGE_FEATURES
+                    .into_iter()
+                    .filter(|feature| {
+                        let named = asked.as_array().is_some_and(|names| {
+                            names.iter().any(|name| name.as_str() == Some(*feature))
+                        });
+                        named && offers(&personal, feature)
+                    })
+                    .collect();
+                if !reads.is_empty() {
+                    body.insert("reads".to_owned(), json!(reads));
+                }
             }
         }
         backend
