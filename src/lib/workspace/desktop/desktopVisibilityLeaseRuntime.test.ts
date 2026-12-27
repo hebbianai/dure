@@ -6,10 +6,15 @@ const mocks = vi.hoisted(() => ({
 	isMinimized: vi.fn(),
 	isFocused: vi.fn(),
 	isVisible: vi.fn(),
+	mountedDockviewEntries: vi.fn(),
 	nativeFocusStop: vi.fn(),
 	onFocusChanged: vi.fn(),
 }));
 
+vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/dock/dockRegistry")>()),
+	mountedDockviewEntries: mocks.mountedDockviewEntries,
+}));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
@@ -24,10 +29,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 import { readDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/desktopVisibilityLeaseRuntime";
-import {
-	registerDockview,
-	unregisterDockview,
-} from "@/lib/workspace/dock/dockRegistry";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 import { useStore } from "@/store";
 
@@ -42,6 +43,7 @@ beforeEach(() => {
 	mocks.isFocused.mockReset().mockResolvedValue(false);
 	mocks.isMinimized.mockReset().mockResolvedValue(false);
 	mocks.isVisible.mockReset().mockResolvedValue(true);
+	mocks.mountedDockviewEntries.mockReset().mockReturnValue([]);
 	mocks.nativeFocusStop.mockReset();
 	mocks.onFocusChanged
 		.mockReset()
@@ -74,15 +76,13 @@ describe("desktop visibility lease publisher", () => {
 	});
 
 	it("names every Space the window has mounted, also ones not in front", () => {
-		const behind = {} as Parameters<typeof registerDockview>[1];
-		registerDockview("desktop-2", behind);
+		mocks.mountedDockviewEntries.mockReturnValue([["desktop-2", {}]]);
 		const dispose = installDesktopVisibilityLeasePublisher();
 		expect(readDesktopVisibilityLease("main")).toMatchObject({
 			desktopId: "desktop-1",
 			mountedDesktopIds: ["desktop-2"],
 		});
 		dispose();
-		unregisterDockview("desktop-2", behind);
 	});
 
 	it("reports a minimized native window as off-screen", async () => {
