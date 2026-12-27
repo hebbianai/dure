@@ -237,7 +237,7 @@ it("says why a server didn't take the trust, and goes on with the project (#4448
 	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }));
 	await tick();
 	expect(screen.getByText(t("ssh.projectUntrusted.asksFirst"))).toBeTruthy();
-	expect(screen.getByText(/^Other accounts on .+ can change this folder/)).toBeTruthy();
+	expect(screen.getByText(t("ssh.projectUntrusted.sharedFolder", { server: "Windows" }))).toBeTruthy();
 	expect(screen.getByText("/srv/cedar")).toBeTruthy();
 	expect(onClose).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
