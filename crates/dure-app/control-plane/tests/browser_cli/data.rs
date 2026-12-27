@@ -123,7 +123,7 @@ pub(super) async fn exercise(
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let request_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = request_count.clone();
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         let mut requests = JoinSet::new();
         loop {
             tokio::select! {

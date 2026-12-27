@@ -20,6 +20,8 @@ use crate::local_protocol::{
 pub(super) struct ReportedPrompt {
     pub attention: AgentRuntimeAttention,
     pub request: Option<PromptRequest>,
+    /// The event that reported it, where the provider orders its events.
+    pub source_sequence: Option<u64>,
 }
 
 /// What a question or approval asks, as its provider's adapter described it.
@@ -186,6 +188,7 @@ impl ReportedPrompt {
         Self {
             attention: report.attention,
             request: report.request(),
+            source_sequence: report.causality.as_ref().map(|event| event.sequence),
         }
     }
 
@@ -204,6 +207,7 @@ impl ReportedPrompt {
                 Some(ProgramStatusBlockedKind::Auth) | None => asked,
             },
             request: None,
+            source_sequence: None,
         }
     }
 
@@ -272,6 +276,7 @@ mod tests {
                 always: None,
                 reason: None,
             }))),
+            source_sequence: None,
         }
     }
 
@@ -294,9 +299,9 @@ mod tests {
                     drawing: None,
                     terminal_only: false,
                 }),
-                drawing: None,
-                dialog_name: None,
+                ..Default::default()
             })),
+            source_sequence: None,
         }
     }
 
@@ -338,6 +343,7 @@ mod tests {
         let prompt = |attention| ReportedPrompt {
             attention,
             request: None,
+            source_sequence: None,
         };
         let question = prompt(AgentRuntimeAttention::InputRequired);
         let plan = prompt(AgentRuntimeAttention::ApprovalRequired);

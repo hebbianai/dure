@@ -275,23 +275,10 @@ describe("Windows desktop build gate", () => {
     );
   });
 
-  test("checks the installed application and its bundled runtime", () => {
-    const smoke = read("scripts/qa/windows-desktop-smoke.ps1");
-    expect(smoke).toContain('"*-setup.exe"');
-    expect(smoke).toContain('"/D=$installRoot"');
-    expect(smoke).toContain('Join-Path $installRoot "dure.exe"');
-    expect(smoke).toContain('Join-Path $installRoot "uninstall.exe"');
-    expect(smoke).toContain('"hmux-runtime.exe"');
-    expect(smoke).toContain('"hmux.exe"');
-    expect(smoke).toContain('"--no-autostart"');
-    expect(smoke).toContain('"hmux-build-info"');
-    expect(smoke).toContain('"structured-terminal-v1"');
-  });
-
   // Nothing else runs these tests on Windows, so the step names no test: a
   // filter would leave the others out unseen, as it once did (#4365).
   test("tests the whole Windows Host, a terminal that runs ssh.exe included", () => {
-    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop-build.yml")).jobs.build;
     const step = steps.find(
       ({ name }) => name === "Test the Hmux runtime on Windows",
     );
@@ -301,7 +288,7 @@ describe("Windows desktop build gate", () => {
     expect(step.run).toMatch(
       /--bin hmux-runtime --test windows_native_runtime -- --test-threads=1$/,
     );
-    expect(step.if).toBe("${{ inputs.ref == '' }}");
+    expect(step.if).toBe("${{ inputs.native-tests }}");
     expect(step["timeout-minutes"]).toBe(15);
     expect(read(`${target}.rs`)).toMatch(/^mod session_files;$/m);
     expect(read(sshTest)).toMatch(/^#\[test\]$/m);
@@ -311,7 +298,7 @@ describe("Windows desktop build gate", () => {
   // did: both went red unseen (#3951). The nightly job runs the same two, after
   // everything that proves the installer.
   test("tests and lints the Windows program with the commands of the verify script", () => {
-    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop-build.yml")).jobs.build;
     const names = steps.map((step) => step.name);
     const verifyCommands = packageJson.scripts["app:windows:verify"].split(" && ");
     const commands = [
@@ -325,6 +312,9 @@ describe("Windows desktop build gate", () => {
       ],
     ];
 
+    // Every night, and not for a dispatched build of an older commit.
+    const nightly = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.installer;
+    expect(nightly.with["native-tests"]).toBe("${{ inputs.ref == '' }}");
     expect(names.slice(-2)).toEqual(commands.map(([name]) => name));
     for (const [name, command] of commands) {
       const step = steps.find((step) => step.name === name);
@@ -333,9 +323,8 @@ describe("Windows desktop build gate", () => {
       expect(verifyCommands).toContain(command);
       // A step that hangs ends long before the job's own limit.
       expect(step["timeout-minutes"]).toBeLessThanOrEqual(30);
-      // A dispatched build of an older commit keeps its installer green. A
-      // failed step before it must not hide what this one finds.
-      expect(step.if).toBe("${{ !cancelled() && inputs.ref == '' }}");
+      // A failed step before it must not hide what this one finds.
+      expect(step.if).toBe("${{ !cancelled() && inputs.native-tests }}");
     }
   });
 
@@ -350,49 +339,35 @@ describe("Windows desktop build gate", () => {
         step.run?.includes("--component llvm-tools-preview"),
       ),
     ).toBe(true);
-    expect(workflow.jobs.build.needs).toBe("supply");
-    expect(workflow.jobs.build["runs-on"]).toBe("windows-2025");
+    expect(workflow.jobs.installer).toMatchObject({
+      needs: "supply",
+      uses: "./.github/workflows/windows-desktop-build.yml",
+      with: { ref: "${{ needs.supply.outputs.sha }}" },
+    });
 
-    const steps = workflow.jobs.build.steps;
-    expect(steps.some((step) => step.run === "corepack pnpm app:windows:build")).toBe(
-      true,
+    const { build, smoke } = YAML.parse(
+      read(".github/workflows/windows-desktop-build.yml"),
+    ).jobs;
+    expect(build["runs-on"]).toBe("windows-2025");
+    expect(
+      build.steps.some((step) => step.run === "corepack pnpm app:windows:build"),
+    ).toBe(true);
+    const upload = build.steps.find((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
     );
-    expect(
-      steps.some((step) =>
-        step.uses?.startsWith("actions/upload-artifact@") &&
-        step.with?.name.startsWith("windows-x64-installer-"),
-      ),
-    ).toBe(true);
-    expect(
-      steps.some((step) =>
-        step.name === "Install and cold-launch the packaged app" &&
-        step.run.includes("-Mode Launch"),
-      ),
-    ).toBe(true);
-    expect(
-      steps.some((step) =>
-        step.name === "Stop the smoke app and uninstall it" &&
-        step.if === "always()" &&
-        step.run.includes("-Mode VerifyAndStop"),
-      ),
-    ).toBe(true);
-  });
+    expect(upload.with.name).toMatch(/^windows-x64-installer-/);
 
-  // The step skips itself where its script is missing, for builds of commits
-  // from before it. On this commit, a script that moved would skip it unseen.
-  test("opens a terminal in the installed app between its launch and its uninstall", () => {
-    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
-    const names = steps.map((step) => step.name);
-    const step = steps.find(
-      ({ name }) => name === "Open a local terminal and run a command in it",
+    // The installer it uploads is installed and used on a machine of its own,
+    // also when one of the build job's tests failed.
+    expect(build.outputs.installer).toBe(`\${{ steps.${upload.id}.outcome }}`);
+    expect(smoke.needs).toBe("build");
+    expect(smoke.if).toBe(
+      "${{ !cancelled() && needs.build.outputs.installer == 'success' }}",
     );
-    const script = "scripts/qa/windows-desktop-terminal-smoke.mjs";
-
-    expect(step.run).toContain(script);
-    expect(step.if).toContain(`hashFiles('${script}')`);
+    expect(smoke["runs-on"]).toBe("windows-2025");
+    expect(smoke.steps.at(-2).with.name).toBe(upload.with.name);
+    const script = "scripts/qa/windows-desktop-smoke.mjs";
+    expect(smoke.steps.at(-1).run).toContain(`node ${script} `);
     expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
-    const at = names.indexOf(step.name);
-    expect(names[at - 1]).toBe("Install and cold-launch the packaged app");
-    expect(names[at + 1]).toBe("Stop the smoke app and uninstall it");
   });
 });

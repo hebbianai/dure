@@ -188,9 +188,9 @@ async fn a_notify_deadline_after_storing_cannot_cancel_the_answer_alert() {
     let body =
         json!({"schemaVersion":1,"text":"Agent notice","sender":{"agentId":run.plan.agent_id}});
     let (subscriber, mut alerts) = start.state.phone_hub.notices.join().unwrap();
-    let sent = personal_replies::BEFORE_ALERT
+    let sent = personal_replies::LIMIT_PASSED_AFTER_STORING
         .scope(
-            std::time::Duration::from_millis(251),
+            std::time::Duration::from_secs(60),
             notices::dispatch(&start.state, notices::NOTIFY, &body),
         )
         .await
