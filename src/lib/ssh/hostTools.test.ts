@@ -11,8 +11,12 @@ vi.mock("@/lib/ipc/sessions", () => ({
 }));
 
 import { setLang } from "@/lib/i18n";
-import { hostToolsFailure, noteHostTools, updateHostTools, useHostToolsNote } from "@/lib/ssh/hostTools";
+import { accountSwitchFailureSentence } from "@/lib/agents/accountSwitchFailure";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
+import { noteHostTools, updateHostTools, useHostToolsNote } from "@/lib/ssh/hostTools";
+import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
 import { sshRefusalOf } from "@/lib/ssh/sshHostRefusal";
+import { sessionStartFailureReason } from "@/lib/terminal/terminalRecoveryFailure";
 
 const host = { id: "h1", name: "box", host: "10.0.0.1", port: 22, user: "dev" } as SshHostConfig;
 const at = { host: "10.0.0.1", port: 22, user: "dev" };
@@ -59,6 +63,12 @@ describe("a Host's tools", () => {
 			message: "This host's tools couldn't be downloaded from GitHub.",
 			steps: [{ text: "Check this computer's internet connection, then try again." }],
 		});
+		const said =
+			"This host's tools couldn't be downloaded from GitHub. Check this computer's internet connection, then try again.";
+		// A new agent, one that comes back, and one that moves to another account.
+		expect(quickDispatchFailureMessage(new Error(UNREACHABLE), null)).toBe(said);
+		expect(sessionStartFailureReason(UNREACHABLE)).toBe(said);
+		expect(accountSwitchFailureSentence(new Error(wrapped))).toBe(said);
 		expect(hostToolsFailure("remote_hmux_provision_probe_failed: x")).toBeUndefined();
 	});
 });

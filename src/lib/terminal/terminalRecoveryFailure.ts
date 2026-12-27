@@ -4,6 +4,7 @@ import {
 	isManagedCreateStoreBusy,
 } from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
 export type TerminalRecoveryOperation = "resume" | "recreate";
 
@@ -45,7 +46,7 @@ export function sessionStartFailureReason(detail: string): string {
 		case "agent_runtime_source_not_ended":
 			return t("terminal.recovery.sessionEndUnconfirmed");
 		default:
-			return detail;
+			return hostToolsSentence(detail) ?? detail;
 	}
 }
 

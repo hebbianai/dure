@@ -551,7 +551,7 @@ jobs:
           if [ -d "$RUNNER_TEMP/host-tools" ]; then cp "$RUNNER_TEMP"/host-tools/*.tar.gz "$RUNNER_TEMP/release-assets/"; fi
           # An app that downloads its SSH host programs never leaves here
           # without the files it lists.
-          node ../scripts/host-tools.mjs check src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources "$RUNNER_TEMP/release-assets"
+          node ../scripts/host-tools.mjs check src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources "$RUNNER_TEMP/release-assets" "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-${{ needs.version.outputs.tag }}

@@ -6,7 +6,7 @@ import {
 	sshHostRefusal,
 } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
-import { hostToolsFailure } from "@/lib/ssh/hostTools";
+import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
 
 /** One thing to do about a refused Host, with the command that does it. */
 interface SshRefusalStep {

@@ -3,6 +3,7 @@ import { startStepFailure } from "@/lib/agents/startStepFailure";
 import { startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
 /** The most specific machine code a spawn failure carries: the backend
  *  stage's own error code (e.g. `claude_conversation_host_attach_failed`)
@@ -54,6 +55,8 @@ export function backendIsGoneHere(cause: unknown): boolean {
  *  computer). */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const message = cause instanceof Error ? cause.message : String(cause);
+	const tools = hostToolsSentence(message);
+	if (tools) return tools;
 	const code = quickDispatchFailureCode(cause);
 	const { statusCode, applyCode } = startCodes(cause);
 	const last = statusCode ?? applyCode ?? code;

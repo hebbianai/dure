@@ -7,6 +7,7 @@
 //! when a Host first needs them, and kept in the app's cache. A listed program
 //! leaves here only as bytes that have the listed size and digest.
 
+use crate::release_download::{download, Failure, Limits};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -23,9 +24,7 @@ const MAX_LIST_BYTES: u64 = 16 * 1024;
 const MAX_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
 /// What an archive may have beyond its programs: tar's headers and padding.
 const ARCHIVE_OVERHEAD: u64 = 64 * 1024;
-const REPORT_EVERY: usize = 512 * 1024;
-const CONNECT_WITHIN: Duration = Duration::from_secs(15);
-const SILENT_FOR: Duration = Duration::from_secs(30);
+const DOWNLOAD_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HostTool {
@@ -65,6 +64,16 @@ struct Listed {
 }
 
 impl Listed {
+    /// The digest becomes part of a shell line on the Host.
+    fn valid(&self) -> bool {
+        (1..=MAX_PROGRAM_BYTES).contains(&self.size)
+            && self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
     fn is(&self, bytes: &[u8]) -> bool {
         bytes.len() as u64 == self.size && sha256_hex(bytes) == self.sha256
     }
@@ -234,12 +243,7 @@ impl HostTools {
             .map_err(|_| missing())?;
         let list: List = serde_json::from_slice(&bytes)
             .map_err(|error| format!("host_tools_unavailable: the list for {triple}: {error}"))?;
-        if list.schema_version != 1
-            || list
-                .files
-                .values()
-                .any(|file| file.size == 0 || file.size > MAX_PROGRAM_BYTES)
-        {
+        if list.schema_version != 1 || !list.files.values().all(Listed::valid) {
             return Err(format!(
                 "host_tools_unavailable: the list for {triple} is invalid"
             ));
@@ -344,7 +348,29 @@ impl HostTools {
             self.releases
         );
         let room = list.values().map(|file| file.size).sum::<u64>() + ARCHIVE_OVERHEAD;
-        let archive = tauri::async_runtime::block_on(self.transfer(triple, &url, room))?;
+        let limits = Limits {
+            bytes: room,
+            within: DOWNLOAD_WITHIN,
+        };
+        let progress = |received, total| {
+            let transfer = Transfer {
+                triple: triple.into(),
+                received,
+                total,
+            };
+            *under_way() = Some(transfer.clone());
+            self.say(&transfer, false, None);
+        };
+        let mut archive = Vec::new();
+        // Every caller is on a thread for blocking work, as the SSH calls
+        // around it need; on an async one this would panic.
+        tauri::async_runtime::block_on(download(&url, &limits, progress, &mut archive)).map_err(
+            |failure| match failure {
+                Failure::Unreachable(detail) => unreachable(detail),
+                Failure::TooLarge => wrong("the archive is too large"),
+                Failure::NotWritten(error) => not_kept(error),
+            },
+        )?;
         let programs = unpack(&archive, list, room)?;
         let folder = self.folder(triple);
         std::fs::create_dir_all(&folder).map_err(not_kept)?;
@@ -354,48 +380,6 @@ impl HostTools {
             file.persist(folder.join(name)).map_err(not_kept)?;
         }
         Ok(())
-    }
-
-    async fn transfer(&self, triple: &str, url: &str, room: u64) -> Result<Vec<u8>, String> {
-        // The release redirects to a signed address, which no message repeats.
-        let failed = |error: reqwest::Error| unreachable(error.without_url());
-        // reqwest is built with `rustls-no-provider`; a second install is a
-        // harmless Err.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .https_only(self.releases == RELEASES)
-            .connect_timeout(CONNECT_WITHIN)
-            .read_timeout(SILENT_FOR)
-            .user_agent(concat!("dure/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(failed)?;
-        let mut transfer = Transfer {
-            triple: triple.into(),
-            ..Transfer::default()
-        };
-        self.say(&transfer, false, None);
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(failed)?;
-        transfer.total = response.content_length();
-        let mut archive = Vec::new();
-        let mut reported = 0;
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            if (archive.len() + chunk.len()) as u64 > room {
-                return Err(wrong("the archive is too large"));
-            }
-            archive.extend_from_slice(&chunk);
-            if archive.len() - reported >= REPORT_EVERY {
-                reported = archive.len();
-                transfer.received = reported as u64;
-                *under_way() = Some(transfer.clone());
-                self.say(&transfer, false, None);
-            }
-        }
-        Ok(archive)
     }
 }
 

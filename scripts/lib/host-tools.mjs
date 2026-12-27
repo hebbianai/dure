@@ -1,11 +1,32 @@
 // The SSH Host programs of a release: their names, where a build stages them,
 // and the check that published archives hold what an app lists (#4117).
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { debDataArchive } from "../../cli/lib/deb-archive.mjs";
+
+export const MAC_HOST = "aarch64-apple-darwin";
+const LINUX_HOSTS = Object.freeze(["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]);
+
+/** The platforms a release publishes programs for. A Linux app lists the
+ * Linux ones only. */
+export const HOST_TOOL_TRIPLES = Object.freeze([MAC_HOST, ...LINUX_HOSTS]);
+
+/** The lists among `listed` that a Linux app has. */
+export const linuxHostTools = (listed) =>
+  Object.fromEntries(Object.entries(listed).filter(([triple]) => triple !== MAC_HOST));
+
+/** Refuse staged platforms other than an app's, the Linux one's or the Mac
+ * one's, which publishes the archives. */
+export function requireHostToolTriples(triples, { publishes }) {
+  const expected = publishes ? HOST_TOOL_TRIPLES : LINUX_HOSTS;
+  if (!isDeepStrictEqual([...triples].sort(), [...expected])) {
+    throw new Error(`host_tools_platforms_mismatch: staged ${triples.join(", ") || "none"}, expected ${expected.join(", ")}`);
+  }
+}
 
 /** Each program and its place below the staged `resources`. */
 export const HOST_TOOLS = Object.freeze({
@@ -44,13 +65,34 @@ export function appHostTools(lists) {
     .map(([triple, file]) => [triple, JSON.parse(fs.readFileSync(file, "utf8")).files]));
 }
 
-/** Refuse unless `directory` has one archive for each platform the app lists,
- * no other, and each holds the listed programs. Returns the platforms. */
-export function checkHostToolArchives(lists, directory) {
+/** The lists a finished Debian package carries, by platform. The Linux build
+ * checks that the AppImage it made beside the package has the same (#4117). */
+export function debHostTools(deb) {
+  const { offset, size } = debDataArchive(deb);
+  const data = Buffer.alloc(size);
+  const fd = fs.openSync(deb, "r");
+  try {
+    if (fs.readSync(fd, data, 0, size, offset) !== size) throw new Error("deb_archive_invalid");
+  } finally {
+    fs.closeSync(fd);
+  }
+  const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), "dure-deb-host-tools-"));
+  const lists = "./usr/lib/Dure/resources/hmux-remote";
+  try {
+    // A package without that folder has no lists, which the caller then sees.
+    spawnSync("tar", ["-xzf", "-", "-C", unpacked, lists], { input: data, stdio: ["pipe", "ignore", "ignore"] });
+    return appHostTools(path.join(unpacked, lists));
+  } finally {
+    fs.rmSync(unpacked, { recursive: true, force: true });
+  }
+}
+
+/** Refuse unless `directory` has one archive of `version` for each platform the app lists,
+ * no other, and each holds the listed programs. Returns the lists. */
+export function checkHostToolArchives(lists, directory, version) {
   const listed = appHostTools(lists);
   const archives = fs.readdirSync(directory).filter(isHostToolArchive).sort();
   const triples = Object.keys(listed);
-  const version = /^Dure_host-tools_(\d+\.\d+\.\d+)_/.exec(archives[0] ?? "")?.[1];
   if (!isDeepStrictEqual(archives, triples.map((triple) => hostToolArchive(version, triple)).sort())) {
     throw new Error(`host_tools_archives_mismatch: the app lists ${triples.join(", ") || "none"}, the release has ${archives.join(", ") || "none"}`);
   }
@@ -65,5 +107,5 @@ export function checkHostToolArchives(lists, directory) {
       fs.rmSync(unpacked, { recursive: true, force: true });
     }
   }
-  return triples;
+  return listed;
 }

@@ -13,8 +13,11 @@
 //                            ARCHIVES. Runs after the programs are signed.
 //   pack-for-release         The same into DURE_HOST_TOOLS_ARCHIVES, which only
 //                            a release build sets; any other build does nothing.
-//   check RESOURCES FILES    Refuse unless the archives in FILES hold exactly
-//                            the programs the app with these resources lists.
+//   check RESOURCES FILES VERSION
+//                            Refuse unless the archives of VERSION in FILES
+//                            hold exactly the programs the app with these
+//                            resources lists. On macOS also check how the
+//                            programs for a Mac are signed.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -26,7 +29,10 @@ import {
   HOST_TOOLS_ROOT,
   hostToolArchive,
   listHostTools,
+  MAC_HOST,
+  requireHostToolTriples,
 } from "./lib/host-tools.mjs";
+import { verifyMacosHostTools } from "./lib/macos-distribution-verification.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -37,7 +43,7 @@ export async function packHostTools({ root = repositoryRoot, archives } = {}) {
   fs.rmSync(lists, { recursive: true, force: true });
   const triples = fs.readdirSync(path.join(resources, "hmux-remote"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name).sort();
-  if (triples.length === 0) throw new Error("no SSH Host programs are staged");
+  requireHostToolTriples(triples, { publishes: Boolean(archives) });
   if (archives) fs.mkdirSync(archives);
   for (const triple of triples) {
     const stage = fs.mkdtempSync(path.join(resources, ".host-tools-stage-"));
@@ -75,13 +81,17 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
       console.log("Not a release: the app carries its SSH Host programs itself");
     } else if (release || (command === "pack" && args.length <= 1)) {
       console.log(`Listed the SSH Host programs of ${(await packHostTools({ archives: args[0] })).join(", ")}`);
-    } else if (command === "check" && args.length === 2) {
-      const triples = checkHostToolArchives(path.join(args[0], "hmux-remote"), args[1]);
+    } else if (command === "check" && args.length === 3) {
+      const [resources, files, version] = args;
+      const triples = Object.keys(checkHostToolArchives(path.join(resources, "hmux-remote"), files, version));
+      if (process.platform === "darwin" && triples.includes(MAC_HOST)) {
+        verifyMacosHostTools(path.join(files, hostToolArchive(version, MAC_HOST)));
+      }
       console.log(triples.length > 0
         ? `The archives hold the SSH Host programs the app lists: ${triples.join(", ")}`
         : "The app carries its SSH Host programs itself");
     } else {
-      throw new Error("usage: host-tools.mjs pack [ARCHIVES] | pack-for-release | check RESOURCES FILES");
+      throw new Error("usage: host-tools.mjs pack [ARCHIVES] | pack-for-release | check RESOURCES FILES VERSION");
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

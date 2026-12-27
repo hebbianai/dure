@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { packHostTools } from "./host-tools.mjs";
 import { checkHostToolArchives, HOST_TOOLS, hostToolArchive } from "./lib/host-tools.mjs";
 
-const triples = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"];
+const triples = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
 let root;
 let resources;
 beforeEach(() => {
@@ -43,7 +43,7 @@ test("a release lists every program's size and digest and publishes one archive 
       return [name, { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }];
     })));
   }
-  expect(checkHostToolArchives(lists, archives)).toEqual(triples);
+  expect(Object.keys(checkHostToolArchives(lists, archives, "1.2.3"))).toEqual(triples);
   // The staged programs stay for a build from source.
   expect(fs.existsSync(path.join(resources, HOST_TOOLS.hmux(triples[0])))).toBe(true);
   expect(fs.readdirSync(resources).filter((name) => name.startsWith("."))).toEqual([]);
@@ -57,18 +57,28 @@ test("the release stops for a missing, extra or different archive", async () => 
   const kept = fs.readFileSync(first);
 
   fs.rmSync(first);
-  expect(() => checkHostToolArchives(lists, archives)).toThrow("host_tools_archives_mismatch");
+  expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow("host_tools_archives_mismatch");
   fs.copyFileSync(second, first);
-  expect(() => checkHostToolArchives(lists, archives)).toThrow(`host_tools_digest_mismatch: ${triples[0]}`);
+  expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow(`host_tools_digest_mismatch: ${triples[0]}`);
   fs.writeFileSync(first, kept);
+  expect(() => checkHostToolArchives(lists, archives, "1.2.4")).toThrow("host_tools_archives_mismatch");
   fs.copyFileSync(first, path.join(archives, hostToolArchive("1.2.3", "other")));
-  expect(() => checkHostToolArchives(lists, archives)).toThrow("host_tools_archives_mismatch");
+  expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow("host_tools_archives_mismatch");
+});
+
+test("a staged platform too many or too few stops the build", async () => {
+  // Without archives this is the Linux app's build, which has no Mac programs.
+  await expect(packHostTools({ root })).rejects.toThrow("host_tools_platforms_mismatch");
+  fs.rmSync(path.join(resources, "hmux-remote", triples[0]), { recursive: true });
+  expect(await packHostTools({ root })).toEqual(triples.slice(1));
+  await expect(packHostTools({ root, archives: path.join(root, "archives") })).rejects.toThrow("host_tools_platforms_mismatch");
+  expect(fs.existsSync(path.join(root, "archives"))).toBe(false);
 });
 
 test("an app that carries its programs has no archives", () => {
   const files = path.join(root, "files");
   fs.mkdirSync(files);
-  expect(checkHostToolArchives(path.join(resources, "hmux-remote"), files)).toEqual([]);
+  expect(checkHostToolArchives(path.join(resources, "hmux-remote"), files, "1.2.3")).toEqual({});
   fs.writeFileSync(path.join(files, hostToolArchive("1.2.3", triples[0])), "archive");
-  expect(() => checkHostToolArchives(path.join(resources, "hmux-remote"), files)).toThrow("host_tools_archives_mismatch");
+  expect(() => checkHostToolArchives(path.join(resources, "hmux-remote"), files, "1.2.3")).toThrow("host_tools_archives_mismatch");
 });

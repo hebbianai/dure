@@ -213,6 +213,30 @@ fn a_build_from_source_uses_the_programs_it_staged() {
 }
 
 #[test]
+fn a_list_with_anything_but_a_digest_is_refused_whole() {
+    let _alone = alone();
+    let app = app("http://127.0.0.1:9".into());
+    let list = app
+        .tools
+        .resources
+        .join("hmux-remote")
+        .join(TRIPLE)
+        .join("download.json");
+    let good = std::fs::read_to_string(&list).unwrap();
+    let digest = sha256_hex(b"the runtime");
+    for bad in [
+        digest.to_uppercase(),
+        digest[1..].to_string(),
+        format!("{}; id", &digest[..60]),
+    ] {
+        std::fs::write(&list, good.replace(&digest, &bad)).unwrap();
+        // Also for a program whose own digest is right.
+        let error = app.tools.digest(TRIPLE, HostTool::Hmux).unwrap_err();
+        assert!(error.contains("is invalid"), "{error}");
+    }
+}
+
+#[test]
 fn only_this_versions_tools_stay_on_disk() {
     let _alone = alone();
     let app = app("http://127.0.0.1:9".into());

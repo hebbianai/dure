@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { hostToolsFailure, updateHostTools, useHostToolsNote } from "@/lib/ssh/hostTools";
+import { updateHostTools, useHostToolsNote } from "@/lib/ssh/hostTools";
+import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
 import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
 import type { SshHostConfig } from "@/types";
 

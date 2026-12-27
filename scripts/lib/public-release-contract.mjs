@@ -15,7 +15,14 @@ import {
   releaseCandidateFiles,
   replaceReleaseCargoLock,
 } from "./release-candidate.mjs";
-import { checkHostToolArchives, hostToolArchive, isHostToolArchive } from "./host-tools.mjs";
+import {
+  checkHostToolArchives,
+  debHostTools,
+  HOST_TOOL_TRIPLES,
+  hostToolArchive,
+  isHostToolArchive,
+  linuxHostTools,
+} from "./host-tools.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
 import {
   VERSION_FILES,
@@ -254,10 +261,6 @@ export const LINUX_BACKEND_PAYLOADS = Object.freeze([
 ]);
 
 /** The platforms whose SSH Host programs the macOS app downloads (#4117). */
-const HOST_TOOL_TRIPLES = Object.freeze([
-  "aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
-]);
-
 /** The macOS app's four files; `hostTools` adds the archives of the SSH Host
  * programs, `linux` every Linux package, and `backend` every backend payload,
  * the last two with their updater signatures. The app itself lists the digests
@@ -370,13 +373,13 @@ export function verifyUpdaterSignature(file, encodedKey, encodedSignature) {
 
 /** The archives beside the app hold the SSH Host programs it lists, and an app
  * that lists some has their archives. */
-function checkAppHostTools(directory) {
+function checkAppHostTools(directory, tag) {
   const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-app-"));
   const lists = "Dure.app/Contents/Resources/resources/hmux-remote";
   try {
     // An app without that folder has no lists, which the check then sees.
     spawnSync("tar", ["-xzf", path.resolve(directory, MACOS_ARCHIVE), "-C", unpacked, lists], { stdio: "ignore" });
-    checkHostToolArchives(path.join(unpacked, lists), directory);
+    return checkHostToolArchives(path.join(unpacked, lists), directory, releaseVersion(tag));
   } finally {
     fs.rmSync(unpacked, { recursive: true, force: true });
   }
@@ -414,9 +417,14 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
     publicKey,
     signature,
   );
-  checkAppHostTools(directory);
+  const listed = checkAppHostTools(directory, tag);
   if (linux) {
     const version = releaseVersion(tag);
+    // A repeated half of a release may have built the programs anew.
+    for (const { file } of LINUX_UPDATER_PACKAGES.filter(({ platform }) => platform.endsWith("-deb"))) {
+      if (!isDeepStrictEqual(debHostTools(path.join(directory, file(version))), linuxHostTools(listed)))
+        throw new Error(`host_tools_linux_package_mismatch: ${file(version)}`);
+    }
     for (const entry of LINUX_UPDATER_PACKAGES) {
       const file = entry.file(version);
       const packageSignature = read(`${file}.sig`);

@@ -64,6 +64,7 @@ import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { PROVIDERS } from "@/types";
 
 /** `hostName` is the server the start was for, null for this computer. */
@@ -72,7 +73,7 @@ function launchErrorText(cause: unknown, hostName: string | null): string {
 		return preflightDisplay(cause.preflight).detail ?? cause.message;
 	}
 	if (startFailureDetails(cause)) return quickDispatchFailureMessage(cause, hostName);
-	return cause instanceof Error ? cause.message : String(cause);
+	return hostToolsSentence(cause) ?? (cause instanceof Error ? cause.message : String(cause));
 }
 
 export function WorkNewComposer(props: {

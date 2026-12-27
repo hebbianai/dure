@@ -22,6 +22,7 @@ import {
 	type DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
@@ -117,6 +118,8 @@ export function accountSwitchFailureSentence(
 ): string | undefined {
 	if (failure instanceof AccountSwitchFailure) return failure.sentence;
 	const text = textOf(failure);
+	const tools = hostToolsSentence(text);
+	if (tools) return tools;
 	const worded = WORDED.exec(text);
 	if (worded) return worded[2];
 	if (text === PARKED) return stopped(t("agents.accountSwitch.unfinished"));

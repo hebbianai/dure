@@ -122,6 +122,7 @@ mod process_liveness;
 #[cfg(debug_assertions)]
 mod qa;
 mod quick_message;
+mod release_download;
 mod remote_accounts;
 mod remote_git_checkout_helper;
 mod remote_login;

@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import { t } from "@/lib/i18n";
 import { prepareTrustedSshTarget, remoteHmuxProvision } from "@/lib/ipc/sessions";
-import { errorMessage } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
 import { dialledAddress } from "@/lib/ssh/sshKeyAsks";
 import { formatBytes } from "@/lib/usage/systemResources";
 import type { SshHostConfig } from "@/types";
@@ -39,19 +39,6 @@ export function noteHostTools({ host, port, user, done, received, total, error }
 
 export const followHostTools = () =>
 	listenWhenReady<HostToolsEvent>(HOST_TOOLS_EVENT, ({ payload }) => noteHostTools(payload));
-
-const FAILURE = /host_tools_(unreachable|wrong|not_kept): /;
-const KEYS = { unreachable: "unreachable", wrong: "wrong", not_kept: "notKept" } as const;
-
-/** Why a Host's tools could not be downloaded and what to do, when that is
- *  what `error` reports. */
-export function hostToolsFailure(error: unknown): { message: string; step: string } | undefined {
-	const reason = FAILURE.exec(errorMessage(error))?.[1] as keyof typeof KEYS | undefined;
-	return reason && {
-		message: t(`ssh.hostTools.${KEYS[reason]}`),
-		step: t(`ssh.hostTools.${KEYS[reason]}Step`),
-	};
-}
 
 /** What a Host's row says about its tools; nothing unless they are on their
  *  way or could not be downloaded. */

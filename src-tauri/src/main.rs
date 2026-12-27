@@ -77,6 +77,8 @@ mod resources;
 #[cfg(windows)]
 mod random_token;
 #[cfg(windows)]
+mod release_download;
+#[cfg(windows)]
 mod remote_git_checkout_helper;
 #[cfg(windows)]
 mod remote_platform;

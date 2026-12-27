@@ -66,8 +66,9 @@ describe("Dure remote Hmux provisioning bundle", () => {
     expect(read("src-tauri/src/remote_hmux.rs")).toContain(
       "crate::remote_hmux_install::ensure(app, &account_ssh)?;",
     );
-    expect(read("src-tauri/src/remote_git_checkout_helper.rs")).toContain(
-      'join("resources/remote-git-checkout-helper")',
+    // Where a build from source looks for it; a release lists it (#4117).
+    expect(read("src-tauri/src/host_tools.rs")).toContain(
+      'join("remote-git-checkout-helper").join(triple)',
     );
     expect(read("src-tauri/src/lib.rs")).toContain(
       "remote_git_checkout_helper::prepare_remote_git_checkout_helper",
