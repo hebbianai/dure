@@ -467,6 +467,58 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
     }
 }
 
+/// If the recovery policy or registered accounts cannot be read, a move to
+/// another provider must refuse with a retryable error rather than assuming
+/// no groups exist and letting two personal logins cross a group boundary
+/// (#4643).
+#[tokio::test]
+async fn a_move_to_another_provider_refuses_when_policy_or_accounts_cannot_be_read() {
+    for (case, table) in [
+        ("unreadable policy", "provider_recovery_policies"),
+        ("unreadable accounts", "provider_credential_profiles"),
+    ] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let options =
+            sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+        let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+            .await
+            .unwrap();
+        // Disable foreign-key checks so dropping provider_credential_profiles
+        // succeeds even when child tables reference it.
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query(&format!("DROP TABLE {table}"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::Connection::close(conn).await.unwrap();
+
+        let error = agent_runtime_transition_apply::apply(
+            state,
+            "move-refused-unreadable",
+            go_on_with_codex(&fixture.codex_login),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.disposition,
+            BackendFailureDispositionV1::RetrySame,
+            "{case}"
+        );
+        assert!(
+            error.message.contains("Nothing was stopped or changed."),
+            "{case}: unexpected message: {}",
+            error.message
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
+        assert_eq!(selected_provider(state).await, "claude", "{case}");
+    }
+}
+
 /// The agent stays the same agent: the same conversation, now on Codex in a
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.

@@ -448,17 +448,21 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?;
             // Why a waiting Agent stays on its own account, when it does. A
             // list beside the waits, since a wait entry's keys are exact.
-            let mut held = Vec::new();
-            for wait in &waits {
-                if let Some(reason) = state
+            let wait_attempts: std::collections::HashSet<&str> =
+                waits.iter().map(|wait| wait.attempt_id.as_str()).collect();
+            let held: Vec<_> = if wait_attempts.is_empty() {
+                Vec::new()
+            } else {
+                state
                     .store
-                    .agent_recovery_held(&wait.attempt_id)
+                    .agent_recovery_wait_holds()
                     .await
                     .map_err(store_error)?
-                {
-                    held.push(json!({ "agentId": wait.agent_id, "held": reason }));
-                }
-            }
+                    .into_iter()
+                    .filter(|hold| wait_attempts.contains(hold.attempt_id.as_str()))
+                    .map(|hold| json!({ "agentId": hold.agent_id, "held": hold.reason }))
+                    .collect()
+            };
             // Every Agent a person kept on its account, waiting or not, so a
             // client shows the pin without asking for each Agent.
             let pinned = state

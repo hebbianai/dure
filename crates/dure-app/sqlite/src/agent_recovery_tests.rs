@@ -4676,3 +4676,114 @@ async fn an_unlisted_source_is_not_held_when_switching_is_off() {
     assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
     assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
 }
+
+/// Reading held reasons for 50 waiting Agents on one provider reads that
+/// provider's recovery policy, registered accounts, and account names once
+/// rather than once per waiting Agent (#4643).
+#[tokio::test]
+async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("fifty-waits.sqlite")).await;
+    let profiles = policy().accounts;
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider(),
+                expected_revision: 0,
+                idempotency_key: "fifty-waits-policy".into(),
+                enabled: true,
+                accounts: vec![profiles[0].clone()],
+                continue_after_reset: true,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Org X".into(),
+                    accounts: vec![
+                        profiles[0].profile.reference_id.clone(),
+                        profiles[2].profile.reference_id.clone(),
+                    ],
+                }],
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    for index in 0..50usize {
+        let agent_id = AgentIdV1::new(format!("waiting-agent-{index:02}")).unwrap();
+        store
+            .upsert_agent(&dure_app::AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: provider(),
+                display_name: format!("Waiter {index}"),
+                created_at_ms: 10 + index as i64,
+                updated_at_ms: 10 + index as i64,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                provider_id: provider(),
+                interaction_profile: AgentInteractionProfileV1::NativeCli,
+                execution_profile: profiles[0].execution_profile(),
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 100,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(
+                &dure_app::AgentCheckpointBindingAuthorityV1 {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+                    terminal_epoch: format!("epoch-{index}"),
+                    binding: dure_app::AgentCheckpointSessionBindingV1 {
+                        session_id: format!("session-{index}"),
+                        provider_id: provider(),
+                        provider_conversation_id: Some(format!("conversation-{index}")),
+                    },
+                    updated_at_ms: 100,
+                },
+            )
+            .await
+            .unwrap();
+        let failure = dure_app::AgentNativeTurnFailureV1 {
+            terminal_epoch: format!("epoch-{index}"),
+            attention_id: format!("limit-{index}"),
+            reason: dure_app::AgentTurnFailureReasonV1::UsageLimit,
+            observed_at_ms: 200,
+            turn_completed_count: None,
+            limit_resets_at_ms: Some(1_000_000),
+            source_credential_generation: None,
+        };
+        let attempt = store
+            .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(attempt.resume_at_ms().is_some());
+    }
+
+    let (holds, policy_reads, account_reads, name_reads) =
+        store.wait_holds_with_read_counts().await.unwrap();
+    assert_eq!(holds.len(), 50);
+    assert!(holds.iter().all(|hold| {
+        hold.reason == dure_app::AgentRecoveryHoldV1::OutsideGroup
+            && hold.account.as_deref() == Some(profiles[0].name.as_str())
+    }));
+    assert_eq!(policy_reads, 1, "policy must be read once per provider");
+    assert_eq!(
+        account_reads, 1,
+        "registered accounts must be read once per provider"
+    );
+    assert_eq!(
+        name_reads, 1,
+        "account names must be read once per provider"
+    );
+}

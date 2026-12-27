@@ -98,6 +98,11 @@ each account's organization and plan. Name groups with:
 --groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
 (each put states the groups; omitted means none; default is the provider's own
 login). put warns when a group names an account that is not on --accounts.
+Known limit: groups match logins by account ID (and aliases registered for the
+same profile folder), not by provider account identity. An agent on the
+provider's default login ("default") or on a separate registered profile folder
+signed in to the same provider account is not treated as a member of the group
+unless that login is also named in it.
 A move recovery refuses leaves the agent on its account; status then shows
 held "outside_group" (with heldDetail naming refused accounts and what each
 account in the agent's group needs) or held "other_organization". dure run
@@ -285,7 +290,7 @@ export async function runRecoveryCommand(args, {
         requiredCapabilities: command.requiredCapabilities,
       }, backend.transportOptions);
       let result = response.result;
-      if command.action === "put" {
+      if (command.action === "put") {
         const backendChecked = Array.isArray(result?.warnings);
         const warnings = backendChecked
           ? result.warnings

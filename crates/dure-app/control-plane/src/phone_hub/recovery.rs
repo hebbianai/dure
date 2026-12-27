@@ -12,16 +12,14 @@
 
 use super::chats::BackendChats;
 use super::lead_wait::wait_for_leads;
-use dure_app::{
-    AgentExecutionProfileV1, AgentRecoveryHoldV1, AgentRecoveryStore as _,
-    AgentRuntimeTransitionStore as _, AgentSignedOutSwitchV1,
-};
+use dure_app::{AgentRecoveryHoldV1, AgentRecoveryStore as _, AgentSignedOutSwitchV1};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::SignOutMove;
 use dure_phone_hub::seats::SessionKey;
 use dure_phone_hub::watched_rows::{Recovery, Rest};
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::Duration;
 
 impl AgentRecovery for BackendChats {
@@ -33,7 +31,7 @@ impl AgentRecovery for BackendChats {
         let read = async {
             let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
             let leads = wait_for_leads(&backend, within / 2);
-            let recovery = recovery(&backend.store, super::alerts::now_ms());
+            let recovery = recovery_within(&backend.store, super::alerts::now_ms(), within / 2);
             let (recovery, resting, leads) = tokio::join!(recovery, resting, leads);
             Recovery {
                 resting_sessions: resting.unwrap_or_default(),
@@ -48,6 +46,26 @@ impl AgentRecovery for BackendChats {
 /// Recovery's records at `now_ms`, by Agent id. A list the store cannot
 /// read now is empty.
 pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery {
+    recovery_within(store, now_ms, Duration::from_secs(1)).await
+}
+
+/// Recovery's records at `now_ms`, giving wait hold reasons their own time
+/// limit `reasons_within`: a late reason read leaves `continues_at_ms` and
+/// `sign_out_moves` intact.
+pub(super) async fn recovery_within(
+    store: &SqliteDomainStore,
+    now_ms: u64,
+    reasons_within: Duration,
+) -> Recovery {
+    recovery_with_reasons(store, now_ms, reasons_within, held_reasons(store)).await
+}
+
+async fn recovery_with_reasons(
+    store: &SqliteDomainStore,
+    now_ms: u64,
+    reasons_within: Duration,
+    reasons: impl Future<Output = HashMap<String, (String, Option<String>)>>,
+) -> Recovery {
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
     let sign_out_moves = store
         .agent_signed_out_switches(now)
@@ -57,25 +75,23 @@ pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery
         .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
         .collect();
     let waits = store.agent_recovery_waits().await.unwrap_or_default();
-    let mut continues_at_ms = HashMap::new();
-    let mut held = HashMap::new();
-    for wait in waits {
-        let Ok(resume_at_ms) = u64::try_from(wait.resume_at_ms) else {
-            continue;
-        };
-        let agent_key = wait.agent_id.as_str().to_owned();
-        continues_at_ms.insert(agent_key.clone(), resume_at_ms);
-        if let Ok(Some(reason)) = store.agent_recovery_held(&wait.attempt_id).await {
-            let reason_word = match reason {
-                AgentRecoveryHoldV1::Pinned => "pinned",
-                AgentRecoveryHoldV1::Unlisted => "unlisted",
-                AgentRecoveryHoldV1::OutsideGroup => "outside_group",
-                AgentRecoveryHoldV1::OtherOrganization => "other_organization",
-            };
-            let account = held_account_name(store, &wait.agent_id).await;
-            held.insert(agent_key, (reason_word.to_owned(), account));
-        }
-    }
+    let continues_at_ms: HashMap<String, u64> = waits
+        .into_iter()
+        .filter_map(|wait| {
+            let resume_at_ms = u64::try_from(wait.resume_at_ms).ok()?;
+            Some((wait.agent_id.as_str().to_owned(), resume_at_ms))
+        })
+        .collect();
+    let held = if continues_at_ms.is_empty() {
+        HashMap::new()
+    } else {
+        tokio::time::timeout(reasons_within, reasons)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(agent_id, _)| continues_at_ms.contains_key(agent_id))
+            .collect()
+    };
     Recovery {
         sign_out_moves,
         continues_at_ms,
@@ -84,24 +100,29 @@ pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery
     }
 }
 
-async fn held_account_name(
-    store: &SqliteDomainStore,
-    agent_id: &dure_app::AgentIdV1,
-) -> Option<String> {
-    let selection = store.agent_runtime_selection(agent_id).await.ok()??;
-    let login = &selection.execution_profile;
-    let raw = crate::agent_recovery::account_name_on_store(store, &selection.provider_id, login)
-        .await
-        .ok()
-        .flatten()
-        .or_else(|| match login {
-            AgentExecutionProfileV1::ProviderDefault => None,
-            AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
-                Some(reference_id.clone())
-            }
-        })?;
-    let sanitized = crate::agent_recovery::shown_name(&raw);
-    (!sanitized.is_empty()).then_some(sanitized)
+async fn held_reasons(store: &SqliteDomainStore) -> HashMap<String, (String, Option<String>)> {
+    let Ok(holds) = store.agent_recovery_wait_holds().await else {
+        return HashMap::new();
+    };
+    holds
+        .into_iter()
+        .map(|hold| {
+            let reason_word = match hold.reason {
+                AgentRecoveryHoldV1::Pinned => "pinned",
+                AgentRecoveryHoldV1::Unlisted => "unlisted",
+                AgentRecoveryHoldV1::OutsideGroup => "outside_group",
+                AgentRecoveryHoldV1::OtherOrganization => "other_organization",
+            };
+            let account = hold
+                .account
+                .map(|raw| crate::agent_recovery::shown_name(&raw))
+                .filter(|name| !name.is_empty());
+            (
+                hold.agent_id.as_str().to_owned(),
+                (reason_word.to_owned(), account),
+            )
+        })
+        .collect()
 }
 
 /// The terminal Sessions whose Agent rests. Empty when the store cannot be
@@ -118,5 +139,164 @@ pub(super) fn sign_out_move(switch: AgentSignedOutSwitchV1) -> SignOutMove {
         terminal_epoch: switch.terminal_epoch,
         moving_attention_id: switch.moving_attention_id,
         stopped_attention_id: switch.stopped_attention_id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_app::{
+        AgentCheckpointBindingAuthorityV1, AgentCheckpointSessionBindingV1, AgentIdV1,
+        AgentInteractionProfileV1, AgentNativeTurnFailureV1, AgentRecordV1,
+        AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTurnFailureReasonV1,
+        CatalogStore as _, ProjectIdV1, ProjectRecordV1, ProviderCredentialProfileV1, ProviderIdV1,
+        ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryGroupV1,
+        ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _, WorkspaceIdV1, WorkspaceRecordV1,
+    };
+
+    /// With 50 waiting Agents on one provider, `recovery_within` returns every
+    /// `continues_at_ms` and `held` reason, and a late reason read leaves every
+    /// `continues_at_ms` in place while dropping only `held` (#4643).
+    #[tokio::test]
+    async fn fifty_waiting_agents_keep_continues_at_when_reasons_time_out() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("phone-fifty-waits.sqlite"))
+            .await
+            .unwrap();
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let workspace_id = WorkspaceIdV1::new("workspace-1").unwrap();
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: ProjectIdV1::new("project-1").unwrap(),
+                root_path: "/workspace/project".into(),
+                display_name: "Project".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id: ProjectIdV1::new("project-1").unwrap(),
+                root_path: "/workspace/project".into(),
+                base_commit_sha: None,
+                created_at_ms: 2,
+                updated_at_ms: 2,
+            })
+            .await
+            .unwrap();
+        let account_a = ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                reference_id: "account-a".into(),
+                credential_generation: "gen-a".into(),
+            },
+            name: "Account A".into(),
+        };
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    expected_revision: 0,
+                    idempotency_key: "phone-fifty-waits".into(),
+                    enabled: true,
+                    accounts: vec![account_a.clone()],
+                    continue_after_reset: true,
+                    groups: vec![ProviderRecoveryGroupV1 {
+                        name: "Client X".into(),
+                        accounts: vec!["account-a".into(), "account-b".into()],
+                    }],
+                },
+                100,
+            )
+            .await
+            .unwrap();
+        for index in 0..50usize {
+            let agent_id = AgentIdV1::new(format!("phone-wait-{index:02}")).unwrap();
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    provider_id: provider.clone(),
+                    display_name: format!("Waiter {index}"),
+                    created_at_ms: 10 + index as i64,
+                    updated_at_ms: 10 + index as i64,
+                })
+                .await
+                .unwrap();
+            store
+                .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    provider_id: provider.clone(),
+                    interaction_profile: AgentInteractionProfileV1::NativeCli,
+                    execution_profile: account_a.execution_profile(),
+                    permission_mode: ProviderPermissionModeV1::Default,
+                    model: None,
+                    effort: None,
+                    revision: 1,
+                    selected_by_operation_id: None,
+                    updated_at_ms: 100,
+                })
+                .await
+                .unwrap();
+            store
+                .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    terminal_epoch: format!("epoch-{index}"),
+                    binding: AgentCheckpointSessionBindingV1 {
+                        session_id: format!("session-{index}"),
+                        provider_id: provider.clone(),
+                        provider_conversation_id: Some(format!("conv-{index}")),
+                    },
+                    updated_at_ms: 100,
+                })
+                .await
+                .unwrap();
+            let failure = AgentNativeTurnFailureV1 {
+                terminal_epoch: format!("epoch-{index}"),
+                attention_id: format!("limit-{index}"),
+                reason: AgentTurnFailureReasonV1::UsageLimit,
+                observed_at_ms: 200,
+                turn_completed_count: None,
+                limit_resets_at_ms: Some(1_000_000),
+                source_credential_generation: None,
+            };
+            store
+                .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let complete = recovery_within(&store, 500, Duration::from_secs(2)).await;
+        assert_eq!(complete.continues_at_ms.len(), 50);
+        assert_eq!(complete.held.len(), 50);
+        assert!(complete.held.values().all(|(reason, account)| {
+            reason == "outside_group" && account.as_deref() == Some("Account A")
+        }));
+
+        let started = std::time::Instant::now();
+        let timed_out = recovery_with_reasons(
+            &store,
+            500,
+            Duration::from_millis(20),
+            std::future::pending(),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "late reasons must stop at their own time limit"
+        );
+        assert_eq!(
+            timed_out.continues_at_ms, complete.continues_at_ms,
+            "continues_at_ms must stay intact when reasons time out"
+        );
+        assert!(timed_out.held.is_empty());
     }
 }

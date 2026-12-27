@@ -1994,6 +1994,18 @@ where
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
+        let mut pool = RecoveryPoolObservationV1::default();
+        // Without the registered accounts, aliases of grouped logins cannot be
+        // recognized; set every other account aside for this look rather than
+        // allowing a cross-group move.
+        if !read_registered && !policy.groups.is_empty() {
+            for account in &policy.accounts {
+                if !account.profile.is_login(source) {
+                    pool.set_aside.unusable.push(account.profile.clone());
+                }
+            }
+            return pool;
+        }
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -2003,7 +2015,6 @@ where
                 .await
                 .unwrap_or_default(),
         };
-        let mut pool = RecoveryPoolObservationV1::default();
         if matching.is_some() && !source_login.allows_alternative(source) {
             return pool;
         }

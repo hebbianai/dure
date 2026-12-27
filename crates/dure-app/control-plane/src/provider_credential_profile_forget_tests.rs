@@ -461,6 +461,78 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
     assert!(pool.usage.iter().all(|usage| usage.profile != work));
 }
 
+/// When the recovery policy names groups and registered accounts cannot be
+/// read, `observe_recovery_pool` cannot recognize aliases of grouped logins
+/// and must set every other account aside for that look (#4643).
+#[tokio::test]
+async fn unreadable_registered_accounts_set_aside_every_other_account_when_groups_exist() {
+    let home = Home::with(&["claude-a", "claude-b", "claude-c"]).await;
+    let registry = home.registry();
+    let acc_a = register(&registry, "acc-a", "claude-a").await;
+    let acc_b = register(&registry, "acc-b", "claude-b").await;
+    let acc_c = register(&registry, "acc-c", "claude-c").await;
+    let policy = ProviderRecoveryPolicyV1 {
+        schema_version: 1,
+        provider_id: claude(),
+        revision: 1,
+        enabled: true,
+        accounts: [&acc_a, &acc_b, &acc_c]
+            .into_iter()
+            .map(|profile| ProviderRecoveryAccountV1 {
+                profile: profile.clone(),
+                name: profile.reference_id.clone(),
+            })
+            .collect(),
+        continue_after_reset: false,
+        groups: vec![dure_app::ProviderRecoveryGroupV1 {
+            name: "Org X".into(),
+            accounts: vec!["acc-a".into(), "acc-b".into()],
+        }],
+        activated_at_ms: Some(1),
+        updated_at_ms: 1,
+    };
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(home.store.database_path());
+    let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE provider_credential_profiles")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let source_a = AgentExecutionProfileV1::CredentialReference {
+        reference_id: acc_a.reference_id.clone(),
+        credential_generation: Some(acc_a.credential_generation.clone()),
+    };
+    let observed_from_a = registry
+        .observe_recovery_pool(&source_a, None, None, &policy, NOW_MS)
+        .await;
+    assert_eq!(
+        observed_from_a.set_aside.unusable,
+        vec![acc_b.clone(), acc_c.clone()]
+    );
+
+    let observed_from_default = registry
+        .observe_recovery_pool(
+            &AgentExecutionProfileV1::ProviderDefault,
+            None,
+            None,
+            &policy,
+            NOW_MS,
+        )
+        .await;
+    assert_eq!(
+        observed_from_default.set_aside.unusable,
+        vec![acc_a, acc_b, acc_c]
+    );
+}
+
 /// The lead's condition (3) on #3202: forgetting an account and adding the
 /// same one again leaves an Agent on its old generation no worse off than
 /// the generation fence leaves it today. The folder's marker keeps its

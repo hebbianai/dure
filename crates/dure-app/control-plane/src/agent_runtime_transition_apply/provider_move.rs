@@ -52,28 +52,33 @@ pub(super) async fn admit(
         ));
     }
     let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+    let read_refused = |error: dure_app::DomainStoreErrorV1| {
+        crate::BackendDispatchError::retry_same(
+            &store_error(error),
+            "Could not read the recovery policy or registered accounts to check the group \
+             boundary. Nothing was stopped or changed.",
+        )
+    };
     let source_policy = state
         .store
         .provider_recovery_policy(&source.provider_id)
         .await
-        .ok()
-        .flatten();
+        .map_err(read_refused)?;
     let source_registered = state
         .store
         .provider_credential_profiles(&source.provider_id)
         .await
-        .unwrap_or_default();
+        .map_err(read_refused)?;
     let target_policy = state
         .store
         .provider_recovery_policy(target_provider)
         .await
-        .ok()
-        .flatten();
+        .map_err(read_refused)?;
     let target_registered = state
         .store
         .provider_credential_profiles(target_provider)
         .await
-        .unwrap_or_default();
+        .map_err(read_refused)?;
     let source_organization = state
         .credential_profiles
         .observe_organization(

@@ -425,32 +425,28 @@ pub(crate) async fn account_name_on_store(
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> Result<Option<String>, &'static str> {
-    if let AgentExecutionProfileV1::CredentialReference {
-        credential_generation: Some(generation),
-        ..
-    } = login
-        && let Some(named) = store
+    let names = match login {
+        AgentExecutionProfileV1::CredentialReference {
+            credential_generation: Some(_),
+            ..
+        } => store
             .provider_account_names(provider_id)
             .await
-            .map_err(|_| "agent_recovery_store_failed")?
-            .into_iter()
-            .find(|entry| &entry.credential_generation == generation)
-    {
-        return Ok(Some(named.name));
+            .map_err(|_| "agent_recovery_store_failed")?,
+        _ => Vec::new(),
+    };
+    if let Some(found) = dure_app::resolve_account_name(&names, None, login) {
+        return Ok(Some(found));
     }
     let policy = store
         .provider_recovery_policy(provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => None,
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
-            .iter()
-            .flat_map(|policy| &policy.accounts)
-            .find(|account| &account.profile.reference_id == reference_id)
-            .map(|account| account.name.clone()),
-    };
-    Ok(name)
+    Ok(dure_app::resolve_account_name(
+        &names,
+        policy.as_ref(),
+        login,
+    ))
 }
 
 /// What a move to another account ends, so the resumed conversation neither

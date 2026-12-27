@@ -3,13 +3,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
-    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
-    AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
-    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryPolicyV1,
+    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentNativeFailureObservationV1,
+    AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
+    AgentRecoveryAttemptV1, AgentRecoveryHeldWaitV1, AgentRecoveryHoldV1, AgentRecoveryPinV1,
+    AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
+    AgentRuntimeSelectionV1, AgentSignedOutSwitchV1, AgentStartTurnIntentV1,
+    AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1, DomainStoreFuture,
+    ProviderAccountNameV1, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryPolicyV1,
     WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
@@ -1398,6 +1399,217 @@ async fn signed_out_switches_on(
     Ok(switches.into_values().collect())
 }
 
+/// Per-provider cache for resolving wait hold reasons and account names with
+/// at most one read per provider across any number of waiting Agents.
+#[derive(Default)]
+struct WaitHoldCache {
+    policies: HashMap<ProviderIdV1, Option<ProviderRecoveryPolicyV1>>,
+    accounts: HashMap<ProviderIdV1, RegisteredAccounts>,
+    names: HashMap<ProviderIdV1, Vec<ProviderAccountNameV1>>,
+    #[cfg(test)]
+    policy_reads: usize,
+    #[cfg(test)]
+    account_reads: usize,
+    #[cfg(test)]
+    name_reads: usize,
+}
+
+impl WaitHoldCache {
+    async fn policy_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Option<&ProviderRecoveryPolicyV1>, DomainStoreErrorV1> {
+        if !self.policies.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.policy_reads += 1;
+            }
+            let policy = crate::provider_recovery::read_on(connection, provider_id).await?;
+            self.policies.insert(provider_id.clone(), policy);
+        }
+        Ok(self.policies.get(provider_id).and_then(Option::as_ref))
+    }
+
+    async fn accounts_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&RegisteredAccounts, DomainStoreErrorV1> {
+        if !self.accounts.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.account_reads += 1;
+            }
+            let accounts = RegisteredAccounts::read_on(connection, provider_id).await?;
+            self.accounts.insert(provider_id.clone(), accounts);
+        }
+        Ok(self.accounts.get(provider_id).expect("inserted above"))
+    }
+
+    async fn names_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&[ProviderAccountNameV1], DomainStoreErrorV1> {
+        if !self.names.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.name_reads += 1;
+            }
+            let names = crate::provider_account_names::read_on(connection, provider_id).await?;
+            self.names.insert(provider_id.clone(), names);
+        }
+        Ok(self.names.get(provider_id).expect("inserted above"))
+    }
+}
+
+/// Derives the hold reason for `attempt` using per-provider cached policy and
+/// registered accounts. Shared by single-attempt and bulk wait-hold reads.
+async fn held_on_cache(
+    connection: &mut SqliteConnection,
+    cache: &mut WaitHoldCache,
+    attempt: &AgentRecoveryAttemptV1,
+    pin: Option<&AgentRecoveryPinV1>,
+) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
+    let held = attempt.held();
+    // A stopped attempt keeps the reason it stopped for, except that group
+    // boundary holds are derived from the policy's groups with no extra stored
+    // field.
+    if held == Some(AgentRecoveryHoldV1::Unlisted) && attempt.stopped().is_none() {
+        let provider_id = attempt.provider_id();
+        let policy = cache.policy_on(connection, provider_id).await?.cloned();
+        let login = cache
+            .accounts_on(connection, provider_id)
+            .await?
+            .login(attempt.source_execution_profile());
+        return Ok(AgentRecoveryHoldV1::kept(
+            pin,
+            policy.as_ref(),
+            login.profile(),
+        ));
+    }
+    if matches!(held, Some(AgentRecoveryHoldV1::OtherOrganization) | None)
+        && attempt.target().is_none()
+    {
+        let provider_id = attempt.provider_id();
+        let policy = cache
+            .policy_on(connection, provider_id)
+            .await?
+            .filter(|policy| policy.enabled && !policy.groups.is_empty())
+            .cloned();
+        if let Some(policy) = policy {
+            let accounts = cache.accounts_on(connection, provider_id).await?;
+            let registered = accounts.profiles(provider_id);
+            let login = accounts.login(attempt.source_execution_profile());
+            let refused_by_group = attempt.other_organization_targets().iter().any(|t| {
+                !policy.group_allows(&registered, login.profile(), &t.execution_profile())
+            });
+            if refused_by_group {
+                return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+            }
+            // Every other account in the Agent's own group is off the recovery
+            // list, even when no outside account was listed.
+            if held.is_none() && policy.in_group(login.profile(), &registered) {
+                let mates = policy.group_mates(login.profile(), &registered);
+                if !mates.is_empty()
+                    && mates
+                        .iter()
+                        .all(|mate| !policy.is_account_listed(mate, &registered))
+                {
+                    return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+                }
+            }
+        }
+    }
+    Ok(held)
+}
+
+async fn wait_holds_on(
+    connection: &mut SqliteConnection,
+    cache: &mut WaitHoldCache,
+) -> Result<Vec<AgentRecoveryHeldWaitV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT recoveries.record_json, pins.pinned, pins.pinned_at_ms, selections.selection_json \
+        FROM agent_recoveries AS recoveries \
+        LEFT JOIN agent_recovery_pins AS pins ON pins.agent_id = recoveries.agent_id \
+        LEFT JOIN agent_runtime_selections AS selections ON selections.agent_id = recoveries.agent_id \
+        WHERE {UNFINISHED} AND json_type(recoveries.record_json, '$.resumeAtMs') = 'integer' \
+        ORDER BY recoveries.agent_id, recoveries.attempt_id"
+    )))
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+    let mut holds = Vec::new();
+    for row in rows {
+        let source: String = row.get("record_json");
+        let attempt = decode(&source)?;
+        if attempt.resume_at_ms().is_none() || attempt.repairs_passing_fault() {
+            continue;
+        }
+        let pin = row
+            .get::<Option<bool>, _>("pinned")
+            .map(|_| crate::agent_recovery_pin::choice(&row));
+        let Some(reason) = held_on_cache(connection, cache, &attempt, pin.as_ref()).await? else {
+            continue;
+        };
+        let selection_json: Option<String> = row.get("selection_json");
+        let account = if let Some(selection) = selection_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<AgentRuntimeSelectionV1>(json).ok())
+        {
+            let login = &selection.execution_profile;
+            let policy = cache
+                .policy_on(connection, &selection.provider_id)
+                .await?
+                .cloned();
+            let names = match login {
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation: Some(_),
+                    ..
+                } => cache.names_on(connection, &selection.provider_id).await?,
+                _ => &[],
+            };
+            dure_app::resolve_account_name(names, policy.as_ref(), login).or_else(|| match login {
+                AgentExecutionProfileV1::ProviderDefault => None,
+                AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
+                    Some(reference_id.clone())
+                }
+            })
+        } else {
+            None
+        };
+        holds.push(AgentRecoveryHeldWaitV1 {
+            agent_id: attempt.agent_id().clone(),
+            attempt_id: attempt.attempt_id().to_owned(),
+            reason,
+            account,
+        });
+    }
+    Ok(holds)
+}
+
+#[cfg(test)]
+impl SqliteDomainStore {
+    pub(crate) async fn wait_holds_with_read_counts(
+        &self,
+    ) -> Result<(Vec<AgentRecoveryHeldWaitV1>, usize, usize, usize), DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+        let mut cache = WaitHoldCache::default();
+        let holds = wait_holds_on(&mut connection, &mut cache).await?;
+        Ok((
+            holds,
+            cache.policy_reads,
+            cache.account_reads,
+            cache.name_reads,
+        ))
+    }
+}
+
 impl AgentRecoveryStore for SqliteDomainStore {
     fn agent_recovery_pin<'a>(
         &'a self,
@@ -1484,53 +1696,15 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
                 return Ok(None);
             };
-            let held = attempt.held();
-            // A stopped attempt keeps the reason it stopped for, except that
-            // group boundary holds are derived from the policy's groups with
-            // no extra stored field.
-            if held == Some(AgentRecoveryHoldV1::Unlisted) && attempt.stopped().is_none() {
-                return kept_on(
-                    &mut connection,
-                    attempt.agent_id(),
-                    attempt.provider_id(),
-                    attempt.source_execution_profile(),
-                )
-                .await;
-            }
-            if matches!(held, Some(AgentRecoveryHoldV1::OtherOrganization) | None)
-                && attempt.target().is_none()
+            let pin = if attempt.held() == Some(AgentRecoveryHoldV1::Unlisted)
+                && attempt.stopped().is_none()
             {
-                let policy =
-                    crate::provider_recovery::read_on(&mut connection, attempt.provider_id())
-                        .await?;
-                if let Some(policy) =
-                    policy.filter(|policy| policy.enabled && !policy.groups.is_empty())
-                {
-                    let accounts =
-                        RegisteredAccounts::read_on(&mut connection, attempt.provider_id()).await?;
-                    let registered = accounts.profiles(attempt.provider_id());
-                    let login = accounts.login(attempt.source_execution_profile());
-                    let refused_by_group = attempt.other_organization_targets().iter().any(|t| {
-                        !policy.group_allows(&registered, login.profile(), &t.execution_profile())
-                    });
-                    if refused_by_group {
-                        return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
-                    }
-                    // Every other account in the Agent's own group is off the
-                    // recovery list, even when no outside account was listed.
-                    if held.is_none() && policy.in_group(login.profile(), &registered) {
-                        let mates = policy.group_mates(login.profile(), &registered);
-                        if !mates.is_empty()
-                            && mates
-                                .iter()
-                                .all(|mate| !policy.is_account_listed(mate, &registered))
-                        {
-                            return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
-                        }
-                    }
-                }
-            }
-            Ok(held)
+                crate::agent_recovery_pin::read_on(&mut connection, attempt.agent_id()).await?
+            } else {
+                None
+            };
+            let mut cache = WaitHoldCache::default();
+            held_on_cache(&mut connection, &mut cache, &attempt, pin.as_ref()).await
         })
     }
 
@@ -1657,6 +1831,18 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 }
             }
             Ok(waits)
+        })
+    }
+
+    fn agent_recovery_wait_holds(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryHeldWaitV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+            let mut cache = WaitHoldCache::default();
+            wait_holds_on(&mut connection, &mut cache).await
         })
     }
 
