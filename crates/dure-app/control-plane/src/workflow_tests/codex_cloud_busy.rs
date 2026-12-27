@@ -59,6 +59,9 @@ if [ "$4" != resume ]; then
   exit 1
 fi
 while [ -f "$0.running" ]; do sleep 0.01; done
+if [ -f "$0.answer" ]; then
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"The answer"}}'
+fi
 echo '{"type":"turn.completed"}'
 "#;
 
@@ -238,6 +241,98 @@ async fn queued_before_loss_three_refusals_keep_the_first_message_ahead_and_deli
             .collect::<Vec<_>>(),
         ["First", "next", "last"]
     );
+}
+
+/// What the conversation says of its lost turn: what the parent is told, and
+/// whether the agent reads as working.
+async fn lost_reading(chat: &Cloud) -> (bool, bool) {
+    let page = chat.page().await;
+    let reading = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
+    (reading.client_exit.is_some(), reading.activity.working)
+}
+
+/// Drives the conversation until the cloud has answered Dure's question.
+async fn hear_the_answer(chat: &Cloud) {
+    chat.step().await;
+    assert_eq!(chat.waiting().await.len(), 1);
+    for delay in [31, 61] {
+        chat.step().await;
+        assert_eq!(chat.waiting().await.len(), 1, "the thread still works");
+        assert_eq!(lost_reading(chat).await, (false, true));
+        elapse(delay).await;
+    }
+    chat.flag("answer");
+    chat.flag("free");
+    chat.step().await;
+    chat.idle().await;
+    assert!(chat.waiting().await.is_empty());
+    let reading =
+        crate::agent_conversation_outcome::ConversationOutcome::from_page(&chat.page().await);
+    assert_eq!(
+        reading.turn_completed.unwrap().final_response.as_deref(),
+        Some("The answer")
+    );
+    assert!(reading.client_exit.is_none());
+    assert!(reading.activity.quiescent);
+    let heard = chat.read("heard");
+    assert_eq!(heard.matches("Repeat your final answer").count(), 1);
+    chat.step().await;
+    chat.idle().await;
+    assert_eq!(chat.read("heard"), heard, "it is asked once");
+}
+
+#[tokio::test]
+async fn a_lost_turn_reads_as_working_until_its_answer_arrives() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    assert_eq!(lost_reading(&chat).await, (false, true));
+    hear_the_answer(&chat).await;
+}
+
+#[tokio::test]
+async fn a_turn_a_restart_cut_off_brings_its_answer() {
+    let mut chat = Cloud::new().await;
+    chat.restart().await;
+    chat.idle().await;
+    assert_eq!(lost_reading(&chat).await, (false, true));
+    hear_the_answer(&chat).await;
+}
+
+#[tokio::test]
+async fn withdrawing_the_question_for_a_lost_answer_reports_the_loss() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    chat.step().await;
+    let waiting = chat.waiting().await;
+    chat.state
+        .agent_conversations
+        .dispatch(
+            "agent_conversation.cancel_queued_turn",
+            &json!({"schemaVersion":1,"interactionSessionId":chat.binding.interaction_session_id,
+            "clientMessageId":waiting[0]}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lost_reading(&chat).await, (true, false));
+    chat.step().await;
+    assert!(chat.waiting().await.is_empty(), "it is not asked again");
+}
+
+#[tokio::test]
+async fn an_answer_lost_twice_is_reported_and_not_asked_for_again() {
+    let mut chat = Cloud::new().await;
+    chat.lose().await;
+    chat.flag("free");
+    chat.flag("running");
+    chat.step().await;
+    chat.step().await;
+    assert!(chat.page().await.active_turn.is_some());
+    chat.restart().await;
+    chat.idle().await;
+    assert_eq!(lost_reading(&chat).await, (true, false));
+    chat.step().await;
+    assert!(chat.waiting().await.is_empty());
 }
 
 #[tokio::test]
