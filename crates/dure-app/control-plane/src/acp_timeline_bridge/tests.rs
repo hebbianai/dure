@@ -389,6 +389,8 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     until_agent(&acp, |agent| agent.prompt.is_some()).await;
     acp.update(reply("step-1", "I will start"));
     acp.update(failure("step-2", QUOTA));
+    acp.update(reply("step-2", ""));
+    acp.update(unnamed(""));
     acp.end_prompt(end_turn()).await;
     let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
     assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
@@ -460,6 +462,62 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
     assert_eq!(turn_ends(&page)[3], "TurnFailed provider_error");
     assert_eq!(said(&page)[9..], ["User: Prompt 4", failed.as_str()]);
+}
+
+/// A warning the timeline holds as live text, replayed whole to a reattach,
+/// is shown once when the turn goes on after it.
+#[tokio::test]
+async fn a_replayed_warning_the_timeline_holds_is_shown_once() {
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("step-1", "\n⚠ Care"));
+    acp.update(reply("step-1", "ful\n"));
+    until(&service, &binding, |page| {
+        page.live_text
+            .iter()
+            .any(|text| text.text == "\n⚠ Careful\n")
+    })
+    .await;
+    attached.handler.abort();
+    drop((attached, acp));
+    let current = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = Agent {
+        replay: vec![prompted("Prompt 1"), failure("step-1", "Careful")],
+        receipts: BTreeMap::from([("client-1".into(), json!({"status": "pending"}))]),
+        ..Agent::in_mode("default")
+    };
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &current,
+        "again.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let _attached = attached.unwrap();
+    acp.update(reply("step-2", "Done"));
+    acp.agent().receipts.insert(
+        "client-1".into(),
+        json!({"status": "answered", "answer": {"result": {"stopReason": "end_turn"}}}),
+    );
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    assert_eq!(
+        said(&page),
+        [
+            "User: Prompt 1",
+            "Assistant: \n⚠ Careful\n",
+            "Assistant: Done"
+        ]
+    );
 }
 
 /// A turn is one prompt, and the agent's answer to it ends the turn. What

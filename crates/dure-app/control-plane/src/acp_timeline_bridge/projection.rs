@@ -123,6 +123,10 @@ impl Projection {
         let update = &params["update"];
         let shown = update.get("sessionUpdate").and_then(Value::as_str);
         let mut changes = match shown {
+            // A replay leaves out empty chunks, so the live stream does too.
+            Some("agent_message_chunk" | "agent_thought_chunk") if chunk_text(update).is_none() => {
+                return Ok(Vec::new());
+            }
             Some(
                 "agent_message_chunk"
                 | "agent_thought_chunk"
@@ -203,7 +207,10 @@ impl Projection {
         if let Some(open) = &mut self.open {
             open.cover = 0;
         }
-        self.live.clear();
+        // A kept failure that becomes text may be text the store holds.
+        if self.failure.is_none() {
+            self.live.clear();
+        }
     }
 
     /// Ends the open stream, whose text becomes its row.
@@ -250,12 +257,7 @@ impl Projection {
         replayed: bool,
         at: i64,
     ) -> Result<Vec<Change>, Error> {
-        // A replay leaves out empty chunks, so the live stream does too.
-        let Some(text) = update
-            .pointer("/content/text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-        else {
+        let Some(text) = chunk_text(update) else {
             return Ok(Vec::new());
         };
         // An agent that names no message writes one per turn and kind.
@@ -411,13 +413,21 @@ impl Projection {
     }
 }
 
+/// The text of a message or thought chunk that has any.
+fn chunk_text(update: &Value) -> Option<&str> {
+    let text = update.pointer("/content/text")?.as_str()?;
+    (!text.is_empty()).then_some(text)
+}
+
 /// What a message says of the failure that ended its turn. agy 1.6.4 answers
 /// such a turn's prompt with `end_turn`, as any other's, and types the failure
 /// nowhere: it writes a last message, whole in one chunk, of a warning sign
 /// and the words on a line of their own (#1925).
 fn failure_words(update: &Value) -> Option<&str> {
-    let text = update.pointer("/content/text")?.as_str()?;
-    let words = text.strip_prefix("\n⚠ ")?.strip_suffix('\n')?.trim();
+    let words = chunk_text(update)?
+        .strip_prefix("\n⚠ ")?
+        .strip_suffix('\n')?
+        .trim();
     (!words.is_empty()).then_some(words)
 }
 
