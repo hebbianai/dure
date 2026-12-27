@@ -4,8 +4,9 @@ import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
-import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { type LatestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { credentialSwitcherLabel } from "@/lib/agents/credentialSwitcherLabel";
 import type { Agent } from "@/types";
@@ -30,10 +31,11 @@ export function useWorkFailedTurnSwitch(
 	readonly confirmation?: ReactNode;
 	readonly dialog: ReactNode;
 } {
-	const { switcher, recoveryGroupAllows, transitioning, confirmation, dialog } =
+	const { switcher, recoveryGroupAllows, transitioning, confirmation, dialog, choiceOf } =
 		useWorkAccountSwitch(agent, failure?.createdAtMs);
 	const accounts = switcher?.accounts ?? [];
 	const currentId = switcher?.currentAccount?.id;
+	const failedTurn = withChosenLogin(failure, agent.provider, choiceOf);
 	const automaticPool = accounts.filter(
 		(account) =>
 			account.id === currentId || recoveryGroupAllows(currentId, account.id),
@@ -43,16 +45,17 @@ export function useWorkFailedTurnSwitch(
 		currentCredentialId: currentId,
 		model,
 		pool: accounts,
-		failure,
+		failure: failedTurn,
 		fallbackResetAtMs,
 	});
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
+		backendProfileId: agentManagerBackendProfileId(agent),
 		provider: agent.provider,
 		currentCredentialId: currentId,
 		model: model ?? limit?.model,
 		pool: automaticPool,
-		failure,
+		failure: failedTurn,
 	});
 	const answer = episode?.result;
 	// A switch from any other place that answered the failure since outdates

@@ -8,6 +8,7 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_spawn_preview::{Need, candidate};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 #[derive(Deserialize)]
@@ -53,6 +54,10 @@ impl Get {
 struct Read {
     schema_version: u16,
     agent_id: AgentIdV1,
+    /// Also name the account a person's move at a limit goes to. That looks at
+    /// every listed login, so only a caller that offers the move asks.
+    #[serde(default)]
+    suggest: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +103,43 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
         DomainStoreErrorV1::InvalidRecord { .. } => "provider_recovery_request_invalid".into(),
         _ => "provider_recovery_store_failed".into(),
     }
+}
+
+/// The listed account a move of `agent` from its own takes first; none where
+/// Dure may not choose or finds none in time.
+async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCredentialProfileV1> {
+    let selection = state
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .ok()
+        .flatten()?;
+    let now = now_ms().ok()?;
+    let (provider, login) = (&selection.provider_id, &selection.execution_profile);
+    let models = [selection
+        .model
+        .as_ref()
+        .map(|model| model.as_str().to_owned())];
+    let model = models[0].as_deref();
+    let lookup = async {
+        // The target needs room in the window this login has used up.
+        let window = state
+            .credential_profiles
+            .observe_profile_login(provider, login, now)
+            .await
+            .and_then(|login| login.launch_limit(model, now));
+        let limit = window.as_ref().map(|window| (window, &models[..]));
+        let need = Need::Move {
+            agent,
+            limit,
+            offered: None,
+        };
+        candidate(state, provider, login, model, now, need).await
+    };
+    tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
+        .await
+        .ok()?
+        .map(|account| account.profile)
 }
 
 pub(crate) async fn invoke(
@@ -361,6 +403,9 @@ pub(crate) async fn invoke(
             }
             if let Some(held_detail) = held_detail {
                 result["heldDetail"] = json!(held_detail);
+            }
+            if request.suggest {
+                result["suggestion"] = json!(suggested(state, &request.agent_id).await);
             }
             Ok(result)
         }

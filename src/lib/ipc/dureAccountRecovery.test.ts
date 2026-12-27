@@ -488,6 +488,23 @@ it("reads why recovery holds an agent and every move it made", async () => {
 	});
 });
 
+it("reads the account a move at the limit takes first, or that the backend names none", async () => {
+	const profile = { schemaVersion: 1, providerId: "codex", referenceId: "home", credentialGeneration: "generation-1" };
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(envelope({ suggestion: profile }))
+		.mockResolvedValueOnce(envelope({ suggestion: null }))
+		.mockResolvedValueOnce(envelope({}));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.suggestion("agent-1")).resolves.toMatchObject({ referenceId: "home" });
+	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
+		operation: "agent_recovery.read",
+		body: { schemaVersion: 1, agentId: "agent-1", suggest: true },
+	});
+	await expect(client.suggestion("agent-1")).resolves.toBeNull();
+	await expect(client.suggestion("agent-1")).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
+});
+
 it("reads an agent on an account not on the recovery list as kept there", async () => {
 	const unpinned = { agentId: "agent-1", pinned: false, pinnedAtMs: null };
 	const invoke = vi

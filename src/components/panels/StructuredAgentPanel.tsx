@@ -76,7 +76,7 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
-import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { latestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { providerMoveTarget } from "@/lib/agents/providerMove";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
@@ -433,9 +433,10 @@ export function StructuredAgentPanel({
 	const pageRecovery = "page" in session ? session.page?.recovery : undefined;
 	// Why recovery keeps this conversation on its account and every move it
 	// made, read again whenever the conversation's recovery moves on.
+	const backendProfileId = agentRuntimeTransitionBackendProfileId(agent, project);
 	const recoveryRead = useAgentRecoveryRead(
 		agent.id,
-		agentRuntimeTransitionBackendProfileId(agent, project),
+		backendProfileId,
 		recoveryReadRevision(pageRecovery),
 	);
 	const accountName = useAgentAccountName(agent);
@@ -461,12 +462,13 @@ export function StructuredAgentPanel({
 			}
 		: undefined;
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
+	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel,
 		pool: accountPool,
-		failure: turnFailure,
+		failure: failedTurn,
 	});
 	// Automatic account suggestions stay inside the recovery group boundary:
 	// an account named in a group shares agents only with its group mates,
@@ -490,6 +492,7 @@ export function StructuredAgentPanel({
 		requestProviderMove,
 	} = useUsageLimitHandoff({
 		agentId: agent.id,
+		backendProfileId,
 		provider: agent.provider,
 		recovery: pageRecovery,
 		held,
@@ -498,7 +501,7 @@ export function StructuredAgentPanel({
 		currentCredentialId: currentAccount?.id,
 		model: launchModel ?? limit?.model,
 		pool: handoffPool,
-		failure: turnFailure,
+		failure: failedTurn,
 		performAccountSwitch,
 		...(moveTarget &&
 			moveTargetPool.length > 0 && {

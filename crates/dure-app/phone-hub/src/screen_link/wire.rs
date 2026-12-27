@@ -58,6 +58,10 @@ pub const CHAT_WATCH: &str = "chat-watch";
 /// What agents on a server say to the person, read or answered there (#2824).
 pub const SERVER_MESSAGES: &str = "server-messages";
 pub const SERVER_MESSAGES_WATCH: &str = "server-messages-watch";
+/// No stream of its own: a [`SERVER_MESSAGES`] question may say what the phone
+/// reads of a message (`reads`). An app that doesn't list it refuses one that
+/// does.
+pub const SERVER_MESSAGES_READS: &str = "server-messages-reads";
 /// A phone's answer to a server key that waits on the person.
 pub const SSH_KEY_ANSWER: &str = "ssh-key-answer";
 /// A phone's answer to whether a provider may trust a folder.

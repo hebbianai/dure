@@ -3,7 +3,7 @@ import { AccountSharingDialog } from "@/components/agents/AccountSharingDialog";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
-import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
+import { type AgentAccountChoices, useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
@@ -96,6 +96,8 @@ export interface AgentAccountSwitch {
 	/** The accounts dialog the switcher opens, while it is open. */
 	readonly dialog: ReactNode;
 	readonly confirmation?: ReactNode;
+	/** The switcher's account any ID of its login names. */
+	readonly choiceOf: AgentAccountChoices["choiceOf"];
 }
 
 /** A switch that waits for the person to agree that accounts share. */
@@ -422,6 +424,7 @@ export function useAgentAccountSwitch({
 			: undefined;
 
 	return {
+		choiceOf: accountChoices.choiceOf,
 		confirmation: busyChat && (
 			<InlineConfirmRow
 				wholeQuestion
