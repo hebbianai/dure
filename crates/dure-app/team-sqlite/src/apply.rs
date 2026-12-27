@@ -85,6 +85,14 @@ impl Writer<'_> {
                 sql::SET_ASK.write_one(self.connection, values)?;
                 self.keep_open(conversation, *seq, Some(ask))
             }
+            Change::SetReplacedBy {
+                conversation,
+                seq,
+                by,
+            } => {
+                let values = params![conversation.as_str(), bound(*seq), by.map(bound)];
+                sql::SET_REPLACED_BY.write_one(self.connection, values)
+            }
             Change::DeleteMessage {
                 conversation,
                 seq,
@@ -299,6 +307,7 @@ impl Writer<'_> {
             message.signed.as_ref().map(row::json).transpose()?,
             message.ask.as_ref().map(row::json).transpose()?,
             message.answers.as_ref().map(row::json).transpose()?,
+            message.replaces.as_ref().map(row::json).transpose()?,
         ];
         sql::ADD_MESSAGE.write_one(self.connection, values)?;
         // Each file it carries is one that waited for it, in its order.

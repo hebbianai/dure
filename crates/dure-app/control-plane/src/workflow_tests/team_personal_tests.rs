@@ -128,6 +128,7 @@ pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
         client_id: client(id),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

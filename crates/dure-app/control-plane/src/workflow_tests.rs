@@ -103,6 +103,7 @@ mod native_group_limit_tests;
 mod native_limit_dialog_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
+mod notice_versions_tests;
 mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;

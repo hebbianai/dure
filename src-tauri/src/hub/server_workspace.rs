@@ -316,6 +316,7 @@ fn answers(command: &Command) -> bool {
             client_id: _,
             ask: None,
             answers,
+            replaces: None,
             signed,
         } => {
             thread.is_none()

@@ -214,6 +214,7 @@ impl Opened {
             client_id: client_id.clone(),
             ask: ask.map(Box::new),
             answers: None,
+            replaces: None,
             signed: None,
         };
         let post = match outgoing(&post) {

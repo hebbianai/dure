@@ -1919,6 +1919,19 @@ you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
 
+When you send a file again because it changed, say which message it replaces:
+the receipt of a message with files gives its number.
+
+```sh
+dure notify --replaces 41 --file ./plan.png -- "The legend is under the chart now"
+```
+
+The person sees the newest version, with the earlier ones folded under it, so
+your words say what changed. Any version's number will do: the newest one is
+replaced. It is quiet unless the person wrote after the version it replaces.
+Only messages of yours with files are replaced, not a question or your final
+response.
+
 When work on the person's message takes more than a minute, first say what you
 are doing with `dure notify --progress -- "Running the full check, about four
 minutes"`. It changes one quiet line in the conversation, with no

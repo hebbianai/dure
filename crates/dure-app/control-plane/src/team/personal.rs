@@ -45,7 +45,7 @@ mod route;
 mod secret;
 mod stretch;
 
-pub(crate) use direct::{Due, Said};
+pub(crate) use direct::{Due, Said, Versions};
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading, UNCONFIRMED};
 pub(crate) use secret::{Offered, SecretState};
