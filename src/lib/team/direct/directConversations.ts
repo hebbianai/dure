@@ -87,6 +87,7 @@ export interface DirectConversationsState {
 /** A backend's workspace, with the client that reads and writes there. */
 interface DirectWorkspace extends PersonalWorkspaceFacts {
 	client: TeamClient;
+	directWith?: true;
 	/** The way for files; absent while that backend keeps none. */
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
@@ -194,6 +195,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	/** The client of the workspace the backend says it has. */
 	const enter = ({
 		workspace: facts,
+		directWith,
 		files,
 		answers,
 		decisions,
@@ -203,7 +205,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		const calls = options.calls(profile, person);
 		const filesNow = files ? createWorkspaceFiles(calls) : undefined;
 		const decided = (held?: ProjectDecisions) => (decisions ? (held ?? createProjectDecisions(calls)) : undefined);
-		if (workspace?.organization === organization && workspace.person === person) {
+		if (workspace?.organization === organization && workspace.person === person && workspace.directWith === directWith) {
 			// One that was updated may keep files since, answers and decisions.
 			workspace.files = filesNow;
 			workspace.answers = answers;
@@ -211,7 +213,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			workspace.secrets = secrets;
 			return workspace;
 		}
-		// Another workspace than before: nothing read of that one is in it.
+		// A change of identity or lookup support starts a fresh list.
 		rows = [];
 		next = undefined;
 		heard.clear();
@@ -228,17 +230,15 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			visible: () => visibility.visible() && !run?.timer && !run?.checking,
 			onVisible: (seen) => visibility.onChange(seen),
 		});
-		// A server is asked less than the view of a conversation reads.
-		const shown =
-			profile === LOCAL_BACKEND_PROFILE
-				? { client: personal }
-				: serverWorkspaceClient(personal, {
-						person,
-						held: () => rows.length,
-						files: () => workspace?.files !== undefined,
-					});
-		asks = { client: personal, relist: "relist" in shown ? shown.relist : undefined };
-		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided(), secrets };
+		const shown = serverWorkspaceClient(personal, {
+			person,
+			local: profile === LOCAL_BACKEND_PROFILE,
+			held: () => rows.length,
+			indexed: directWith ? { organization, rows: () => workspace?.client === shown.client ? rows : [] } : undefined,
+			files: () => workspace?.files !== undefined,
+		});
+		asks = { client: personal, relist: shown.relist };
+		workspace = { organization, person, client: shown.client, directWith, files: filesNow, answers, decisions: decided(), secrets };
 		return workspace;
 	};
 	function open(reason?: "afterMiss" | "afterOpen"): Promise<void> {
@@ -283,16 +283,13 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (state === "unreachable" || state === "old") become("reading");
 		watch();
 	}
-	const ask = async (after?: TeamRecentPlace) => {
+	const ask = async (after?: TeamRecentPlace, agentId?: string) => {
 		const mine = run;
 		const asked = workspace;
 		if (!mine || !asked || !asks) return undefined;
-		const answer = await asks.client.query(asked.organization, {
-			read: "recent",
-			kinds: ["dm"],
-			...(after ? { after } : {}),
-			limit: PAGE,
-		});
+		const answer = await asks.client.query(asked.organization, agentId !== undefined
+			? { read: "direct_with", agentId }
+			: { read: "recent", kinds: ["dm"], ...(after ? { after } : {}), limit: PAGE });
 		// What a workspace says that is not this backend's any more is not for
 		// this list.
 		if (mine !== run || asked !== workspace) return undefined;
@@ -349,13 +346,19 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			const joins = items.some((item) => newest.get(item.conversation) === item.newest.seq);
 			const older =
 				end && joins ? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
-			const retained = gap && older.length ? await refreshOlder(older, end) : older;
+			// On a gap, an individually read DM may have changed or become
+			// inaccessible. Only the open columns need to find theirs again.
+			const refresh = gap && older.length > 0;
+			const retained = !refresh ? older : workspace?.directWith ? [] : await refreshOlder(older, end);
 			if (!retained || mine !== run) return;
-			if (older.length === 0) next = end;
+			if (retained.length === 0) next = end;
 			rows = [...items, ...retained].slice(0, MOST).map(asHeard);
 			since ??= performance.now();
 			if (rows.length > 0) options.shown(profile);
 			become("ready");
+			if (workspace?.directWith && (rows.length !== newest.size || items.some((row) => !newest.has(row.conversation)))) {
+				asks?.relist?.();
+			}
 		});
 		await mine.turn;
 	};
@@ -393,7 +396,35 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			});
 			await mine.turn;
 		},
-		read: () => ({ state, rows, next: hasMore() ? next : undefined }),
+		/** A supporting host reads only the person's DM with this agent. An
+		 * empty answer alone lets an open column offer the first write. */
+		async find(agentId: string) {
+			const mine = run;
+			if (!mine || !workspace?.directWith) return;
+			let absent = false;
+			mine.turn = mine.turn.then(async () => {
+				if (run !== mine || state !== "ready" || !workspace?.directWith) return;
+				if (rows.some((row) => row.with.some((party) => party.agentId === agentId))) return;
+				const page = await ask(undefined, agentId);
+				if (!page) return;
+				const [item] = page.items;
+				if (page.next || page.items.length > 1 || (item && (item.kind !== "dm" || item.with.length !== 1 ||
+					item.with[0].kind !== "agent" || item.with[0].agentId !== agentId))) {
+					missed({ refused: { reason: "unreadable" } });
+					return;
+				}
+				if (!item) {
+					absent = true;
+					return;
+				}
+				rows = [asHeard(item), ...rows.filter((row) => row.conversation !== item.conversation)].slice(0, MOST);
+				changed();
+				asks?.relist?.();
+			});
+			await mine.turn;
+			return absent;
+		},
+		read: () => ({ state, rows, next: hasMore() || workspace?.directWith ? next : undefined, more: hasMore() }),
 		workspace: () => workspace,
 		/** Asks the backend now rather than after the pause it is in, when it
 		 * was not read. */
@@ -468,7 +499,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 					notSent: notSent.filter((post) => !inSight.has(post.conversation)),
 				};
 			}),
-			more: held.some(({ state, next }) => state === "ready" && next !== undefined),
+			more: held.some(({ state, more }) => state === "ready" && more),
 		};
 		for (const listener of listeners) listener();
 	};
@@ -542,6 +573,8 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				follow();
 			};
 		},
+		/** True only for a confirmed empty lookup on this backend. */
+		findWith: (profile: string, agentId: string) => lists.get(profile)?.list.find(agentId),
 		/** Reads older ones. */
 		async more(profile?: string) {
 			if (profile !== undefined) return lists.get(profile)?.list.more();
