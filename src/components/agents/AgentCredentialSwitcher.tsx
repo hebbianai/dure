@@ -400,11 +400,11 @@ export function AgentCredentialSwitcher({
 							<span className="flex h-[1lh] shrink-0 items-center text-xs">
 								<Upload />
 							</span>
-							<span className="flex min-w-0 flex-col">
+							<span className="flex min-w-0 flex-col whitespace-normal">
 								<span className="text-xs">
 									{t("agents.account.copyLocalToHost")}
 								</span>
-								<span className="text-meta whitespace-normal text-muted-foreground">
+								<span className="text-meta text-muted-foreground">
 									{t("agents.serverSignIn.shared")}
 								</span>
 							</span>
