@@ -405,7 +405,11 @@ impl Lifecycle {
         let mut report = self.protect_report(report);
         if !report.identity_only {
             report.progress = self.progress.take(now, working);
-            report.compaction = self.progress.compaction_edge.take();
+            // The Host refuses an edge beside a finished turn or an attention,
+            // and either of them ends a compaction there by itself.
+            report.compaction = self.progress.compaction_edge.take().filter(|_| {
+                !report.turn_completed && report.attention == AgentRuntimeAttention::None
+            });
         }
         Ok(Some(report))
     }

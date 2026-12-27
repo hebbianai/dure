@@ -126,8 +126,6 @@ export function structuredAgentTierInputs(
 	if (activity) {
 		return { hmux: structuredAgentHmuxState(activity), hmuxObserved: true };
 	}
-	if (agent.interactionProfile?.kind !== "structured_protocol")
-		return undefined;
 	return { hmuxObserved: heuristic === undefined ? false : undefined };
 }
 
