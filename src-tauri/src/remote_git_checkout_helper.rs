@@ -3,6 +3,7 @@ use dure_session_runtime::host_command::{HELPER_NAME, HELPER_OPERATIONS, HELPER_
 use serde::Deserialize;
 
 const MAX_CAPABILITIES_BYTES: usize = 4 * 1024;
+const MAX_EARLIER_HELPERS: usize = 3;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -104,6 +105,29 @@ fn installed(opts: &crate::ssh::SshOptions, digest: &str) -> Option<String> {
     Some(path.to_string())
 }
 
+/// A helper an earlier Dure left there, newest first: each is named for its
+/// own digest, and only one that speaks this app's protocol counts.
+fn earlier(opts: &crate::ssh::SshOptions) -> Option<String> {
+    let listing = crate::ssh::exec_once(
+        opts,
+        "ls -1t \"$HOME/.local/share/dure/remote-tools/dure-git-checkout-helper\"",
+    )
+    .ok()?;
+    digests(&listing.stdout)
+        .take(MAX_EARLIER_HELPERS)
+        .find_map(|digest| installed(opts, digest))
+}
+
+/// The names that are digests; they become part of a shell line.
+fn digests(listing: &str) -> impl Iterator<Item = &str> {
+    listing.lines().filter(|name| {
+        name.len() == 64
+            && name
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn installed_script(digest: &str) -> String {
     let script = format!(
         r#"exact="$HOME/.local/share/dure/remote-tools/dure-git-checkout-helper/{digest}"
@@ -188,10 +212,12 @@ pub(crate) fn ensure_with(
     if let Some(path) = installed(opts, &digest) {
         return Ok(path);
     }
-    let bytes = tools
-        .read(triple, HostTool::CheckoutHelper)
-        .map_err(unavailable)?;
-    ensure_inner(opts, &bytes, &digest)
+    match tools.read(triple, HostTool::CheckoutHelper) {
+        Ok(bytes) => ensure_inner(opts, &bytes, &digest),
+        // An agent that runs there can still be stopped while the download
+        // fails after an app update (#4117).
+        Err(error) => earlier(opts).ok_or_else(|| unavailable(error)),
+    }
 }
 
 #[tauri::command(async)]
@@ -261,6 +287,13 @@ mod tests {
         std::fs::remove_file(&exact).unwrap();
         crate::fixture_executable::write_fixture_executable(&exact, "#!/bin/sh\nexit 0\n");
         assert_eq!(probe().status.code(), Some(3));
+    }
+
+    #[test]
+    fn only_digests_name_an_earlier_helper() {
+        let (new, old) = ("a1".repeat(32), "0f".repeat(32));
+        let listing = format!("{new}\n.upload.A1b2C3\n{}\n$(id)\n{old}\n", "A1".repeat(32));
+        assert_eq!(digests(&listing).collect::<Vec<_>>(), [&new, &old]);
     }
 
     #[test]
