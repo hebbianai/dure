@@ -234,7 +234,7 @@ async fn prepare_claim(
     let queued_input = work::queues(&session.provider_id);
     let single = if queued_input {
         Some(
-            work::handoff(state, reference)
+            work::handoff(state, reference, queued_input)
                 .await
                 .map_err(|_| person::UNAVAILABLE)?,
         )
@@ -266,6 +266,7 @@ async fn prepare_claim(
             digest::handoff(backlog, digest::reads_by_selection(context)),
             reference,
             Some(backlog.through.get()),
+            queued_input,
         )
         .await
         .map_err(|_| person::UNAVAILABLE)?;
@@ -277,7 +278,7 @@ async fn prepare_claim(
         (Some((text, through)), _) => (text, Some(through)),
         (None, Some(text)) => (text, None),
         (None, None) => (
-            work::handoff(state, reference)
+            work::handoff(state, reference, queued_input)
                 .await
                 .map_err(|_| person::UNAVAILABLE)?
                 .0,

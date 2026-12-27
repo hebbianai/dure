@@ -11,12 +11,14 @@ pub(crate) fn queues(provider: &ProviderIdV1) -> bool {
 pub(super) async fn handoff(
     state: &ServiceState,
     receipt: &str,
+    queued_input: bool,
 ) -> Result<(String, Option<person::WorkMessage>), BackendDispatchError> {
     person::include(
         state,
         InboxWake::for_message(wake_reference(receipt)),
         receipt,
         None,
+        queued_input,
     )
     .await
 }

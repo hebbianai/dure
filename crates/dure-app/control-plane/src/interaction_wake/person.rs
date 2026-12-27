@@ -23,6 +23,7 @@ pub(super) async fn include(
     handoff: String,
     reference: &str,
     through: Option<u64>,
+    queued_input: bool,
 ) -> Result<(String, Option<WorkMessage>), BackendDispatchError> {
     let messages = match through {
         Some(through) => {
@@ -53,7 +54,15 @@ pub(super) async fn include(
         let Ok(conversation) = ResourceId::new(&origin.conversation) else {
             continue;
         };
-        let people = if message
+        let work = queued_input && dure_app_sqlite::owner_work_message(&message.interaction);
+        // A post can advance the reply position past a message still held
+        // by a draft. Only the provider record decides whether to replay it.
+        let people = if work {
+            opened
+                .authored_message(conversation, origin.seq)
+                .await
+                .map(|person| person.into_iter().collect())
+        } else if message
             .interaction
             .common()
             .id
@@ -105,7 +114,7 @@ pub(super) async fn include(
                 preview.push_str("[More messages are in the inbox.]\n");
                 break 'previews;
             }
-            if dure_app_sqlite::owner_work_message(&message.interaction) {
+            if work {
                 work_message = Some(WorkMessage {
                     sent_at_ms: message.recorded_at_ms,
                     conversation: person.conversation.clone(),
