@@ -1,12 +1,20 @@
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
 import { cloudWriter } from "@/lib/work/cloudPlace";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
+import {
+	CustomModelDialog,
+	CustomModelMenuFooter,
+} from "@/components/agents/CustomModelDialog";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
 import { Cpu, Gauge } from "lucide-react";
 import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
+import {
+	catalogAllowsCustomModel,
+	providerCatalogStatusText,
+} from "@/lib/agents/providerModels";
 import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
 import { ChevronDown } from "lucide-react";
 import {
@@ -55,8 +63,27 @@ export function WorkNewRunLine({
 }) {
 	const [accountsOpen, setAccountsOpen] = useState(false);
 	const [manageOpen, setManageOpen] = useState(false);
+	const [customModelOpen, setCustomModelOpen] = useState(false);
 	const { choices, change, hosts, accountChoices, models, efforts, providers } =
 		state;
+	const catalogStatus = providerCatalogStatusText({
+		loading: state.catalog.loading,
+		error: state.catalog.error,
+		failure: state.catalog.failure,
+	});
+	const allowCustomModel = catalogAllowsCustomModel(
+		choices.provider,
+		state.catalog.failure,
+	);
+	useEffect(() => {
+		if (disabled) setCustomModelOpen(false);
+	}, [disabled]);
+	useEffect(() => {
+		void choices.provider;
+		void choices.hostId;
+		void choices.cloud;
+		setCustomModelOpen(false);
+	}, [choices.provider, choices.hostId, choices.cloud]);
 	const account = accountChoices.find(
 		(account) => account.id === choices.accountId,
 	);
@@ -275,12 +302,14 @@ export function WorkNewRunLine({
 								submenu
 								label={t("agents.chat.modelLabel")}
 								display={model}
-								status={
-									state.catalog.loading
-										? t("common.loading")
-										: state.catalog.error
-											? t("agents.catalog.loadFailed")
-											: undefined
+								status={catalogStatus}
+								footer={
+									allowCustomModel && (
+										<CustomModelMenuFooter
+											submenu
+											onSelect={() => setCustomModelOpen(true)}
+										/>
+									)
 								}
 								onOpenChange={state.catalog.onOpenChange}
 								icon={<Cpu />}
@@ -297,6 +326,7 @@ export function WorkNewRunLine({
 								submenu
 								label={t("agents.chat.effortLabel")}
 								display={effort}
+								status={catalogStatus}
 								onOpenChange={state.catalog.onOpenChange}
 								icon={<Gauge />}
 								reveal={0}
@@ -381,6 +411,12 @@ export function WorkNewRunLine({
 			</DropdownMenu>
 			{manageOpen && <AccountsDialog onClose={() => setManageOpen(false)} />}
 			{signIn.dialog}
+			<CustomModelDialog
+				open={customModelOpen}
+				value={choices.model ?? ""}
+				onOpenChange={setCustomModelOpen}
+				onSave={(model) => change({ model, effort: null })}
+			/>
 		</>
 	);
 }

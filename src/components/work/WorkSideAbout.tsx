@@ -3,6 +3,11 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
+	CustomModelDialog,
+	CustomModelMenuFooter,
+	ENTER_MODEL_VALUE,
+} from "@/components/agents/CustomModelDialog";
+import {
 	CHECK_FOR_UPDATES_VALUE,
 	ModelRuntimeFooter,
 } from "@/components/agents/ModelRuntimeFooter";
@@ -67,6 +72,7 @@ type PendingComputerChoice =
  * doesn't know has no row. */
 export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [renaming, setRenaming] = useState(false);
+	const [customModelOpen, setCustomModelOpen] = useState(false);
 	const [confirmingStop, setConfirmingStop] = useState(false);
 	const [selectedBackendProfileId, setSelectedBackendProfileId] = useState<
 		string | undefined
@@ -96,6 +102,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	useEffect(() => {
 		void agent.id;
 		void agent.sessionId;
+		setCustomModelOpen(false);
 		setConfirmingStop(false);
 		setSelectedBackendProfileId(undefined);
 		setPendingChoice(null);
@@ -248,6 +255,10 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 								onSelect={(value) => {
 									if (value === CHECK_FOR_UPDATES_VALUE) {
 										launch.onCheckUpdates();
+										return;
+									}
+									if (value === ENTER_MODEL_VALUE) {
+										setCustomModelOpen(true);
 										return;
 									}
 									void selectLaunchField("model", value);
@@ -430,6 +441,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 				open={renaming}
 				onOpenChange={setRenaming}
 			/>
+			<CustomModelDialog
+				open={customModelOpen}
+				value={launch.facts.model?.checkedValue ?? ""}
+				onOpenChange={setCustomModelOpen}
+				onSave={(value) => {
+					void selectLaunchField("model", value);
+				}}
+			/>
 		</ScrollArea>
 	);
 }
@@ -502,6 +521,7 @@ function LaunchFactValue({
 			{field.footerNote !== undefined && (
 				<ModelRuntimeFooter note={field.footerNote} />
 			)}
+			{field.allowCustomModel && <CustomModelMenuFooter />}
 		</SelectField>
 	);
 }

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
+	catalogAllowsCustomModel,
 	catalogEffortOptions,
 	catalogModelMenu,
 	humanizeModelId,
 	parseProviderCatalog,
 	parseProviderModels,
+	providerCatalogFailureReason,
+	providerCatalogFailureText,
 } from "@/lib/agents/providerModels";
 
 describe("humanizeModelId", () => {
@@ -171,5 +175,46 @@ describe("parseProviderCatalog", () => {
 		).toEqual({ models: [] });
 		expect(parseProviderCatalog({ models: [] })).toEqual({ models: [] });
 		expect(parseProviderCatalog({ chatRuntimeVersion: "2.1.337" })).toBeNull();
+	});
+});
+
+describe("provider catalog failure reasons", () => {
+	const refused = (code: string) =>
+		new DureBackendRequestError(code, "refused", {
+			kind: "operation",
+			disposition: "terminal",
+		});
+
+	it("classifies backend-named catalog refusals separately from generic failures", () => {
+		expect(
+			providerCatalogFailureReason(
+				refused("provider_catalog_version_unsupported"),
+			),
+		).toBe("version_unsupported");
+		expect(
+			providerCatalogFailureReason(refused("provider_catalog_not_signed_in")),
+		).toBe("not_signed_in");
+		expect(
+			providerCatalogFailureReason(refused("provider_catalog_unavailable")),
+		).toBe("failed");
+		expect(providerCatalogFailureReason(new Error("boom"))).toBe("failed");
+
+		expect(providerCatalogFailureText("version_unsupported")).toBe(
+			t("agents.catalog.versionUnsupported"),
+		);
+		expect(providerCatalogFailureText("not_signed_in")).toBe(
+			t("agents.catalog.notSignedIn"),
+		);
+		expect(providerCatalogFailureText("failed")).toBe(
+			t("agents.catalog.loadFailed"),
+		);
+	});
+
+	it("offers custom model entry only when the installed version is unsupported and the provider takes a model flag", () => {
+		expect(catalogAllowsCustomModel("grok", "version_unsupported")).toBe(true);
+		expect(catalogAllowsCustomModel("grok", "not_signed_in")).toBe(false);
+		expect(catalogAllowsCustomModel("grok", "failed")).toBe(false);
+		expect(catalogAllowsCustomModel("grok", undefined)).toBe(false);
+		expect(catalogAllowsCustomModel("amp", "version_unsupported")).toBe(false);
 	});
 });

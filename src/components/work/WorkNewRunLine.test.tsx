@@ -314,3 +314,40 @@ describe("signing in on a server (#3940)", () => {
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });
+
+it("explains an unsupported installed version and lets the person enter a model name for a new run", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "grok";
+	state.choices.model = null;
+	state.choices.effort = null;
+	state.providers = ["grok"];
+	state.catalog = {
+		onOpenChange: vi.fn(),
+		loading: false,
+		error: true,
+		failure: "version_unsupported",
+		refresh: vi.fn(),
+		catalog: undefined,
+	};
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(
+		screen.getByRole("button", { name: t("work.new.runSettings") }),
+		{ key: "Enter" },
+	);
+	fireEvent.keyDown(item(t("agents.chat.modelLabel"))!, { key: "Enter" });
+	expect(
+		await screen.findByText(t("agents.catalog.versionUnsupported")),
+	).toBeTruthy();
+	fireEvent.click(
+		screen.getByRole("menuitem", { name: t("agents.catalog.enterModelName") }),
+	);
+	const input = await screen.findByRole("textbox", {
+		name: t("agents.chat.modelLabel"),
+	});
+	fireEvent.change(input, { target: { value: "grok-4.5" } });
+	fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+	expect(state.change).toHaveBeenCalledWith({
+		model: "grok-4.5",
+		effort: null,
+	});
+});

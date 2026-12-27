@@ -4,7 +4,73 @@ import {
 	modelRuntimeShortfall,
 	modelRuntimeShortfallText,
 } from "@/lib/agents/providerModelRequirements";
-import type { Provider } from "@/types";
+import { t } from "@/lib/i18n";
+import { dureBackendRefused } from "@/lib/ipc/dureBackend";
+import { PROVIDERS, type Provider } from "@/types";
+
+/** Why `provider_catalog.read` failed, distinguishing backend-named refusals
+ * from generic read failures so menus can explain the next step. */
+export const PROVIDER_CATALOG_FAILURE_REASONS = [
+	"version_unsupported",
+	"not_signed_in",
+	"failed",
+] as const;
+
+export type ProviderCatalogFailureReason =
+	(typeof PROVIDER_CATALOG_FAILURE_REASONS)[number];
+
+export function providerCatalogFailureReason(
+	error: unknown,
+): ProviderCatalogFailureReason {
+	if (dureBackendRefused(error, "provider_catalog_version_unsupported")) {
+		return "version_unsupported";
+	}
+	if (dureBackendRefused(error, "provider_catalog_not_signed_in")) {
+		return "not_signed_in";
+	}
+	return "failed";
+}
+
+export function providerCatalogFailureText(
+	reason: ProviderCatalogFailureReason,
+): string {
+	switch (reason) {
+		case "version_unsupported":
+			return t("agents.catalog.versionUnsupported");
+		case "not_signed_in":
+			return t("agents.catalog.notSignedIn");
+		case "failed":
+			return t("agents.catalog.loadFailed");
+	}
+}
+
+/** One status line for a model/effort menu from catalog loading and failure state. */
+export function providerCatalogStatusText({
+	loading = false,
+	error = false,
+	failure,
+}: {
+	loading?: boolean;
+	error?: boolean;
+	failure?: ProviderCatalogFailureReason;
+}): string | undefined {
+	if (loading) return t("common.loading");
+	if (failure !== undefined) return providerCatalogFailureText(failure);
+	if (error) return t("agents.catalog.loadFailed");
+	return undefined;
+}
+
+/** An older installed program that can't list models still lets a person type
+ * a model ID when the provider takes a `--model` flag. */
+export function catalogAllowsCustomModel(
+	provider: Provider,
+	failure?: ProviderCatalogFailureReason,
+): boolean {
+	return (
+		failure === "version_unsupported" &&
+		Boolean(PROVIDERS[provider].modelFlag)
+	);
+}
 
 /** One backend's answer to `provider_catalog.read`. */
 export interface ObservedProviderCatalogV1 {

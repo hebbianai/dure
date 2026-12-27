@@ -1,18 +1,34 @@
 // @vitest-environment jsdom
 // What About reads of this computer's backend while that starts (#4418).
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAgentMarkedState, useAgentShownState } from "@/components/team/useAgentNow";
+import { WorkSideAbout } from "@/components/work/WorkSideAbout";
 import { useWorkSideAboutLaunch, useWorkSideAboutSummary, useWorkSideAgentRunState } from "@/components/work/useWorkSideAbout";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { openSelect } from "@/test/select";
 
-const mocks = vi.hoisted(() => ({ readWorkClaims: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	readWorkClaims: vi.fn(),
+	readProviderCatalog: vi.fn(),
+	requestLaunchChange: vi.fn(),
+}));
 vi.mock("@/lib/ipc/dureWorkClaims", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/dureWorkClaims")>()),
 	readWorkClaims: mocks.readWorkClaims,
+}));
+vi.mock("@/lib/ipc/providerCatalog", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/providerCatalog")>()),
+	readProviderCatalog: mocks.readProviderCatalog,
+}));
+vi.mock("@/lib/agents/agentRuntimeLaunchSelectionChange", async (original) => ({
+	...(await original<typeof import("@/lib/agents/agentRuntimeLaunchSelectionChange")>()),
+	requestAgentLaunchSelectionChange: mocks.requestLaunchChange,
 }));
 
 const agent = managedAgentFixture({ runtimeBinding: managedBindingFixture({ backendProfileId: "local" }) });
@@ -27,6 +43,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	cleanup();
+	mocks.readProviderCatalog.mockReset();
+	mocks.requestLaunchChange.mockReset();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	await tell(null);
 });
@@ -78,4 +96,36 @@ it("offers to continue an ended agent all along, and its row calls it exited onl
 	act(() => useAgentAttention.setState({ recoveryUnknown: {} }));
 	expect([run.result.current, row.result.current]).toEqual(["ended", "exited"]);
 	expect(mark.result.current).toBe("exited");
+});
+
+it("lets a person enter a model name in Work About when the installed version can't list models", async () => {
+	mocks.readWorkClaims.mockResolvedValue({ complete: true, claims: [] });
+	mocks.readProviderCatalog.mockRejectedValue(
+		new DureBackendRequestError(
+			"provider_catalog_version_unsupported",
+			"older cli",
+			{ kind: "operation", disposition: "terminal" },
+		),
+	);
+	mocks.requestLaunchChange.mockResolvedValue(undefined);
+
+	render(<WorkSideAbout agent={agent} />);
+	openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+	expect(
+		await screen.findByText(t("agents.catalog.versionUnsupported")),
+	).toBeTruthy();
+	fireEvent.click(
+		screen.getByRole("option", { name: t("agents.catalog.enterModelName") }),
+	);
+	const input = await screen.findByRole("textbox", {
+		name: t("agents.chat.modelLabel"),
+	});
+	fireEvent.change(input, { target: { value: "custom-model-1" } });
+	fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+	await waitFor(() => expect(mocks.requestLaunchChange).toHaveBeenCalledOnce());
+	const request = mocks.requestLaunchChange.mock.calls[0]?.[0];
+	expect(request.agentId).toBe(agent.id);
+	expect(
+		request.update({ model: null, effort: null, permissionMode: "default" }),
+	).toEqual({ model: "custom-model-1", effort: null, permissionMode: "default" });
 });

@@ -17,6 +17,10 @@ import {
 	PANE_ACTION_BUSY,
 } from "./agentRuntimeSettingActions";
 import type { ObservedTurnSettings } from "./chat/observedRuntimeFacts";
+import {
+	PROVIDER_CATALOG_FAILURE_REASONS,
+	type ProviderCatalogFailureReason,
+} from "./providerModels";
 
 /** One menu entry of a launch pill. With an `unavailableReason` it is shown
  * with that reason and can't be chosen. */
@@ -61,6 +65,13 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly catalog: {
 		readonly offered: boolean;
 		readonly status: "idle" | "loading" | "failed";
+		/** Why `status` is `"failed"`, when the backend named a specific
+		 * refusal. A window that predates it ignores it. */
+		readonly failure?: ProviderCatalogFailureReason;
+		/** Whether the model menu offers entering a model name (an older
+		 * installed program that can't list models). A window that predates it
+		 * ignores it. */
+		readonly allowCustomModel?: true;
 	};
 	readonly modelOptions: readonly AgentLaunchSelectionOptionV1[];
 	/** The model menu's footer when a model needs a newer runtime: what this
@@ -417,6 +428,12 @@ export function parseAgentLaunchSelectionPresentation(
 		(catalog.status !== "idle" &&
 			catalog.status !== "loading" &&
 			catalog.status !== "failed") ||
+		(catalog.failure !== undefined &&
+			!PROVIDER_CATALOG_FAILURE_REASONS.includes(
+				catalog.failure as ProviderCatalogFailureReason,
+			)) ||
+		(catalog.allowCustomModel !== undefined &&
+			catalog.allowCustomModel !== true) ||
 		!modelOptions ||
 		modelRuntimeNote === null ||
 		modelQuotaNote === null ||
@@ -441,7 +458,16 @@ export function parseAgentLaunchSelectionPresentation(
 			: {}),
 		...(pending ? { pending } : {}),
 		observedModel: value.observedModel,
-		catalog: { offered: catalog.offered, status: catalog.status },
+		catalog: {
+			offered: catalog.offered,
+			status: catalog.status,
+			...(catalog.failure !== undefined
+				? { failure: catalog.failure as ProviderCatalogFailureReason }
+				: {}),
+			...(catalog.allowCustomModel === true
+				? { allowCustomModel: true as const }
+				: {}),
+		},
 		modelOptions,
 		...(modelRuntimeNote !== undefined ? { modelRuntimeNote } : {}),
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),

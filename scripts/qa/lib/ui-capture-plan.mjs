@@ -156,6 +156,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
     about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
   },
+  "grok-model-catalog": {
+    page: "scripts/qa/grok-model-catalog.fixture.html",
+    viewport: { width: 760, height: 480 },
+    scenes: ["unsupported", "not-signed-in", "dialog", "dialog-invalid", "models-few", "models-many"],
+    about: "Grok Build model menu states: older CLI without a listing, missing login, custom model dialog (valid and invalid), and loaded catalogs with few and many models",
+  },
   "iphone-mirroring": {
     page: "scripts/qa/iphone-mirroring.fixture.html",
     viewport: { width: 440, height: 900 },

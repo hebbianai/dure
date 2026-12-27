@@ -63,6 +63,51 @@ describe("launch selection presentation", () => {
 		).toEqual(presentation.catalog);
 	});
 
+	it("preserves catalog failure reason and custom model entry flag across windows and rejects malformed ones", () => {
+		const base = presentationOf(launchView({ model: null }));
+		const unsupported = {
+			...base,
+			catalog: {
+				offered: true,
+				status: "failed" as const,
+				failure: "version_unsupported" as const,
+				allowCustomModel: true as const,
+			},
+		};
+		expect(
+			parseAgentLaunchSelectionPresentation(
+				JSON.parse(JSON.stringify(unsupported)),
+			)?.catalog,
+		).toEqual(unsupported.catalog);
+
+		const signedOut = {
+			...base,
+			catalog: {
+				offered: true,
+				status: "failed" as const,
+				failure: "not_signed_in" as const,
+			},
+		};
+		expect(
+			parseAgentLaunchSelectionPresentation(
+				JSON.parse(JSON.stringify(signedOut)),
+			)?.catalog,
+		).toEqual(signedOut.catalog);
+
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...base,
+				catalog: { offered: true, status: "failed", failure: "unknown" },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...base,
+				catalog: { offered: true, status: "failed", allowCustomModel: false },
+			}),
+		).toBeUndefined();
+	});
+
 	it("carries the pane's selection, pending change and menus as plain data", () => {
 		const presentation = presentationOf(
 			launchView({

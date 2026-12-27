@@ -176,6 +176,28 @@ describe("resolveAboutLaunchFacts", () => {
 			resolveAboutLaunchFacts({ provider: "claude", editable: false }),
 		).toEqual({});
 	});
+
+	it("surfaces unsupported-version and sign-in catalog refusals and allows custom model entry only for unsupported versions", () => {
+		const unsupported = resolveAboutLaunchFacts({
+			provider: "grok",
+			selection: { model: null, effort: null },
+			catalogFailure: "version_unsupported",
+			editable: true,
+		});
+		expect(unsupported.model).toMatchObject({
+			status: t("agents.catalog.versionUnsupported"),
+			allowCustomModel: true,
+		});
+
+		const signedOut = resolveAboutLaunchFacts({
+			provider: "grok",
+			selection: { model: null, effort: null },
+			catalogFailure: "not_signed_in",
+			editable: true,
+		});
+		expect(signedOut.model?.status).toBe(t("agents.catalog.notSignedIn"));
+		expect(signedOut.model?.allowCustomModel).toBeUndefined();
+	});
 });
 
 describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
