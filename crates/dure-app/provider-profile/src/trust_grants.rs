@@ -118,9 +118,26 @@ fn project_homes(
         .collect())
 }
 
-/// Whether a provider would still ask about `folder`, a canonical path the
-/// person may trust as a project.
-pub fn project_asks(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<bool, String> {
+/// What the providers here have on record about a project's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectTrust {
+    /// One would still ask about it.
+    Asked,
+    /// Each that has a record trusts it.
+    Trusted,
+    /// None would ask, and one the person refused or that can't be read is no
+    /// trust. Nor is it where no provider has a record.
+    Unknown,
+}
+
+/// The [`ProjectTrust`] of `folder`, a canonical path the person may trust as a
+/// project.
+pub fn project_trust(
+    dure_home: &Path,
+    platform_home: &Path,
+    folder: &Path,
+) -> Result<ProjectTrust, String> {
+    let mut answers = Vec::new();
     for record in WORKSPACE_TRUST_RECORDS {
         for account in project_homes(dure_home, platform_home, record)? {
             let (record, settings) = target(
@@ -129,13 +146,16 @@ pub fn project_asks(dure_home: &Path, platform_home: &Path, folder: &Path) -> Re
                 record.provider,
                 account.as_deref(),
             )?;
-            // One the person refused, or that can't be read, is not asked about.
-            if (record.read)(&settings, folder) == Ok(false) {
-                return Ok(true);
-            }
+            answers.push((record.read)(&settings, folder));
         }
     }
-    Ok(false)
+    Ok(if answers.contains(&Ok(false)) {
+        ProjectTrust::Asked
+    } else if !answers.is_empty() && answers.iter().all(|answer| *answer == Ok(true)) {
+        ProjectTrust::Trusted
+    } else {
+        ProjectTrust::Unknown
+    })
 }
 
 /// Records that the person trusts `folder`, a canonical path, as a project:
