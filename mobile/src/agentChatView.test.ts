@@ -1797,10 +1797,21 @@ describe("the chat of a chat-owned agent", () => {
     expect(options.act).not.toHaveBeenCalled();
   });
 
-  it("keeps a limit's own words while the listing still says that it goes on", async () => {
-    const { container } = open({ fetch: vi.fn(async () => answer(limited())), repairs: () => ({ goesOn: { words: "Continues." } }) });
-    await flush();
-    expect(container.textContent).not.toContain("Continues.");
+  it("keeps the words of a failure that doesn't pass while the listing still says that it goes on", async () => {
+    const signedOut = overloaded({
+      items: [
+        { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "prompt-a" },
+        { kind: "status", sequence: 4, state: "turn_failed", reason: "authentication_failed", client_message_id: "prompt-a" },
+      ],
+    });
+    for (const page of [limited(), signedOut]) {
+      const { container } = open({ fetch: vi.fn(async () => answer(page)), repairs: () => ({ goesOn: { words: "Continues." } }) });
+      await flush();
+      expect(container.querySelector(".agent-chat__failure")).not.toBeNull();
+      expect(container.textContent).not.toContain("Continues.");
+      controller?.dispose();
+      container.remove();
+    }
   });
 
   it("draws only the failure that still stands in red, also of an older computer (#4529)", async () => {
@@ -1814,6 +1825,10 @@ describe("the chat of a chat-owned agent", () => {
     };
     expect(await quiet(limited())).toEqual([true, false]);
     expect(await quiet(limited({ latest_failure: undefined }))).toEqual([true, false]);
+    const { items } = limited();
+    // Nothing went on after it.
+    expect(await quiet(limited({ latest_failure: undefined, queued: [{ preview: "Then" }] as never }))).toEqual([true, false]);
+    expect(await quiet(limited({ latest_failure: undefined, items: [...items, { kind: "status", sequence: 6, state: "session_exited" }] }))).toEqual([true, false]);
     expect(await quiet(limited({ turn: { turn_id: "turn-c" } as never, latest_failure: null }))).toEqual([true, true]);
   });
 

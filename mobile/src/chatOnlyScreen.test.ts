@@ -129,7 +129,9 @@ describe("the conversation on screen", () => {
 		const listing = workFixture(false, Date.now());
 		const [hub] = listing.hubs;
 		const session = { ...hub!.sessions[0]!, session_id: "chat-1", session_class: "chat_owned", agent_chat: true, presentation: { displayState: "waiting" as const } };
-		let presentation: HubProbeSession["presentation"] = session.presentation;
+		let reachable = true;
+		// The listing is still of the turn that failed.
+		let presentation: HubProbeSession["presentation"] = { displayState: "working" };
 		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({
 			outcome: "timeline",
 			timeline: {
@@ -147,7 +149,7 @@ describe("the conversation on screen", () => {
 			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
 			talking: vi.fn(), approvalGate: vi.fn(),
 			asks: {
-				listing: () => ({ ...listing, hubs: [{ ...hub!, sessions: [{ ...session, presentation }] }] }),
+				listing: () => ({ ...listing, hubs: [{ ...hub!, reachable, sessions: [{ ...session, presentation }] }] }),
 				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
 				faultChoices: () => ({ of: () => undefined, choose }),
 			},
@@ -158,6 +160,9 @@ describe("the conversation on screen", () => {
 		await vi.waitFor(() => expect(page.querySelector(".agent-chat__failure")).not.toBeNull());
 		const says = () => page.querySelector(".agent-chat__failure")?.textContent ?? "";
 		expect(says()).toBe("The connection was lost.");
+		presentation = { displayState: "waiting" };
+		screens.listed();
+		expect(says()).toBe("The connection was lost.");
 		presentation = { displayState: "waiting", recoveryFault: { cause: "connection_lost", attemptId: "attempt-1" } };
 		screens.listed();
 		expect(says()).toBe("The connection was lost. Waiting to reach the provider.Go on nowLeave it stopped");
@@ -165,6 +170,10 @@ describe("the conversation on screen", () => {
 		await vi.waitFor(() => expect(goOn?.disabled).toBe(false));
 		goOn?.click();
 		expect(choose).toHaveBeenCalledExactlyOnceWith(hub!.hubId, "attempt-1", true);
+		// A computer that is away vouches for nothing.
+		reachable = false;
+		screens.listed();
+		expect(says()).toBe("The connection was lost.");
 		// Dure gave up, or a person left it stopped.
 		presentation = { displayState: "error" };
 		screens.listed();

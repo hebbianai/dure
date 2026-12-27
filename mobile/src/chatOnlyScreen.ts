@@ -136,10 +136,15 @@ export function limitedPlace(place: string, presentation: HubProbeSession["prese
   return limit ? `${limit} · ${place}` : place;
 }
 
+/** What home lists of a screen's computer. */
+const hubNow = ({ source }: SessionChat, deps: ChatOnlyDeps) =>
+  deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+
 /** What the agent's computer says of it now; what its screen opened on, until
  * home lists that computer. */
-function presentationNow({ source, session }: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
-  const hub = deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+function presentationNow(screen: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
+  const { source, session } = screen;
+  const hub = hubNow(screen, deps);
   if (!hub) return session.presentation;
   return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId)?.presentation;
 }
@@ -191,9 +196,12 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       },
       repairs: () => {
         const now = presentationNow(screen, deps);
-        if (now?.displayState !== "waiting") return undefined;
+        // The listing can be behind the conversation, of the turn that failed.
+        if (now?.displayState !== "waiting" && now?.displayState !== "working") return undefined;
         const nowMs = Date.now();
-        const wait = faultWait(now, nowMs);
+        // A computer that is away vouches for no time and takes no choice.
+        const here = now.displayState === "waiting" && hubNow(screen, deps)?.reachable !== false;
+        const wait = here ? faultWait(now, nowMs) : undefined;
         return wait ? { goesOn: goesOn(wait, nowMs, source.id, deps.asks?.faultChoices?.()) } : {};
       },
       ...(chatForReading(session)

@@ -339,6 +339,17 @@ export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, A
   );
 }
 
+/** The row of the failure that still stands: the conversation did not go on
+ * after it. An older computer names none; there it is the last failure with no
+ * message after it. */
+export function standingFailure(timeline: AgentChatTimeline): number | undefined {
+  if (timeline.turn) return undefined;
+  if (timeline.latest_failure) return timeline.latest_failure.sequence;
+  const last = [...timeline.items].reverse().find((item) =>
+    item.kind === "message" || (item.kind === "status" && item.state === "turn_failed"));
+  return last?.kind === "status" ? last.sequence : undefined;
+}
+
 /** The conversation's latest turn, when it failed. */
 export interface AgentChatLastFailure extends AgentChatTurnFailure {
   readonly sequence: number;

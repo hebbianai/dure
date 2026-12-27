@@ -41,6 +41,7 @@ import {
   applyTimelineAnswer,
   choose,
   lastTurnFailure,
+  standingFailure,
   mergeOlder,
   pollDelay,
   questionAnswers,
@@ -331,10 +332,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     older.disabled = loadingOlder;
     // Only the failure the agent stands on: an earlier one's limit is not known.
     const resets = stoppedAtLimit() ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
-    // An older computer names no latest failure: there it is the last row.
-    const standing = !timeline || timeline.turn
-      ? undefined
-      : timeline.latest_failure?.sequence ?? lastTurnFailure(timeline)?.sequence;
+    const standing = timeline && standingFailure(timeline);
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
     const drawn = JSON.stringify([
       timeline?.items,
@@ -363,8 +361,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           // sent again from this failure.
           const quiet = sending !== undefined || sequence === retried;
           const offersNothing = quiet || options.closed !== undefined;
-          const tries = failed && !failed.atLimit && sequence === standing ? repairs : undefined;
-          const goesOn = tries?.goesOn ?? (tries && failed?.passing ? { words: t(failed.passing) } : undefined);
+          // The listing may still be of an earlier turn: only a fault that
+          // passes is repaired.
+          const passing = sequence === standing ? failed?.passing : undefined;
+          const goesOn = repairs && passing ? repairs.goesOn ?? { words: t(passing) } : undefined;
           const row = itemRow(item, {
             compacting,
             copyText: options.copyText,
@@ -659,7 +659,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     paintStatus(turn);
     const caption = typeof turn === "object" && turn.compactingSinceMs !== undefined
       ? compactionCaption(options.agentName) : undefined;
-    if (listingOnly && caption === drawnCaption && !stoppedAtLimit()) return;
+    // The listing also says what becomes of the failure that stands.
+    if (listingOnly && caption === drawnCaption && !(timeline && standingFailure(timeline) !== undefined)) return;
     drawnCaption = caption;
     const waitsForSession = queuedUntilRunning({
       runtimeRepair: false,
