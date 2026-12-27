@@ -128,10 +128,14 @@ export interface AccountLoginIdentity {
 export const accountLoginIdentity = (provider: Provider, dir?: string) =>
 	invokePageRead<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
+/** Local app settings only. A remote login is never checked here. */
+export const codexSignInWarning = (dir: string | null) =>
+	invoke<"keyring" | "auto" | null>("codex_sign_in_warning", { dir });
+
 /** One account the app's periodic account usage check reads. A null
  * credential is the provider's default login (never Antigravity's). */
 export interface AccountUsageProfileInput {
-	providerId: "claude" | "codex" | "antigravity";
+	providerId: UsageRefreshProvider;
 	credentialId: string | null;
 	directory: string | null;
 }
@@ -176,6 +180,9 @@ export interface UsageRecentReport {
 	 * read as the backend reads them: a window over one group of models
 	 * each (`groupWindows`), and how its latest check went. */
 	antigravityLogins?: AccountLoginUsage[];
+	/** The plan of the person's own Grok Build login from its account usage
+	 * check, and how its latest check went. */
+	grokLogins?: AccountLoginUsage[];
 }
 
 interface UsageScanTelemetry {

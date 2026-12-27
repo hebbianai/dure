@@ -1207,6 +1207,42 @@ fi
     .await;
     let agent = &child.plan.agent_id;
     let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    fs::write(root.path().join("codex.release"), "").unwrap();
+    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+        .await
+        .unwrap();
+    // While Dure asks for the lost answer nobody hears that the agent is gone.
+    for asked in [false, true] {
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(page.queued_inputs.inputs.len(), usize::from(asked));
+        assert_eq!(
+            observe_agent(&state, agent).await.unwrap()["activity"],
+            "working"
+        );
+        let settled = child_result_delivery::settlement(&state, agent).await;
+        assert_eq!(settled.reading["state"], "working");
+        if !asked {
+            let asked = crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer(
+                &state, &binding, 0,
+            )
+            .await;
+            assert!(asked.is_ok());
+        }
+    }
+    // Once somebody withdraws the question, the loss is news.
+    let question = newest_page(&service, &binding).await.queued_inputs.inputs[0]
+        .client_message_id
+        .clone();
+    state
+        .agent_conversations
+        .dispatch(
+            "agent_conversation.cancel_queued_turn",
+            &json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
+                "clientMessageId":question}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     if queue {
         let intent = dure_app::AgentStartTurnIntentV1 {
             schema_version: 1,
@@ -1222,10 +1258,6 @@ fi
             .await
             .unwrap();
     }
-    fs::write(root.path().join("codex.release"), "").unwrap();
-    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
-        .await
-        .unwrap();
     let page = newest_page(&service, &binding).await;
     assert_eq!(
         observe_agent(&state, agent).await.unwrap(),
@@ -1519,8 +1551,10 @@ echo '{"type":"turn.completed"}'
         .collect();
     assert_eq!(states, [&TurnStarted, &SessionExited, &SessionReady]);
     let settled = crate::child_result_delivery::settlement(&next, agent).await;
-    assert_eq!(settled.reading["state"], "exited");
-    assert!(settled.outcome_id.is_some());
+    // Dure asks for the answer, unless no client can run to ask.
+    let state = if folder { "working" } else { "exited" };
+    assert_eq!(settled.reading["state"], state);
+    assert_eq!(settled.outcome_id.is_none(), folder);
     assert_eq!(
         fs::read_to_string(root.path().join("codex.args")).unwrap(),
         "exec --cloud --json -\n"

@@ -3,24 +3,33 @@
 //! never another delivery journal.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeState};
 use dure_app::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
-    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentSpawnJournalStore as _, AgentTimelinePageV1,
-    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
+    AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1,
+    AgentInteractionBindingV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
+    AgentSpawnJournalStore as _, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
+    AgentTurnEffectStateV1,
 };
+use dure_app_sqlite::OrchestrationMessageProgressV1;
+use dure_provider_profile::transcript::AntigravityWorkInputs;
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
 use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, Recent, RecentPage};
 use dure_team::id::{LimitKind, PrincipalId, ResourceId};
 use futures_util::future::join_all;
+use hmux_session_protocol::FreshPromptLetGoReason;
 use tokio::time::{Instant, timeout_at};
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
+use crate::interaction_wake::work;
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::{Opened, PersonalError, UNCONFIRMED};
 use crate::{BackendDispatchError, ServiceState};
@@ -303,11 +312,139 @@ async fn has(
             .map_err(personal_error)?;
         return Ok(unconfirmed.is_empty());
     }
-    Ok(progress.iter().any(|entry| {
-        entry.receipt.state != InboxState::Queued
-            || entry.receipt.wake.as_ref().map(|wake| wake.state)
-                == Some(DeliveryWakeState::Triggered)
-    }))
+    let queues = state
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .map_err(unreadable)?
+        .is_some_and(|selection| work::queues(&selection.provider_id));
+    let receipts = match inbox_has(opened, delivery, queues, &progress) {
+        InboxHas::Yes => return Ok(true),
+        InboxHas::No => return Ok(false),
+        InboxHas::Written(receipts) => receipts,
+    };
+    let inputs = match last_terminal(state, agent).await {
+        Some((selection, authority)) => recorded_inputs(state, &selection, &authority).await,
+        None => None,
+    };
+    // The list asks only for messages after the last answer. The record alone
+    // decides those, so no row waits for a Host.
+    Ok(program_has(opened, delivery, &receipts, inputs.as_deref(), false).await)
+}
+
+/// Whether an agent has a message, by its inbox.
+enum InboxHas {
+    Yes,
+    No,
+    /// Written under these receipts to a program that keeps a queue of its
+    /// own, which can still lose it: [`program_has`] tells.
+    Written(Vec<String>),
+}
+
+/// The one reading of an inbox message for a conversation and for the list.
+fn inbox_has(
+    opened: &Opened,
+    delivery: &Delivery,
+    queues: bool,
+    progress: &[OrchestrationMessageProgressV1],
+) -> InboxHas {
+    if progress
+        .iter()
+        .any(|entry| entry.receipt.state != InboxState::Queued)
+    {
+        return InboxHas::Yes;
+    }
+    let wakes = progress
+        .iter()
+        .filter_map(|entry| Some((entry, entry.receipt.wake.as_ref()?)));
+    if !queues || delivery.sender.author != opened.person {
+        let mut wakes = wakes;
+        return if wakes.any(|(_, wake)| wake.state == DeliveryWakeState::Triggered) {
+            InboxHas::Yes
+        } else {
+            InboxHas::No
+        };
+    }
+    // A definite refusal leaves the message waiting even if the agent has
+    // since posted an update about something else.
+    let written: Vec<_> = wakes
+        .filter(|(_, wake)| {
+            matches!(
+                wake.state,
+                DeliveryWakeState::Triggered | DeliveryWakeState::Uncertain
+            ) || wake.reason_code.as_ref().is_some_and(|reason| {
+                matches!(
+                    reason.as_str(),
+                    dure_app_sqlite::WORK_REBOUND_WAKE_REASON
+                        | work::CHECK_AT_REST
+                        | agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+                )
+            })
+        })
+        .map(|(entry, _)| entry.receipt.receipt_id.to_string())
+        .collect();
+    if written.is_empty() {
+        InboxHas::No
+    } else {
+        InboxHas::Written(written)
+    }
+}
+
+/// Whether a program with a queue of its own took one of the `receipts`
+/// written to it: its conversation records the input or, where the record
+/// can't tell, the agent answered since. The terminal can be `elsewhere`, in
+/// another conversation now, whose inputs this record doesn't have.
+async fn program_has(
+    opened: &Opened,
+    delivery: &Delivery,
+    receipts: &[String],
+    inputs: Option<&AntigravityWorkInputs>,
+    elsewhere: bool,
+) -> bool {
+    let mut unknown = false;
+    for receipt in receipts {
+        let reference = crate::interaction_wake::wake_reference(receipt);
+        match inputs.and_then(|inputs| inputs.recorded(reference, delivery.created_at_ms)) {
+            Some(true) => return true,
+            Some(false) if !elsewhere => {}
+            _ => unknown = true,
+        }
+    }
+    unknown && work::answered(opened, &delivery.conversation, delivery.seq).await
+}
+
+/// What the program of a terminal agent recorded as input.
+async fn recorded_inputs(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Option<Arc<AntigravityWorkInputs>> {
+    let conversation = authority.binding.provider_conversation_id.as_deref()?;
+    work::inputs(state, selection, conversation).await
+}
+
+/// The terminal an agent runs in, or ran in until it was closed or rests.
+async fn last_terminal(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Option<(AgentRuntimeSelectionV1, AgentCheckpointBindingAuthorityV1)> {
+    let (selection, authority) = match read_unwaited(state, agent).await.ok()?.0 {
+        AgentRuntimeObservedV1::Stable {
+            selection,
+            authority,
+        } => (*selection, *authority),
+        AgentRuntimeObservedV1::Closed { close, .. } => {
+            (close.intent.source, close.intent.source_authority)
+        }
+        AgentRuntimeObservedV1::Transitioning { transition, .. } => {
+            (transition.intent.source, transition.intent.source_authority)
+        }
+        AgentRuntimeObservedV1::Unmanaged => return None,
+    };
+    match authority {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => Some((selection, authority)),
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+    }
 }
 
 async fn chat_wait(
@@ -352,36 +489,49 @@ async fn chat_wait(
     }))
 }
 
+/// Why the message waits by its inbox, with the receipts under which a
+/// program that keeps a queue may have it all the same.
 async fn inbox_wait(
     state: &ServiceState,
     opened: &Opened,
     delivery: &Delivery,
     event: bool,
-) -> bool {
+    queues: bool,
+) -> Option<(&'static str, Vec<String>)> {
     let ids = mention_ids(&opened.organization, &delivery.id);
-    let Ok(progress) = state
+    let progress = state
         .store
         .orchestration_message_progress(&ids.interaction_id)
         .await
-    else {
-        return false;
-    };
-    // A post wakes both the route and the watch. Even Uncertain is the
-    // route's claim while it writes the wake. Only an explicit deferral
-    // can put a wait on the event. Pages keep their existing queue rules.
+        .ok()?;
     if progress.is_empty() {
-        // A terminal without an inbox never creates a wake. Taken ends
-        // its wait, while real queued inbox receipts still speak below.
-        return !event && delivery.state != DeliveryState::Taken;
+        return (!event && delivery.state != DeliveryState::Taken)
+            .then_some(("delivery.waiting", Vec::new()));
     }
-    progress.iter().all(|entry| {
-        entry.receipt.state == InboxState::Queued
-            && match entry.receipt.wake.as_ref().map(|wake| wake.state) {
-                Some(DeliveryWakeState::Triggered) => false,
-                Some(DeliveryWakeState::QueuedUntilNextTurn) => true,
-                _ => !event,
-            }
-    })
+    let receipts = match inbox_has(opened, delivery, queues, &progress) {
+        InboxHas::Yes => return None,
+        InboxHas::No => Vec::new(),
+        InboxHas::Written(receipts) => receipts,
+    };
+    let mut wakes = progress.iter().map(|entry| entry.receipt.wake.as_ref());
+    if queues && delivery.sender.author == opened.person {
+        let unconfirmed = wakes.flatten().any(|wake| {
+            wake.reason_code.as_ref().is_some_and(|reason| {
+                reason.as_str() == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+            })
+        });
+        let reason = if unconfirmed {
+            UNCONFIRMED
+        } else {
+            "delivery.waiting"
+        };
+        return Some((reason, receipts));
+    }
+    // On a watched post a claim can be in flight. Only an explicit
+    // deferral adds a wait to the event.
+    let deferred = wakes
+        .all(|wake| wake.is_some_and(|wake| wake.state == DeliveryWakeState::QueuedUntilNextTurn));
+    (!event || deferred).then_some(("delivery.waiting", receipts))
 }
 
 type Wait<'a> = (&'a Delivery, &'static str);
@@ -424,45 +574,136 @@ async fn waiting<'a>(
             }
             return;
         }
-        // Nothing holds a message for an agent that doesn't run.
+        Ok(status @ (ChildRuntime::Stopped { .. } | ChildRuntime::Changing)) => {
+            if matches!(status, ChildRuntime::Stopped { .. })
+                && let Some((delivery, receipt)) = &note
+            {
+                let known = agent_spawn_apply::first_prompt_of_stopped(state, receipt).await;
+                if let Some(reason) = never_got(known) {
+                    waits.push((*delivery, reason));
+                }
+            }
+            // Unobserved Work receipts still wait in the inbox across
+            // the gap before a resume.
+            if let Some((selection, authority)) = last_terminal(state, &agent).await
+                && work::queues(&selection.provider_id)
+            {
+                let inputs = recorded_inputs(state, &selection, &authority).await;
+                for delivery in ordinary {
+                    if let Some((reason, receipts)) =
+                        inbox_wait(state, opened, delivery, event, true).await
+                        && !program_has(opened, delivery, &receipts, inputs.as_deref(), false).await
+                    {
+                        waits.push((delivery, reason));
+                    }
+                }
+            }
+            return;
+        }
         _ => return,
     };
     if let Some((delivery, _)) = &note {
         waits.push((*delivery, "delivery.waiting"));
     }
+    let mut pending = Vec::new();
+    let queues = work::queues(&selection.provider_id);
     for delivery in ordinary {
-        if inbox_wait(state, opened, delivery, event).await {
-            waits.push((delivery, "delivery.waiting"));
+        if let Some((reason, receipts)) = inbox_wait(state, opened, delivery, event, queues).await {
+            waits.push((delivery, reason));
+            if !receipts.is_empty() {
+                pending.push((delivery, receipts));
+            }
         }
     }
     if waits.is_empty() {
         return;
     }
-    let Ok(Some(host)) = inspect_terminal(state, &selection, &authority).await else {
+    let host = inspect_terminal(state, &selection, &authority)
+        .await
+        .ok()
+        .flatten();
+    if !pending.is_empty() {
+        let inputs = recorded_inputs(state, &selection, &authority).await;
+        let elsewhere = host
+            .as_ref()
+            .and_then(|host| host.provider_conversation_identity.as_ref())
+            .is_some_and(|identity| {
+                authority.binding.provider_conversation_id.as_deref()
+                    != Some(identity.conversation_id.as_str())
+            });
+        for (delivery, receipts) in pending {
+            if program_has(opened, delivery, &receipts, inputs.as_deref(), elsewhere).await {
+                waits.retain(|(item, _)| item.id != delivery.id);
+            }
+        }
+    }
+    let Some(host) = host else {
         return;
     };
     if let Some(runtime) = host.agent_runtime_state.as_ref() {
         let reason = terminal_wait_reason(runtime);
         for (_, why) in waits.iter_mut() {
-            *why = reason;
+            if *why != UNCONFIRMED {
+                *why = reason;
+            }
         }
     }
-    if let Some((delivery, receipt)) = note
-        && let Some(conversation) =
-            crate::agent_runtime_transition_apply::native_source_conversation(&authority, &host)
-        && let Some((digest, _)) =
-            crate::agent_runtime_native_io::native_initial_prompt(state, &selection, &conversation)
-                .await
-        && agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest))
-    {
-        // The prompt can be visible while its first turn is still running.
-        // Only the reply route settles the delivery.
+    let Some((delivery, receipt)) = note else {
+        return;
+    };
+    // The prompt can be visible while its first turn is still running.
+    // Only the reply route settles the delivery.
+    let known =
+        agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, Some(&host))
+            .await;
+    if known == FirstPrompt::Written {
         waits.retain(|(item, _)| item.id != delivery.id);
+    } else if let Some(reason) = never_got(known) {
+        for (item, why) in waits.iter_mut() {
+            if item.id == delivery.id {
+                *why = reason;
+            }
+        }
     }
 }
 
-/// Of the deliveries a stored attempt stands for: those whose result nobody
-/// knows, and those that still wait, as they are being typed or were refused.
+/// What a note says whose agent never got it, or of which nobody knows.
+fn never_got(known: FirstPrompt) -> Option<&'static str> {
+    match known {
+        FirstPrompt::LetGo(reason) => Some(let_go_reason(reason)),
+        FirstPrompt::Unknown => Some(UNCONFIRMED),
+        FirstPrompt::NotSaid | FirstPrompt::Held | FirstPrompt::Written => None,
+    }
+}
+
+/// Why its agent never got a first prompt the agent's Host held, as clients
+/// read it on the message (`team.notDelivered.*`).
+fn let_go_reason(reason: FreshPromptLetGoReason) -> &'static str {
+    match reason {
+        FreshPromptLetGoReason::PersonPrompt => "delivery.person_prompt",
+        FreshPromptLetGoReason::AgentExited => "delivery.agent_exited",
+        FreshPromptLetGoReason::WriteFailed => "delivery.write_failed",
+        FreshPromptLetGoReason::Unknown => UNCONFIRMED,
+    }
+}
+
+/// Whether the delivery's agent has run nowhere else since `terminal_epoch`.
+/// After a move to another account or a restart, why the old terminal let a
+/// message go says nothing of the agent that runs now.
+async fn still_runs_in(state: &ServiceState, delivery: &Delivery, terminal_epoch: &str) -> bool {
+    let Ok(agent) = AgentIdV1::new(delivery.agent.as_str()) else {
+        return false;
+    };
+    match child_runtime(state, &agent).await {
+        Ok(ChildRuntime::Terminal(_, authority)) => authority.terminal_epoch == terminal_epoch,
+        Ok(ChildRuntime::Stopped { .. }) => true,
+        _ => false,
+    }
+}
+
+/// Of the deliveries a stored attempt stands for: those that ended without
+/// the agent's receipt, with what is known of them, and those that still
+/// wait, as they are being typed or were refused.
 ///
 /// A Host acceptance can outlive the workspace it was meant to settle.
 /// After replacement only the stored attempt and the agent's answer remain.
@@ -471,7 +712,7 @@ async fn attempted(
     opened: &Opened,
     conversation: ResourceId,
     attempts: Vec<Delivery>,
-) -> Result<(Vec<Delivery>, Vec<Delivery>), PersonalError> {
+) -> Result<(Vec<(Delivery, &'static str)>, Vec<Delivery>), PersonalError> {
     let attempt = |delivery: &Delivery| {
         let ids = mention_ids(&opened.organization, &delivery.id);
         state.typed_messages.attempt(&ids.input_id)
@@ -481,11 +722,11 @@ async fn attempted(
         match attempt(&delivery) {
             Attempt::Typing => waiting.push(delivery),
             Attempt::Accepted => {}
-            Attempt::Unknown => ended.push(delivery),
+            Attempt::Held | Attempt::LetGo(_) | Attempt::Unknown => ended.push(delivery),
         }
     }
     if ended.is_empty() {
-        return Ok((ended, waiting));
+        return Ok((Vec::new(), waiting));
     }
     if let Some(reply) = opened.reply_status(conversation).await? {
         ended.retain(|item| item.agent != reply.agent || item.seq > reply.answered);
@@ -497,7 +738,19 @@ async fn attempted(
             .into_iter()
             .filter(|delivery| attempt(delivery) != Attempt::Accepted),
     );
-    Ok((uncertain, waiting))
+    let mut told = Vec::new();
+    for delivery in uncertain {
+        let reason = match attempt(&delivery) {
+            Attempt::Accepted => continue,
+            Attempt::Held => "delivery.waiting",
+            Attempt::LetGo(why) if still_runs_in(state, &delivery, &why.terminal_epoch).await => {
+                let_go_reason(why.reason)
+            }
+            Attempt::LetGo(_) | Attempt::Typing | Attempt::Unknown => UNCONFIRMED,
+        };
+        told.push((delivery, reason));
+    }
+    Ok((told, waiting))
 }
 
 /// Takes the stored attempts out of `notices`: whom each was made for.
@@ -541,11 +794,11 @@ pub(super) async fn posted(
         return;
     };
     found.retain(|item| attempts.contains(&item.principal));
-    if let Ok((uncertain, _)) = attempted(state, opened, conversation, found).await {
+    if let Ok((ended, _)) = attempted(state, opened, conversation, found).await {
         notices.extend(
-            uncertain
+            ended
                 .iter()
-                .filter_map(|item| notice(&item.principal, UNCONFIRMED)),
+                .filter_map(|(item, reason)| notice(&item.principal, reason)),
         );
     }
 }
@@ -556,6 +809,13 @@ pub(crate) async fn annotate(
     answer: &mut Answer,
     budget: Duration,
 ) {
+    // A search shows where words were said, not how a message was delivered.
+    if let Answer::Found(found) = answer {
+        for hit in &mut found.hits {
+            hit.not_delivered.clear();
+        }
+        return;
+    }
     let deadline = Instant::now() + budget;
     let event = matches!(answer, Answer::Watched(_));
     // A watch can replay a post and edits of the same message across a
@@ -591,7 +851,7 @@ pub(crate) async fn annotate(
         attempts.extend(made.into_iter().map(|agent| (seq, agent)));
     }
     let mut deliveries = Vec::new();
-    let mut uncertain = Vec::new();
+    let mut ended = Vec::new();
     for (conversation, (seqs, attempts)) in by_conversation {
         let found = match timeout_at(
             deadline,
@@ -613,7 +873,7 @@ pub(crate) async fn annotate(
         deliveries.extend(ordinary);
         let check = attempted(state, opened, conversation, typed);
         if let Ok(Ok((unknown, waiting))) = timeout_at(deadline, check).await {
-            uncertain.extend(unknown);
+            ended.extend(unknown);
             deliveries.extend(waiting);
         }
     }
@@ -639,7 +899,7 @@ pub(crate) async fn annotate(
         .await;
         waits
     });
-    let attempts = uncertain.iter().map(|item| (item, UNCONFIRMED));
+    let attempts = ended.iter().map(|(item, reason)| (item, *reason));
     for (delivery, reason) in attempts.chain(join_all(lookups).await.into_iter().flatten()) {
         for message in messages.iter_mut().filter(|message| {
             message.deleted_at_ms.is_none()

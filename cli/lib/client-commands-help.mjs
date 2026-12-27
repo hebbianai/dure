@@ -159,7 +159,7 @@ const CLIENT_PANE_COMMANDS = Object.freeze({
     {
       name: "state",
       usage: ["dure client pane state <panel-id> [--json]"],
-      summary: ["Read a mounted pane's status and the actions it offers"],
+      summary: ["Read a pane's status and the actions it offers"],
     },
     {
       name: "act",
@@ -211,12 +211,13 @@ A failed local create sets error.retryable=true only after its pane and session 
     },
     {
       about: ["state", "act"],
-      text: "Use pane state/act for the mounted pane's actions (including terminal.input).",
+      text: "Use pane state/act for a pane's actions (including terminal.input).",
     },
     {
       about: ["state"],
-      text: `Pane state answers only panes a window has mounted. For every saved pane's session
-liveness and idle time in a Space, mounted or not, use dure spaces show <space-id>.`,
+      text: `Pane state opens the pane's Space behind what is on screen when no window has it.
+For every saved pane's session liveness and idle time in a Space, without opening
+anything, use dure spaces show <space-id>.`,
     },
     {
       text: "An Agent pane's ID also selects its Agent for dure read, send and wait, mounted or not.",

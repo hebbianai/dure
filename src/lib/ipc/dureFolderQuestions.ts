@@ -195,6 +195,15 @@ export const giveFolderTrust = (
 			});
 };
 
+/** Trusts the projects at `folders` on `server`, for every provider that has a
+ * record there: the person added them. Only the main window may. A server that
+ * goes by the Dure app on another computer refuses, unless `replace`. */
+export const trustServerProjects = (
+	server: string,
+	folders: readonly string[],
+	replace = false,
+) => invoke<void>("server_projects_trust", { profileId: server, folders, replace });
+
 /** What the person calls a question's provider, account and asking Agent. */
 export interface FolderQuestionNames {
 	readonly operationId: string;

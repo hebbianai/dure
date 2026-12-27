@@ -2233,6 +2233,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4120,6 +4122,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     104,
                     &[],
                     "migrate_v103_to_v104",
+                )
+                .await?;
+            }
+            104 => {
+                // Older backends reject pr.closed and pr.reopened when reading
+                // event_json. Gate them before they can open the store (#1290).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    104,
+                    105,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+                    ],
+                    "migrate_v104_to_v105",
                 )
                 .await?;
             }

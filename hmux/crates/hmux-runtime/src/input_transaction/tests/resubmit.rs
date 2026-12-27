@@ -1,6 +1,7 @@
-//! The Host's own Enter for a fresh brief whose Enter the program never read
-//! (#2360): one Enter and never the text, written only while the brief still
-//! waits on that Enter alone.
+//! The Host's own Enter for a sender whose Enter the program never read, a
+//! fresh brief's (#2360) or that of a message left on the line (#4487): one
+//! Enter and never the text, written only while the text still waits on that
+//! Enter alone.
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -36,12 +37,12 @@ fn writes_the_hosts_enter(
     scanner: &mut SubmitScanner,
     writes: &mut Vec<Vec<u8>>,
 ) -> InputTransactionOutcome {
-    let enter = crate::brief_resubmit::enter();
+    let enter = crate::resubmit::enter();
     write(
         host,
         scanner,
         PtyInput::Structured(&enter),
-        InputAdmission::BriefResubmit,
+        InputAdmission::Resubmit,
         writes,
     )
 }
@@ -78,7 +79,7 @@ fn the_hosts_enter_for_a_brief_is_one_enter_written_once() {
         "nothing is written before the Host claims it"
     );
     assert!(
-        host.claim_brief_resubmit(&fence(), Instant::now() + LATER)
+        host.claim_resubmit(&fence(), Instant::now() + LATER)
             .unwrap()
     );
     assert_eq!(
@@ -92,7 +93,7 @@ fn the_hosts_enter_for_a_brief_is_one_enter_written_once() {
     );
     assert!(
         !host
-            .claim_brief_resubmit(&fence(), Instant::now() + 2 * LATER)
+            .claim_resubmit(&fence(), Instant::now() + 2 * LATER)
             .unwrap()
     );
     assert_eq!(
@@ -106,7 +107,7 @@ fn the_hosts_enter_for_a_brief_is_one_enter_written_once() {
 fn the_persons_key_after_the_claim_keeps_the_hosts_enter_out() {
     let (mut host, mut scanner) = brief_before_the_prompt();
     assert!(
-        host.claim_brief_resubmit(&fence(), Instant::now() + LATER)
+        host.claim_resubmit(&fence(), Instant::now() + LATER)
             .unwrap()
     );
     let mut writes = Vec::new();

@@ -6,6 +6,7 @@
 //! writes its own files into the folder this product made for it.
 
 use super::{PathOwner, SecurityInfo, StorageError, administrators_sid, current_sids, owner_of};
+use crate::windows_security::OwnedSid;
 use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
@@ -13,15 +14,18 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE};
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce, INHERIT_ONLY_ACE,
     OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    READ_CONTROL, VOLUME_NAME_NT,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_DELETE_CHILD,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileIdInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
@@ -47,10 +51,19 @@ pub struct EntryFacts {
     /// Its volume and its number there: the same for two names of one file.
     pub volume: u64,
     pub file: u128,
+    /// The 64-bit number that older programs know it by. NTFS has the same in
+    /// `file`, and other drives may give one number to two files.
+    pub index: u64,
     /// How many names it has.
     pub links: u32,
     pub owner: PathOwner,
     pub access: EntryAccess,
+    /// Whether anyone may change it, or who may, besides those of
+    /// [`EntryAccess::OwnerOnly`] and Windows' own installer.
+    pub others_may_write: bool,
+    /// When anything about it last changed, its name or its access list too, in
+    /// steps of 100 nanoseconds from the year 1601 on.
+    pub changed: i64,
 }
 
 /// Opens the entry at `path`, a file, a folder or a link itself, only to read
@@ -64,6 +77,44 @@ pub fn open_entry(path: &Path) -> Result<File, StorageError> {
     )?;
     // SAFETY: ownership of this valid handle moves from OwnedHandle to File.
     Ok(unsafe { File::from_raw_handle(handle.into_raw()) })
+}
+
+/// [`open_entry`], also with the right to change its owner through
+/// [`own_entry`]. An access list that gives this account full access has it.
+pub fn open_entry_to_own(path: &Path) -> Result<File, StorageError> {
+    let handle = super::open_path_handle(
+        path,
+        FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_OWNER,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        "open an entry to own it",
+    )?;
+    // SAFETY: ownership of this valid handle moves from OwnedHandle to File.
+    Ok(unsafe { File::from_raw_handle(handle.into_raw()) })
+}
+
+/// Makes this account the owner of what `file`, from [`open_entry_to_own`], has
+/// open. Nothing else about it changes, and it takes no administrator's rights.
+/// `path` is only named in an error.
+pub fn own_entry(path: &Path, file: &File) -> Result<(), StorageError> {
+    let (current, _) = current_sids(path)?;
+    // SAFETY: the handle is live and was opened to change its owner, and the
+    // SID outlives the call.
+    let result = unsafe {
+        SetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            current.as_ptr(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        )
+    };
+    if result == ERROR_SUCCESS {
+        return Ok(());
+    }
+    let source = io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX));
+    Err(StorageError::io("own an entry", path, source))
 }
 
 /// The path the system has for an open file or folder, with every link on the
@@ -117,19 +168,40 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
         handle,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
     )?;
+    let named = named(path, &security)?;
     Ok(EntryFacts {
         volume,
         file: number,
+        index: super::file_index(&information),
         links: information.nNumberOfLinks,
         owner: owner_of(path, security.owner)?,
         access: if !access_lists {
             EntryAccess::NoAccessLists
-        } else if names_only_this_account(path, &security)? {
+        } else if named.only_this_account {
             EntryAccess::OwnerOnly
         } else {
             EntryAccess::Others
         },
+        others_may_write: !access_lists || named.others_may_write,
+        changed: changed(path, handle)?,
     })
+}
+
+fn changed(path: &Path, handle: *mut c_void) -> Result<i64, StorageError> {
+    let mut times = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is live and `times` is writable for the size given.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&raw mut times).cast::<c_void>(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(last_error("read when an entry changed", path));
+    }
+    Ok(times.ChangeTime)
 }
 
 fn last_error(operation: &'static str, path: &Path) -> StorageError {
@@ -177,15 +249,45 @@ fn keeps_access_lists(path: &Path, handle: *mut c_void) -> Result<bool, StorageE
     Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
-/// Whether the list gives access to none but [`EntryAccess::OwnerOnly`]'s
-/// accounts. No list at all gives it to everyone.
-fn names_only_this_account(path: &Path, security: &SecurityInfo) -> Result<bool, StorageError> {
+/// The accounts an access list names.
+struct Named {
+    /// None but [`EntryAccess::OwnerOnly`]'s.
+    only_this_account: bool,
+    others_may_write: bool,
+}
+
+impl Named {
+    const ANYONE: Self = Self {
+        only_this_account: false,
+        others_may_write: true,
+    };
+}
+
+/// Every right that changes an entry, what is in it, or who may do so. Who may
+/// write only its attributes can still turn an empty folder into a junction.
+const WRITES: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_WRITE_EA
+    | FILE_DELETE_CHILD
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER
+    | GENERIC_WRITE
+    | GENERIC_ALL;
+
+/// Whom the list gives access. No list at all gives it to everyone.
+fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
     if security.dacl.is_null() {
-        return Ok(false);
+        return Ok(Named::ANYONE);
     }
     let (current, system) = current_sids(path)?;
     let administrators = administrators_sid(path)?;
-    let known = [&current, &system, &administrators];
+    let installer = installer_sid(path)?;
+    let mut named = Named {
+        only_this_account: true,
+        others_may_write: false,
+    };
     // SAFETY: the list is non-null and belongs to the live descriptor.
     let count = unsafe { (*security.dacl).AceCount };
     for index in 0..u32::from(count) {
@@ -201,7 +303,7 @@ fn names_only_this_account(path: &Path, security: &SecurityInfo) -> Result<bool,
             ACCESS_ALLOWED_ACE_TYPE
                 if usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>() => {}
             // A kind this does not read may give access to anyone.
-            _ => return Ok(false),
+            _ => return Ok(Named::ANYONE),
         }
         // SAFETY: the header says this is a whole ACCESS_ALLOWED_ACE.
         let entry = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
@@ -210,12 +312,23 @@ fn names_only_this_account(path: &Path, security: &SecurityInfo) -> Result<bool,
             .cast::<c_void>();
         // SAFETY: SidStart begins the SID that ends this entry, and the known
         // ones are live values.
-        if !known
-            .iter()
-            .any(|known| unsafe { EqualSid(sid, known.as_ptr()) != 0 })
-        {
-            return Ok(false);
+        let is = |known: &OwnedSid| unsafe { EqualSid(sid, known.as_ptr()) != 0 };
+        if is(&current) || is(&system) || is(&administrators) {
+            continue;
         }
+        named.only_this_account = false;
+        // One that is only for what is made inside a folder says nothing about
+        // the folder itself.
+        let applies = u32::from(header.AceFlags) & INHERIT_ONLY_ACE == 0;
+        named.others_may_write |= applies && entry.Mask & WRITES != 0 && !is(&installer);
     }
-    Ok(true)
+    Ok(named)
+}
+
+/// Windows' own installer (TrustedInstaller), which may change every program
+/// that came with Windows or is installed for all accounts.
+fn installer_sid(path: &Path) -> Result<OwnedSid, StorageError> {
+    const INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    crate::windows_security::sid_from_text(INSTALLER)
+        .map_err(|error| StorageError::io("name Windows' installer", path, error.into_io()))
 }

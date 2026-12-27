@@ -247,7 +247,7 @@ export const systemResources = (path?: string) =>
 	invoke<SystemResources>("system_resources", { path });
 
 export const createAccountDir = (provider: string, name: string) =>
-	invoke<string>("create_account_dir", { provider, name });
+	invoke<{ dir: string; created: boolean }>("create_account_dir", { provider, name });
 
 export interface RemoteDirectoryListing {
 	path: string;

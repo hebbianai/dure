@@ -37,13 +37,12 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
   `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
-  mounted the pane; `client pane state` answers only mounted panes.
+  mounted the pane; `client pane state` opens its Space behind what is on screen.
 
-Showing the person a result needs no identifier: present the file you made
-with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
-opens one large window in front of them instead of leaving a path to find. On a
-server without the app (`client_unavailable`), link the file in your answer:
-`[/path/report.csv](/path/report.csv)` opens from Chat.
+Showing the person a result needs no identifier: `dure notify --file PATH -- "what
+it shows"` puts the file in your conversation with them, on the computer and the
+phone, also from a server. To open it large in front of them at this computer,
+use `dure client pane open file PATH --window` (MCP: `app_file_present`).
 
 ```sh
 dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
@@ -103,22 +102,26 @@ under its lead. Pass `--space` to open one. Closing a pane never stops its agent
 `--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
-When the project's GitHub repository is private, Dure asks Codex to push its changes
-to a branch that Dure names, `codex/dure-…`, unless the task says not to publish.
-Otherwise, also when Dure can't tell, it asks Codex to push only if the task asks for it.
-`--push` adds a request to push to the task, `--no-push` one not to publish; both work
-with Claude too. A push to a public repository can't be taken back, so pass `--push`
-there only when your own task calls for it. Dure brings the pushed branch into the
+When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
+to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
+unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
+push only if the task does. For Codex, the person choosing Always for a repository in the
+app counts as private does.
+When a cloud start is missing a step that only your person can do, such as a sign-in or a
+published environment, `dure run` names it with what it means for them. Ask them once,
+and don't take the step yourself.
+`--push` adds a request to push to the task, `--no-push` one not to publish. A push to a
+public repository can't be taken back, so pass `--push` there only when your own task calls for it. Dure brings the pushed branch into the
 project when the turn ends, without changing its checkout. Otherwise the changes stay
-in Codex. `dure run --json` says what Dure asked in `summary.cloud.pushRequest`;
+in the cloud. `dure run --json` says what Dure asked in `summary.cloud.pushRequest`;
 `null` there means only that it couldn't be read back.
 
 `--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
 Start from a clean checkout of GitHub's main branch. Claude may upload
 history across all branches. Use a clone with only published commits. The backend
 passes the initial task on the Claude Code command line even with `--prompt-file`.
-Keep secrets out of the task. Ask for a push or PR to get a result in Work;
-Dure brings the pushed branch into the project. Dure sees that a Claude agent is
+Keep secrets out of the task. In a repository that isn't private, ask for a push or PR
+to get a result in Work. Dure sees that a Claude agent is
 done only by its push or PR, so one started with `--no-push` keeps reading as working.
 `dure send` queues follow-ups. `dure read NAME --json` shows the session link and any
 observed branch or PR. Open Claude to read replies or stop the remote session.
@@ -160,7 +163,8 @@ names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. On their own computer, their paired phone asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -176,7 +180,12 @@ carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
 SSH). Only the person answers it, in the agent's pane in the app: never press a
 key there for them, also when asked to. Once the folder is trusted Dure types
-the held brief, so never send it again. A Host
+the held brief, so don't send it again unless `dure runs show AGENT_ID` says
+that the agent never got it: something else was typed there first, the agent
+ended, or the write failed. It then says why and prints the command that sends
+the brief again; `--json` carries that as `launch.firstPrompt` (`state` is
+`held`, `written`, `let_go` with a `reason`, or `unknown`: its Host stopped, so
+the agent may not have it). An older Host or backend says nothing there. A Host
 older than the hold writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a
@@ -281,7 +290,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-An unregistered account needs preparation through Dure's account settings first.
+In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for

@@ -827,12 +827,12 @@ export function startApp(root: HTMLElement): () => void {
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
     place: (id) => home.reach().find((place) => place.id === id),
     write: async (id, agentId, target) => {
-      const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
-      const talk = await home.openWith(id, agentId, target);
-      if (!here() || state.screen !== from || generation !== sessionOpenGeneration) return;
+      const here = trackScreen("session"), talk = await home.openWith(id, agentId, target);
+      if (!here()) return;
       if ("problem" in talk) return talk.problem;
       openTalk(talk);
     },
+    resume: { trackScreen: () => trackScreen("session"), refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
@@ -858,9 +858,9 @@ export function startApp(root: HTMLElement): () => void {
   // Editing a field keeps the pending answer. Leaving the stage or
   // starting a new scan makes it stale, even if the person comes back.
   let screenGeneration = 0;
-  function trackScreen(): () => boolean {
-    const generation = screenGeneration;
-    return () => !disposed && generation === screenGeneration;
+  function trackScreen(scope?: "session"): () => boolean {
+    const generation = screenGeneration, from = state.screen, opened = sessionOpenGeneration;
+    return () => !disposed && generation === screenGeneration && (!scope || (state.screen === from && opened === sessionOpenGeneration));
   }
 
   let hostRetryTimer: number | undefined;

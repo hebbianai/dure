@@ -105,6 +105,7 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithWorking": "24h {total} · 工作中 {n}",
 	"usage.window.fiveHour": "5 小时",
 	"usage.window.weekly": "每周",
+	"usage.window.monthly": "每月",
 	"usage.window.weeklyAllModels": "每周 · 所有模型",
 	"usage.credits.remaining": "工作区积分：{balance}",
 	"usage.credits.unlimited": "工作区积分无限制",

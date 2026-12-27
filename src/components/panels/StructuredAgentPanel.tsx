@@ -12,6 +12,7 @@ import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/use
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
 import {
@@ -19,6 +20,7 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	isSwitchReplaceable,
 	isSwitchUnderWay,
@@ -262,7 +264,7 @@ export function StructuredAgentPanel({
 	const turnFailure =
 		activeTurn || !("page" in session)
 			? undefined
-			: latestTurnFailure(session.page?.latestFailure);
+			: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 
 	useEffect(() => {
 		applyAutomaticPaneTitle(
@@ -377,31 +379,16 @@ export function StructuredAgentPanel({
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
             : undefined;
-		return (
-			targetProviderId
-				? switchCredential(agent.id, accountId, { targetProviderId })
-				: kept !== undefined
-					? switchCredential(agent.id, kept, { keepCurrentLogin: true })
-					: switchCredential(agent.id, accountId)
-		)
-			.then((result) => {
-				// Manual toolbar/CLI recovery consumes the same failed attempt.
-				// Only an actual completed transition can clear its shared error.
-				if (result.kind === "completed" && recoveryAttempt) {
-					usageLimitHandoffState.settle(recoveryAttempt, {
-						kind: "completed",
-						continues: result.runtime?.continuesTurnStoppedBy !== undefined,
-					});
-				}
-				return result;
-			})
+		// Manual toolbar/CLI recovery consumes the same failed attempt.
+		return usageLimitHandoffState
+			.settleBy(recoveryAttempt, () =>
+				targetProviderId
+					? switchCredential(agent.id, accountId, { targetProviderId })
+					: kept !== undefined
+						? switchCredential(agent.id, kept, { keepCurrentLogin: true })
+						: switchCredential(agent.id, accountId),
+			)
 			.catch(async (error: unknown) => {
-				if (recoveryAttempt) {
-					usageLimitHandoffState.settle(recoveryAttempt, {
-						kind: "failed",
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
 				// A switch to another provider can't end by keeping this login.
 				const underWay = isSwitchUnderWay(error);
 				const keepsCurrent =
@@ -443,6 +430,14 @@ export function StructuredAgentPanel({
 				account: accountName ?? t("common.default"),
 			}
 		: undefined;
+	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
+	const limitedModel = useFailureModelLimit({
+		provider: agent.provider,
+		currentCredentialId: currentAccount?.id,
+		model: launchModel,
+		pool: accountPool,
+		failure: turnFailure,
+	});
 	const {
 		view: handoffView,
 		requestHandoff,
@@ -456,6 +451,7 @@ export function StructuredAgentPanel({
 		held,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
+		model: launchModel ?? limitedModel,
 		pool: accountPool,
 		failure: turnFailure,
 		performAccountSwitch,
@@ -579,6 +575,7 @@ export function StructuredAgentPanel({
 						signInDirectory:
 							signIn?.kind === "backend" ? signIn.directory : null,
 						answered: handoffView.kind === "handled" && handoffView.answered,
+						...(limitedModel && { limitedModel }),
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,

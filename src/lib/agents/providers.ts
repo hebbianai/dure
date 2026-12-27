@@ -368,7 +368,7 @@ export class ProviderExplicitResumeUnsupportedError extends Error {
 // A standalone pane uses the login shell's PATH, which can lack dure or
 // select an older installation. Probe before login: never retry a canceled
 // or failed sign-in against the original home.
-function localDureLogin(provider: Provider, login: string, account?: AccountProfile): string {
+function localDureLogin(provider: Provider, login: string, account?: AccountProfile, first = false): string {
 	const fallback = loginBase(provider);
 	const args = login.slice("dure ".length);
 	const warning = "Update Dure to protect the previous login on cancel.";
@@ -382,17 +382,24 @@ function localDureLogin(provider: Provider, login: string, account?: AccountProf
 		// Resolve applications explicitly so npm's .ps1 shims cannot block
 		// the .cmd launchers on machines with restricted script execution.
 		const [program, ...options] = fallback.split(" ");
-		const script = setup +
+		const script = setup + (first ? "$env:DURE_CODEX_FIRST_LOGIN=1; " : "") +
 			"$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; " +
 			`if ($cli -and ((& $cli accounts help 2>$null) -match '${login}')) { & $cli ${args} } ` +
 			`else { [Console]::Error.WriteLine('${warning}'); $LASTEXITCODE = 2; ` +
 			`& (Get-Command ${program} -CommandType Application | Select-Object -First 1) ${options.join(" ")} }; exit $LASTEXITCODE`;
 		return `powershell.exe -NoProfile -EncodedCommand ${utf16LeBase64(script)}`;
 	}
-	const script = 'trap "exit 2" INT TERM HUP; for cli in dure "$HOME/.local/bin/dure"; do ' +
+	const script = (first ? "export DURE_CODEX_FIRST_LOGIN=1; " : "") +
+		'trap "exit 2" INT TERM HUP; for cli in dure "$HOME/.local/bin/dure"; do ' +
 		`if "$cli" accounts help 2>/dev/null | grep -Fq "${login}"; then exec "$cli" ${args}; fi; done; ` +
 		`echo "${warning}" >&2; exec ${fallback}`;
 	return `${localAccountPrefix(provider, account)}sh -c ${shellQuote(script)}`;
+}
+
+/** The local login protected by Dure's Codex launcher. Null means the
+ * default home. Other providers have no Codex settings to check. */
+export function codexSignInHome(provider: Provider, dir?: string) {
+	return spec(provider).localLoginCmd ? dir ?? null : undefined;
 }
 
 /** Provider login command for either the system credential or one profile.
@@ -401,9 +408,10 @@ function localDureLogin(provider: Provider, login: string, account?: AccountProf
 export function providerLoginCmd(
 	provider: Provider,
 	account?: AccountProfile,
+	first = false,
 ): string {
 	const login = spec(provider).localLoginCmd;
-	if (login) return localDureLogin(provider, login, account);
+	if (login) return localDureLogin(provider, login, account, first);
 	if (account && spec(provider).accountsThroughDure) {
 		const name = providerAccountDirectoryName(account).slice(provider.length + 1);
 		// The app's own backend, which holds its accounts, whatever the

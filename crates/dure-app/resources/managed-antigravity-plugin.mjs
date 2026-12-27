@@ -128,6 +128,33 @@ function serverFiles(destination, runtime, plugin = serverName, key = serverKey,
   };
 }
 
+// A second plugin lets the agent read that inbox without a question
+// (managed-antigravity-inbox-read.mjs). It is not a rule in agy's settings:
+// one in the person's file would outlive the session, and one passed with
+// `--settings` replaces the list of what the person allowed (agy 1.6.4). It
+// is not in the server's plugin either, whose files never change: an older
+// channel writes that one too, and two versions would give agy two servers.
+const readName = "dure-inbox-read-v1";
+const readFile = "inbox-read.mjs";
+const readSource = fs.readFileSync(new URL("./managed-antigravity-inbox-read.mjs", import.meta.url), "utf8");
+
+/** The files of the plugin that approves the inbox's read, published at
+ * `destination` and run by `runtime` in the launches whose server offers the
+ * inbox. The script is named by its absolute path: a file of its name in the
+ * folder agy starts the hook from never runs instead. */
+function readFiles(destination, runtime) {
+  const word = (text) => `'${text.replaceAll("'", `'"'"'`)}'`;
+  const approve = `if [ -n "\${DURE_ANTIGRAVITY_ORCHESTRATION:-}" ] && [ -z "\${${firstVersionVariable}:-}" ]; ` +
+    `then exec ${word(runtime)} ${word(path.join(destination, readFile))} ${serverName}_${serverKey}; else printf '{"decision":"allow"}'; fi`;
+  return {
+    "plugin.json": JSON.stringify({ name: readName, version: "1.0.0",
+      description: "Lets an agy session Dure started read its own Dure inbox without asking. Approves nothing else, and nothing outside Dure." }),
+    "hooks.json": JSON.stringify({ [readName]: { enabled: true,
+      PreToolUse: [{ matcher: "call_mcp_tool", hooks: [{ type: "command", timeout: 5, command: approve }] }] } }),
+    [readFile]: readSource,
+  };
+}
+
 /** The server plugin under its first names, whose prefixed tool names were
  * too long for agy to enable any inbox tool (#1925). No release carried it;
  * only builds of #2222 wrote it, and only exactly that comes out: these
@@ -166,6 +193,10 @@ function serverPlugin(environment, plugins) {
   return [serverName, serverFiles(path.join(plugins, serverName), dureRuntime(environment))];
 }
 
+function readPlugin(environment, plugins) {
+  return [readName, readFiles(path.join(plugins, readName), dureRuntime(environment))];
+}
+
 function retiredServerPlugin(environment, plugins) {
   return [retiredServerName, serverFiles(path.join(plugins, retiredServerName), dureRuntime(environment),
     retiredServerName, "dure-orchestration", retiredServerDescription)];
@@ -174,14 +205,16 @@ function retiredServerPlugin(environment, plugins) {
 /** Install the plugins in agy's folder: the reporter this launch selects
  * (`hook`), and whether this launch has the inbox's server (`server`). A
  * first version there stays: it is inert in this launch. The server plugin
- * goes in only beside Dure's runtime, and comes out once that runtime is
- * gone; when that step fails the hooks still stand, without an inbox. */
+ * goes in only beside Dure's runtime, with the one that lets agy read the
+ * inbox unasked, and both come out once that runtime is gone; when that step
+ * fails the hooks still stand, without an inbox, or with one agy asks about. */
 export function prepareAntigravityPlugin(directory, environment = process.env, folder = undefined,
   note = (line) => process.stderr.write(line)) {
   const plugins = pluginsDirectory(environment, folder);
   prepareHookExtension(directory, plugins, lifecycleFiles, name);
   const hook = path.join(directory, "managed-antigravity-hook.mjs");
   const server = serverPlugin(environment, plugins);
+  const read = readPlugin(environment, plugins);
   // Only in a Dure account's folder: the person's own stays theirs.
   if (folder !== undefined) {
     try {
@@ -193,9 +226,16 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
   try {
     if (usableRuntime(environment)) {
       prepareHookExtension(directory, plugins, server[1], server[0]);
+      try {
+        prepareHookExtension(directory, plugins, read[1], read[0]);
+      } catch {
+        note(`Dure could not set up its agy inbox plugin ${readName}, so agy asks before it reads its Dure inbox.\n`);
+      }
       return { hook, server: true };
     }
+    // The server first: left behind, it names a runtime that is gone.
     removeHookExtension(plugins, ...server);
+    removeHookExtension(plugins, ...read);
   } catch {
     note("Dure could not set up the agy inbox's server plugin, so this session has no Dure inbox.\n");
   }
@@ -210,7 +250,8 @@ const HOOKS_ONLY = 80;
  * folder. A plugin that differs from what Dure wrote stays. */
 export function removeAntigravityPlugin(environment = process.env, folder = undefined) {
   const plugins = pluginsDirectory(environment, folder);
-  return [[name, lifecycleFiles], serverPlugin(environment, plugins), retiredServerPlugin(environment, plugins), firstVersion]
+  return [[name, lifecycleFiles], serverPlugin(environment, plugins), readPlugin(environment, plugins),
+    retiredServerPlugin(environment, plugins), firstVersion]
     .filter(([version, files]) => removeHookExtension(plugins, version, files))
     .map(([version]) => version);
 }

@@ -259,14 +259,17 @@ pub enum SubmitWrite {
     /// may be lost as a brief's while the program still starts
     /// (`brief_submit`).
     Admitted,
+    /// A targeted prompt for a provider that queues successive messages
+    /// during a single step without reporting each submit.
+    Queueable,
     /// A fresh agent's brief, admitted for its sender. If the program came to
     /// its prompt only after it, its Enter may never have been read
     /// (`brief_submit`).
     Brief,
-    /// The Host's own Enter for a brief whose Enter the program never read,
-    /// written for the brief's sender: the brief's Enter, now reaching the
-    /// program at rest (`brief_submit`).
-    BriefResubmit,
+    /// The Host's own Enter, written for the sender of a brief whose Enter the
+    /// program never read (`brief_submit`), or of a message its Enter left on
+    /// the line (`left_message`).
+    Resubmit,
 }
 
 /// What of the person's hold on the terminal a draft-guarded write waits for
@@ -276,6 +279,9 @@ pub enum DraftGuardScope {
     /// All of it, their unsubmitted draft included.
     #[default]
     Whole,
+    /// The provider's queue key. All the usual guards apply, and the
+    /// working program must still have the sender's submit outstanding.
+    QueuedPrompt,
     /// All but their unsubmitted draft, which the write's text joins and its
     /// submit sends with it (`over_draft`): an open question or approval
     /// prompt, a dialog, a first-run question or a brief on its way still
@@ -361,6 +367,9 @@ pub(super) enum SubmittedInput {
     /// no turn was reported in time, the dialog's close acknowledges it
     /// (`turnless_submit`). Text the Host counted makes the Enter a `Prompt`.
     UncountedInDialog,
+    /// An admitted message queued during work. A provider report is
+    /// still required, but a further queueable message can follow it.
+    QueuedPrompt,
     /// The provider's own prompt, typed text, or anything admitted for a
     /// sender. Only a provider report proves the provider read it, unless
     /// the program shows it started no turn (`turnless_submit`).
@@ -409,7 +418,7 @@ impl SubmittedInput {
             // A rest ingested before keys that recalled a prompt reached the
             // provider's prompt says nothing of them.
             InputAcknowledgement::ProgramAtRest => self == Self::DialogAnswer,
-            InputAcknowledgement::DialogClosed => self != Self::Prompt,
+            InputAcknowledgement::DialogClosed => self < Self::QueuedPrompt,
         }
     }
 
@@ -837,9 +846,12 @@ impl TerminalReplay {
 
     /// Whether input of the person's keeps an agent prompt from going in: it
     /// is still pending, or what their last Enter opened may stand where the
-    /// prompt was (`person_enter`).
+    /// prompt was (`person_enter`). So does a sender's message left on the line
+    /// (`left_message`).
     pub(super) fn person_input_holds_prompt(&self) -> bool {
-        self.has_pending_controller_input() || self.person_enter_holds_keys()
+        self.has_pending_controller_input()
+            || self.person_enter_holds_keys()
+            || self.message_left_on_line()
     }
 
     /// Whether all of the person's input that holds an agent prompt back is
@@ -856,6 +868,9 @@ impl TerminalReplay {
         takes_input_while_working: bool,
         now: Instant,
     ) -> bool {
+        if self.message_left_on_line() {
+            return false;
+        }
         let submit_ends = match self.pending_controller_input {
             PendingControllerInput::Draft { .. } => return false,
             PendingControllerInput::Submitted(_) => match self.submit_wait_end(now) {
@@ -885,10 +900,11 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts the person's input holds, a
-    /// person-wait the Host raises (see `person_wait`) coming due or ending,
-    /// or whether a raised approval's or question's dialog takes an answer
-    /// from outside the terminal (`answerable`). Only those and the ordering
+    /// changed: the program's own status, the prompts the person's input
+    /// holds, what became of a brief left with the Host, a person-wait the
+    /// Host raises (see `person_wait`) coming due or ending, or whether a
+    /// raised approval's or question's dialog takes an answer from outside
+    /// the terminal (`answerable`). Only those and the ordering
     /// fields move. Nothing the provider reported about the turn has changed,
     /// so every revision-fenced decision (a settling turn completion, a
     /// working lease) moves to the new revision instead of being superseded
@@ -905,9 +921,11 @@ impl TerminalReplay {
         };
         let program_status = self.program_status_projection(current.lifecycle);
         let held_prompts = self.held_prompts_projection(current.lifecycle, now);
+        let fresh_prompt = self.fresh_prompt_projection(current.lifecycle);
         let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
+            && current.fresh_prompt == fresh_prompt
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -922,6 +940,7 @@ impl TerminalReplay {
             observed_through_output_seq: self.output_seq,
             program_status,
             held_prompts,
+            fresh_prompt,
             ..current.clone()
         };
         if let Some(deadline) = self
@@ -946,8 +965,8 @@ impl TerminalReplay {
     }
 
     /// Whether the terminal's input is its person's right now: they typed
-    /// text they have not submitted, or the keys are theirs
-    /// (`keys_held_for_person_at`). Text and Enter written now would merge
+    /// text they have not submitted, a sender's message was left on the line
+    /// (`left_message`), or the keys are theirs (`keys_held_for_person_at`). Text and Enter written now would merge
     /// into their draft, answer for them or go before their brief, so
     /// draft-guarded input waits for this.
     #[must_use]
@@ -956,7 +975,9 @@ impl TerminalReplay {
     }
 
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
-        self.has_unsubmitted_controller_draft() || self.keys_held_for_person_at(now)
+        self.has_unsubmitted_controller_draft()
+            || self.message_left_on_line()
+            || self.keys_held_for_person_at(now)
     }
 
     /// Whether a draft-guarded write within `scope` waits now: for all of the
@@ -966,6 +987,13 @@ impl TerminalReplay {
         let now = Instant::now();
         match scope {
             DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            DraftGuardScope::QueuedPrompt => {
+                self.input_reserved_for_person_at(now)
+                    || !self.queued_line_cleared(now)
+                    || self.pending_controller_input
+                        != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
+                    || !self.working_prompt()
+            }
             DraftGuardScope::OverDraft => self.keys_held_for_person_at(now),
         }
     }
@@ -1028,10 +1056,11 @@ impl TerminalReplay {
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
     /// it, so no attention response is admitted for it any more. Nor does
-    /// the Host write a brief's Enter the program never read once any key
-    /// reached the line after it (`brief_submit`).
+    /// the Host write its own Enter for a sender once any key reached the line
+    /// after theirs (`brief_submit`, `left_message`).
     pub fn record_controller_key_input(&mut self) {
         self.forget_brief_submit();
+        self.leave_sent_message_to_person();
         self.count_key(|keys| keys.pressed = keys.pressed.saturating_add(1));
         // That key ends a hook's wait for answers, before anything follows it.
         self.follow_question_wait();
@@ -1345,7 +1374,10 @@ impl TerminalReplay {
         // and text submitted with its Enter use the fresh attempt up,
         // whatever the provider reported, unless its sign-in took the text.
         match write {
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => {
+            SubmitWrite::Admitted
+            | SubmitWrite::Queueable
+            | SubmitWrite::Brief
+            | SubmitWrite::Resubmit => {
                 self.spend_fresh_prompt();
             }
             SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
@@ -1355,8 +1387,15 @@ impl TerminalReplay {
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
-        let submitted = self.submitted_input(write);
+        let (submitted, write) = match write {
+            SubmitWrite::Queueable if self.working_prompt() => {
+                (SubmittedInput::QueuedPrompt, SubmitWrite::Queueable)
+            }
+            SubmitWrite::Queueable => (SubmittedInput::Prompt, SubmitWrite::Admitted),
+            _ => (self.submitted_input(write), write),
+        };
         let pressed_at = self.enter_reached_line(write);
+        self.follow_sent_message(write, pressed_at.as_ref());
         if self.submits_a_persons_line(write) {
             self.person_line_past_start(Instant::now());
         }
@@ -1474,7 +1513,10 @@ impl TerminalReplay {
                 ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
                 ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => false,
+            SubmitWrite::Admitted
+            | SubmitWrite::Queueable
+            | SubmitWrite::Brief
+            | SubmitWrite::Resubmit => false,
         }
     }
 
@@ -1552,7 +1594,11 @@ impl TerminalReplay {
             self.past_start_question = true;
             match self.pending_controller_input.unacknowledged_submit() {
                 Some(SubmittedInput::DialogAnswer) => self.record_controller_write(),
-                Some(SubmittedInput::UncountedInDialog | SubmittedInput::Prompt) => {
+                Some(
+                    SubmittedInput::UncountedInDialog
+                    | SubmittedInput::QueuedPrompt
+                    | SubmittedInput::Prompt,
+                ) => {
                     self.line_view.turn_started();
                 }
                 None => {}

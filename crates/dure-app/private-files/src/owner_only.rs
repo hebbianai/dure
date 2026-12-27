@@ -45,10 +45,12 @@ pub fn owner_only(metadata: &Metadata) -> bool {
     metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
 }
 
+/// On Windows a folder that only lacks this account as its owner gets it.
+///
 /// # Errors
 /// When `path` is missing, a link, no folder, or not [`Entry::owner_only`].
 pub fn assert_owner_directory(path: &Path) -> Result<(), NotOwnerOnly> {
-    let entry = Entry::at(path)?;
+    let entry = Entry::kept_at(path)?;
     if !entry.metadata().is_dir() || entry.is_link() {
         return Err(NotOwnerOnly::Refused(
             "backend root must be a non-symlink directory",
@@ -57,10 +59,12 @@ pub fn assert_owner_directory(path: &Path) -> Result<(), NotOwnerOnly> {
     refuse_others(&entry, "backend root must be owner-only")
 }
 
+/// On Windows a file that only lacks this account as its owner gets it.
+///
 /// # Errors
 /// When `path` is missing, a link, no plain file, or not [`Entry::owner_only`].
 pub fn assert_owner_regular_file(path: &Path) -> Result<(), NotOwnerOnly> {
-    let entry = Entry::at(path)?;
+    let entry = Entry::kept_at(path)?;
     if !entry.metadata().is_file() || entry.is_link() {
         return Err(NotOwnerOnly::Refused(
             "backend database must be a regular file",
@@ -97,6 +101,18 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt, symlink};
+
+    /// Whoever runs the tests as root owns `/` too.
+    #[test]
+    fn a_folder_of_another_account_is_not_this_ones() {
+        // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let entry = crate::Entry::at(Path::new("/")).unwrap();
+        assert!(!entry.is_this_accounts() && !entry.owner_only());
+        assert!(assert_owner_directory(Path::new("/")).is_err());
+    }
 
     #[test]
     fn makes_a_private_folder_and_takes_it_again() {
