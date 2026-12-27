@@ -469,7 +469,8 @@ pub(crate) async fn start(
 /// A local parent agent can also mean a person chose "Reports to". The phone
 /// has its own entry point and desktop sends only Folder or NoProject. Keep
 /// a local agent's `dure run` with NoProject on the person's side too, so
-/// an ambiguous start never loses the person's first message and reply.
+/// an ambiguous start never loses the person's first message and reply. Its
+/// key tells once the note is read again, in [`order_parent`].
 ///
 /// The plan doesn't store the original place, so use this request's on replay.
 /// For previously stored notes without that request, see [`order_parent`].
@@ -488,8 +489,9 @@ fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place:
 /// Before #4086 even orders had a personal note. A person's New is known by
 /// its key: the desktop's is a UUID, the phone's press-*. Both can set
 /// parentAgent, even with a bound session. Any other key is `dure run`'s,
-/// generated or chosen by a script with --idempotency-key. For new starts
-/// and replays with the original place, see [`started_by_agent`].
+/// generated or given with --idempotency-key. One given in New's form can't
+/// be told apart and stays the person's. For new starts and replays with
+/// the original place, see [`started_by_agent`].
 pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&AgentIdV1> {
     let request = &run.request;
     if !start_identity(
