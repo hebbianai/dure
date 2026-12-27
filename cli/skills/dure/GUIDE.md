@@ -594,6 +594,14 @@ nothing to do with yours, don't take it on: give it to another agent, or start
 one with `dure run`. A small question, or a step your own job needs, is not a
 new job. When your job is done, say so, so that you can be ended.
 
+If you lead a project, check for independent work as soon as a job arrives.
+Instructions not to delegate take priority. Leave assigned work with its owner.
+If two parts are still yours and can proceed independently, keep one and
+hand off the other now using the steps below. Do this only within your
+assigned goal, with a free slot and the existing budget and permissions.
+If no slot is free, do the work yourself. Keep integration, checks and cleanup.
+Ask the person before spending money, publishing or getting new access.
+
 ### When you have too much to do
 
 An agent that already has too much should split it. Any agent can get there,
@@ -610,6 +618,8 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+### How to hand work over
+
 Hand over one part at a time, and see whether it helped before you hand over
 another:
 
@@ -623,12 +633,14 @@ another:
    agent asks again, unless the person said that the approval may go with the
    work: then quote their words in the brief. Decisions that belong to the
    person stay with the person.
-3. **Give it to one agent.** An idle agent that already knows that work is
-   best; `dure ls` shows who is idle. Send it the brief with
-   `dure send AGENT --file brief.md`. Otherwise start one with
-   `dure run --prompt-file brief.md`: it becomes your child, and its results
-   come back to you. Limits on accounts, usage and this computer's load apply
-   as for every start.
+3. **Check who owns the work.** If someone already owns it, stop here.
+   Don't send it again. For unassigned work, check `dure ls` first.
+   - No idle agent and a free slot? Start one with `dure run --prompt-file brief.md`.
+     Check that `parentAgent` or `parent` in `dure runs list --json` links the
+     Run to you. If the start is uncertain, find its record before retrying.
+   - Use `dure send AGENT --file brief.md` only for an agent you found idle in
+     `dure ls`. Prefer one familiar with the work. Never guess a recipient.
+   - With no capacity, start nobody. Account, usage and load limits still apply.
 4. **Wait for its answer.** Until the new agent says it has read the brief and
    looked at the current state itself, the work is still yours. This matters
    most for what must never run twice or be dropped: a deploy, a payment, an
@@ -639,6 +651,8 @@ another:
    <work> to <agent>."` Forward what still arrives about it to the new agent.
 7. **Say what you did, in one line of your answer:** `Handed <work> to
    <agent>.` Tell the agent that manages you the same with `dure send`.
+   Count only agents the person can reach in Work. A task inside your own
+   session does not count as a separate worker.
 
 If a limit stops the start, or no agent can take the work, tell the agent that
 manages you, or the person with `dure notify` if nobody manages you, and carry
