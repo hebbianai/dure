@@ -44,6 +44,40 @@ describe("Windows desktop configuration boundary", () => {
       "downloadBootstrapper",
     );
   });
+
+  // An update leaves what the new version no longer ships, and Tauri's
+  // uninstaller deletes only its own version's files (#4747).
+  test("the uninstaller removes every shipped file, also once a later version drops it", () => {
+    const hooks = "src-tauri/windows/installer-hooks.nsh";
+    const paths = (command) =>
+      [...read(hooks).matchAll(new RegExp(`^ *${command} "\\$INSTDIR(.*)"$`, "gm"))].map(
+        ([, file]) => file.slice(1).replaceAll("\\", "/"),
+      );
+    const folders = paths("RMDir /r");
+    const files = paths("Delete");
+    const emptied = paths("RMDir");
+
+    const shipped = ["src-tauri/tauri.conf.json", "src-tauri/tauri.windows.conf.json"].flatMap(
+      (config) => {
+        const { externalBin, resources } = json(config).bundle;
+        return [
+          ...externalBin.map((program) => `${path.posix.basename(program)}.exe`),
+          ...Object.values(resources),
+        ];
+      },
+    );
+    const removed = (target) =>
+      folders.some((folder) => `${target}/`.startsWith(`${folder}/`)) ||
+      files.some((file) => path.posix.matchesGlob(target, file));
+    expect(
+      shipped.filter((target) => !removed(target)),
+      `Add these to ${hooks}, and never take a line out there: a retired resource is still on the machine of everybody who updated from a version that had it`,
+    ).toEqual([]);
+
+    // The person's own files can be beside Dure's, so what holds them goes only when empty.
+    expect(folders.filter((folder) => !/^(plugins|resources)\/[\w-]+$/.test(folder))).toEqual([]);
+    expect(emptied).toEqual(["plugins", "resources", ""]);
+  });
 });
 
 describe("Windows desktop build gate", () => {
