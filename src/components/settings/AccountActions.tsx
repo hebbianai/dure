@@ -141,6 +141,7 @@ export function useAccountActions(
 				<DropdownMenuTrigger
 					ref={trigger}
 					className="text-muted-foreground hover:text-foreground"
+					data-part="actions"
 					title={t("settings.accounts.actionsMenu")}
 				>
 					<EllipsisVertical className="size-3.5" />

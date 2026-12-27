@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { BackendSignInDialog } from "@/components/agents/BackendSignInDialog";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
-import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
+import { AccountsPage } from "@/components/settings/AccountsPage";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import {
@@ -175,7 +175,7 @@ async function render() {
 			<Menu choices={accounts(counts[scene])} />
 		) : scene === "settings" ? (
 			<main className="text-foreground" style={{ width: 680, margin: "24px auto" }}>
-				<AccountRecoverySettings initialBackendId={SERVER} />
+				<AccountsPage embedded target={{ route: "accounts", server: SERVER, provider: "codex" }} />
 			</main>
 		) : (
 			// The dialog draws outside the root, where the capture waits for a child.

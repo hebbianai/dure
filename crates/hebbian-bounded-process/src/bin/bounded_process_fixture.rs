@@ -53,6 +53,7 @@ fn main() {
             command.arg("hold");
             if stdout_mode == "null" {
                 command.stdout(Stdio::null());
+                keep_own_output();
             }
             let mut child = command.spawn().expect("spawn fixture descendant");
             fs::write(
@@ -184,5 +185,18 @@ fn write_bytes(count: usize) {
 fn hold() -> ! {
     loop {
         thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// Windows hands every inheritable handle to a child, also the output this
+/// process was given when the child gets another one.
+fn keep_own_output() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        let kept =
+            unsafe { SetHandleInformation(io::stdout().as_raw_handle(), HANDLE_FLAG_INHERIT, 0) };
+        assert_ne!(kept, 0);
     }
 }

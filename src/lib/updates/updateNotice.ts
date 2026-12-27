@@ -1,3 +1,4 @@
+import type { Provider } from "@/types";
 import { type DeferredText, DeferredTextError } from "@/lib/i18n";
 import { createBroadcast } from "@/lib/state/broadcast";
 
@@ -31,6 +32,7 @@ export interface UpdateNotice {
 	importance?: "application" | "maintenance";
 	/** The rail and reminder need the release without parsing card copy or revision. */
 	appRelease?: AppRelease;
+	providerUpdates?: readonly Provider[];
 	progress?: { label: DeferredText; percent?: number };
 	primaryAction: UpdateNoticeAction;
 	/** Stops the running action, while it still can be. */
