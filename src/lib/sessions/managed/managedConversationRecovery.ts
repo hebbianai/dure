@@ -1,3 +1,4 @@
+import { refreshAfterFailedRehost } from "@/lib/agents/terminalLaunchPresentation";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import type { ManagedCreateDiagnostics } from "@/lib/hmux/managed/managedRefreshTiming";
 import {
@@ -96,6 +97,9 @@ export async function recoverManagedConversationPane(
 		resumeChecks();
 		// A refusal can be news about who holds the conversation: every surface
 		// of this Agent reads that answer.
-		if (agent && !resumed) void checkConversationWriter(agent, { again: true });
+		if (agent && !resumed) {
+			refreshAfterFailedRehost(agent);
+			void checkConversationWriter(agent, { again: true });
+		}
 	}
 }

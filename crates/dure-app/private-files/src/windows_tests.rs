@@ -16,7 +16,13 @@ const EVERYONE: &str = "*S-1-1-0";
 const ADMINISTRATORS: &str = "*S-1-5-32-544";
 
 fn run(program: &str, arguments: &[&str]) -> String {
-    let output = Command::new(program).args(arguments).output().unwrap();
+    let output = Command::new(program)
+        .args(arguments)
+        // PowerShell 7 hands down its own, where Windows PowerShell finds no
+        // modules it can load.
+        .env_remove("PSModulePath")
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         output.status.success(),
@@ -332,16 +338,11 @@ fn another_account_cannot_read_a_private_file() {
         .unwrap();
     icacls(base.path(), &["/grant", &format!("{EVERYONE}:(OI)(CI)RX")]);
     let folder = private_folder(base.path());
-    for (path, private) in [
-        (base.path().join("open.json"), false),
-        (base.path().join("private.json"), true),
-        (folder.join("inherited.json"), false),
-    ] {
-        if private {
-            drop(create_private_file(&path).unwrap());
-        }
-        fs::write(&path, "content").unwrap();
-    }
+    fs::write(base.path().join("open.json"), "for everyone ").unwrap();
+    let private = base.path().join("private.json");
+    drop(create_private_file(&private).unwrap());
+    fs::write(&private, "a secret ").unwrap();
+    fs::write(folder.join("inherited.json"), "another secret ").unwrap();
     let script = base.path().join("read.ps1");
     fs::write(&script, OTHER_ACCOUNT_READS).unwrap();
     let said = run(
@@ -355,15 +356,13 @@ fn another_account_cannot_read_a_private_file() {
             base.path().to_str().unwrap(),
         ],
     );
-    // What the other account could read shows up here too: one file's content.
-    assert_eq!(said.matches("content").count(), 1, "{said}");
-    assert!(said.contains("open.json read"), "{said}");
-    assert!(said.contains("private.json refused"), "{said}");
-    assert!(said.contains("private\\inherited.json refused"), "{said}");
+    // It read the open file before the private ones and after them.
+    assert_eq!(said.matches("for everyone").count(), 2, "{said}");
+    assert!(!said.contains("secret"), "{said}");
 }
 
-/// Starts one process per file as a new account, which can't write where this
-/// one reads, so its exit code tells: 0 when it read the file.
+/// Reads the files as a new account, in one program whose output is this
+/// script's.
 const OTHER_ACCOUNT_READS: &str = r#"
 param([string]$Base)
 $ErrorActionPreference = "Stop"
@@ -372,13 +371,10 @@ $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Fo
 New-LocalUser -Name $name -Password $password | Out-Null
 try {
   $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
-  foreach ($file in "open.json", "private.json", "private\inherited.json") {
-    $path = Join-Path $Base $file
-    $reader = Start-Process cmd.exe -ArgumentList "/D /C type `"$path`"" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
-    $null = $reader.Handle
-    $reader.WaitForExit()
-    if ($reader.ExitCode -eq 0) { "$file read" } else { "$file refused" }
-  }
+  $read = "open.json", "private.json", "private\inherited.json", "open.json" | ForEach-Object { "type `"$(Join-Path $Base $_)`"" }
+  $reader = Start-Process cmd.exe -ArgumentList "/D /C $($read -join ' & ')" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
+  $null = $reader.Handle
+  $reader.WaitForExit()
 } finally {
   Remove-LocalUser -Name $name
 }

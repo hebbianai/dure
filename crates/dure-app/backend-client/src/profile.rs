@@ -580,17 +580,11 @@ pub fn read_catalog(root: &Path) -> Result<BackendCatalog, DureBackendTransportE
     Ok(catalog)
 }
 
-pub fn selected_profile(
-    root: &Path,
+fn selected_entry<'a>(
+    catalog: &'a BackendCatalog,
     config: &RuntimeConfig,
     explicit_selector: Option<&str>,
-) -> Result<SelectedProfile, DureBackendTransportError> {
-    let catalog = read_catalog(root)?;
-    let ids = catalog
-        .profiles
-        .iter()
-        .map(|profile| profile.id.clone())
-        .collect();
+) -> Result<&'a BackendProfile, DureBackendTransportError> {
     let defaults: Vec<_> = catalog
         .profiles
         .iter()
@@ -618,7 +612,7 @@ pub fn selected_profile(
             ));
         }
     };
-    let profile = catalog
+    catalog
         .profiles
         .iter()
         .find(|profile| profile.id == selected_id)
@@ -627,7 +621,31 @@ pub fn selected_profile(
                 "backend_transport_profile_unavailable",
                 "the selected backend profile does not exist",
             )
-        })?;
+        })
+}
+
+/// Whether `explicit_selector` selects a server. The catalog alone says it: a
+/// server whose key was withdrawn is one all the same. Until this computer's
+/// backend has started there may be no catalog, and then it is not one.
+pub fn names_server(root: &Path, config: &RuntimeConfig, explicit_selector: Option<&str>) -> bool {
+    read_catalog(root).is_ok_and(|catalog| {
+        selected_entry(&catalog, config, explicit_selector)
+            .is_ok_and(|profile| matches!(profile.transport, ProfileTransport::Ssh { .. }))
+    })
+}
+
+pub fn selected_profile(
+    root: &Path,
+    config: &RuntimeConfig,
+    explicit_selector: Option<&str>,
+) -> Result<SelectedProfile, DureBackendTransportError> {
+    let catalog = read_catalog(root)?;
+    let ids = catalog
+        .profiles
+        .iter()
+        .map(|profile| profile.id.clone())
+        .collect();
+    let profile = selected_entry(&catalog, config, explicit_selector)?;
     let ssh_references = match (&profile.transport, profile.ssh.as_deref()) {
         (ProfileTransport::Local { .. }, _) => None,
         (ProfileTransport::Ssh { .. }, Some(ssh)) => Some(ssh_references::from_paths(
@@ -662,7 +680,7 @@ pub fn selected_profile(
         ProfileTransport::Ssh { .. } => host_links::profile_links(root, &catalog.profiles)
             .0
             .into_iter()
-            .find(|link| link.profile_id == selected_id)
+            .find(|link| link.profile_id == profile.id)
             .map(|link| link.host_id),
     };
     Ok(SelectedProfile {

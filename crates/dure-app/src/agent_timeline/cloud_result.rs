@@ -1,0 +1,172 @@
+//! Where the changes of a cloud agent's turn are, which a timeline keeps in
+//! that turn as [`AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1`] evidence once Dure
+//! has tried to bring its branch into the project (#4429).
+//!
+//! It is evidence rather than a body of its own, so a reader that does not
+//! know it leaves it out. The desktop chat reads it in
+//! `src/lib/agents/chat/cloudResult.ts`.
+
+use serde::{Deserialize, Serialize};
+
+use super::{AGENT_DURE_EVIDENCE_NAMESPACE_V1, AgentTimelineItemBodyV1};
+
+pub const AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1: &str = "cloud_result";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCloudResultStateV1 {
+    /// The project's branch is exactly the commit that was named.
+    Here,
+    /// The branch could not be brought in: the network, a login, a branch that
+    /// isn't on `origin`, or a stop before it was here.
+    NotFetched,
+    /// `origin` holds another commit there than the one that was named.
+    Different,
+    /// The project's branch of that name is checked out, so it did not move.
+    CheckedOut,
+    /// The project's branch of that name holds commits of somebody else, so it
+    /// stayed as it was.
+    OwnCommits,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCloudResultV1 {
+    pub branch: String,
+    pub commit: String,
+    pub state: AgentCloudResultStateV1,
+}
+
+pub const AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1: &str = "cloud_push_request";
+
+/// What Dure added to a cloud agent's first message about its changes. It
+/// stands in that turn, so nobody has to guess what the agent was told.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCloudPushRequestV1 {
+    pub branch: String,
+    pub repository: AgentCloudRepositoryV1,
+}
+
+/// Who sees a push to the project's repository. Dure asks for one unless the
+/// task says not to publish only when it is private; otherwise it asks to
+/// publish only what the task asks for.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCloudRepositoryV1 {
+    Private,
+    /// Everyone in the company that owns it.
+    Internal,
+    Public,
+    Unknown,
+}
+
+impl AgentCloudPushRequestV1 {
+    #[must_use]
+    pub fn into_body(self) -> AgentTimelineItemBodyV1 {
+        dure_evidence(AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1, self)
+    }
+}
+
+fn dure_evidence(kind: &str, value: impl Serialize) -> AgentTimelineItemBodyV1 {
+    AgentTimelineItemBodyV1::ProviderEvidence {
+        namespace: AGENT_DURE_EVIDENCE_NAMESPACE_V1.to_owned(),
+        kind: kind.to_owned(),
+        value: serde_json::to_value(value).unwrap_or_default(),
+    }
+}
+
+impl AgentCloudResultV1 {
+    /// The result `body` holds; `None` for any other body.
+    #[must_use]
+    pub fn read(body: &AgentTimelineItemBodyV1) -> Option<Self> {
+        let AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace,
+            kind,
+            value,
+        } = body
+        else {
+            return None;
+        };
+        if namespace != AGENT_DURE_EVIDENCE_NAMESPACE_V1
+            || kind != AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1
+        {
+            return None;
+        }
+        serde_json::from_value(value.clone()).ok()
+    }
+
+    #[must_use]
+    pub fn into_body(self) -> AgentTimelineItemBodyV1 {
+        dure_evidence(AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, self)
+    }
+
+    /// What the agent that started this one hears.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let Self { branch, commit, .. } = self;
+        match self.state {
+            AgentCloudResultStateV1::Here => {
+                format!("Its changes are in this project, in branch `{branch}` at `{commit}`.")
+            }
+            AgentCloudResultStateV1::NotFetched => format!(
+                "Dure couldn't bring in its branch `{branch}`, which should be on origin at `{commit}`. Check that it is there, then fetch it with `git fetch origin {branch}`."
+            ),
+            AgentCloudResultStateV1::Different => format!(
+                "Dure didn't take its branch `{branch}`: on origin it isn't at `{commit}`, the commit that was named. Ask the agent what it pushed."
+            ),
+            AgentCloudResultStateV1::CheckedOut => format!(
+                "Its changes are on origin, in branch `{branch}` at `{commit}`. The branch of that name in this project is checked out, so Dure didn't move it."
+            ),
+            AgentCloudResultStateV1::OwnCommits => format!(
+                "Its changes are on origin, in branch `{branch}` at `{commit}`. The branch of that name in this project has commits of its own, so Dure left it as it was."
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_push_request_is_evidence_of_dures_own() {
+        let request = AgentCloudPushRequestV1 {
+            branch: "codex/dure-1".into(),
+            repository: AgentCloudRepositoryV1::Private,
+        };
+        assert_eq!(
+            serde_json::to_value(request.into_body()).unwrap(),
+            json!({"type":"provider_evidence","namespace":"dure","kind":"cloud_push_request",
+                "value":{"branch":"codex/dure-1","repository":"private"}})
+        );
+    }
+
+    #[test]
+    fn a_result_reads_only_from_dures_own_evidence() {
+        let result = AgentCloudResultV1 {
+            branch: "codex/dure-1".into(),
+            commit: "a".repeat(40),
+            state: AgentCloudResultStateV1::CheckedOut,
+        };
+        let body = result.clone().into_body();
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            json!({"type":"provider_evidence","namespace":"dure","kind":"cloud_result",
+                "value":{"branch":"codex/dure-1","commit":"a".repeat(40),"state":"checked_out"}})
+        );
+        assert_eq!(AgentCloudResultV1::read(&body), Some(result));
+        let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = body else {
+            panic!("evidence");
+        };
+        assert_eq!(
+            AgentCloudResultV1::read(&AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "provider.codex".into(),
+                kind,
+                value,
+            }),
+            None
+        );
+    }
+}

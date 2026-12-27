@@ -43,6 +43,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.unavailable": "플러그인을 사용할 수 없습니다.",
 	"sidebar.rail.settings": "설정 (SSH·터미널·MCP·플러그인)",
 	"sidebar.rail.updatesNeedAction": "조치가 필요한 업데이트 {count}개",
+	"sidebar.rail.updatesNeedAction.one": "조치가 필요한 업데이트 1개",
 	"sidebar.rail.hideSidebar": "사이드바 숨기기",
 	"sidebar.rail.showSidebar": "사이드바 보이기",
 	"sidebar.rail.more": "더 보기",

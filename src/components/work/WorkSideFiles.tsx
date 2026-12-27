@@ -56,11 +56,14 @@ function fileDetail(attachment: Pick<TeamAttachment, "name" | "bytes">): string 
  * that brought it. */
 export function WorkSideFiles({
 	conversation,
+	starting = false,
 	previewFile = null,
 	onOpenFilePreview,
 	onClearFilePreview,
 }: {
 	conversation?: ConversationKey;
+	/** Its backend still starts: messages not here yet are being read. */
+	starting?: boolean;
 	previewFile?: WorkSidePreviewTarget | null;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
@@ -109,7 +112,7 @@ export function WorkSideFiles({
 				data-slot="work-side-files"
 				className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground"
 			>
-				{t("work.side.files.empty")}
+				{t(starting && !messages ? "work.conversation.reading" : "work.side.files.empty")}
 			</div>
 		);
 	}

@@ -40,6 +40,9 @@ struct Script(Child);
 impl Script {
     fn start(arguments: &[&OsStr]) -> Self {
         let powershell = Command::new("powershell")
+            // PowerShell 7 hands down its own, where Windows PowerShell finds
+            // no modules it can load.
+            .env_remove("PSModulePath")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .args(arguments)
             .stdin(Stdio::null())
