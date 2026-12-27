@@ -615,6 +615,27 @@ describe("a failed turn's actions", () => {
 		expect(mocks.checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
 	});
 
+	it("say the limit of one model on the latest failure alone, and open the picker for another (#4493)", () => {
+		const launch = agentLaunchSelectionFixture();
+		const recovery = { ...recoveryHandlers(), limitedModel: "Opus" };
+		function PaneSurface({ value }: { value: AgentChatSessionView }) {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
+				launch,
+				busy: false,
+			});
+			return <AgentChatSurface session={value} launchSelection={launchSelection} recovery={recovery} />;
+		}
+		render(
+			<PaneSurface value={failedSession(failedTurns({ reason: "usage_limit" }, { reason: "usage_limit" }))} />,
+		);
+		expect(screen.getAllByText(t("agents.chat.turnFailure.usageLimit"))).toHaveLength(1);
+		expect(screen.getAllByText(t("agents.chat.turnFailure.modelLimit", { model: "Opus" }))).toHaveLength(1);
+		expect(button(t("agents.chat.recovery.switchTo", { name: "work" }))).toBeTruthy();
+		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
+		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
+	});
+
 	it("offer no model where the surface does not own the Agent's launch selection", () => {
 		// The large window, the Work view and a shared conversation: nothing
 		// there could apply a model choice.

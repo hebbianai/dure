@@ -105,6 +105,7 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithWorking": "24h {total} · 작업 중 {n}",
 	"usage.window.fiveHour": "5시간",
 	"usage.window.weekly": "주간",
+	"usage.window.monthly": "월간",
 	"usage.window.weeklyAllModels": "주간 · 전체 모델",
 	"usage.credits.remaining": "워크스페이스 크레딧 {balance}",
 	"usage.credits.unlimited": "워크스페이스 크레딧 무제한",

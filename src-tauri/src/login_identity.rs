@@ -12,6 +12,8 @@ use base64::Engine as _;
 #[cfg(target_os = "macos")]
 pub(crate) use dure_provider_profile::claude_login::claude_keychain_service;
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
+use dure_provider_profile::login_usage::read_grok_account;
+use dure_provider_profile::usage_check::collector::now_millis;
 pub(crate) use dure_provider_profile::usage_check::{
     claude_login_present, credential_file_stamp, read_credential_file, StoredLoginStamp,
     StoredLoginUnreadable,
@@ -301,6 +303,17 @@ pub fn account_login_identity(
                 Path::new(dure_provider_profile::sign_in::CODEX_SYSTEM_DIRECTORY),
             )
         }
+        // The login the usage check last read, so that the name shown is that
+        // of the account whose use is.
+        "grok" if root.is_none() => crate::app_home::app_root_resolution()
+            .ok()
+            .and_then(|(home, _)| read_grok_account(&home, now_millis()))
+            .map(|account| LoginIdentity {
+                status: LoginStatus::Authenticated,
+                email: account.email,
+                plan: account.plan,
+            })
+            .unwrap_or_else(|| identity(LoginStatus::Unknown)),
         // An account whose login stays in its folder says only whether its
         // login files are there; nothing is read. The person's own login is
         // in the keychain and stays unknown.
