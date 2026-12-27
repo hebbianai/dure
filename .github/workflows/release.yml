@@ -465,7 +465,12 @@ jobs:
             if [ "$ENTITLED" = true ]; then
               unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
             fi
-            node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json --bundles app
+            # Links in place of a second copy of the Hmux programs (#4117). A
+            # source from before that has no such file and ships both copies.
+            set --
+            package=src-tauri/tauri.macos-package.conf.json
+            if [ -f "$package" ]; then set -- --config "$package"; fi
+            node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --bundles app
           )
           # Tauri signs every target with one entitlements file, and the Hmux
           # sidecars it would reach are copied out of the bundle, where no
