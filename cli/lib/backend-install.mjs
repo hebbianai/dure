@@ -6,6 +6,7 @@ import { PassThrough, Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
+import { formatAppSshHostLabel } from "./ssh-host-selection.mjs";
 import {
   HOST_DOWNLOAD_SECONDS,
   HOST_FACTS_SCRIPT,
@@ -628,6 +629,7 @@ async function reportInstall(kind, host, { assessed, asset, build, token }, { pa
     apiVersion: API_VERSION,
     kind,
     hostId: added.hostId,
+    ...(added.hostName ? { hostName: added.hostName } : {}),
     ...(added.hostLinked === undefined ? {} : { hostLinked: added.hostLinked }),
     release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
     previousRelease: assessed.runningVersion ?? assessed.installedVersion,
@@ -687,6 +689,7 @@ export function checkSshBackendInstall(request, given) {
       apiVersion: API_VERSION,
       kind: "dure.backend.install.check",
       hostId: request.hostId,
+      ...(host.hostName ? { hostName: host.hostName } : {}),
       release: { version: options.packageVersion },
       space: null,
       stopsAtLogout: false,
@@ -716,7 +719,8 @@ export function checkSshBackendInstall(request, given) {
   });
 }
 
-export function formatBackendInstallCheckReport({ hostId, release, space, stopsAtLogout, refusal }) {
+export function formatBackendInstallCheckReport({ hostId, hostName, release, space, stopsAtLogout, refusal }) {
+  const host = formatAppSshHostLabel({ id: hostId, name: hostName });
   const megabytes = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`;
   const room =
     space === null
@@ -733,8 +737,8 @@ export function formatBackendInstallCheckReport({ hostId, release, space, stopsA
     : [];
   return [
     refusal === null
-      ? `Dure ${release.version} can be installed on SSH host ${hostId}`
-      : `Dure ${release.version} can't be installed on SSH host ${hostId}: ${refusal.message}`,
+      ? `Dure ${release.version} can be installed on SSH host ${host}`
+      : `Dure ${release.version} can't be installed on SSH host ${host}: ${refusal.message}`,
     ...room,
     ...lingering,
   ].join("\n");
@@ -810,8 +814,9 @@ export function formatBackendInstallReport(report) {
       ? ""
       : ` (it had ${report.previousRelease})`;
   const update = report.kind === "dure.backend.update";
-  const where = update ? `${report.destination}, the backend of ${id}` : `SSH host ${report.hostId}`;
-  const host = update ? id : report.hostId;
+  const hostLabel = formatAppSshHostLabel({ id: report.hostId, name: report.hostName });
+  const where = update ? `${report.destination}, the backend of ${id}` : `SSH host ${hostLabel}`;
+  const host = update ? id : hostLabel;
   // What that did to the agents of the release it had (#3099).
   const agents =
     previous === ""

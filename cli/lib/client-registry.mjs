@@ -2,6 +2,7 @@ import { readAgentRegistryFile } from "./agent-registry-file.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
 import { beginsWith, idBeginning } from "./short-id.mjs";
+import { normalizeRegistrySshHosts } from "./ssh-host-selection.mjs";
 
 export function agentDisplayName(agent) {
   const displayName = typeof agent?.displayName === "string" ? agent.displayName.trim() : "";
@@ -175,6 +176,7 @@ export function loadSessionClientProjection({
       clientId,
       updatedAtMs: null,
       agents: [],
+      sshHosts: [],
       clientPresentation: null,
     };
   }
@@ -187,6 +189,7 @@ export function loadSessionClientProjection({
         ? value.updatedAt
         : null,
     agents: value.agents,
+    sshHosts: normalizeRegistrySshHosts(value.sshHosts),
     clientPresentation: value.clientPresentation ?? null,
   };
 }

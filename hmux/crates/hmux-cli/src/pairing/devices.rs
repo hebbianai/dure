@@ -253,7 +253,9 @@ impl DeviceRegistry {
                     .remaining()
                     .map_err(|code| CliError(code.to_owned()))?;
                 match lock.try_lock_exclusive() {
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error)
+                        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                    {
                         wait(remaining.min(Duration::from_millis(10)));
                     }
                     result => break result,

@@ -80,5 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchingComputer": "Recherche sur cet ordinateur…",
 	"spaces.locations.computerResults": "Projets sur cet ordinateur",
 	"spaces.locations.searchComputerHint": "Recherchez les dossiers indexés par nom ou saisissez un chemin complet. Jusqu’à 100 résultats.",
+	"spaces.locations.searchServerHint": "Appuyez sur Entrée pour vous connecter à «\u00a0{server}\u00a0» et y chercher.",
 	"spaces.locations.searchComputerFailed": "Recherche impossible sur cet ordinateur. Saisissez un chemin ou utilisez Ouvrir un dossier local.",
 };
