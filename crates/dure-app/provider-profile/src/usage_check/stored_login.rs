@@ -27,18 +27,26 @@ pub enum StoredLoginStamp {
 
 /// The inode and its last status change, which a replace by rename or any
 /// rewrite moves even within one modification-time tick.
+#[cfg(unix)]
 pub type FileNode = (u64, i64, i64);
+
+#[cfg(windows)]
+pub type FileNode = dure_private_files::FileId;
 
 /// The largest stored credential read: no login is larger.
 pub const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
 
 /// A credential file's stamp, through a symlink as the provider reads it.
 pub fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match dure_private_files::Entry::behind(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == ErrorKind::NotFound => return StoredLoginStamp::Absent,
         Err(_) => return StoredLoginStamp::Unknown,
     };
+    let metadata = entry.metadata();
+    #[cfg(windows)]
+    let node = entry.id();
+    #[cfg(unix)]
     let node = {
         use std::os::unix::fs::MetadataExt as _;
         (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
@@ -145,7 +153,7 @@ mod tests {
             .set_modified(rewritten_at)
             .unwrap();
         std::fs::rename(&replacement, &path).unwrap();
-        // Same length and modification time: only a Unix inode tells.
+        // Same length and modification time: only the file identity tells.
         assert_ne!(credential_file_stamp(&path), rewritten);
 
         std::fs::remove_file(&path).unwrap();

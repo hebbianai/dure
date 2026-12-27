@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 use crate::usage_check::claude::{Unreachable, UsageHttpAnswer, UsageHttpBody};
 use crate::usage_check::launch::LaunchCommand;
@@ -14,14 +15,20 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
             ("HOME", "/shell/home"),
             ("LANG", "en_US.UTF-8"),
             ("ANTHROPIC_API_KEY", "fixture-key"),
+            #[cfg(windows)]
+            ("Anthropic_Api_Key", "fixture-key"),
             ("CLAUDE_CODE_OAUTH_TOKEN", "fixture-token"),
             ("CLAUDE_CONFIG_DIR", "/elsewhere"),
             ("ANTHROPIC_CONFIG_DIR", "/elsewhere"),
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned())),
     );
+    #[cfg(unix)]
     let home = Path::new("/home/qa");
-    let profile = "/home/qa/.dure/accounts/claude-work";
+    #[cfg(windows)]
+    let home = Path::new(r"C:\Users\qa");
+    let directory = home.join(".dure").join("accounts").join("claude-work");
+    let profile = directory.to_str().unwrap();
     let registered = ProviderStateEnvironment::from_mutations(
         BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_owned(), profile.to_owned()),
@@ -36,7 +43,7 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
         value(&environment, "CLAUDE_CONFIG_DIR").as_deref(),
         Some(profile)
     );
-    assert_eq!(value(&environment, "HOME").as_deref(), Some("/home/qa"));
+    assert_eq!(value(&environment, "HOME").as_deref(), home.to_str());
     assert_eq!(
         value(&environment, "PATH").as_deref(),
         Some("/opt/claude/bin:/usr/bin")
@@ -52,6 +59,8 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
     for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
         assert_eq!(value(&environment, name), None, "{name}");
     }
+    #[cfg(windows)]
+    assert_eq!(value(&environment, "Anthropic_Api_Key"), None);
     // The default login is Claude Code's own config directory.
     let default = crate::provider_default_state_environment("claude").unwrap();
     let environment = renewal_environment(home, shell, &default).unwrap();
@@ -67,6 +76,7 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
 
 /// The renewal is `claude plugin list` in the account's directory, with
 /// exactly the environment given, ended at its deadline.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_renewal_lists_plugins_in_the_accounts_directory_within_its_deadline() {
     let root = tempfile::tempdir().unwrap();
@@ -127,6 +137,8 @@ fn claude_code_is_known_by_its_program() {
     use std::ffi::{OsStr, OsString};
     let cmd = |arguments: &[&str]| arguments.iter().map(OsString::from).collect::<Vec<_>>();
     assert!(is_claude_program(OsStr::new("claude"), None, &[]));
+    #[cfg(windows)]
+    assert!(is_claude_program(OsStr::new("Claude.EXE"), None, &[]));
     assert!(is_claude_program(
         OsStr::new("2.1.346"),
         Some(Path::new("/opt/claude-code/2.1.346/claude")),
@@ -380,10 +392,24 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     assert!(!Reader::login_in_use(home, &account, &directory).await);
 
     // A renewal runs the `claude` the host found, on the account's login.
-    let renewal = Reader::prepare_renewal(home, &account, &directory)
-        .await
-        .unwrap();
+    let renewal = Reader::prepare_renewal(home, &account, &directory).await;
+    #[cfg(unix)]
+    let renewal = renewal.unwrap();
+    #[cfg(windows)]
+    let renewal = {
+        assert_eq!(renewal.err(), Some("claude_usage_renewal_profile_invalid"));
+        let own = UsageAccount {
+            credential_id: None,
+            directory: Some(home.join(".claude")),
+        };
+        Reader::prepare_renewal(home, &own, &home.join(".claude"))
+            .await
+            .unwrap()
+    };
     assert_eq!(renewal.executable, Path::new("/opt/claude/bin/claude"));
+    #[cfg(windows)]
+    assert!(!renewal.environment.contains_key("CLAUDE_CONFIG_DIR"));
+    #[cfg(unix)]
     assert_eq!(
         renewal
             .environment
@@ -425,6 +451,7 @@ fn a_child_waits_for_its_input() {
 
 /// A running Claude Code is found by its program and the config directory
 /// in its environment, as this host's processes show them.
+#[cfg(unix)]
 #[test]
 fn a_running_claude_code_on_the_login_is_found() {
     use std::io::BufRead as _;

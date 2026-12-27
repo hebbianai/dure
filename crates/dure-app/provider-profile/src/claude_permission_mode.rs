@@ -167,11 +167,14 @@ pub(crate) mod tests {
         fs::write(&local, "{ not json").unwrap();
         assert_eq!(f.offered(), None, "invalid local settings");
         fs::remove_file(&local).unwrap();
-        // A FIFO is refused at once instead of waiting for a writer.
-        let fifo = std::ffi::CString::new(local.to_str().unwrap()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert_eq!(f.offered(), None, "FIFO local settings");
-        fs::remove_file(&local).unwrap();
+        #[cfg(unix)]
+        {
+            // A FIFO is refused at once instead of waiting for a writer.
+            let fifo = std::ffi::CString::new(local.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            assert_eq!(f.offered(), None, "FIFO local settings");
+            fs::remove_file(&local).unwrap();
+        }
         let oversized = fs::File::create(&local).unwrap();
         oversized.set_len(16 * 1024 * 1024 + 1).unwrap();
         assert_eq!(f.offered(), None, "oversized local settings");
@@ -179,6 +182,7 @@ pub(crate) mod tests {
         assert_eq!(f.offered().as_deref(), Some("acceptEdits"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn linked_user_settings_are_read_like_claude_reads_them() {
         let f = Fixture::new();

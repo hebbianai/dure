@@ -12,8 +12,8 @@ use std::path::Path;
 /// One file, whatever its names: a second name (a hard link) has the same.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FileId {
-    volume: u64,
-    file: u128,
+    pub volume: u64,
+    pub file: u128,
 }
 
 /// One file, folder or link, as it was when it was read.
@@ -206,6 +206,21 @@ impl Entry {
             use hmux_local_platform::private_storage::PathOwner;
             self.facts.owner == PathOwner::LocalSystem
         }
+    }
+
+    /// Whether anyone but its owner and the system may change it, by its mode or
+    /// its access list. Who owns it is a question of its own. On Windows the
+    /// Administrators group and Windows' own installer don't count: they can
+    /// change any program, as root can elsewhere.
+    #[must_use]
+    pub fn others_may_write(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.mode() & 0o022 != 0
+        }
+        #[cfg(windows)]
+        self.facts.others_may_write
     }
 
     /// Whether this account itself owns it and nobody else may open it: no

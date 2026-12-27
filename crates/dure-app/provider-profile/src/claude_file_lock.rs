@@ -9,9 +9,10 @@
 //! `cli/lib/account-overlay-lock.mjs` takes the same lock for the CLI.
 //! `testdata/claude-file-lock.json` holds both to one rule.
 
-use std::fs::{File, OpenOptions};
+use crate::platform::claude_lock_folder;
+use dure_private_files::Entry;
+use std::fs::File;
 use std::io::ErrorKind;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,8 +31,8 @@ const POLL: Duration = Duration::from_millis(10);
 /// Held until it is dropped.
 pub(crate) struct ClaudeFileLock {
     path: PathBuf,
-    /// The folder this made. While it is open, no other gets its inode.
-    folder: File,
+    /// The folder this made. While it is open, no other gets its file ID.
+    folder: Option<File>,
 }
 
 impl ClaudeFileLock {
@@ -49,6 +50,10 @@ impl ClaudeFileLock {
             match std::fs::create_dir(&path) {
                 Ok(()) => break,
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                // Windows can deny creation until the last handle to a
+                // just-removed folder closes. Use the same bounded wait.
+                #[cfg(windows)]
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => {}
                 Err(error) => return Err(failed(error)),
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -63,15 +68,15 @@ impl ClaudeFileLock {
             }
             std::thread::sleep(POLL.min(left));
         }
-        let folder = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
+        let folder = claude_lock_folder(&path)
             .inspect_err(|_| {
                 let _ = std::fs::remove_dir(&path);
             })
             .map_err(failed)?;
-        Ok(Self { path, folder })
+        Ok(Self {
+            path,
+            folder: Some(folder),
+        })
     }
 
     /// Says so if a program that ended left a lock on `file` behind.
@@ -93,13 +98,9 @@ impl ClaudeFileLock {
 
     /// Whether the folder there is still the one this made. A Claude can have
     /// put its own there while this process was stopped, as by a sleep.
-    fn is_ours(&self) -> bool {
-        let id = |folder: std::fs::Metadata| (folder.dev(), folder.ino());
-        match (
-            std::fs::symlink_metadata(&self.path),
-            self.folder.metadata(),
-        ) {
-            (Ok(there), Ok(made)) => id(there) == id(made),
+    fn is_ours(&self, folder: &File) -> bool {
+        match (Entry::at(&self.path), Entry::of(folder)) {
+            (Ok(there), Ok(made)) => !there.is_link() && there.id() == made.id(),
             _ => false,
         }
     }
@@ -113,15 +114,14 @@ impl ClaudeFileLock {
                 "Claude's lock was held too long",
             )
         };
-        let touched = self.folder.metadata().and_then(|folder| folder.modified());
+        let folder = self.folder.as_ref().ok_or_else(lost)?;
+        let touched = folder.metadata().and_then(|folder| folder.modified());
         let age = age(touched.map_err(|_| lost())?);
-        if age >= STALE || !self.is_ours() {
+        if age >= STALE || !self.is_ours(folder) {
             return Err(lost());
         }
         if age >= FRESH {
-            self.folder
-                .set_modified(SystemTime::now())
-                .map_err(|_| lost())?;
+            folder.set_modified(SystemTime::now()).map_err(|_| lost())?;
         }
         Ok(())
     }
@@ -129,7 +129,11 @@ impl ClaudeFileLock {
 
 impl Drop for ClaudeFileLock {
     fn drop(&mut self) {
-        if self.is_ours() {
+        if let Some(folder) = self.folder.take()
+            && self.is_ours(&folder)
+        {
+            #[cfg(windows)]
+            drop(folder);
             // One that can't be removed goes stale, and Claude clears it.
             let _ = std::fs::remove_dir(&self.path);
         }

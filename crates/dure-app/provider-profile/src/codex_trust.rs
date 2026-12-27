@@ -33,9 +33,8 @@ pub(crate) fn settings_file(path: &Path) -> TrustFile<'_> {
 /// question of Dure's goes against: that is an error here.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let document = read(config)?;
-    let workspace = workspace
-        .canonicalize()
-        .map_err(|_| "workspace is unavailable".to_string())?;
+    let workspace =
+        dunce::canonicalize(workspace).map_err(|_| "workspace is unavailable".to_string())?;
     let checkout = workspace
         .ancestors()
         .find(|folder| std::fs::symlink_metadata(folder.join(".git")).is_ok());
@@ -56,12 +55,14 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
 
 /// Whether exactly `folder` is recorded as trusted.
 pub(crate) fn lists(config: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     Ok(level(&read(config)?, folder)? == Some("trusted"))
 }
 
 /// Adds the person's answer for `folder`, and says whether it wrote. Nothing is
 /// written where Codex would not ask, or over another answer.
 pub(crate) fn trust_folder(config: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     if workspace_trusted(config, Path::new(folder))? {
         return Ok(false);
     }
@@ -70,6 +71,7 @@ pub(crate) fn trust_folder(config: &Path, folder: &str) -> Result<bool, String> 
         if level(&wanted, folder)?.is_some() {
             return Err("Codex settings already have an answer for this folder".into());
         }
+        let folder = &kept_as(projects(&mut wanted)?, folder);
         projects(&mut wanted)?
             .entry(folder)
             .or_insert_with(|| Value::Table(Table::new()))
@@ -98,11 +100,13 @@ pub(crate) fn trust_folder(config: &Path, folder: &str) -> Result<bool, String> 
 
 /// Takes out the answer for exactly `folder` that Dure wrote.
 pub(crate) fn untrust_folder(config: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     settings_file(config).edit_text(|source| {
         let mut wanted = parse(source)?;
         if level(&wanted, folder)? != Some("trusted") {
             return Ok(None);
         }
+        let folder = &kept_as(projects(&mut wanted)?, folder);
         let project = projects(&mut wanted)?
             .get_mut(folder)
             .and_then(Value::as_table_mut)
@@ -204,6 +208,22 @@ fn projects(document: &mut Table) -> Result<&mut Table, String> {
         .ok_or_else(|| "Codex projects are not a table".into())
 }
 
+/// The name `folder` has in Codex's settings, or gets there. On Windows Codex
+/// looks for it in lower case first and then in any, so an answer the person
+/// gave in Codex can be spelled in another case than the folder.
+fn kept_as(projects: &Table, folder: &str) -> String {
+    let lower = folder.to_ascii_lowercase();
+    if cfg!(not(windows)) {
+        folder.into()
+    } else if projects.contains_key(&lower) {
+        lower
+    } else {
+        let mut keys = projects.keys();
+        keys.find(|key| key.eq_ignore_ascii_case(folder))
+            .map_or_else(|| folder.into(), Clone::clone)
+    }
+}
+
 fn level<'a>(document: &'a Table, folder: &str) -> Result<Option<&'a str>, String> {
     let Some(projects) = document.get("projects") else {
         return Ok(None);
@@ -211,7 +231,9 @@ fn level<'a>(document: &'a Table, folder: &str) -> Result<Option<&'a str>, Strin
     let projects = projects
         .as_table()
         .ok_or("Codex projects are not a table")?;
-    let level = projects.get(folder).and_then(|project| project.get(LEVEL));
+    let level = projects
+        .get(&kept_as(projects, folder))
+        .and_then(|project| project.get(LEVEL));
     level.map_or(Ok(None), |level| {
         level
             .as_str()

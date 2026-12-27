@@ -113,6 +113,7 @@ mod tests {
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
@@ -129,7 +130,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let home = root.path().canonicalize().unwrap();
+            let home = dunce::canonicalize(root.path()).unwrap();
             let account = home.join(".dure/accounts/claude-work");
             let cwd = home.join("project");
             for directory in [&account, &cwd, &home.join(".claude"), &home.join("control")] {
@@ -137,6 +138,7 @@ mod tests {
             }
             let managed = home.join("control/managed-claude-settings.json");
             fs::write(&managed, br#"{"hooks":{"Stop":[{"hooks":[]}]}}"#).unwrap();
+            #[cfg(unix)]
             fs::set_permissions(&managed, fs::Permissions::from_mode(0o600)).unwrap();
             Self {
                 _root: root,
@@ -220,6 +222,8 @@ mod tests {
                 Path::new(&prepared[1]).parent().unwrap(),
                 f.home.join("control/claude-launch-settings")
             );
+            dure_private_files::assert_owner_regular_file(Path::new(&prepared[1])).unwrap();
+            #[cfg(unix)]
             assert_eq!(
                 fs::metadata(&prepared[1]).unwrap().permissions().mode() & 0o777,
                 0o600
@@ -285,6 +289,7 @@ mod tests {
 
         let explicit = f.home.join("my-settings.json");
         fs::write(&explicit, r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&explicit, fs::Permissions::from_mode(0o600)).unwrap();
         f.store(&config, "acceptEdits");
         let arguments = vec!["--settings".into(), explicit.to_string_lossy().into_owned()];

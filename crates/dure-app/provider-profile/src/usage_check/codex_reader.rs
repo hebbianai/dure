@@ -49,7 +49,9 @@ const AMBIENT_PROVIDER_AUTH_ENVIRONMENT: [&str; 7] = [
 ];
 
 fn is_ambient_provider_auth_environment(key: &str) -> bool {
-    AMBIENT_PROVIDER_AUTH_ENVIRONMENT.contains(&key)
+    AMBIENT_PROVIDER_AUTH_ENVIRONMENT
+        .iter()
+        .any(|name| super::launch::same_name(name, key))
 }
 
 /// What the Codex reader needs from the host that runs the check.
@@ -160,6 +162,9 @@ async fn read_profile(
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
     require_login_file(codex_home)?;
+    if cfg!(windows) && registered {
+        return Err(UNAVAILABLE);
+    }
     let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
     let linked = tokio::task::spawn_blocking(move || {
         sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
@@ -186,7 +191,7 @@ async fn probe_profile(
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
     require_login_file(codex_home)?;
-    let mut probe = Command::new(&command.executable);
+    let mut probe = Command::new(dunce::simplified(&command.executable));
     probe
         // App Server is the complete probe interface. TUI execution policy
         // flags are unrelated to this protocol and have changed across Codex
@@ -198,7 +203,7 @@ async fn probe_profile(
         // leaving its staging copy in CODEX_HOME every poll. Codex ignores an
         // unrecognized feature override, so older releases still start.
         .args(["-c", "features.plugins=false"])
-        .current_dir(home)
+        .current_dir(dunce::simplified(home))
         .env_clear()
         .envs(
             command
@@ -209,9 +214,9 @@ async fn probe_profile(
         // The selected profile's auth.json is the credential authority. A
         // login-shell token must not silently turn every profile probe into
         // the same ambient account.
-        .env("HOME", home)
-        .env("CODEX_HOME", codex_home)
-        .env("CODEX_SQLITE_HOME", sqlite_home)
+        .env("HOME", dunce::simplified(home))
+        .env("CODEX_HOME", dunce::simplified(codex_home))
+        .env("CODEX_SQLITE_HOME", dunce::simplified(sqlite_home))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -480,6 +485,9 @@ fn sweep_abandoned_marketplace_staging(codex_home: &Path, now: SystemTime) -> us
 }
 
 async fn stop_probe(child: &mut Child) {
+    #[cfg(windows)]
+    let _ = child.start_kill();
+    #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the pid is the exact child this reader just spawned and
         // still owns.

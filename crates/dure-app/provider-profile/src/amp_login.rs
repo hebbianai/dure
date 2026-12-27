@@ -31,10 +31,10 @@ pub fn confirmed(
         environment.remove(name);
     }
     environment.extend(state.values().clone());
-    let mut command = CommandSpec::new(executable);
+    let mut command = CommandSpec::new(dunce::simplified(executable));
     command
         .arg("usage")
-        .current_dir(cwd)
+        .current_dir(dunce::simplified(cwd))
         .clear_env()
         .on_output_limit(OutputLimitAction::TerminateProcessTree);
     for (name, value) in environment {
@@ -45,7 +45,7 @@ pub fn confirmed(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;

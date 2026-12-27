@@ -11,7 +11,11 @@ struct Config {
 
 fn config(source: &str) -> Config {
     let root = tempfile::tempdir().unwrap();
-    let folder = root.path().canonicalize().unwrap().join("a \"folder\"");
+    #[cfg(unix)]
+    let name = "a \"folder\"";
+    #[cfg(windows)]
+    let name = "a 'folder'";
+    let folder = dunce::canonicalize(root.path()).unwrap().join(name);
     std::fs::create_dir(&folder).unwrap();
     let path = root.path().join("config.toml");
     std::fs::write(&path, source).unwrap();
@@ -57,9 +61,13 @@ fn an_answer_is_added_and_taken_out_without_touching_anything_else() {
 #[test]
 fn an_odd_folder_name_adds_exactly_one_entry() {
     for name in [
+        #[cfg(unix)]
         "a \"quoted\" 'name'",
+        #[cfg(unix)]
         "back\\slash\\",
+        #[cfg(unix)]
         "two\nlines",
+        #[cfg(unix)]
         "a]\n[projects.\"b\"]",
         "#] = [",
         "보고서 été 🗂",
@@ -85,6 +93,7 @@ fn an_odd_folder_name_adds_exactly_one_entry() {
 
 /// Settings linked from elsewhere, such as a dotfiles folder, keep their link
 /// and what it names. Nobody is asked for an answer that could not be kept.
+#[cfg(unix)]
 #[test]
 fn a_linked_settings_file_is_refused_and_stays_a_link() {
     let on = config("");

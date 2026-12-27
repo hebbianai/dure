@@ -1,9 +1,10 @@
 //! The entries Dure itself added to a provider's trusted folders, so that it
 //! can take back those and never one the person made.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use crate::platform::{ledger_id, new_ledger, private_folders};
+use dure_private_files::Entry;
+use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -62,7 +63,7 @@ struct Worktree {
 impl Claim {
     pub(crate) fn copy(settings: &Path, entry: &str) -> Self {
         Self {
-            settings: settings.into(),
+            settings: dunce::simplified(settings).into(),
             entry: entry.into(),
             state: ClaimState::Changing,
             worktree: None,
@@ -74,12 +75,13 @@ impl Claim {
         entry: &str,
         repository: &Path,
     ) -> Result<Self, String> {
-        let folder = std::fs::symlink_metadata(entry).map_err(|error| error.to_string())?;
+        let folder = Entry::at(Path::new(entry)).map_err(|error| error.to_string())?;
+        let (device, inode) = ledger_id(&folder);
         Ok(Self {
             worktree: Some(Worktree {
-                repository: repository.into(),
-                device: folder.dev(),
-                inode: folder.ino(),
+                repository: dunce::simplified(repository).into(),
+                device,
+                inode,
             }),
             ..Self::copy(settings, entry)
         })
@@ -97,8 +99,10 @@ impl Claim {
     /// worktree. A copy is about the text alone, as the person's entry is.
     pub(crate) fn names_its_folder(&self) -> bool {
         self.worktree.as_ref().is_none_or(|worktree| {
-            std::fs::symlink_metadata(&self.entry).is_ok_and(|folder| {
-                folder.is_dir() && (folder.dev(), folder.ino()) == (worktree.device, worktree.inode)
+            Entry::at(Path::new(&self.entry)).is_ok_and(|folder| {
+                folder.metadata().is_dir()
+                    && !folder.is_link()
+                    && ledger_id(&folder) == (worktree.device, worktree.inode)
             }) && dure_git_checkout::linked_worktree_repository(Path::new(&self.entry)).as_ref()
                 == Some(&worktree.repository)
         })
@@ -126,23 +130,12 @@ impl TrustLedger {
     pub(crate) fn open(dure_home: &Path) -> Result<Self, String> {
         let path = path(dure_home);
         let failed = |error: std::io::Error| format!("the trust ledger can't be made: {error}");
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path.parent().ok_or("the trust ledger has no folder")?)
-            .map_err(failed)?;
+        private_folders(path.parent().ok_or("the trust ledger has no folder")?).map_err(failed)?;
         let _lock = file(&path).lock(LEDGER_WAIT)?;
         if !path.try_exists().map_err(failed)? {
             // Under the lock, so a leftover is from a write that was cut off.
             let new = path.with_extension("new");
-            let mut empty = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&new)
-                .map_err(failed)?;
+            let mut empty = new_ledger(&new).map_err(failed)?;
             empty.write_all(b"{\"entries\": []}\n").map_err(failed)?;
             empty.sync_all().map_err(failed)?;
             std::fs::rename(&new, &path).map_err(failed)?;
@@ -283,7 +276,7 @@ fn read<T>(path: &Path, list: fn(&Value) -> Result<Vec<T>, String>) -> Result<Ve
 }
 
 fn path(dure_home: &Path) -> PathBuf {
-    dure_home.join("worktree-trust/antigravity.json")
+    dunce::simplified(dure_home).join("worktree-trust/antigravity.json")
 }
 
 fn file(path: &Path) -> TrustFile<'_> {

@@ -6,18 +6,18 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
     let workspace = root.path().join("project");
     let child = workspace.join("child");
     std::fs::create_dir_all(&child).unwrap();
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(workspace).unwrap();
     let config = root.path().join(".claude.json");
     assert!(!workspace_trusted(&config, &child).unwrap());
     assert!(!config.exists());
     let mut document = serde_json::json!({"projects": {
-        workspace.to_str().unwrap(): {"hasTrustDialogAccepted": true}
+        project_key(workspace.to_str().unwrap()): {"hasTrustDialogAccepted": true}
     }, "oauthAccount": "private-fixture"});
     std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
     let before = std::fs::read(&config).unwrap();
     assert!(workspace_trusted(&config, &child).unwrap());
     assert_eq!(std::fs::read(&config).unwrap(), before);
-    document["projects"][child.canonicalize().unwrap().to_str().unwrap()] =
+    document["projects"][project_key(dunce::canonicalize(&child).unwrap().to_str().unwrap())] =
         serde_json::json!({"hasTrustDialogAccepted": false});
     std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
     // Claude Code 2.1.354 starts here too: `false` does not make it ask.
@@ -34,7 +34,7 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
 #[test]
 fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
     let root = tempfile::tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = dunce::canonicalize(root.path()).unwrap();
     let git = |directory: &Path, arguments: &[&str]| {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -139,7 +139,8 @@ fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
         let mut projects = serde_json::json!({});
         for (folder, answer) in [(Some(accepted), true), (refused, false)] {
             if let Some(folder) = folder {
-                projects[base.join(folder).to_str().unwrap()] =
+                let folder = base.join(PathBuf::from_iter(folder.split('/')));
+                projects[project_key(folder.to_str().unwrap())] =
                     serde_json::json!({ "hasTrustDialogAccepted": answer });
             }
         }
@@ -183,6 +184,7 @@ fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
     assert_eq!(opened("parent/project", None), repository);
 }
 
+#[cfg(unix)]
 #[test]
 fn unattended_workspace_trust_rejects_symlinked_config() {
     let root = tempfile::tempdir().unwrap();
@@ -193,6 +195,7 @@ fn unattended_workspace_trust_rejects_symlinked_config() {
     assert!(workspace_trusted(&config, root.path()).is_err());
 }
 use serde_json::json;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
@@ -552,7 +555,7 @@ fn a_launch_does_not_wait_for_a_lock_left_behind_and_leaves_it_to_claude() {
     put_server(&fixture, "a", "from-a", server("a"));
     let lock = claude_lock(&fixture, "b");
     let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
-    let folder = std::fs::File::open(&lock).unwrap();
+    let folder = crate::platform::claude_lock_folder(&lock).unwrap();
     folder.set_modified(long_ago).unwrap();
     let start = Instant::now();
     fixture.converge(&fixture.a).unwrap();
@@ -754,7 +757,7 @@ fn a_file_dure_made_counts_as_known_from_the_launch_after_claudes_first_start() 
 fn an_account_that_is_back_does_not_undo_what_it_missed() {
     let fixture = shared();
     let lock = claude_lock(&fixture, "b");
-    let folder = std::fs::File::open(&lock).unwrap();
+    let folder = crate::platform::claude_lock_folder(&lock).unwrap();
     folder
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
         .unwrap();
@@ -770,7 +773,10 @@ fn an_account_that_is_back_does_not_undo_what_it_missed() {
     fixture.converge(&fixture.a).unwrap();
     assert!(trusted("b") && !trusted("default"));
     let record = fixture.accounts.join(LEFT_OUT_FILE);
+    dure_private_files::assert_owner_regular_file(&record).unwrap();
+    #[cfg(unix)]
     let mode = std::fs::metadata(&record).unwrap().permissions().mode();
+    #[cfg(unix)]
     assert_eq!(mode & 0o777, 0o600);
     left_undone::take_reported();
 
@@ -806,6 +812,7 @@ fn an_unreadable_home_leaves_the_accounts_sharing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_or_folder_that_is_not_the_persons_own_is_left_out_untouched() {
     let fixture = shared();
@@ -915,7 +922,7 @@ fn a_rollback_is_done_before_claudes_locks_are_given_back() {
 #[test]
 fn recording_or_taking_back_trust_waits_for_claude() {
     let fixture = shared();
-    let folder = fixture.home.canonicalize().unwrap();
+    let folder = dunce::canonicalize(&fixture.home).unwrap();
     let folder = folder.to_str().unwrap();
     let state = fixture.path("b");
     for change in [trust_folder, untrust_folder] {
@@ -1028,6 +1035,8 @@ fn concurrent_profile_prepares_share_one_manifest_and_are_idempotent() {
             assert!(document["mcpServers"][server].is_object());
         }
     }
+    dure_private_files::assert_owner_regular_file(&fixture.accounts.join(MANIFEST_FILE)).unwrap();
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(fixture.accounts.join(MANIFEST_FILE))
             .unwrap()
@@ -1087,6 +1096,7 @@ fn convergence_waits_for_an_installer_holding_the_shared_state_lock() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn provider_launch_converges_shared_state_without_moving_identity_or_session() {
     let fixture = Fixture::new();
@@ -1190,6 +1200,7 @@ fn provider_launch_converges_shared_state_without_moving_identity_or_session() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn malformed_optional_shared_state_never_blocks_selected_or_default_launch() {
     let fixture = Fixture::new();

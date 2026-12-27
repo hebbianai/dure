@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use crate::prepare_codex_overlay as refresh_codex_fixture;
+#[cfg(windows)]
+use crate::windows_tests::codex as refresh_codex_fixture;
 
 struct Profile {
     temporary: tempfile::TempDir,
@@ -23,6 +27,15 @@ impl Profile {
     }
 
     fn prepare(&self) {
+        #[cfg(windows)]
+        refresh_codex_fixture(
+            self.temporary.path(),
+            &self.account,
+            None,
+            Some("/fixture/managed-codex-notify.sh"),
+        )
+        .unwrap();
+        #[cfg(unix)]
         prepare_provider_profile_launch(
             "codex",
             &self.temporary.path().join(".dure"),
@@ -42,10 +55,10 @@ impl Profile {
     }
 
     fn save_decisions(&self) -> toml::Value {
-        let prefix = std::fs::canonicalize(&self.account).unwrap();
+        let prefix = dunce::canonicalize(&self.account).unwrap();
         let decisions = toml::Value::Table(toml::Table::from_iter([
             (
-                format!("{}/hooks.json:session_start:2:0", prefix.display()),
+                format!("{}:session_start:2:0", prefix.join("hooks.json").display()),
                 toml::Value::Table(toml::Table::from_iter([
                     (
                         "trusted_hash".into(),
@@ -55,7 +68,7 @@ impl Profile {
                 ])),
             ),
             (
-                format!("{}/config.toml:stop:0:0", prefix.display()),
+                format!("{}:stop:0:0", prefix.join("config.toml").display()),
                 toml::Value::Table(toml::Table::from_iter([
                     (
                         "trusted_hash".into(),
@@ -119,6 +132,9 @@ fn preparation_preserves_account_hook_decisions_without_trusting_new_definitions
 
     let other = profile.account.with_file_name("codex-other");
     std::fs::create_dir_all(&other).unwrap();
+    #[cfg(windows)]
+    refresh_codex_fixture(profile.temporary.path(), &other, None, None).unwrap();
+    #[cfg(unix)]
     prepare_provider_profile_launch(
         "codex",
         &profile.temporary.path().join(".dure"),
@@ -137,13 +153,13 @@ fn repeated_composed_config_preparation_does_not_republish() {
     let profile = Profile::new();
     profile.prepare();
     profile.save_decisions();
-    let before = FileGeneration::from(&std::fs::metadata(profile.config()).unwrap());
+    let before = FileGeneration::of(&Entry::at(&profile.config()).unwrap());
     let bytes = std::fs::read(profile.config()).unwrap();
     for _ in 0..5 {
         profile.prepare();
         assert_eq!(std::fs::read(profile.config()).unwrap(), bytes);
         assert_eq!(
-            FileGeneration::from(&std::fs::metadata(profile.config()).unwrap()),
+            FileGeneration::of(&Entry::at(&profile.config()).unwrap()),
             before,
             "unchanged composed config must not be overwritten by canonical then notify"
         );
@@ -155,12 +171,12 @@ fn canonical_hook_trust_does_not_replace_an_account_disable() {
     let profile = Profile::new();
     profile.prepare();
     let decisions = profile.save_decisions();
-    let canonical = std::fs::canonicalize(profile.canonical.join("config.toml")).unwrap();
+    let canonical = dunce::canonicalize(profile.canonical.join("config.toml")).unwrap();
     std::fs::write(
         &canonical,
         format!(
             "[hooks.state.\"{}:stop:0:0\"]\nenabled = true\ntrusted_hash = 'sha256:canonical'\n",
-            canonical.display(),
+            canonical.display().to_string().replace('\\', "\\\\"),
         ),
     )
     .unwrap();
@@ -178,7 +194,7 @@ fn composed_config_rollback_retains_prior_account_decisions() {
     profile.save_decisions();
     let previous = std::fs::read(profile.config()).unwrap();
     std::fs::write(profile.canonical.join("config.toml"), "model = 'changed'\n").unwrap();
-    let error = prepare_codex_overlay(
+    let error = refresh_codex_fixture(
         profile.temporary.path(),
         &profile.account,
         Some(1),
@@ -203,7 +219,7 @@ fn concurrent_composed_preparation_keeps_account_decisions_and_file_generation()
     let profile = Profile::new();
     profile.prepare();
     let decisions = profile.save_decisions();
-    let previous = FileGeneration::from(&std::fs::metadata(profile.config()).unwrap());
+    let previous = FileGeneration::of(&Entry::at(&profile.config()).unwrap());
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| profile.prepare());
@@ -211,11 +227,12 @@ fn concurrent_composed_preparation_keeps_account_decisions_and_file_generation()
     });
     assert_eq!(profile.document()["hooks"]["state"], decisions);
     assert_eq!(
-        FileGeneration::from(&std::fs::metadata(profile.config()).unwrap()),
+        FileGeneration::of(&Entry::at(&profile.config()).unwrap()),
         previous
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn composed_config_repairs_permissions_and_rejects_symlinks() {
     let profile = Profile::new();
@@ -234,7 +251,7 @@ fn composed_config_repairs_permissions_and_rejects_symlinks() {
     std::fs::rename(profile.config(), &target).unwrap();
     let previous = std::fs::read(&target).unwrap();
     std::os::unix::fs::symlink(&target, profile.config()).unwrap();
-    assert!(prepare_codex_overlay(profile.temporary.path(), &profile.account, None, None).is_err());
+    assert!(refresh_codex_fixture(profile.temporary.path(), &profile.account, None, None).is_err());
     assert!(
         std::fs::symlink_metadata(profile.config())
             .unwrap()
@@ -250,7 +267,7 @@ fn missing_canonical_config_preserves_local_decisions_across_notify_channels() {
     profile.prepare();
     let decisions = profile.save_decisions();
     std::fs::remove_file(profile.canonical.join("config.toml")).unwrap();
-    prepare_codex_overlay(
+    refresh_codex_fixture(
         profile.temporary.path(),
         &profile.account,
         None,
@@ -270,12 +287,12 @@ fn empty_or_unparseable_canonical_config_keeps_the_existing_copy_contract() {
     for bytes in [&b""[..], &b"model = [broken"[..], &b"\xff"[..]] {
         let profile = Profile::new();
         std::fs::write(profile.canonical.join("config.toml"), bytes).unwrap();
-        prepare_codex_overlay(profile.temporary.path(), &profile.account, None, None).unwrap();
+        refresh_codex_fixture(profile.temporary.path(), &profile.account, None, None).unwrap();
         assert_eq!(std::fs::read(profile.config()).unwrap(), bytes);
-        let previous = FileGeneration::from(&std::fs::metadata(profile.config()).unwrap());
-        prepare_codex_overlay(profile.temporary.path(), &profile.account, None, None).unwrap();
+        let previous = FileGeneration::of(&Entry::at(&profile.config()).unwrap());
+        refresh_codex_fixture(profile.temporary.path(), &profile.account, None, None).unwrap();
         assert_eq!(
-            FileGeneration::from(&std::fs::metadata(profile.config()).unwrap()),
+            FileGeneration::of(&Entry::at(&profile.config()).unwrap()),
             previous
         );
         // A valid canonical replacement still repairs malformed account bytes.
