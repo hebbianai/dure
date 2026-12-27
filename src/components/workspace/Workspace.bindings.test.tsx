@@ -8,6 +8,8 @@ const fixture = vi.hoisted(() => ({
 	revision: 0,
 	projections: new Set<() => boolean>(),
 	pushes: new Set<() => void>(),
+	published: vi.fn(),
+	savePaneChange: undefined as (() => boolean) | undefined,
 }));
 
 // React Refresh replays source-component effects without remounting the
@@ -33,9 +35,17 @@ vi.mock("@/components/workspace/PaneChrome", () => ({
 	PaneChrome: () => null,
 }));
 vi.mock("@/components/panels/AgentPanel", () => ({ AgentPanel: () => null }));
-vi.mock("@/components/panels/TerminalPanel", () => ({
-	TerminalPanel: () => null,
-}));
+vi.mock("@/components/panels/TerminalPanel", async () => {
+	const { useWorkspaceDurableLayoutCommit } = await import(
+		"@/components/workspace/WorkspaceRuntimeContext"
+	);
+	return {
+		TerminalPanel: () => {
+			fixture.savePaneChange = useWorkspaceDurableLayoutCommit();
+			return null;
+		},
+	};
+});
 vi.mock("@/components/workspace/DesktopWatermark", () => ({
 	DesktopWatermark: () => null,
 }));
@@ -65,6 +75,7 @@ vi.mock("@/lib/persistence/durableStoreRehydration", () => ({
 }));
 vi.mock("@/lib/workspace/layout/layoutPushChannel", () => ({
 	projectPushedLayout: vi.fn(),
+	publishLayoutPush: fixture.published,
 	onLayoutPush: (callback: () => void) => {
 		fixture.pushes.add(callback);
 		return () => fixture.pushes.delete(callback);
@@ -255,6 +266,23 @@ describe("Workspace binding lifetime", () => {
 				agentId: "other",
 			}),
 		);
+	});
+	it("saves only what a pane changed itself while its Space is not in front", async () => {
+		render(<Workspace desktopId="hidden-fixture" active={false} />);
+		const api = getDockview("hidden-fixture")!;
+		await act(async () => {
+			api.layout(1000, 600);
+			api.addPanel({ id: "shell", component: "terminal" });
+		});
+		await waitFor(() => expect(fixture.savePaneChange).toBeDefined());
+		expect(useStore.getState().layouts["hidden-fixture"]).toBeUndefined();
+
+		act(() => api.getPanel("shell")!.api.updateParameters({ cwd: "/chosen" }));
+		expect(fixture.savePaneChange?.()).toBe(true);
+		expect(useStore.getState().layouts["hidden-fixture"]).toMatchObject({
+			panels: { shell: { params: { cwd: "/chosen" } } },
+		});
+		expect(fixture.published).toHaveBeenLastCalledWith(["hidden-fixture"]);
 	});
 	it("keeps a maximized pane through a background projection and saves the layout unmaximized", async () => {
 		render(<Workspace desktopId="maximize-fixture" active />);
