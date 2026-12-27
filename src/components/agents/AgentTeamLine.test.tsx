@@ -256,6 +256,8 @@ describe("AgentTeamLine", () => {
 		expect(lead.textContent).toContain("Agent lead");
 		expect(lead.textContent).toContain(activityLabel("blocked"));
 		expect(reviewer.textContent).toContain("Agent reviewer");
-		expect(reviewer.textContent).toContain(activityLabel("error"));
+		expect(reviewer.textContent).toContain(
+			t("agents.chat.lifecycle.turn_failed"),
+		);
 	});
 });

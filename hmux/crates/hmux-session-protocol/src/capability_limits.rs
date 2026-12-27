@@ -224,6 +224,80 @@ mod tests {
     }
 
     #[test]
+    fn runtime_state_only_is_an_exclusive_read_only_request() {
+        let mut request = hello(0);
+        assert!(!request.requests_runtime_state_only());
+        request.requested_capabilities = vec![
+            "agent_runtime_state_only_v1".into(),
+            "agent_runtime_state_v1".into(),
+            "provider_conversation_identity_v1".into(),
+        ];
+        assert!(request.requests_runtime_state_only());
+        assert!(request.valid_runtime_state_request());
+        request.requested_mode = AttachMode::Controller;
+        assert!(!request.valid_runtime_state_request());
+        request.requested_mode = AttachMode::Observer;
+        request.reconnect_cursor = Some(crate::ReconnectCursor {
+            terminal_epoch: fence().terminal_epoch,
+            after_output_seq: 1,
+        });
+        assert!(!request.valid_runtime_state_request());
+        request.reconnect_cursor = None;
+        request.initial_snapshot_profile = Some(crate::ScreenSnapshotProfile::Full);
+        assert!(!request.valid_runtime_state_request());
+    }
+
+    #[test]
+    fn runtime_state_only_ignores_unserved_names_without_granting_them() {
+        let mut request = hello(0);
+        let facts = [
+            crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+            crate::AGENT_RUNTIME_STATE_CAPABILITY,
+            crate::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+            crate::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+            crate::WORKING_DIRECTORY_FRAME_CAPABILITY,
+            crate::AGENT_IDENTITY_PROJECTION_CAPABILITY,
+        ];
+        for capability in [
+            "future_agent_fact_v1",
+            "screen_snapshot",
+            "screen_snapshot_profile_v1",
+            "live_output",
+            "reconnect_resume_v1",
+            "terminal_control",
+            "terminal_input",
+            "terminal_resize",
+            "shared_terminal_input",
+            "terminal_state_binary_v1",
+            "terminal_viewport_projection_v1",
+            "terminal_viewport_wheel_v1",
+            "terminal_viewport_multipart_v1",
+            "terminal_input_intent_v1",
+            "terminal_preferred_width_v1",
+            "terminal_history_find_v1",
+            "terminal_draft_guarded_input_v1",
+            "terminal_draft_guarded_keys_input_v1",
+            "terminal_queued_message_key_v1",
+            "terminal_draft_guarded_over_draft_input_v1",
+            "terminal_attention_response_input_v1",
+            "terminal_draft_resolution_input_v1",
+            "initial_agent_prompt_v1",
+            "agent_prompt_v1",
+            "process_observed_agent_prompt_v1",
+            "agent_prompt_while_working_v1",
+            crate::MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+            crate::AGENT_STATE_REPORT_CAPABILITY,
+            crate::SESSION_RETIREMENT_ADMIN_CAPABILITY,
+        ] {
+            request.requested_capabilities = facts.iter().map(|c| c.to_string()).collect();
+            request.requested_capabilities.push(capability.into());
+            assert!(request.valid_runtime_state_request(), "{capability}");
+            request.restrict_runtime_state_capabilities();
+            assert_eq!(request.requested_capabilities, facts, "{capability}");
+        }
+    }
+
+    #[test]
     fn a_hello_and_its_ack_past_the_old_limit_reach_this_reader() {
         let reader = FrameCodec::new(FrameLimits::default());
         for count in [
