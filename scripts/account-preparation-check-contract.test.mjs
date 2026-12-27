@@ -60,4 +60,7 @@ test("no other text names entries", () => {
     expect(accountFolderSentence({ code: "credential_overlay_wrong_type", message: text }), String(text))
       .toBeUndefined();
   }
+  for (const unsafe of ["skills; run this", "../skills", "a b", ""]) {
+    expect(accountFolderConflictSentence({ names: [unsafe], more: 0 }), unsafe).toBeUndefined();
+  }
 });

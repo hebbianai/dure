@@ -59,9 +59,9 @@ const occupiedFolderSteps = (report, reference) => {
       : ["switch-account", "--account", alt, "--confirm-restart"];
     steps.push(`Switch to ${alt}: ${runCommandLine(reference, ...args)}`);
   }
-  const addArgs = ["accounts", "add", report.providerId, "--name", "<new-name>",
+  const addArgs = ["accounts", "add", report.providerId,
     ...(reference.backendId ? ["--backend", reference.backendId] : [])];
-  steps.push(`Sign in separately: ${dureCommandLine(addArgs)}`);
+  steps.push(`Sign in separately: ${dureCommandLine(addArgs)} --name <new-name>`);
   return steps;
 };
 

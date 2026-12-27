@@ -1,7 +1,7 @@
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentRanLogins, blockedProfileFolders, onThisComputer, ownConversationFolders, recoveryListing,
-  registeredAccountNames, signedOutLogins,
+  registeredAccountNames,
 } from "./recovery-accounts.mjs";
 
 /** Credential profiles registered on one backend: the exact handles runtime
@@ -30,7 +30,6 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   const agentRan = agentRanLogins(result, providerId);
   const keptFolders = ownConversationFolders(result, providerId);
   const blockedFolders = blockedProfileFolders(result, providerId);
-  const signedOut = signedOutLogins(result, providerId);
   const listed = recoveryListing(result.policy);
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
@@ -38,31 +37,8 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
     canObserveLogin: Array.isArray(result.selectedAccounts),
     ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
     ...(listed ? { recoveryListed: listed(referenceId, credentialGeneration) } : {}),
-    ...(signedOut.has(credentialGeneration) ? { signedOut: true } : {}),
     ...(blockedFolders?.has(credentialGeneration) ? { blocked: blockedFolders.get(credentialGeneration) } : {}),
     ...(keptFolders ? keptFolders.get(credentialGeneration) ?? { keptFolder: null } : {}) }));
-}
-
-/** Pick an alternative registered account when the requested target's folder
- * is occupied (#3530). Prefers the backend-selected `preferredId` when given,
- * else the first unblocked, not-signed-out login on the recovery list (or any
- * registered login) other than the source and blocked target. */
-export function alternativeAccountProfile(profiles, { sourceProfile, targetProfile, preferredId } = {}) {
-  const excludedIds = new Set([sourceProfile?.reference_id, targetProfile?.referenceId].filter(Boolean));
-  const excludedGenerations = new Set(
-    [sourceProfile?.credential_generation, targetProfile?.credentialGeneration].filter(Boolean),
-  );
-  const usable = (candidate) =>
-    !excludedIds.has(candidate.referenceId) &&
-    !excludedGenerations.has(candidate.credentialGeneration) &&
-    !candidate.blocked &&
-    !candidate.signedOut;
-  if (preferredId) {
-    const preferred = profiles.find((candidate) => candidate.referenceId === preferredId && usable(candidate));
-    if (preferred) return preferred;
-  }
-  return profiles.find((candidate) => candidate.recoveryListed === true && usable(candidate)) ??
-    profiles.find(usable);
 }
 
 /** Whether `account` is the login's name, in any case as the backend compares

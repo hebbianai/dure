@@ -10,6 +10,7 @@ const WHERE = " where Dure links the shared ones from the provider's home; leave
 // Kept for backends <= v0.3.84; remove once older backends are no longer supported.
 const LEGACY_WHERE = " where Dure links the shared ones from the provider's home; move them out of the folder and try again";
 const NAME = "[\\w.-]+";
+const ENTRY_NAME = /^[\w.-]+$/;
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // One name, "a and b", "a, b and c", or "a, b and 3 more".
 const OWN_ENTRIES = new RegExp(
@@ -23,6 +24,11 @@ export const OWN_ENTRY_CHECKS = Object.freeze([
   "credential_overlay_wrong_target",
 ]);
 
+/** Whether `name` is a safe single top-level entry name matching the backend's
+ * blocked-entry grammar (never a path, space, or injected sentence). */
+export const isAccountFolderEntryName = (name) =>
+  typeof name === "string" && ENTRY_NAME.test(name);
+
 /** The refusals that carry those words: a start's check, and the account
  * registry's refusal of the login a switch would launch on. */
 const REFUSALS = new Set([
@@ -32,7 +38,7 @@ const REFUSALS = new Set([
 
 /** Format `{ names, more }` into "a, b and c" or "a, b and 3 more". */
 export function formatAccountFolderEntries({ names, more = 0 }) {
-  if (!Array.isArray(names) || names.length === 0) return "";
+  if (!Array.isArray(names) || names.length === 0 || !names.every(isAccountFolderEntryName)) return "";
   if (more > 0) return `${names.join(", ")} and ${more} more`;
   if (names.length === 1) return names[0];
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

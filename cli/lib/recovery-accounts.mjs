@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
@@ -255,8 +256,6 @@ export function ownConversationFolders(result, providerId) {
       ...(Number.isSafeInteger(staysBehind) && staysBehind > 0 ? { staysBehind } : {}) }]));
 }
 
-const BLOCKED_CHECKS = new Set(["credential_overlay_wrong_type", "credential_overlay_wrong_target"]);
-
 /** Registered logins whose folder holds conflicting own entries where Dure
  * links shared provider state, by credential generation, or null from a
  * backend that predates `blockedProfiles` (#3530). Unreadable folders stay
@@ -266,17 +265,13 @@ export function blockedProfileFolders(result, providerId) {
   const blocked = new Map();
   for (const profile of result.blockedProfiles) {
     if (profile?.providerId !== providerId || !isDureDomainIdV1(profile.credentialGeneration) ||
-        !BLOCKED_CHECKS.has(profile.check) || !Array.isArray(profile.entries) || profile.entries.length === 0 ||
-        !profile.entries.every((name) => typeof name === "string" && name.length > 0)) continue;
+        !OWN_ENTRY_CHECKS.includes(profile.check) || !Array.isArray(profile.entries) ||
+        profile.entries.length === 0 || !profile.entries.every(isAccountFolderEntryName)) continue;
     const more = Number.isSafeInteger(profile.more) && profile.more > 0 ? profile.more : 0;
     blocked.set(profile.credentialGeneration, { check: profile.check, names: profile.entries, more });
   }
   return blocked;
 }
-
-/** Generations of the logins the backend saw signed out, exported for
- * switch preview's alternative-account offer (#3530). */
-export { signedOutLogins };
 
 /** Shown beside a login no Agent ran on: its provider may open on one-time
  * notices that wait for a person. */

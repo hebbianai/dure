@@ -2272,24 +2272,40 @@ describe("Run account switching", () => {
     ["another change since", (f) => selected(f.runtime.receipt.executionProfile)(f)],
   ])("names the entries of the new account's folder and offers safe recovery when a switch is refused for them and %s (#2733, #3530)", async (_, after) => {
     const code = "provider_credential_profile_unavailable";
+    // Older backend path: no reasonCheck or alternative in details, only the folder sentence.
     const { f, report, text } = await switchRefused(code, after, "credential_overlay_wrong_type: the account " +
-      "folder has its own skills where Dure links the shared ones from the provider's home; leave them intact; " +
-      "use another account or add a new one", { reasonCheck: "credential_overlay_wrong_type", alternative: "spare" });
-    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", alternative: "spare",
-      error: { remoteCode: code, reasonCheck: "credential_overlay_wrong_type", alternative: "spare" } });
+      "folder has its own skills where Dure links the shared ones from the provider's home; move them out of the " +
+      "folder and try again");
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(report.accountSwitch.alternative).toBeUndefined();
     expect(text).toContain(`${code}: The login of work can't be used on this backend. The account folder has its ` +
       "own skills where Dure links the shared ones from the provider's home; leave them intact; use another account " +
       "or add a new one. Nothing was stopped or switched.");
-    expect(text).toContain(`Switch to spare: dure runs switch-account ${f.entry.name} --account spare --confirm-restart`);
-    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --name <new-name>`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --backend ${f.backendProfile.id} --name <new-name>`);
+    expect(text).not.toContain("Switch to ");
     expect(text).not.toContain("move them out of");
     expect(text).not.toContain("may have happened");
   });
 
-  it("discloses an occupied target folder in preview before suggesting Apply and offers alternative + separate sign-in (#3530)", async () => {
-    const f = switchFixture();
-    const request = f.requestBackend;
-    f.requestBackend = async (backend, r) => {
+  it("offers the backend's suggested alternative account beside separate sign-in on an occupied-folder refusal (#3530)", async () => {
+    const code = "provider_credential_profile_unavailable";
+    const { f, report, text } = await switchRefused(code, undefined, "credential_overlay_wrong_type: the account " +
+      "folder has its own sessions where Dure links the shared ones from the provider's home; leave them intact; " +
+      "use another account or add a new one", { reasonCheck: "credential_overlay_wrong_type", alternative: "Spare-1" });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", alternative: "Spare-1",
+      error: { remoteCode: code, reasonCheck: "credential_overlay_wrong_type", alternative: "Spare-1" } });
+    expect(text).toContain(`Switch to Spare-1: dure runs switch-account ${f.entry.name} --account Spare-1 --confirm-restart`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --backend ${f.backendProfile.id} --name <new-name>`);
+  });
+
+  it("discloses an occupied target folder in preview before suggesting Apply and offers backend suggestion + separate sign-in (#3530)", async () => {
+    const f = accountFixture("claude");
+    f.backendProfile.expected.capabilities = [
+      ...(f.backendProfile.expected.capabilities ?? []),
+      "account_recovery.suggestion.v1",
+    ];
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
       if (r.operation === "provider_recovery.get") {
         const res = await request(backend, r);
         return {
@@ -2313,8 +2329,23 @@ describe("Run account switching", () => {
           },
         };
       }
+      if (r.operation === "agent_recovery.read" && r.body?.suggest === true) {
+        return {
+          result: {
+            schemaVersion: 1,
+            recovery: null,
+            moves: [],
+            suggestion: {
+              schemaVersion: 1,
+              providerId: f.entry.providerId,
+              referenceId: "spare",
+              credentialGeneration: "generation-3",
+            },
+          },
+        };
+      }
       return request(backend, r);
-    };
+    });
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: false } });
     const text = formatRunsCommand(report);
     expect(report.accountSwitch).toMatchObject({
@@ -2328,7 +2359,7 @@ describe("Run account switching", () => {
     expect(text).toContain("The account folder has its own sessions where Dure links the shared ones from the " +
       "provider's home; leave them intact; use another account or add a new one. Nothing was stopped or switched.");
     expect(text).toContain(`Switch to spare: dure runs switch-account ${f.entry.name} --account spare`);
-    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --name <new-name>`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --backend ${f.backendProfile.id} --name <new-name>`);
     expect(text).not.toContain("Apply:");
     expect(text).not.toContain("move them out of");
   });

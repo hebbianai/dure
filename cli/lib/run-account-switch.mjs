@@ -8,7 +8,7 @@ import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { landedTurnFailure, readLastTurnFailure, terminalSessionEnded } from "./last-turn-failure.mjs";
 import { nativeTargetExited, runningConversation } from "./managed-rehost-source-host.mjs";
-import { alternativeAccountProfile, registeredAccountLabel } from "./registered-account-profiles.mjs";
+import { registeredAccountLabel } from "./registered-account-profiles.mjs";
 import { readSwitchTarget, switchAccountArgs, switchLimitMessage } from "./run-account-target.mjs";
 import { runCommandLine, sentence } from "./run-reference.mjs";
 import { serversStaying } from "./servers-staying.mjs";
@@ -21,8 +21,9 @@ import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-s
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
-import { accountFolderConflictSentence, accountFolderSentence, OWN_ENTRY_CHECKS }
+import { accountFolderConflictSentence, accountFolderSentence }
   from "./contracts/account-preparation-check.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
 import { confirmedSwitchArgs } from "./run-account-switch-format.mjs";
 import { busyNews, isSourceBusyRefusal, isSourceRetained, lookUntilIdle, ownLoginComesBack,
@@ -213,10 +214,22 @@ export async function collectRunAccountSwitch({
   // Surface an already-known target folder conflict in preview before
   // suggesting Apply/restart or asking to stop work (#3530). Only profiles
   // explicitly reported in `blockedProfiles` trigger this; unknown/older
-  // backends proceed normally.
+  // backends proceed normally. Any alternative account comes from the
+  // backend's single suggestion owner (`agent_recovery.read` with `suggest`).
   if (!confirmRestart && profile?.blocked) {
-    const alternative = alternativeAccountProfile(profiles, { sourceProfile, targetProfile: profile });
-    const alternativeLabel = alternative && registeredAccountLabel(profiles, alternative);
+    const alternativeId = await readSuggestedAlternative({
+      agentId: run.agentId,
+      providerId: run.providerId,
+      excludeReferenceId: profile.referenceId,
+      backend,
+      requestBackend,
+    });
+    const alternativeProfile = alternativeId
+      ? profiles.find((candidate) => candidate.referenceId === alternativeId)
+      : undefined;
+    const alternativeLabel = alternativeProfile
+      ? registeredAccountLabel(profiles, alternativeProfile)
+      : alternativeId;
     const conflictSentence = accountFolderConflictSentence(profile.blocked);
     const login = `The login of ${accountLabel ?? account} ${TARGET_LOGIN.managed_provider_credential_unavailable}`;
     return {
@@ -227,12 +240,12 @@ export async function collectRunAccountSwitch({
       state: "refused",
       execution: "not_requested",
       blockedFolder: profile.blocked,
-      ...(alternative ? { alternative: alternative.referenceId, alternativeLabel } : {}),
+      ...(alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
       error: {
         code: "provider_credential_profile_unavailable",
         remoteCode: "provider_credential_profile_unavailable",
         reasonCheck: profile.blocked.check,
-        ...(alternative ? { alternative: alternative.referenceId } : {}),
+        ...(alternativeId ? { alternative: alternativeId } : {}),
         message: `${login}. ${conflictSentence} Nothing was stopped or switched.`,
       },
       continuation: { status: statusCommand(run.agentId, backend) },
@@ -702,24 +715,19 @@ export async function collectRunAccountSwitch({
     const folder = failure === "managed_provider_credential_unavailable" &&
       accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
     const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
-    const occupied = Boolean(folder) || OWN_ENTRY_CHECKS.includes(check);
-    const alternative = occupied
-      ? alternativeAccountProfile(profiles, {
-        sourceProfile,
-        targetProfile: profile,
-        preferredId: report.error.alternative,
-      })
+    const alternativeId = isDureDomainIdV1(report.error.alternative) ? report.error.alternative : undefined;
+    const alternativeProfile = alternativeId
+      ? profiles.find((candidate) => candidate.referenceId === alternativeId)
       : undefined;
-    const alternativeId = report.error.alternative ?? alternative?.referenceId;
-    const alternativeLabel = alternative
-      ? registeredAccountLabel(profiles, alternative)
-      : report.error.alternative;
+    const alternativeLabel = alternativeProfile
+      ? registeredAccountLabel(profiles, alternativeProfile)
+      : alternativeId;
     const refused = (message) => ({
       ...applied,
       ok: false,
       state: "refused",
       execution: "refused",
-      ...(occupied && alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
+      ...(alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
       error: { ...report.error, message },
     });
     if (report.error.remoteCode === "antigravity_first_setup_open") return refused(report.error.message);
@@ -804,6 +812,33 @@ export async function collectRunAccountSwitch({
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
       continuation: { ...completed.continuation, ...(restart.writer ? {} : { resume: resumeCommand(run.agentId, backend) }) } }) };
+}
+
+const ACCOUNT_RECOVERY_SUGGESTION_CAPABILITY = "account_recovery.suggestion.v1";
+
+/** Ask the backend's single suggestion owner (`agent_recovery.read` with
+ * `suggest: true`) for the next account with room when previewing a blocked
+ * folder (#3530). Missing capability or read failure returns undefined so
+ * unknown status never blocks or fails the preview. */
+async function readSuggestedAlternative({ agentId, providerId, excludeReferenceId, backend, requestBackend }) {
+  if (!backend.profile?.expected?.capabilities?.includes(ACCOUNT_RECOVERY_SUGGESTION_CAPABILITY)) {
+    return undefined;
+  }
+  try {
+    const { result } = await requestBackend(backend.profile, {
+      operation: "agent_recovery.read",
+      requiredCapabilities: [ACCOUNT_RECOVERY_SUGGESTION_CAPABILITY],
+      body: { schemaVersion: 1, agentId, suggest: true },
+    }, backend.transportOptions);
+    const suggestion = result?.suggestion;
+    if (suggestion?.providerId === providerId && isDureDomainIdV1(suggestion.referenceId) &&
+        suggestion.referenceId !== excludeReferenceId) {
+      return suggestion.referenceId;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /** The one Agent that runs here, on this computer, the conversation another

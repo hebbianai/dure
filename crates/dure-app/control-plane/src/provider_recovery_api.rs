@@ -119,7 +119,10 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
 
 /// The listed account a move of `agent` from its own takes first; none where
 /// Dure may not choose or finds none in time.
-async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCredentialProfileV1> {
+pub(crate) async fn suggested(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Option<ProviderCredentialProfileV1> {
     let selection = state
         .store
         .agent_runtime_selection(agent)
