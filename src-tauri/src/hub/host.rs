@@ -84,8 +84,9 @@ impl AppEffects for Desktop {
 
     async fn startup_settled(&self) {
         // One that failed is tried again by the coordinator, which says so when
-        // it worked (`each_time_ready`).
-        let _ = self.backend.wait_for_startup().await;
+        // it worked (`each_time_ready`). The task answers nobody meanwhile, so
+        // it goes on after the first attempt.
+        let _ = self.backend.wait_for_first_start_attempt().await;
     }
 
     fn facts(&self) -> AppFacts {
@@ -98,7 +99,7 @@ impl AppEffects for Desktop {
     }
 
     async fn backend(&self) -> app_host::BackendHub {
-        if self.backend.wait_for_startup().await.is_err() {
+        if self.backend.wait_for_first_start_attempt().await.is_err() {
             return app_host::BackendHub::NoAnswer;
         }
         heard(super::team_switch::status(&self.app, &self.hub).await)

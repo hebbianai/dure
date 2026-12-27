@@ -1,8 +1,14 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	isLocalBackendAwaited,
 	NO_PREVIOUS_BACKEND,
+	onLocalBackendUp,
 	previousBackendInTheWay,
 	previousBackendView,
+	usePreviousBackendStore,
+	useReadAtBackendStart,
 } from "@/lib/platform/previousBackend";
 import { previousBackendFixture as shown } from "@/test/previousBackendFixture";
 
@@ -126,5 +132,50 @@ describe("what this computer's row shows", () => {
 			endable: TOKEN,
 			details: true,
 		});
+	});
+});
+
+describe("the start of this computer's backend", () => {
+	const tell = (start: "starting" | "up" | "failed" | null, updatingData = false) =>
+		act(() => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start, updatingData } }));
+	afterEach(() => tell(null));
+
+	it("tells once that the backend is up, also after a failed start and an upgrade", () => {
+		const up = vi.fn();
+		const stop = onLocalBackendUp(up);
+		tell("up");
+		expect(up).not.toHaveBeenCalled();
+		tell("starting");
+		tell("failed");
+		tell("starting", true);
+		expect(up).not.toHaveBeenCalled();
+		expect(isLocalBackendAwaited("local")).toBe(true);
+		expect(isLocalBackendAwaited("ssh-build")).toBe(false);
+		tell("up");
+		tell("up");
+		expect(up).toHaveBeenCalledTimes(1);
+		expect(isLocalBackendAwaited("local")).toBe(false);
+		stop();
+		tell("starting");
+		tell("up");
+		expect(up).toHaveBeenCalledTimes(1);
+	});
+
+	it("reads what failed again once the backend is up, and nothing else", () => {
+		const local = { failed: vi.fn(), read: vi.fn(), server: vi.fn() };
+		const failed = renderHook(() => useReadAtBackendStart("local", true, local.failed));
+		const read = renderHook(() => useReadAtBackendStart("local", false, local.read));
+		const server = renderHook(() => useReadAtBackendStart("ssh-build", true, local.server));
+		// Nothing tells this window of the start: as before.
+		expect([failed, read, server].map(({ result }) => result.current)).toEqual([false, false, false]);
+		tell("starting");
+		expect([failed, read, server].map(({ result }) => result.current)).toEqual([true, true, false]);
+		tell("failed");
+		expect(failed.result.current).toBe(false);
+		tell("up");
+		expect(local.failed).toHaveBeenCalledTimes(1);
+		expect(local.read).not.toHaveBeenCalled();
+		expect(local.server).not.toHaveBeenCalled();
+		for (const hook of [failed, read, server]) hook.unmount();
 	});
 });

@@ -205,6 +205,7 @@ fn intent(binding: &AgentInteractionBindingV1, id: &str) -> AgentStartTurnIntent
 async fn launch_queue_reattach_and_confirm_only_a_new_github_result() {
     let (dir, service, binding) = conversation_with_reference("claude", None).await;
     let cwd = dir.path().join("repo");
+    let root = cwd.clone();
     let head = repo(&cwd);
     snapshot(dir.path(), &head, "", None, false);
     let forge = Forge::at(fixture(
@@ -333,7 +334,23 @@ fi
         turn_boundaries(&newest_page(&service, &binding).await),
         ["TurnStarted"]
     );
+    // GitHub over SSH, served by a repository beside the project.
+    let github = dir.path().join("github");
+    repo(&github);
+    git(&github, &["checkout", "-q", "-b", &branch]);
+    git(&github, &["commit", "--allow-empty", "-m", "cloud work"]);
+    let pushed = git(&github, &["rev-parse", "HEAD"]);
+    let ssh = fixture(
+        dir.path(),
+        "ssh",
+        &format!("exec git upload-pack '{}'", github.display()),
+    );
+    git(&root, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&root, &["config", "ssh.variant", "simple"]);
     snapshot(dir.path(), &head, &branch, Some(7), false);
+    let file = dir.path().join("snapshot");
+    let observed = fs::read_to_string(&file).unwrap();
+    fs::write(&file, observed.replace(&"a".repeat(40), &pushed)).unwrap();
     let page = timeout(Duration::from_secs(60), async {
         loop {
             let page = newest_page(&service, &binding).await;
@@ -353,6 +370,22 @@ fi
         AgentTimelineItemBodyV1::Message {role: AgentTimelineMessageRoleV1::Assistant, markdown}
         if markdown == "<https://github.com/sample/repo/pull/7>"
     )));
+    assert_eq!(
+        page.rows
+            .iter()
+            .find_map(|row| AgentCloudResultV1::read(&row.item.body)),
+        Some(AgentCloudResultV1 {
+            branch: branch.clone(),
+            commit: pushed.clone(),
+            state: AgentCloudResultStateV1::Here,
+        })
+    );
+    assert_eq!(git(&root, &["rev-parse", &branch]), pushed);
+    // A branch that came back doesn't keep the next cloud agent from starting.
+    snapshot(dir.path(), &head, "", None, false);
+    let github = Forge::at(fixture(dir.path(), "gh-main", "cat ../snapshot"));
+    github::verify(&root, &github, "main").await.unwrap();
+    snapshot(dir.path(), &head, &branch, Some(7), false);
     let again = intent(&binding, "again");
     service
         .start_turn(provider.as_ref(), &again, None)

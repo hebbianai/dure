@@ -169,8 +169,18 @@ export interface RuntimeProjectionContextV1<ProviderId extends string = string> 
   readonly project: { readonly projectId: string; readonly rootPath: string };
 }
 
+export type PendingNativeRehost =
+  | { readonly state: "applying"; readonly operationId: string; readonly startedAtMs?: number }
+  | { readonly state: "unavailable" };
+
+export function parsePendingNativeRehost(value: unknown): PendingNativeRehost | undefined;
+
 export type RuntimeInspectionEnvelope =
-  | (RuntimeTransitionEnvelope & { state: "stable"; projectionContext: RuntimeProjectionContextV1 })
+  | (RuntimeTransitionEnvelope & {
+      state: "stable";
+      projectionContext: RuntimeProjectionContextV1;
+      pendingNativeRehost?: PendingNativeRehost;
+    })
   | (Record<string, unknown> & {
       schemaVersion: 1;
       state: "unmanaged";
