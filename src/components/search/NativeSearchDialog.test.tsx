@@ -392,13 +392,16 @@ describe("NativeSearchDialog", () => {
 
 		it("opens a plugin's view by name only once the person can see it (#2847)", async () => {
 			mocks.pluginsEnabled = [];
+			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
 			const view = render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
 			const input = await screen.findByRole("combobox");
 			fireEvent.change(input, { target: { value: "> sidebar" } });
 			const showBeads = t("search.appCommand.showView", { name: "Beads" });
+			const showGitHub = t("search.appCommand.showView", { name: "GitHub" });
 			await screen.findByRole("option", {
-				name: containing(t("search.appCommand.showView", { name: "GitHub" })),
+				name: containing(t("search.appCommand.showView", { name: t("common.file") })),
 			});
+			expect(screen.queryByRole("option", { name: containing(showGitHub) })).toBeNull();
 			expect(screen.queryByRole("option", { name: containing(showBeads) })).toBeNull();
 			view.unmount();
 
