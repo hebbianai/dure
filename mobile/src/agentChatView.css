@@ -219,6 +219,12 @@
   margin-inline-end: 1ch;
 }
 
+/* The first revealed line takes the focus for the reading position. It is no
+ * control, so it draws no frame. */
+.agent-chat__diff .diff__row:focus {
+  outline: none;
+}
+
 .agent-chat__tab {
   display: inline-block;
   position: relative;
