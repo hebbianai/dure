@@ -44,7 +44,7 @@ For a macOS warning, confirm the official download and follow [Apple's guidance]
 
 ## An agent can't reach other computers on the local network after an update
 
-On a Mac, macOS may stop tools that an agent runs, such as Node.js or Python, from reaching other computers on the local network. They fail with "No route to host" (`EHOSTUNREACH`), while the internet still works. macOS ties this permission to the app process that started the agent, and an update replaces that process. macOS shows no question when it blocks a tool this way.
+On a Mac, macOS may stop tools that an agent runs, such as Node.js or Python, from reaching other computers on the local network. They fail with "No route to host" (`EHOSTUNREACH`), while the internet still works. macOS ties this permission to the app process that started the agent, and an update replaces that process. macOS may block a tool this way without asking.
 
 Choose **Update agents** in the notice after the update, or **Restart** in the agent's menu. The agent keeps its conversation. If a restarted agent still can't connect, check that Dure is on under **System Settings → Privacy & Security → Local Network**.
 
