@@ -3,11 +3,13 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
-import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { t } from "@/lib/i18n";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 vi.mock("@/lib/ipc", () => ({
 	readChatAttachment: vi.fn(),
@@ -90,13 +92,26 @@ const unconfirmed = (id: string): [Body, string] => [
 	id,
 ];
 
+const joined = [
+	started,
+	said("fix the build", "first"),
+	said("and run clippy", "second"),
+	[{ type: "message", role: "assistant", markdown: "On it." }, null],
+	unconfirmed("second"),
+] satisfies [Body, string | null][];
+
+/** The transcript's rows on a surface whose session can send `sendAgainFor`
+ * again. */
 function show(
 	bodies: readonly [Body, string | null][],
-	sendAgain?: (clientMessageId: string, markdown: string) => void,
-	sentAgain?: string,
+	sendAgainFor?: string,
+	sendAgain: () => void = () => {},
 ) {
 	render(
-		<ChatTurnFailureSurfaceProvider sendAgain={sendAgain} sentAgain={sentAgain}>
+		<ChatTurnFailureSurfaceProvider
+			sendAgainFor={sendAgainFor}
+			sendAgain={sendAgain}
+		>
 			<TranscriptContents
 				page={page(bodies)}
 				active
@@ -113,98 +128,88 @@ const retry = () =>
 
 describe("a message whose delivery could not be confirmed", () => {
 	it("says so in one line right under the message, with the composer's sentence, and is no alert", () => {
-		show([
-			started,
-			said("fix the build", "first"),
-			said("and run clippy", "second"),
-			[{ type: "message", role: "assistant", markdown: "On it." }, null],
-			unconfirmed("second"),
-		]);
-		expect(line()?.textContent).toContain(
+		show(joined);
+		expect(line()?.textContent).toBe(
 			t("ipc.agentConversation.deliveryUnconfirmed"),
 		);
-		expect(document.querySelectorAll('[data-slot="delivery-unconfirmed"]')).toHaveLength(1);
+		expect(
+			document.querySelectorAll('[data-slot="delivery-unconfirmed"]'),
+		).toHaveLength(1);
 		expect(screen.queryByRole("alert")).toBeNull();
 		const bubble = screen.getByText("and run clippy").closest("article");
-		expect(bubble?.parentElement?.nextElementSibling?.contains(line())).toBe(true);
+		expect(bubble?.parentElement?.nextElementSibling?.contains(line())).toBe(
+			true,
+		);
+		expect(retry()).toBeNull();
 	});
 
-	it("offers the composer's Retry, which sends the message as a new one", () => {
+	it("offers the composer's Retry under the message its session can send again", () => {
 		const send = vi.fn();
-		show(
-			[
-				started,
-				said("fix the build", "first"),
-				said("and run clippy", "second"),
-				unconfirmed("second"),
-			],
-			send,
-		);
+		show(joined, "second", send);
 		fireEvent.click(retry()!);
-		expect(send).toHaveBeenCalledExactlyOnceWith("second", "and run clippy");
+		expect(send).toHaveBeenCalledOnce();
 	});
 
-	it("offers nothing for a message the session already sent again", () => {
+	it("offers nothing under a message that is not that one", () => {
+		show(joined, "first", vi.fn());
+		expect(line()).not.toBeNull();
+		expect(retry()).toBeNull();
+	});
+
+	it("says so alone, and offers nothing, where the page does not hold the message", () => {
 		show(
-			[
-				started,
-				said("fix the build", "first"),
-				said("and run clippy", "second"),
-				unconfirmed("second"),
-			],
-			vi.fn(),
+			[started, said("fix the build", "first"), unconfirmed("second")],
 			"second",
-		);
-		expect(line()).not.toBeNull();
-		expect(retry()).toBeNull();
-	});
-
-	it("keeps the sentence and offers nothing once the person sent a newer message", () => {
-		show(
-			[
-				started,
-				said("fix the build", "first"),
-				said("and run clippy", "second"),
-				unconfirmed("second"),
-				said("and run clippy", "third"),
-			],
 			vi.fn(),
 		);
-		expect(line()).not.toBeNull();
-		expect(retry()).toBeNull();
-	});
-
-	it("offers nothing while the session cannot send, or for a message another agent sent", () => {
-		const rows = [
-			started,
-			said("fix the build", "first"),
-			said("and run clippy", "second"),
-			unconfirmed("second"),
-		];
-		show(rows);
-		expect(line()).not.toBeNull();
-		expect(retry()).toBeNull();
-		cleanup();
-		const header = formatDureSendHeader({ agentName: "build agent" });
-		show(
-			[
-				started,
-				said("fix the build", "first"),
-				said(`${header} and run clippy`, "second"),
-				unconfirmed("second"),
-			],
-			vi.fn(),
-		);
-		expect(line()).not.toBeNull();
-		expect(retry()).toBeNull();
-	});
-
-	it("says so by itself where the page does not hold the message", () => {
-		show([started, said("fix the build", "first"), unconfirmed("second")], vi.fn());
-		expect(line()?.textContent).toContain(
+		expect(line()?.textContent).toBe(
 			t("ipc.agentConversation.deliveryUnconfirmed"),
 		);
 		expect(retry()).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("keeps a cloud's conversation as its backend wrote it", () => {
+		render(
+			<TranscriptContents
+				page={{ ...page(joined), place: { kind: "cloud" } }}
+				active
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		expect(line()).toBeNull();
+		expect(screen.getByRole("alert").textContent).toContain(
+			"Message delivery could not be confirmed.",
+		);
+	});
+});
+
+describe("the conversation's surface", () => {
+	const session = (patch: Partial<AgentChatSessionView> = {}) => {
+		const value = chatComposerSessionFixture("claude");
+		return { ...value, ...patch, page: { ...page(joined), activeTurn: null } };
+	};
+
+	it("offers Retry for the newest message and sends it through the session", () => {
+		const value = session();
+		render(<AgentChatTranscript session={value} />);
+		fireEvent.click(retry()!);
+		expect(value.sendUnconfirmedAgain).toHaveBeenCalledOnce();
+	});
+
+	it("offers nothing while the session cannot send, where the composer is closed, or once it sent the message again", () => {
+		for (const [patch, closed] of [
+			[{ sending: true }, false],
+			[{ sentAgainMessageId: "second" }, false],
+			[{}, true],
+		] as const) {
+			render(
+				<AgentChatTranscript session={session(patch)} composerClosed={closed} />,
+			);
+			expect(line(), JSON.stringify(patch)).not.toBeNull();
+			expect(retry(), JSON.stringify(patch)).toBeNull();
+			cleanup();
+		}
 	});
 });

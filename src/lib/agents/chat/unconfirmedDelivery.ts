@@ -25,15 +25,25 @@ export function isDeliveryUnconfirmedRow({ item }: AgentTimelineRowV1): boolean 
 	);
 }
 
-function isPersonMessageRow({ item }: AgentTimelineRowV1): boolean {
+/** Whether `row` is a message a person's bubble shows. */
+export function isPersonMessageRow({ item }: AgentTimelineRowV1): boolean {
 	return item.body.type === "message" && item.body.role === "user";
 }
 
 /** Puts Dure's word that a message's delivery could not be confirmed under
  * that message: the row leaves its place, wherever in the page the missing
  * answer became known, and the message carries the mark. Where the page does
- * not hold the message, the row stays and says so by itself. */
-export function joinUnconfirmedDeliveries<B extends Block>(blocks: B[]): B[] {
+ * not hold the message, or holds it as something other than a person's
+ * bubble, the row stays and carries the mark itself: it says so alone.
+ *
+ * A conversation in a cloud (`place`) keeps the row as its backend wrote
+ * it: its cloud may hold what this conversation does not show, so the
+ * sentence would send its person to the wrong place. */
+export function joinUnconfirmedDeliveries<B extends Block>(
+	blocks: B[],
+	place?: { kind: string } | null,
+): B[] {
+	if (place?.kind === "cloud") return blocks;
 	const named = new Set<string>();
 	const shown = new Set<string>();
 	for (const block of blocks) {
@@ -44,23 +54,31 @@ export function joinUnconfirmedDeliveries<B extends Block>(blocks: B[]): B[] {
 			else if (isPersonMessageRow(timeline)) shown.add(id);
 		}
 	}
-	const joined = new Set([...named].filter((id) => shown.has(id)));
-	if (joined.size === 0) return blocks;
-	const of = ({ timeline }: Row) =>
+	if (named.size === 0) return blocks;
+	const isWord = ({ timeline }: Row) => isDeliveryUnconfirmedRow(timeline);
+	const isNamed = ({ timeline }: Row) =>
 		timeline.item.clientMessageId !== null &&
-		joined.has(timeline.item.clientMessageId);
-	const join = (rows: readonly Row[]) =>
-		rows.flatMap((row): Row[] => {
-			if (!of(row)) return [row];
-			if (isDeliveryUnconfirmedRow(row.timeline)) return [];
-			return isPersonMessageRow(row.timeline)
-				? [{ ...row, deliveryUnconfirmed: true }]
-				: [row];
-		});
+		named.has(timeline.item.clientMessageId) &&
+		isPersonMessageRow(timeline);
+	const join = (row: Row): Row[] => {
+		if (isWord(row)) {
+			return shown.has(row.timeline.item.clientMessageId ?? "")
+				? []
+				: [{ ...row, deliveryUnconfirmed: true }];
+		}
+		return isNamed(row) ? [{ ...row, deliveryUnconfirmed: true }] : [row];
+	};
+	const touched = (row: Row) => isWord(row) || isNamed(row);
 	return blocks.flatMap((block): B[] => {
 		if (block.kind === "row") {
-			return of(block.row) ? join([block.row]).map((row) => ({ ...block, row })) : [block];
+			return touched(block.row)
+				? join(block.row).map((row) => ({ ...block, row }))
+				: [block];
 		}
-		return [block.rows.some(of) ? { ...block, rows: join(block.rows) } : block];
+		return [
+			block.rows.some(touched)
+				? { ...block, rows: block.rows.flatMap(join) }
+				: block,
+		];
 	});
 }

@@ -4,16 +4,18 @@ import {
 	currentProviderExit,
 } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import {
 	canResendFailedTurn,
-	canSendUnconfirmedAgain,
 	resendFailedTurn,
 	sendUnconfirmedAgain,
-	unconfirmedMessage,
+	unconfirmedToSendAgain,
 } from "@/lib/agents/chat/failedTurnResend";
 import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
+import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 
 function failed(
 	patch: Partial<AgentChatSessionView> = {},
@@ -125,56 +127,127 @@ describe("resendFailedTurn", () => {
 });
 
 describe("a message whose delivery could not be confirmed", () => {
-	const idle = () => chatComposerSessionFixture("claude");
+	type Row = AgentTimelineRowV1;
+	const row = (
+		body: Row["item"]["body"],
+		clientMessageId: string | null,
+	): Row => ({
+		cursor: { epoch: "timeline-1", sequence: 1 },
+		item: {
+			itemId: `item-${clientMessageId}-${body.type}`,
+			turnId: "turn-1",
+			clientMessageId,
+			providerMessageId: null,
+			body,
+			createdAtMs: 1,
+		},
+	});
+	const said = (markdown: string, id: string) =>
+		row({ type: "message", role: "user", markdown }, id);
+	const unconfirmed = (id: string) =>
+		row(
+			{
+				type: "error",
+				code: "agent_conversation_turn_unconfirmed",
+				message: "Message delivery could not be confirmed.",
+			},
+			id,
+		);
+	const answered = row(
+		{ type: "message", role: "assistant", markdown: "On it." },
+		null,
+	);
+	/** An idle session whose page holds `rows`. */
+	const holding = (
+		rows: Row[],
+		patch: Partial<AgentChatSessionView> = {},
+		place?: { kind: "cloud" },
+	): AgentChatSessionView => {
+		const session = chatComposerSessionFixture("claude");
+		return {
+			...session,
+			...patch,
+			page: { ...session.page!, rows, ...(place ? { place } : {}) },
+		};
+	};
+	const joined = (markdown = "and run clippy") => [
+		said("fix the build", "first"),
+		said(markdown, "second"),
+		answered,
+		unconfirmed("second"),
+	];
+	const again = { clientMessageId: "second", message: "and run clippy" };
 	const fromAgent = `${formatDureSendHeader({ agentName: "build agent" })} and run clippy`;
 
-	it("is sent again as the person wrote it", () => {
-		expect(unconfirmedMessage("and run clippy")).toBe("and run clippy");
-		expect(unconfirmedMessage(cutNoticeWith("and run clippy"))).toBe(
-			"and run clippy",
-		);
+	it("can be sent again as the person wrote it, while it is the newest message", () => {
+		expect(unconfirmedToSendAgain(holding(joined()))).toEqual(again);
+		const files = buildPromptWithAttachments("and run clippy", ["/tmp/log.txt"]);
+		expect(unconfirmedToSendAgain(holding(joined(files)))?.message).toBe(files);
+		expect(
+			unconfirmedToSendAgain(
+				holding([...joined(), said("did you run clippy?", "third")]),
+			),
+		).toBeUndefined();
+		expect(
+			unconfirmedToSendAgain(
+				holding([said("fix the build", "first"), unconfirmed("gone")]),
+			),
+		).toBeUndefined();
 	});
 
-	it("is not the person's to send again when another agent sent it, when one notice gave several, or when it holds no words", () => {
-		expect(unconfirmedMessage(fromAgent)).toBeUndefined();
+	it("is not the person's to send again when another agent sent it, when it was written in Work, when one notice gave several, or when it holds no words", () => {
+		const notTheirs = [
+			fromAgent,
+			workMessages.messages[0]!.prompt,
+			cutNoticeWithAll(["and run clippy", "then the docs"]),
+			"  ",
+		];
+		for (const markdown of notTheirs)
+			expect(
+				unconfirmedToSendAgain(holding(joined(markdown))),
+				markdown.slice(0, 40),
+			).toBeUndefined();
+	});
+
+	it("is not sent as new in a cloud: its cloud may hold what the conversation does not show", () => {
 		expect(
-			unconfirmedMessage(cutNoticeWithAll(["and run clippy", "then the docs"])),
+			unconfirmedToSendAgain(holding(joined(), {}, { kind: "cloud" })),
 		).toBeUndefined();
-		expect(unconfirmedMessage("  ")).toBeUndefined();
 	});
 
 	it("can be sent while the composer's own Send would be open, also while a turn runs", () => {
-		expect(canSendUnconfirmedAgain(idle())).toBe(true);
 		expect(
-			canSendUnconfirmedAgain({
-				...idle(),
-				activeTurn: { turnId: "turn-2", clientMessageId: "message-2" },
-			}),
-		).toBe(true);
+			unconfirmedToSendAgain(
+				holding(joined(), {
+					activeTurn: { turnId: "turn-2", clientMessageId: "message-2" },
+				}),
+			),
+		).toEqual(again);
 	});
 
-	it("waits while a message waits or is on its way", () => {
+	it("waits while a message waits or is on its way, and is offered once", () => {
 		const busy: Partial<AgentChatSessionView>[] = [
 			{ queuedMessages: [{ clientMessageId: "q", preview: "q", sequence: 1 }] },
 			{ sending: true },
 			{ retryTurnAvailable: true },
 			{ reconnecting: true },
 			{ phase: "connecting" },
+			{ sentAgainMessageId: "second" },
 		];
 		for (const patch of busy)
 			expect(
-				canSendUnconfirmedAgain({ ...idle(), ...patch }),
+				unconfirmedToSendAgain(holding(joined(), patch)),
 				JSON.stringify(patch),
-			).toBe(false);
-		expect(canSendUnconfirmedAgain(idle(), true)).toBe(false);
+			).toBeUndefined();
+		expect(unconfirmedToSendAgain(holding(joined()), true)).toBeUndefined();
 	});
 
 	/** A session port over one snapshot, whose send answers as `answer` says. */
 	const port = (
-		patch: Partial<AgentChatSessionView> = {},
+		rows: Row[] = joined(),
 		answer: "sent" | "nothing sent" = "sent",
 	) => {
-		let snapshot = { ...idle(), ...patch };
+		let snapshot = holding(rows);
 		const sent: string[] = [];
 		const session = {
 			snapshot: () => snapshot,
@@ -194,32 +267,30 @@ describe("a message whose delivery could not be confirmed", () => {
 
 	it("goes as a new message through the composer's send", async () => {
 		const { session, sent } = port();
-		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		await sendUnconfirmedAgain(session);
 		expect(sent).toEqual(["and run clippy"]);
 	});
 
 	it("goes once: a second press sends nothing, also before a read shows the new message", async () => {
 		const { session, sent, snapshot } = port();
-		await sendUnconfirmedAgain(session, "second", "and run clippy");
-		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		await sendUnconfirmedAgain(session);
+		await sendUnconfirmedAgain(session);
 		expect(sent).toEqual(["and run clippy"]);
 		expect(snapshot().sentAgainMessageId).toBe("second");
 	});
 
-	it("sends nothing that is not the person's to send, and nothing while the session cannot send", async () => {
-		const other = port();
-		await sendUnconfirmedAgain(other.session, "second", fromAgent);
-		expect(other.sent).toEqual([]);
-		const busy = port({ sending: true });
-		await sendUnconfirmedAgain(busy.session, "second", "and run clippy");
-		expect(busy.sent).toEqual([]);
-		expect(busy.snapshot().sentAgainMessageId).toBeUndefined();
+	it("sends nothing where the page offers nothing: the press reads the session, not the view", async () => {
+		const { session, sent, snapshot } = port(joined(fromAgent));
+		await sendUnconfirmedAgain(session);
+		expect(sent).toEqual([]);
+		expect(snapshot().sentAgainMessageId).toBeUndefined();
 	});
 
 	it("says why above the composer when nothing was sent, and offers it again", async () => {
-		const { session, snapshot } = port({}, "nothing sent");
-		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		const { session, snapshot } = port(joined(), "nothing sent");
+		await sendUnconfirmedAgain(session);
 		expect(snapshot().actionError).toBe("backend unreachable");
 		expect(snapshot().sentAgainMessageId).toBeUndefined();
+		expect(unconfirmedToSendAgain(snapshot())).toEqual(again);
 	});
 });

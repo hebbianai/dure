@@ -8,7 +8,6 @@ import {
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
-import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
@@ -64,7 +63,8 @@ export interface AgentChatProjectedRow {
 	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
 	 * messages were. */
 	queuedAgain?: number;
-	/** Dure could not confirm this message's delivery (`joinUnconfirmedDeliveries`). */
+	/** Dure could not confirm this message's delivery, or this row says so
+	 * alone (`joinUnconfirmedDeliveries`). */
 	deliveryUnconfirmed?: true;
 }
 
@@ -664,7 +664,7 @@ export function projectAgentChatTranscript(
 
 	if (active) blocks.push(finishTurn(active, "active"));
 	flushPartialRows();
-	return joinUnconfirmedDeliveries(blocks);
+	return blocks;
 }
 
 function sameRuntimeAuthority(

@@ -46,7 +46,7 @@ import {
 } from "@/lib/agents/chat/providerHistoryPages";
 import {
 	canResendFailedTurn,
-	canSendUnconfirmedAgain,
+	unconfirmedToSendAgain,
 } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
@@ -161,8 +161,7 @@ export function AgentChatTranscript({
 	const sendAgainRef = useRef(sendUnconfirmedAgain);
 	sendAgainRef.current = sendUnconfirmedAgain;
 	const sendAgain = useCallback(
-		(clientMessageId: string, markdown: string) =>
-			void sendAgainRef.current(clientMessageId, markdown).catch(() => {}),
+		() => void sendAgainRef.current().catch(() => {}),
 		[],
 	);
 	const cloudQuestion = useCloudQuestion(
@@ -268,12 +267,10 @@ export function AgentChatTranscript({
 						? resend
 						: undefined
 				}
-				sendAgain={
-					canSendUnconfirmedAgain(session, composerClosed)
-						? sendAgain
-						: undefined
+				sendAgainFor={
+					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
 				}
-				sentAgain={session.sentAgainMessageId}
+				sendAgain={sendAgain}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>

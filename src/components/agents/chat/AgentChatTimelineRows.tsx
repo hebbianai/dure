@@ -74,7 +74,7 @@ import {
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
-import { isDeliveryUnconfirmedRow } from "@/lib/agents/chat/unconfirmedDelivery";
+import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -251,22 +251,22 @@ function TimelineRow({
 					</div>
 				);
 			}
+			const bubble = (
+				<UserBubble
+					markdown={body.markdown}
+					images={body.images}
+					dimmed={dimmed}
+					queued={queued}
+				/>
+			);
+			if (!projected.deliveryUnconfirmed) return bubble;
 			return (
-				<>
-					<UserBubble
-						markdown={body.markdown}
-						images={body.images}
-						dimmed={dimmed}
-						queued={queued}
+				<div>
+					{bubble}
+					<ChatDeliveryUnconfirmed
+						clientMessageId={projected.timeline.item.clientMessageId}
 					/>
-					{projected.deliveryUnconfirmed && (
-						<ChatDeliveryUnconfirmed
-							clientMessageId={projected.timeline.item.clientMessageId}
-							markdown={body.markdown}
-							newest={!dimmed}
-						/>
-					)}
-				</>
+				</div>
 			);
 		}
 		case "goal_continuation":
@@ -347,10 +347,8 @@ function TimelineRow({
 		case "plan":
 			return <PlanRow body={body} rowKey={projected.key} />;
 		case "error":
-			// The message it names is not on the page: it says so by itself.
-			if (isDeliveryUnconfirmedRow(projected.timeline)) {
-				return <ChatDeliveryUnconfirmed />;
-			}
+			// No bubble on the page to stand under: it says so alone.
+			if (projected.deliveryUnconfirmed) return <ChatDeliveryUnconfirmed />;
 			return (
 				<ChatAlert>
 					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>
@@ -649,8 +647,12 @@ export const TranscriptContents = memo(function TranscriptContents({
 		[rows, waiting, filesHost],
 	);
 	const transcript = useMemo(
-		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
-		[rows, page.queuedInputs?.inputs],
+		() =>
+			joinUnconfirmedDeliveries(
+				projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+				page.place,
+			),
+		[rows, page.queuedInputs?.inputs, page.place],
 	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),

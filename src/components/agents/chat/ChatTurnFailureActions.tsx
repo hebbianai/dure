@@ -85,13 +85,10 @@ interface ChatTurnFailureSurface {
 	/** Sends the latest failed turn's message again; none while the session
 	 * cannot, or once it did. */
 	readonly resend: (() => void) | undefined;
-	/** Sends a person's message again as a new one, after Dure could not
-	 * confirm its delivery; none while the session cannot. */
-	readonly sendAgain:
-		| ((clientMessageId: string, markdown: string) => void)
-		| undefined;
-	/** The message that was sent again so (`sentAgainMessageId`). */
-	readonly sentAgain: string | undefined;
+	/** The message whose delivery Dure could not confirm that the session
+	 * can send again now (`unconfirmedToSendAgain`), and the send. */
+	readonly sendAgainFor: string | undefined;
+	readonly sendAgain: (() => void) | undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -114,8 +111,8 @@ export function ChatTurnFailureSurfaceProvider({
 	offersModelPicker = false,
 	openModelPicker,
 	resend,
+	sendAgainFor,
 	sendAgain,
-	sentAgain,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
@@ -123,16 +120,16 @@ export function ChatTurnFailureSurfaceProvider({
 	/** Where a surface without a composer of the Agent chooses its model. */
 	openModelPicker?: () => void;
 	resend?: () => void;
-	sendAgain?: (clientMessageId: string, markdown: string) => void;
-	sentAgain?: string;
+	sendAgainFor?: string;
+	sendAgain?: () => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend, sendAgain, sentAgain }),
-		[recovery, modelPicker, chooseModel, resend, sendAgain, sentAgain],
+		() => ({ recovery, modelPicker, chooseModel, resend, sendAgainFor, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, sendAgainFor, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -142,16 +139,15 @@ export function ChatTurnFailureSurfaceProvider({
 }
 
 /** Sends the message `clientMessageId` again, whose delivery Dure could not
- * confirm: the surface's, or none where its session cannot send now or
- * already sent that message again. */
+ * confirm: the surface's send, or none unless that message is the one its
+ * session can send again now. */
 export function useSendUnconfirmedAgain(
 	clientMessageId: string | null | undefined,
-): ((markdown: string) => void) | undefined {
+): (() => void) | undefined {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
-	const sendAgain = surface?.sendAgain;
-	if (!sendAgain || !clientMessageId || surface.sentAgain === clientMessageId)
-		return undefined;
-	return (markdown) => sendAgain(clientMessageId, markdown);
+	return clientMessageId && surface?.sendAgainFor === clientMessageId
+		? surface.sendAgain
+		: undefined;
 }
 
 /** The account move recovery made for one failed item, when it made one. */
