@@ -30,7 +30,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
 mod entry;
-pub use entry::{EntryAccess, EntryFacts, entry_facts, final_path, open_entry};
+pub use entry::{
+    EntryAccess, EntryFacts, entry_facts, final_path, open_entry, open_entry_to_own, own_entry,
+};
 
 const SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
