@@ -45,6 +45,14 @@ const launchAccount = {
     "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
+const paneHealthHover = {
+  page: "scripts/qa/pane-health-hover.fixture.html",
+  scenes: ["", "-ko"].flatMap((lang) =>
+    ["stopped-known", "stopped-unknown", "error-known", "error-unknown", "recovering-known", "stopped-nothing"].map(
+      (scene) => `${scene}${lang}`,
+    )),
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -96,6 +104,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 360 },
     scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
+  },
+  "pane-health-hover": {
+    ...paneHealthHover,
+    viewport: { width: 560, height: 380 },
+    about: "The open hover of a pane's health chip: stopped answering, not connected or recovering, with a reason Dure knows, one it doesn't, or nothing known",
+  },
+  "pane-health-hover-narrow": {
+    ...paneHealthHover,
+    viewport: { width: 320, height: 380 },
+    about: "The same hover in a 320px window",
   },
   "backend-commands": {
     ...backendCommands,
@@ -311,6 +329,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
+  },
+  "work-goes-on": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

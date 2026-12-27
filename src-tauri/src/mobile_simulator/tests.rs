@@ -255,7 +255,10 @@ fn failed_sdk_commands_preserve_stdout_diagnostics() {
 #[test]
 fn sdk_timeouts_identify_the_operation_and_elapsed_bound() {
     let (program, args): (&str, &[&str]) = if cfg!(windows) {
-        ("cmd.exe", &["/C", "ping -n 10 127.0.0.1 >nul"])
+        (
+            "cmd.exe",
+            &["/C", "C:\\Windows\\System32\\PING.EXE -n 10 127.0.0.1 >nul"],
+        )
     } else {
         ("/bin/sh", &["-c", "sleep 10"])
     };

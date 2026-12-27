@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tiny_http::{Request, Response};
-use tokio::sync::OwnedSemaphorePermit;
 
 use super::request_broker::RequestWait;
 use super::{claimed_request_timeout, json_response, CliRequestBroker, REQUEST_TIMEOUT};
@@ -38,18 +37,19 @@ pub(super) fn remote_receipt_busy(action: &str) -> Value {
     })
 }
 
+/// `held` is what the request holds until its answer is out.
 pub(super) fn dispatch_frontend_receipt(
     request: Request,
     broker: Arc<CliRequestBroker>,
     request_id: String,
     action: &'static str,
     receiver: mpsc::Receiver<Value>,
-    permit: OwnedSemaphorePermit,
+    held: impl Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("dure-remote-receipt".into())
         .spawn(move || {
-            let _permit = permit;
+            let _held = held;
             let response = wait_for_frontend_receipt(&broker, &request_id, action, false, receiver);
             let _ = request.respond(response);
         })

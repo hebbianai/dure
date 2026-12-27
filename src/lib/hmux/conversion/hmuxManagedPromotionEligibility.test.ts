@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hmuxManagedPromotionAvailability,
+  hmuxSessionsConvertHere,
   type HmuxManagedPromotionCandidate,
 } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
@@ -21,6 +22,12 @@ const candidate = {
   displayState: "waiting",
   cwd: "/repo/.worktrees/agent-a",
 } satisfies HmuxManagedPromotionCandidate;
+
+it("converts no session on Windows yet", () => {
+  expect(hmuxSessionsConvertHere("windows")).toBe(false);
+  expect(hmuxSessionsConvertHere("macos")).toBe(true);
+  expect(hmuxSessionsConvertHere("linux")).toBe(true);
+});
 
 describe("hmuxManagedPromotionAvailability", () => {
   it("offers only an idle local standalone supported pane with one owning project", () => {

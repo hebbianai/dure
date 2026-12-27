@@ -380,7 +380,8 @@
   -webkit-line-clamp: 2;
 }
 
-.work-row--failed-start .work-row__words {
+.work-row--failed-start .work-row__words,
+.work-row--stopped .work-row__words {
   display: block;
 }
 
@@ -717,6 +718,9 @@
 .work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads) :is(.session-row__field, .session-row__text) {
   color: inherit;
   font: inherit;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .work-row__state .session-row__sign {

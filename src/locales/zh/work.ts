@@ -119,7 +119,7 @@ export const work: Record<string, string> = {
 	"work.cloud.remote.canceled": "远程智能体已确认取消。",
 	"work.cloud.claudeInstall": "请在后端安装或更新 Claude Code。",
 	"work.cloud.claudeCheckout": "请选择与 GitHub 的 main 分支一致、没有本地更改且所有分支和标签的提交均已推送的仓库副本。",
-	"work.cloud.claudeGitHub": "请检查 GitHub CLI 是否能读取此仓库及其拉取请求。",
+	"work.cloud.claudeGitHub": "Claude 无法在 GitHub 上读取此仓库。请用可以读取它的账号登录 GitHub CLI，然后重试。",
 	"work.cloud.claudeTrust": "Claude 尚未信任此文件夹，而 Dure 无法询问你。请在此文件夹中（而不是云端）启动一个 Claude 代理，并回答是否信任它，然后重新启动云端代理。",
 	"work.cloud.claudeLogin": "请使用可访问云会话的账号登录 Claude Code。",
 	"work.cloud.claudeUnconfirmed": "Claude 未确认收到消息。请在重发前查看 Claude。",

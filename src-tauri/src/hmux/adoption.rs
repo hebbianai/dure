@@ -350,6 +350,7 @@ fn open_paths_for_processes(processes: &[u32]) -> Result<Vec<PathBuf>, String> {
     Ok(paths.into_iter().collect())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn fenced_process_inspection<T>(
     expected_start_time: u64,
     observed_start_time: Option<u64>,
@@ -697,17 +698,11 @@ fn is_codex_runtime_database(name: &str) -> bool {
 }
 
 fn private_regular_file(path: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::symlink_metadata(path).ok()?;
-    // SAFETY: geteuid has no pointer arguments and only reads process identity.
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
+    let entry = dure_private_files::Entry::at(path).ok()?;
+    if entry.is_link() || !entry.metadata().is_file() || !entry.is_this_accounts() {
         return None;
     }
-    fs::canonicalize(path).ok()
+    dunce::canonicalize(path).ok()
 }
 
 fn session_meta(path: &Path) -> Result<Option<SessionMeta>, String> {
@@ -881,6 +876,7 @@ mod tests {
         assert_eq!(inspected.unwrap(), Vec::<PathBuf>::new());
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn stable_process_inspection_failure_remains_fail_closed() {
         let error = fenced_process_inspection::<Vec<u8>>(
@@ -893,6 +889,7 @@ mod tests {
         assert_eq!(error, "open-file inspection failed");
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn replaced_process_inspection_output_is_discarded() {
         assert_eq!(

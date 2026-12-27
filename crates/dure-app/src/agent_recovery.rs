@@ -169,7 +169,7 @@ pub struct AgentNativeFailureObservationV1<'a> {
     /// (#3611). Attempts don't keep it: it can be read again.
     pub last_turn_finished_at_ms: Option<i64>,
     /// The provider's own records say that this provider error passes by
-    /// itself (`AgentTurnFailureCauseV1::passes`), so the same terminal goes
+    /// itself (`AgentTurnFailureCauseV1::passing`), so the same terminal goes
     /// on after a short wait, whatever the provider's recovery policy.
     pub passes: bool,
 }
@@ -498,6 +498,11 @@ pub struct AgentRecoveryPinV1 {
     pub chosen_at_ms: i64,
 }
 
+/// The code of the stop a person chose for an Agent that waited after a
+/// passing fault (#4529). Recovery supersedes attempts by itself, and an older
+/// backend reads no stop kind it doesn't know.
+pub const AGENT_RECOVERY_LEFT_STOPPED_V1: &str = "agent_recovery_left_stopped";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRecoveryStopV1 {
@@ -523,15 +528,20 @@ pub struct AgentRecoveryObservationV1 {
     pub created_at_ms: i64,
 }
 
-/// An Agent whose unfinished recovery waits for its usage limit to reset:
-/// the same account continues it at `resume_at_ms`, a Chat agent by resending
-/// its failed turn and a terminal agent with one prompt in the same terminal.
+/// An Agent whose unfinished recovery waits, for its usage limit to reset or
+/// for a passing fault to be over: the same account continues it at
+/// `resume_at_ms`, a Chat agent by resending its failed turn and a terminal
+/// agent with one prompt in the same terminal.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRecoveryWaitV1 {
     pub agent_id: AgentIdV1,
     pub attempt_id: String,
     pub resume_at_ms: i64,
+    /// See `AgentRecoveryAttemptV1::repairs_passing_fault`. Clients read a
+    /// wait's keys exactly, so `agent_recovery.waits` says it beside them.
+    #[serde(skip)]
+    pub repairs_passing_fault: bool,
 }
 
 /// A native terminal Agent whose recovery moves it to another account if
@@ -613,11 +623,26 @@ pub trait AgentRecoveryStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryObservationV1>>;
 
-    /// Every Agent whose unfinished attempt waits for a reset, Chat and
-    /// terminal alike, in Agent order. Not one that waits out a passing
-    /// fault, since clients show each of these as a usage limit. A wait that a person's input or a
-    /// stop superseded leaves the list when its attempt is stopped.
+    /// Every Agent whose unfinished attempt waits, for a reset or to go on
+    /// after a passing fault, Chat and terminal alike, in Agent order. A wait
+    /// that a person's input or a stop superseded leaves the list when its
+    /// attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
+
+    /// What a person chose for the Agent that waits in `attempt_id` after a
+    /// passing fault: the wait is over at `now_ms`, or the attempt stops.
+    /// False when that attempt no longer waits.
+    fn settle_passing_fault<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        attempt_id: &'a str,
+        go_on: bool,
+        now_ms: i64,
+    ) -> DomainStoreFuture<'a, bool>;
+
+    /// Each open Agent whose latest native attempt was for a passing fault in
+    /// the terminal it still has, and went on or stopped, with that attempt.
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>>;
 
     /// Every native terminal Agent whose expired sign-in recovery moves to
     /// another account, in Agent order: by the same preconditions the owner
