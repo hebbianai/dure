@@ -43,6 +43,15 @@ impl Lead {
         pass(&self.state, &mut ChildResultDeliveries::new(&self.state)).await;
     }
 
+    async fn restart(&mut self) {
+        self.state.store.close().await;
+        let (mut state, _) =
+            reopen_fixture_service_state(&self.state, &self.root.path().join("domain.sqlite"))
+                .await;
+        state.workflow_prompt_deliverer = Arc::new(self.prompts.clone());
+        self.state = state;
+    }
+
     async fn read(&self) -> Vec<Value> {
         let (state, context) = (&self.state, &self.context);
         let read = worker_read(state, context, "read-requests", &json!(0), 128, None).await;
@@ -179,20 +188,7 @@ async fn pass(state: &ServiceState, deliveries: &mut ChildResultDeliveries) {
 async fn unread_requests_follow_each_child_across_restarts() {
     let lead = Lead::new(vec![DeliveryOutcome::Succeed; 6]).await;
     let state = &lead.state;
-    let other = spawn_registered_child(
-        state,
-        json!({
-            "parent": {"sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE},
-            "agentName": "beta", "idempotencyKey": "beta",
-        }),
-    )
-    .await;
-    let host = state
-        .store
-        .agent_checkpoint_binding_authority(&other.plan.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let host = other_child(state).await;
     let first = ("approval_required", Some("first"));
     report_child(state, &host, "ready", "working", first, "0");
     lead.observe(first).await;
@@ -226,7 +222,7 @@ async fn unread_requests_follow_each_child_across_restarts() {
 #[tokio::test]
 async fn a_restart_finishes_a_missing_wake_once_for_either_kind_of_request() {
     for kind in ["approval_required", "input_required"] {
-        let lead = Lead::new(vec![DeliveryOutcome::Succeed]).await;
+        let mut lead = Lead::new(vec![DeliveryOutcome::Succeed]).await;
         // Simulate a crash after the open committed but before the wake request.
         let db = lead.db().await;
         sqlx::query(
@@ -249,6 +245,7 @@ async fn a_restart_finishes_a_missing_wake_once_for_either_kind_of_request() {
             .await
             .unwrap();
         for _ in 0..2 {
+            lead.restart().await;
             lead.observe((kind, Some("first"))).await;
             assert_eq!(lead.prompts.requests().len(), 1);
         }
@@ -354,9 +351,11 @@ async fn five_requests_answered_before_the_lead_reads_leave_one_wake_and_no_wait
 }
 
 #[tokio::test]
-async fn a_triggered_unread_request_covers_replacements_even_after_the_usual_window() {
-    let lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
+async fn a_new_request_wakes_after_the_first_unread_wake_window() {
+    let lead = Lead::new(vec![DeliveryOutcome::Succeed; 3]).await;
     lead.observe(("approval_required", Some("first"))).await;
+    lead.observe(("approval_required", Some("second"))).await;
+    assert_eq!(lead.prompts.requests().len(), 1);
     let aged = sqlx::query(
         "UPDATE workflow_interaction_deliveries
          SET delivery_json=json_set(delivery_json, '$.receipt.wake.updatedAtMs', 1)
@@ -366,16 +365,15 @@ async fn a_triggered_unread_request_covers_replacements_even_after_the_usual_win
     .await
     .unwrap();
     assert_eq!(aged.rows_affected(), 1);
-    lead.observe(("approval_required", Some("second"))).await;
     lead.retry().await;
-    assert_eq!(lead.prompts.requests().len(), 1);
+    assert_eq!(lead.prompts.requests().len(), 2);
     let read = lead.read().await;
     assert_eq!(read[0]["title"], "fix-12 request answered");
     assert_eq!(read[1]["title"], "fix-12 needs approval");
     lead.observe(("input_required", Some("third"))).await;
     assert_eq!(
         lead.prompts.requests().len(),
-        2,
+        3,
         "the lead read the first wake"
     );
     let id = read[1]["id"].as_str().unwrap();
@@ -396,5 +394,272 @@ async fn an_uncertain_attempt_is_not_retried_or_inherited_by_the_next_request() 
     lead.observe(("input_required", Some("first"))).await;
     assert_eq!(lead.prompts.requests().len(), 1);
     lead.observe(("input_required", Some("second"))).await;
+    assert_eq!(
+        lead.prompts.requests().len(),
+        1,
+        "a possible write also holds the next wake for two minutes"
+    );
+    let aged = sqlx::query(
+        "UPDATE workflow_interaction_deliveries
+         SET delivery_json=json_set(delivery_json, '$.receipt.wake.updatedAtMs', 1)
+         WHERE json_extract(delivery_json, '$.receipt.wake.state')='uncertain'",
+    )
+    .execute(&lead.db().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        aged.rows_affected(),
+        1,
+        "the uncertain attempt is still recorded"
+    );
+    lead.retry().await;
     assert_eq!(lead.prompts.requests().len(), 2);
+    assert_ne!(
+        lead.prompts.requests()[0].handoff,
+        lead.prompts.requests()[1].handoff
+    );
+}
+
+async fn other_child(state: &ServiceState) -> AgentCheckpointBindingAuthorityV1 {
+    let other = spawn_registered_child(
+        state,
+        json!({
+            "parent": {"sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE},
+            "agentName": "beta", "idempotencyKey": "beta",
+        }),
+    )
+    .await;
+    state
+        .store
+        .agent_checkpoint_binding_authority(&other.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_answer_while_notifications_are_off_retires_the_held_wake() {
+    let lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+    lead.observe(("input_required", Some("first"))).await;
+    for notify in ["none", "all"] {
+        crate::workflow_tests::child_result_policy_tests::set_policy(
+            &lead.state,
+            &lead.child,
+            notify,
+        )
+        .await;
+        lead.observe(("none", None)).await;
+        lead.retry().await;
+        assert_eq!(lead.prompts.requests().len(), 1, "{notify}");
+    }
+    assert_eq!(lead.read().await[0]["title"], "fix-12 request answered");
+}
+
+#[tokio::test]
+async fn a_new_session_does_not_reannounce_an_answered_request() {
+    for outcome in [
+        DeliveryOutcome::Succeed,
+        DeliveryOutcome::Fail("hmux_timeout", true),
+    ] {
+        let lead = Lead::new(vec![outcome, DeliveryOutcome::Succeed]).await;
+        lead.observe(("approval_required", Some("first"))).await;
+        lead.observe(("none", None)).await;
+        let source = lead.prompts.requests()[0].session.clone();
+        crate::workflow_tests::inbox_digest_tests::resume_inbox(
+            &lead.state,
+            &source,
+            crate::now_ms().unwrap(),
+        )
+        .await;
+        lead.retry().await;
+        assert_eq!(lead.prompts.requests().len(), 1);
+    }
+}
+
+struct PausedWrite {
+    prompts: FakePromptDeliverer,
+    started: tokio::sync::Notify,
+    resume: Arc<tokio::sync::Notify>,
+}
+
+impl WorkflowPromptDeliverer for PausedWrite {
+    fn deliver(&self, request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1 {
+        let result = self.prompts.deliver(request);
+        let resume = self.resume.clone();
+        self.started.notify_one();
+        Box::pin(async move {
+            resume.notified().await;
+            result.await
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_answer_during_a_write_keeps_the_one_written_wake() {
+    let mut lead = Lead::new(vec![DeliveryOutcome::Succeed]).await;
+    let write = Arc::new(PausedWrite {
+        prompts: lead.prompts.clone(),
+        started: Default::default(),
+        resume: Default::default(),
+    });
+    lead.state.workflow_prompt_deliverer = write.clone();
+    tokio::join!(lead.observe(("input_required", Some("first"))), async {
+        write.started.notified().await;
+        lead.observe(("none", None)).await;
+        write.resume.notify_one();
+    });
+    lead.retry().await;
+    let message = &lead.read().await[0];
+    assert_eq!(message["title"], "fix-12 request answered");
+    let progress = lead
+        .state
+        .store
+        .orchestration_message_progress(message["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    let wake = progress[0].receipt.wake.as_ref().unwrap();
+    assert_eq!(
+        wake.state,
+        agent_orchestration::contract::DeliveryWakeState::Triggered
+    );
+    assert!(wake.effect_ref.is_some());
+    assert_eq!(lead.prompts.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_request_read_or_settlement_leaves_the_other_child_its_turn() {
+    for failure in [
+        "UPDATE workflow_interactions SET record_json=json_set(record_json, '$.common.title', 42)
+         WHERE json_extract(record_json, '$.common.title')='fix-12 needs approval'",
+        "CREATE TRIGGER refuse_settlement BEFORE UPDATE ON workflow_interactions
+         WHEN json_extract(NEW.record_json, '$.common.title')='fix-12 request answered'
+         BEGIN SELECT RAISE(ABORT, 'cannot settle'); END",
+    ] {
+        let lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
+        let state = &lead.state;
+        let other = other_child(state).await;
+        report_child(
+            state,
+            &other,
+            "ready",
+            "working",
+            ("input_required", Some("question")),
+            "0",
+        );
+        lead.observe(("approval_required", Some("first"))).await;
+        let db = lead.db().await;
+        sqlx::query(failure).execute(&db).await.unwrap();
+        report_child(state, &other, "ready", "working", ("none", None), "0");
+        lead.observe(("none", None)).await;
+        let answered: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(record_json, '$.common.title') FROM workflow_interactions
+             WHERE json_extract(record_json, '$.common.revision') = 2",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(answered, ["beta request answered"]);
+    }
+}
+
+#[tokio::test]
+async fn a_silent_host_does_not_hold_up_another_child_or_settle_its_own_request() {
+    let mut lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+    let state = &lead.state;
+    lead.observe(("input_required", Some("first"))).await;
+    let other = other_child(state).await;
+    report_child(
+        state,
+        &other,
+        "ready",
+        "working",
+        ("approval_required", Some("other")),
+        "0",
+    );
+    let host = lead.root.path().join("hmux-fixture");
+    let script = fs::read_to_string(&host).unwrap();
+    write_fixture_executable(
+        &host,
+        format!(
+            "#!/bin/sh\nif [ \"$6\" = '{}' ]; then exec sleep 6; fi\n{script}",
+            lead.host.binding.session_id
+        ),
+    );
+    lead.state.hmux_identity = resolve_hmux_toolchain_identity(
+        &host,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+    let pass = lead.observe(("none", None));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        child_result_delivery::with_settlement_timeout(std::time::Duration::from_millis(500), pass),
+    )
+    .await
+    .expect("a silent Host only costs its child's turn");
+    let messages = lead.read().await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["title"], "fix-12 needs input");
+    assert_eq!(messages[1]["title"], "beta needs approval");
+    assert_eq!(lead.prompts.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_restart_between_request_and_claim_only_wakes_an_open_request() {
+    for answered in [false, true] {
+        let mut lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
+        let db = lead.db().await;
+        sqlx::query(
+            "CREATE TRIGGER refuse_claim BEFORE UPDATE ON workflow_interaction_deliveries
+             WHEN json_extract(NEW.delivery_json, '$.receipt.wake.state')='uncertain'
+             BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let question = ("approval_required", Some("first"));
+        lead.observe(question).await;
+        assert!(lead.prompts.requests().is_empty());
+        sqlx::query("DROP TRIGGER refuse_claim")
+            .execute(&db)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            lead.restart().await;
+            lead.observe(if answered { ("none", None) } else { question })
+                .await;
+            lead.retry().await;
+            assert_eq!(lead.prompts.requests().len(), usize::from(!answered));
+        }
+        let messages = lead.read().await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["title"] == "fix-12 request answered", answered);
+    }
+}
+
+#[tokio::test]
+async fn a_restart_observes_requests_before_retrying_an_old_held_wake() {
+    for answered in [true, false] {
+        let mut lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+        let open = ("approval_required", Some("first"));
+        lead.observe(open).await;
+        if answered {
+            report_child(
+                &lead.state,
+                &lead.host,
+                "ready",
+                "working",
+                ("none", None),
+                "0",
+            );
+        }
+        // Crash before settlement. The retry task can run before delivery.
+        lead.restart().await;
+        lead.retry().await;
+        assert_eq!(lead.prompts.requests().len(), 1);
+        pass(&lead.state, &mut ChildResultDeliveries::new(&lead.state)).await;
+        lead.retry().await;
+        assert_eq!(lead.prompts.requests().len(), if answered { 1 } else { 2 });
+    }
 }

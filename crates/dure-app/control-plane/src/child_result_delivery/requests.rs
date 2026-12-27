@@ -1,10 +1,8 @@
 //! A terminal parent's requests. Replace keys group approval and input
 //! together, but replacement leaves the old text readable. Only the
 //! delivery pass knows when that text is out of date.
-use std::collections::BTreeMap;
-
 use agent_orchestration::contract::{DeliveryReceipt, DeliveryWakeState};
-use agent_orchestration::domain::{InteractionRecord, InteractionSender, Revision, SenderAgentRef};
+use agent_orchestration::domain::{InteractionRecord, InteractionSender, SenderAgentRef};
 use dure_app::{AgentIdV1, ChildOutcomeV1, OperationIdV1};
 
 use super::{LinkedChild, LinkedParent, Observation, interaction_id};
@@ -12,28 +10,48 @@ use crate::{BackendDispatchError, ServiceState, now_ms, orchestration_store_erro
 
 const REQUEST: &str = "dure.child-request.";
 
+/// The retry task can start before delivery after a crash. Give delivery
+/// one chance to settle old requests first, without charging a retry or
+/// holding any other kind of notice. A failed lookup permits the attempt.
+pub(crate) async fn awaiting_first_pass(
+    state: &ServiceState,
+    queued: &dure_app_sqlite::QueuedOrchestrationWakeV1,
+) -> bool {
+    if !state.run_links.awaiting_first_delivery_pass()
+        || !queued
+            .interaction_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("message.child-result."))
+    {
+        return false;
+    }
+    let reference = queued.delivery.receipt_id.as_str();
+    let Ok(messages) = state.store.orchestration_wake_messages(reference).await else {
+        return false;
+    };
+    messages.iter().any(|message| {
+        let sender = message.interaction.common().sender.as_ref();
+        sender
+            .and_then(|from| from.replace_key.as_deref())
+            .is_some_and(|key| key.starts_with(REQUEST))
+    })
+}
+
 pub(super) type Request = (InteractionRecord, DeliveryReceipt);
 
 pub(super) async fn unread(
     state: &ServiceState,
-) -> Result<BTreeMap<OperationIdV1, Request>, BackendDispatchError> {
-    let requests = state
+    run: &OperationIdV1,
+    child: &LinkedChild,
+) -> Result<Vec<Request>, BackendDispatchError> {
+    if !child.check_requests || !matches!(child.parent, LinkedParent::Here(_)) {
+        return Ok(Vec::new());
+    }
+    state
         .store
-        .unread_child_requests()
+        .unread_child_requests(&child.agent_id, &format!("{REQUEST}{run}"))
         .await
-        .map_err(orchestration_store_error)?;
-    Ok(requests
-        .into_iter()
-        .filter_map(|request| {
-            let common = request.0.common();
-            if common.revision != Revision::INITIAL {
-                return None;
-            }
-            let key = common.sender.as_ref()?.replace_key.as_deref()?;
-            let run = OperationIdV1::new(key.strip_prefix(REQUEST)?).ok()?;
-            Some((run, request))
-        })
-        .collect())
+        .map_err(orchestration_store_error)
 }
 
 /// Return only a wake the backend can have missed between committing
@@ -49,15 +67,6 @@ pub(super) async fn settle(
         return Ok(None);
     };
     let common = record.common();
-    if common
-        .sender
-        .as_ref()
-        .and_then(|from| from.agent.as_ref())
-        .map(SenderAgentRef::as_str)
-        != Some(child.agent_id.as_str())
-    {
-        return Ok(None);
-    }
     if let Observation::Outcome(current) = observation
         && common.id.as_str() == interaction_id(run, parent, &current.marker)
     {
@@ -86,21 +95,21 @@ pub(super) fn sender(
     child: &AgentIdV1,
     run: &OperationIdV1,
     outcome: ChildOutcomeV1,
-) -> Result<Option<InteractionSender>, BackendDispatchError> {
+) -> Option<InteractionSender> {
     if !matches!(
         outcome,
         ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
     ) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(InteractionSender {
-        agent: Some(
-            SenderAgentRef::new(child.as_str())
-                .map_err(|_| BackendDispatchError::from("child_result_sender_invalid"))?,
-        ),
+    // If attribution cannot be represented, send the ordinary notice.
+    let sender = InteractionSender {
+        agent: Some(SenderAgentRef::new(child.as_str()).ok()?),
         replace_key: Some(format!("{REQUEST}{run}")),
         label: None,
         remote: None,
         origin: None,
-    }))
+    };
+    sender.validate().ok()?;
+    Some(sender)
 }

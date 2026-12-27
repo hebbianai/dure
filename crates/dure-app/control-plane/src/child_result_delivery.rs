@@ -86,7 +86,9 @@ use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake}
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
-use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
+use crate::hmux_session_inspection::{
+    AgentRuntimeAttention, HmuxSessionInspection, HmuxSessionInspectionFailure,
+};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::runtime_login_failures::{PersonWait, WaitsFor};
@@ -98,6 +100,7 @@ mod requests;
 mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
+pub(crate) use requests::awaiting_first_pass;
 pub(crate) use stops::{resting_chat, resting_terminal};
 
 const TICK: Duration = Duration::from_secs(5);
@@ -159,7 +162,12 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             continue;
         }
         // A failed pass leaves every undelivered outcome to the next tick.
-        let _ = tick(&state, &mut deliveries).await;
+        if tick(&state, &mut deliveries).await.is_err()
+            && state.run_links.awaiting_first_delivery_pass()
+        {
+            // Failed discovery cannot keep an open request from waking.
+            state.run_links.record_settled(BTreeSet::new());
+        }
     }
 }
 
@@ -340,6 +348,8 @@ struct LinkedChild {
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
     delivered: Option<String>,
+    /// Discover an older backend's requests once, then only after a send.
+    check_requests: bool,
     /// The marker of the last finished turn the parent received, which a
     /// dialog the child's program opens after it does not replace.
     heard_turn: Option<String>,
@@ -516,10 +526,6 @@ async fn deliver_outcomes(
 ) -> Result<(), BackendDispatchError> {
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
-    if deliveries.children.is_empty() {
-        return Ok(());
-    }
-    let unread = requests::unread(state).await?;
     // The leads found unable to receive in this pass, and until when.
     let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
@@ -540,7 +546,7 @@ async fn deliver_outcomes(
                 }
             }
             child.paused = false;
-            match deliver_outcome(state, operation_id, child, unread.get(operation_id)).await {
+            match deliver_outcome(state, operation_id, child).await {
                 Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
@@ -715,6 +721,7 @@ async fn refresh_children(
             read: part.is_some(),
             old_news: None,
             delivered: None,
+            check_requests: true,
             heard_turn: None,
             settling: None,
             waiting_in: None,
@@ -807,7 +814,6 @@ async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
-    unread: Option<&requests::Request>,
 ) -> Result<Option<ChildNotice>, BackendDispatchError> {
     let nothing = |child: &LinkedChild| {
         child.waiting_in.as_ref().map(|conversation| ChildNotice {
@@ -820,8 +826,10 @@ async fn deliver_outcome(
         })
     };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
-    // A parent that hears nothing needs no observation of the child.
-    if notify == ChildResultNotifyV1::None {
+    let unread = requests::unread(state, operation_id, child).await?;
+    child.check_requests = !unread.is_empty();
+    // Turning off future notices must not orphan a held request.
+    if notify == ChildResultNotifyV1::None && unread.is_empty() {
         child.settled = true;
         child.terminal = None;
         return Ok(nothing(child));
@@ -831,8 +839,12 @@ async fn deliver_outcome(
     let mut pending = None;
     if !matches!(observation, Observation::Unknown) {
         child.settled = false;
-        if let Some(request) = unread {
-            pending = requests::settle(state, operation_id, child, request, &observation).await?;
+        for request in &unread {
+            if let Some(delivery) =
+                requests::settle(state, operation_id, child, request, &observation).await?
+            {
+                pending = Some(delivery);
+            }
         }
     }
     let observed = match observation {
@@ -1025,7 +1037,7 @@ async fn deliver_outcome(
                     operation_id,
                     &parent,
                     &observed,
-                    &child.agent_id,
+                    child,
                     (title, markdown),
                 )
                 .await?;
@@ -1111,9 +1123,11 @@ async fn send_message(
     operation_id: &OperationIdV1,
     parent: &ChildParent,
     observed: &ObservedOutcome,
-    child: &AgentIdV1,
+    child: &mut LinkedChild,
     (title, markdown): (String, String),
 ) -> Result<(), BackendDispatchError> {
+    let from = requests::sender(&child.agent_id, operation_id, observed.outcome);
+    child.check_requests |= from.is_some();
     let ids = InboxMessageIds {
         interaction_id: interaction_id(operation_id, parent, &observed.marker),
         input_id: input_id(operation_id, parent, &observed.marker),
@@ -1125,7 +1139,7 @@ async fn send_message(
                 ids,
                 title,
                 markdown,
-                from: requests::sender(child, operation_id, observed.outcome)?,
+                from,
                 hearing: Hearing::NextStep,
                 chat_notice: None,
             },
@@ -1226,7 +1240,14 @@ async fn observe_child(
     }
     let inspection = match held.filter(|held| held.authority == authority) {
         Some(held) => held.inspection,
-        None => match inspect_terminal(state, &selection, &authority).await? {
+        None => match tokio::time::timeout(
+            settlement_timeout(),
+            inspect_terminal(state, &selection, &authority),
+        )
+        .await
+        .map_err(|_| {
+            BackendDispatchError::from(HmuxSessionInspectionFailure::DescriptorTimeout.code())
+        })?? {
             Some(inspection) => inspection,
             None => return Ok(Observation::Unknown),
         },
@@ -3287,6 +3308,7 @@ mod tests {
             read: false,
             old_news: None,
             delivered: None,
+            check_requests: true,
             heard_turn: None,
             settling: None,
             waiting_in: None,

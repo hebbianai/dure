@@ -2,7 +2,7 @@
 //! names, so a view can say who wrote to the agent and about what. The
 //! prompt itself says neither.
 
-use agent_orchestration::contract::{DeliveryReceipt, REPLACED_WAKE_REASON};
+use agent_orchestration::contract::DeliveryReceipt;
 
 use super::*;
 
@@ -104,34 +104,56 @@ const WRITTEN_TOGETHER: &str = woken_rows!(
      ORDER BY delivery.event_cursor"
 );
 
+const CHILD_REQUESTS: &str = "SELECT authority_key, record_json FROM workflow_interactions
+     INDEXED BY workflow_interactions_interaction_id
+     WHERE interaction_id GLOB 'message.child-result.*'
+       AND json_valid(record_json)
+       AND json_extract(record_json, '$.common.sender.replaceKey') = ?1
+       AND json_extract(record_json, '$.common.sender.agent') = ?2
+       AND json_extract(record_json, '$.common.revision') = 1";
+
+// A child Message has one recipient and uses its ID as its open key.
+// Follow that receipt by primary key, even in a very full inbox.
+const UNREAD_RECEIPT: &str =
+    "SELECT json_extract(delivery.delivery_json, '$.receipt')
+     FROM workflow_interaction_idempotency AS opened
+     CROSS JOIN workflow_interaction_deliveries AS delivery
+       ON delivery.authority_key = opened.authority_key
+      AND delivery.receipt_id = json_extract(opened.entry_json, '$.receipt.receipt.deliveries[0].receiptId')
+     WHERE opened.authority_key = ?1 AND opened.operation_key = ?2
+       AND delivery.delivery_state = 'queued'";
+
 impl crate::SqliteDomainStore {
-    /// One indexed read for the delivery pass, including Messages left by a
-    /// previous backend. An answered request with a written wake still
-    /// stands for later requests until the parent reads it.
     pub async fn unread_child_requests(
         &self,
+        agent: &AgentIdV1,
+        replace_key: &str,
     ) -> Result<Vec<(InteractionRecord, DeliveryReceipt)>, DomainStoreErrorV1> {
-        let found = rows(
-            sqlx::query(woken_rows!(
-                "workflow_interaction_deliveries AS delivery
-                 INDEXED BY workflow_interaction_deliveries_unacknowledged",
-                "delivery.delivery_state <> 'acknowledged' AND delivery.delivery_state = 'queued'
-                 AND interaction.interaction_id GLOB 'message.child-result.*'
-                 AND json_extract(interaction.record_json, '$.common.sender.replaceKey') GLOB 'dure.child-request.*'
-                 AND (json_extract(interaction.record_json, '$.common.revision') = 1
-                      OR json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'triggered')"
-            ))
+        let rows = sqlx::query_as::<_, (String, String)>(CHILD_REQUESTS)
+            .bind(replace_key)
+            .bind(agent.as_str())
             .fetch_all(&self.pool)
-            .await,
-        )?;
-        Ok(found
-            .into_iter()
-            .filter_map(|row| Some((row.woken?.interaction, row.receipt)))
-            .collect())
+            .await
+            .map_err(|error| map_sqlx("read_child_requests", error))?;
+        let mut unread = Vec::new();
+        for (authority, record) in rows {
+            let record: InteractionRecord = decode_domain(record, "child request")?;
+            let common = record.common();
+            let key =
+                agent_orchestration::ports::state::open_key_for(&common.target, common.id.as_str());
+            if let Some(receipt) = sqlx::query_scalar(UNREAD_RECEIPT)
+                .bind(authority)
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| map_sqlx("read_child_delivery", error))?
+            {
+                unread.push((record, decode_domain(receipt, "child request delivery")?));
+            }
+        }
+        Ok(unread)
     }
 
-    /// Settle only a still-unread request. An inbox read or wake claim
-    /// can have won since the delivery pass found it.
     pub async fn settle_child_request(
         &self,
         request: &InteractionRecord,
@@ -143,40 +165,10 @@ impl crate::SqliteDomainStore {
         self.interaction_store()
             .transact(
                 &request.common().target.authority,
-                Scope::Inbox(&delivery.receipt_id),
+                Scope::Delivery(&delivery.receipt_id),
                 |state| {
-                    let Some(entry) = state.deliveries.iter_mut().find(|entry| {
-                        entry.receipt.receipt_id == delivery.receipt_id
-                            && entry.receipt.state == DeliveryState::Queued
-                    }) else {
-                        return Ok(((), false));
-                    };
-                    let Some(InteractionRecord::Message { common, .. }) = state
-                        .interactions
-                        .iter_mut()
-                        .find(|record| *record == request)
-                    else {
-                        return Ok(((), false));
-                    };
-                    common.title = title;
-                    common.description_markdown = markdown;
-                    common.revision = common.revision.checked_next().ok_or_else(corrupt)?;
-                    let wake = &mut entry.receipt.wake;
-                    if !wake
-                        .as_ref()
-                        .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
-                    {
-                        *wake = Some(DeliveryWakeReceipt {
-                            state: DeliveryWakeState::QueuedUntilNextTurn,
-                            effect_ref: None,
-                            reason_code: Some(
-                                WakeReasonCode::new(REPLACED_WAKE_REASON)
-                                    .expect("valid wake reason"),
-                            ),
-                            updated_at_ms: now,
-                        });
-                    }
-                    Ok(((), true))
+                    let changed = state.settle_unread_message(request, title, markdown, now)?;
+                    Ok(((), changed))
                 },
             )
             .await
@@ -315,6 +307,38 @@ mod tests {
     use sqlx::AssertSqlSafe;
 
     use super::*;
+
+    #[tokio::test]
+    async fn child_requests_follow_the_open_receipt_by_key() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::SqliteDomainStore::open(root.path().join("store.sqlite3"))
+            .await
+            .unwrap();
+        for (query, expected) in [
+            (
+                CHILD_REQUESTS,
+                &[
+                    "SEARCH workflow_interactions USING INDEX workflow_interactions_interaction_id (interaction_id>? AND interaction_id<?)",
+                ][..],
+            ),
+            (
+                UNREAD_RECEIPT,
+                &[
+                    "SEARCH opened USING PRIMARY KEY (authority_key=? AND operation_key=?)",
+                    "SEARCH delivery USING PRIMARY KEY (authority_key=? AND receipt_id=?)",
+                ][..],
+            ),
+        ] {
+            let plan = sqlx::query(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                .fetch_all(&store.pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>();
+            assert_eq!(plan, expected);
+        }
+    }
 
     /// Both reads of a participant's deliveries start at the deliveries and
     /// find each Event and interaction by its key, however long the history.

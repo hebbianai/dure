@@ -11,13 +11,93 @@
 //! wake is marked superseded, so neither a retry nor a later claim writes
 //! it. Only a held wake moves: a pending or claimed one may be in flight, and
 //! a triggered one is already written.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::contract::superseded_wake_reason;
 use crate::domain::Supersession;
 
 impl StoreState {
+    /// Settle a single-recipient Message once. The observed record fences
+    /// its identity, sender, replace key and revision. The wake and read
+    /// state, unlike the record, must come from this transaction.
+    pub fn settle_unread_message(
+        &mut self,
+        expected: &InteractionRecord,
+        title: String,
+        markdown: String,
+        at_ms: i64,
+    ) -> Result<bool, StoreError> {
+        let Some(InteractionRecord::Message { common, .. }) = self
+            .interactions
+            .iter_mut()
+            .find(|record| *record == expected)
+        else {
+            return Ok(false);
+        };
+        if common.revision != Revision::INITIAL
+            || common.audience.grants.len() != 1
+            || !keyed(common)
+        {
+            return Ok(false);
+        }
+        let Some(event) = self.events.iter().find(|event| {
+            event.target == common.target
+                && matches!(&event.kind,
+                EventKind::InteractionOpened { interaction_id } if *interaction_id == common.id)
+        }) else {
+            return Ok(false);
+        };
+        let Some(entry) = self.deliveries.iter_mut().find(|entry| {
+            entry.receipt.event_cursor == event.cursor
+                && entry.receipt.endpoint.is_some()
+                && entry.receipt.state == DeliveryState::Queued
+        }) else {
+            return Ok(false);
+        };
+        common.revision = next_revision(common.revision)?;
+        common.title = title;
+        common.description_markdown = markdown;
+        // Claim moves Pending to Uncertain before any write. Leave that
+        // attempt its result, and preserve evidence of a completed write.
+        let wake = &mut entry.receipt.wake;
+        if !wake.as_ref().is_some_and(|wake| {
+            matches!(
+                wake.state,
+                DeliveryWakeState::Triggered | DeliveryWakeState::Uncertain
+            )
+        }) {
+            *wake = Some(superseded(wake.as_ref(), Supersession::Replacement, at_ms));
+        }
+        Ok(true)
+    }
+
+    /// Settlement is the only revision of a keyed Message. Its Event stays
+    /// unread, but neither a Session move nor a late refusal can revive it.
+    pub fn settled_message_cursors(&self) -> BTreeSet<EventCursor> {
+        let settled: BTreeSet<_> = self
+            .interactions
+            .iter()
+            .filter_map(|record| {
+                let InteractionRecord::Message { common, .. } = record else {
+                    return None;
+                };
+                (common.revision != Revision::INITIAL && keyed(common)).then_some(&common.id)
+            })
+            .collect();
+        self.events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::InteractionOpened { interaction_id }
+                    if settled.contains(interaction_id) =>
+                {
+                    Some(event.cursor)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Moves onto each of `deliveries`, the new Message's, the held wake of
     /// the latest attempted older unread Message `record` supersedes for the
     /// same recipient.
@@ -27,12 +107,12 @@ impl StoreState {
         deliveries: &mut [DeliveryReceipt],
         at_ms: i64,
     ) {
-        let superseded: BTreeMap<&crate::domain::InteractionId, Supersession> = self
+        let replaced: BTreeMap<&crate::domain::InteractionId, Supersession> = self
             .interactions
             .iter()
             .filter_map(|earlier| Some((&earlier.common().id, record.supersedes(earlier)?)))
             .collect();
-        if superseded.is_empty() {
+        if replaced.is_empty() {
             return;
         }
         let by_cursor: BTreeMap<EventCursor, Supersession> = self
@@ -40,7 +120,7 @@ impl StoreState {
             .iter()
             .filter_map(|event| match &event.kind {
                 EventKind::InteractionOpened { interaction_id } => {
-                    Some((event.cursor, *superseded.get(interaction_id)?))
+                    Some((event.cursor, *replaced.get(interaction_id)?))
                 }
                 _ => None,
             })
@@ -76,19 +156,31 @@ impl StoreState {
             let older = &mut self.deliveries[held].receipt;
             let by = by_cursor[&older.event_cursor];
             let wake = older.wake.take();
-            older.wake = Some(DeliveryWakeReceipt {
-                state: DeliveryWakeState::QueuedUntilNextTurn,
-                effect_ref: None,
-                reason_code: Some(
-                    WakeReasonCode::new(superseded_wake_reason(by))
-                        .expect("static wake reason is valid"),
-                ),
-                updated_at_ms: wake
-                    .as_ref()
-                    .map_or(at_ms, |wake| at_ms.max(wake.updated_at_ms)),
-            });
+            older.wake = Some(superseded(wake.as_ref(), by, at_ms));
             self.deliveries[newest].receipt.wake = wake.clone();
             delivery.wake = wake;
         }
+    }
+}
+
+fn keyed(common: &InteractionCommon) -> bool {
+    common
+        .sender
+        .as_ref()
+        .is_some_and(|sender| sender.agent.is_some() && sender.replace_key.is_some())
+}
+
+fn superseded(
+    wake: Option<&DeliveryWakeReceipt>,
+    by: Supersession,
+    at_ms: i64,
+) -> DeliveryWakeReceipt {
+    DeliveryWakeReceipt {
+        state: DeliveryWakeState::QueuedUntilNextTurn,
+        effect_ref: None,
+        reason_code: Some(
+            WakeReasonCode::new(superseded_wake_reason(by)).expect("static wake reason is valid"),
+        ),
+        updated_at_ms: wake.map_or(at_ms, |wake| at_ms.max(wake.updated_at_ms)),
     }
 }

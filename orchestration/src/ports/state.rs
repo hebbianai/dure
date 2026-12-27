@@ -824,6 +824,16 @@ impl StoreState {
             DeliveryWakeTransition::QueuedUntilNextTurn { reason_code }
                 if current.is_some_and(|wake| wake.state == DeliveryWakeState::Uncertain) =>
             {
+                // An answer may have arrived while the Host was deciding.
+                let reason_code = if self
+                    .settled_message_cursors()
+                    .contains(&self.deliveries[delivery_index].receipt.event_cursor)
+                {
+                    WakeReasonCode::new(crate::contract::REPLACED_WAKE_REASON)
+                        .expect("static wake reason is valid")
+                } else {
+                    reason_code
+                };
                 Some(DeliveryWakeReceipt {
                     state: DeliveryWakeState::QueuedUntilNextTurn,
                     effect_ref: None,
@@ -1188,11 +1198,15 @@ fn authority_operation_key(
 
 /// The key an `open`'s idempotency entry is recorded under.
 pub fn open_key(request: &OpenInteractionRequest) -> String {
-    scoped_operation_key(
-        "open",
+    open_key_for(
         &request.interaction.common().target,
         &request.idempotency_key,
     )
+}
+
+/// The same lookup for a backend that knows a Message's original open key.
+pub fn open_key_for(target: &InteractionTarget, idempotency_key: &str) -> String {
+    scoped_operation_key("open", target, idempotency_key)
 }
 
 /// The key an `answer`'s idempotency entry is recorded under.

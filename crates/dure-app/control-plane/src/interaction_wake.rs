@@ -261,11 +261,7 @@ async fn prepare_claim(
         {
             return Err("workflow_prompt_provider_busy");
         }
-        if !separate
-            && (unread::waits_for_earlier_read(backlog, claimed_at_ms)
-                || (backlog.unread_wake_at_ms.is_some()
-                    && unread::replaces_unread_request(state, &context.target, &claim.delivery).await))
-        {
+        if !separate && unread::waits_for_earlier_read(backlog, claimed_at_ms) {
             return Err(UNREAD_WAKE_REASON);
         }
     }
@@ -892,6 +888,9 @@ async fn retry_round(
     let mut exited = BTreeSet::new();
     let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
+        if crate::child_result_delivery::awaiting_first_pass(state, queued).await {
+            continue;
+        }
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
         let session = SessionWatchKey::of_session(&queued.session);
         if exited.contains(&session) {

@@ -2202,6 +2202,8 @@ fn rebind_worker_session_state(
                 }
             }
         }
+        let settled = state.settled_message_cursors();
+        matched.retain(|&index| !settled.contains(&state.deliveries[index].receipt.event_cursor));
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
