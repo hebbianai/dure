@@ -2,7 +2,7 @@ use super::*;
 use std::net::TcpListener;
 use std::sync::{Arc, MutexGuard};
 
-const TRIPLE: &str = "x86_64-unknown-linux-musl";
+pub(crate) const TRIPLE: &str = "x86_64-unknown-linux-musl";
 const PROGRAMS: [(&str, &[u8]); 3] = [
     ("dure-git-checkout-helper", b"helper"),
     ("hmux", b"the hmux program"),
@@ -10,7 +10,7 @@ const PROGRAMS: [(&str, &[u8]); 3] = [
 ];
 
 /// The download's turn is the process's, so these tests take one each.
-fn alone() -> MutexGuard<'static, ()> {
+pub(crate) fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
     ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -30,7 +30,7 @@ fn archive(programs: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// A release that answers each request with the next of `answers`, then stops,
 /// and the paths it was asked for.
-fn release(answers: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(crate) fn release(answers: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -58,9 +58,9 @@ fn release(answers: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<Stri
     (base, asked)
 }
 
-struct App {
+pub(crate) struct App {
     _root: tempfile::TempDir,
-    tools: HostTools,
+    pub(crate) tools: HostTools,
     said: Arc<Mutex<Vec<Download>>>,
 }
 
@@ -68,7 +68,7 @@ fn options() -> crate::ssh::SshOptions {
     serde_json::from_value(serde_json::json!({"host": "box", "user": "dev"})).unwrap()
 }
 
-fn app(releases: String) -> App {
+pub(crate) fn app(releases: String) -> App {
     let root = tempfile::tempdir().unwrap();
     let said = Arc::new(Mutex::new(Vec::new()));
     let heard = Arc::clone(&said);

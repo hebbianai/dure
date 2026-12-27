@@ -25,24 +25,11 @@ impl RemoteCheckoutHost {
         runtime: Option<&RemoteHmuxRuntimeLocation>,
     ) -> Result<Self, String> {
         let Some(runtime) = runtime else {
-            return Self::prepare_registration(app, options);
+            return Self::prepare_closing(app, options);
         };
-        Self::on(
-            app,
-            options,
-            runtime.home().clone(),
-            Some(runtime.executable().clone()),
-        )
-    }
-
-    fn on<R: tauri::Runtime>(
-        app: &tauri::AppHandle<R>,
-        options: ssh::SshOptions,
-        home: RemotePosixPath,
-        runtime: Option<RemotePosixPath>,
-    ) -> Result<Self, String> {
         let helper = crate::remote_git_checkout_helper::ensure(app, &options)?;
-        Ok(Self::with_helper(options, helper, home, runtime))
+        let (home, executable) = (runtime.home().clone(), runtime.executable().clone());
+        Ok(Self::with_helper(options, helper, home, Some(executable)))
     }
 
     pub(crate) fn with_helper(
@@ -63,12 +50,14 @@ impl RemoteCheckoutHost {
         }
     }
 
-    pub(crate) fn prepare_registration<R: tauri::Runtime>(
+    /// For stopping and closing only: it may run an earlier Dure's helper.
+    pub(crate) fn prepare_closing<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
         options: ssh::SshOptions,
     ) -> Result<Self, String> {
         let (home, runtime) = ssh::host_location::observed_host_location(&options)?;
-        Self::on(app, options, home, runtime)
+        let helper = crate::remote_git_checkout_helper::ensure_for_closing(app, &options)?;
+        Ok(Self::with_helper(options, helper, home, runtime))
     }
 
     pub(crate) fn execute<T: DeserializeOwned>(

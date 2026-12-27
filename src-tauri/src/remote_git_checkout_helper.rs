@@ -106,7 +106,7 @@ fn installed(opts: &crate::ssh::SshOptions, digest: &str) -> Option<String> {
 }
 
 /// A helper an earlier Dure left there, newest first: each is named for its
-/// own digest, and only one that speaks this app's protocol counts.
+/// own digest, and only one with this app's exact protocol counts.
 fn earlier(opts: &crate::ssh::SshOptions) -> Option<String> {
     let listing = crate::ssh::exec_once(
         opts,
@@ -195,9 +195,28 @@ pub(crate) fn ensure<R: tauri::Runtime>(
     ensure_with(&HostTools::of(app, opts).map_err(unavailable)?, opts)
 }
 
+/// For stopping and closing what runs there, which must not wait for a
+/// download: this app's helper, else an earlier one at once, else as `ensure`.
+/// Everything else needs this app's own, above all what deletes files.
+pub(crate) fn ensure_for_closing<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    opts: &crate::ssh::SshOptions,
+) -> Result<String, String> {
+    let tools = HostTools::of(app, opts).map_err(unavailable)?;
+    provide(&tools, opts, || earlier(opts))
+}
+
 pub(crate) fn ensure_with(
     tools: &HostTools,
     opts: &crate::ssh::SshOptions,
+) -> Result<String, String> {
+    provide(tools, opts, || None)
+}
+
+fn provide(
+    tools: &HostTools,
+    opts: &crate::ssh::SshOptions,
+    earlier: impl FnOnce() -> Option<String>,
 ) -> Result<String, String> {
     let triple =
         crate::remote_platform::detect_remote_triple(opts).map_err(|error| match error {
@@ -206,18 +225,32 @@ pub(crate) fn ensure_with(
                 unavailable(format!("unsupported remote platform {system} {machine}"))
             }
         })?;
+    choose(
+        tools,
+        triple,
+        |digest| installed(opts, digest).or_else(earlier),
+        |bytes, digest| ensure_inner(opts, bytes, digest),
+    )
+}
+
+/// The helper that is `there` for this app's digest, else this app's own bytes
+/// through `upload`, which may need a download first.
+fn choose(
+    tools: &HostTools,
+    triple: &str,
+    there: impl FnOnce(&str) -> Option<String>,
+    upload: impl FnOnce(&[u8], &str) -> Result<String, String>,
+) -> Result<String, String> {
     let digest = tools
         .digest(triple, HostTool::CheckoutHelper)
         .map_err(unavailable)?;
-    if let Some(path) = installed(opts, &digest) {
+    if let Some(path) = there(&digest) {
         return Ok(path);
     }
-    match tools.read(triple, HostTool::CheckoutHelper) {
-        Ok(bytes) => ensure_inner(opts, &bytes, &digest),
-        // An agent that runs there can still be stopped while the download
-        // fails after an app update (#4117).
-        Err(error) => earlier(opts).ok_or_else(|| unavailable(error)),
-    }
+    let bytes = tools
+        .read(triple, HostTool::CheckoutHelper)
+        .map_err(unavailable)?;
+    upload(&bytes, &digest)
 }
 
 #[tauri::command(async)]
@@ -287,6 +320,33 @@ mod tests {
         std::fs::remove_file(&exact).unwrap();
         crate::fixture_executable::write_fixture_executable(&exact, "#!/bin/sh\nexit 0\n");
         assert_eq!(probe().status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_helper_already_there_needs_no_download_and_none_is_refused_without_one() {
+        use crate::host_tools::tests as host_tools;
+        let _alone = host_tools::alone();
+        let (base, asked) = host_tools::release(vec![("503 Service Unavailable", Vec::new())]);
+        let app = host_tools::app(base);
+        // A stop that finds an earlier helper asks GitHub for nothing.
+        let stop = choose(
+            &app.tools,
+            host_tools::TRIPLE,
+            |_| Some("/earlier".into()),
+            |_, _| panic!("nothing to upload"),
+        );
+        assert_eq!(stop.unwrap(), "/earlier");
+        assert!(asked.lock().unwrap().is_empty());
+        // A worktree removal has only this app's helper, so it says why not.
+        let removal = choose(
+            &app.tools,
+            host_tools::TRIPLE,
+            |_| None,
+            |_, _| panic!("nothing to upload"),
+        )
+        .unwrap_err();
+        assert!(removal.contains("host_tools_unreachable: "), "{removal}");
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
     #[test]

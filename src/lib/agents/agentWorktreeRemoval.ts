@@ -30,6 +30,7 @@ import type {
 } from "@/lib/scm/worktrees/worktreeRemoval";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import type { SshHostConfig } from "@/types";
 
 export type PreparedAgentWorktreeRemoval =
@@ -79,7 +80,10 @@ export async function prepareAgentWorktreeRemoval(
 		);
 	}
 	const sshTarget = await prepareTrustedSshTarget(hosts, host.id);
-	const helperPath = await prepareRemoteGitCheckoutHelper(sshTarget);
+	const helperPath = await prepareRemoteGitCheckoutHelper(sshTarget).catch((cause) => {
+		const said = hostToolsSentence(cause);
+		throw said ? new Error(said) : cause;
+	});
 	const request = {
 		schemaVersion: 1,
 		operation: "capture",

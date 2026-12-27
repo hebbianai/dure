@@ -25,7 +25,7 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
         .checkout
         .starts_with("/tmp/dure-checkout-ssh.fixture/tauri/"));
     let app = tauri::test::mock_app();
-    let prepare = || RemoteCheckoutHost::prepare_registration(app.handle(), fixture.ssh.clone());
+    let prepare = || RemoteCheckoutHost::prepare_closing(app.handle(), fixture.ssh.clone());
     let host = prepare().expect("registration must not require an installed runtime");
     assert!(host.context.runtime_executable.is_none());
     let request: AgentCheckoutRegistrationRequestV1 = serde_json::from_value(json!({
@@ -154,8 +154,7 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
     });
     for scenario in ["plain", "registered"] {
         let checkout = format!("{root}/{scenario}");
-        let host =
-            RemoteCheckoutHost::prepare_registration(app.handle(), fixture.ssh.clone()).unwrap();
+        let host = RemoteCheckoutHost::prepare_closing(app.handle(), fixture.ssh.clone()).unwrap();
         let capture = git_command(
             &host,
             "capture-v1",

@@ -71,7 +71,7 @@ pub(crate) async fn session_checkout_reconcile_managed_close_v1<R: tauri::Runtim
     if let Some(target) = target {
         let options = target.checkout_options()?;
         return tauri::async_runtime::spawn_blocking(move || {
-            remote::RemoteCheckoutHost::prepare_registration(&app, options)?
+            remote::RemoteCheckoutHost::prepare_closing(&app, options)?
                 .execute(
                     CheckoutHostCommandV1::ReconcileManagedClose { request },
                     std::time::Duration::from_secs(30),
