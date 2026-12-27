@@ -405,7 +405,8 @@ The CLI previews and then applies one durable backend plan, so retries reuse
 the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. On their own computer, their paired phone asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -1393,11 +1394,12 @@ dure client project add /repo --space <space-id-or-name>
 ```
 
 To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
-session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
-panes no window has mounted; `client pane state` answers only mounted panes and
-returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
-shows no terminal now: it is too small and shows a status card, it is hidden
-behind another tab or window, or its large window has the terminal. That
+session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, without
+opening anything. `client pane state` and `pane act` open the Space of a pane no
+window has opened yet, and `pane create` opens the Space it names; none of them
+brings it to the front. Status `detached` is a pane that shows no terminal
+now: it is too small and shows a status card, it is hidden behind another tab or
+window, its Space is not on screen, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
 need no terminal. `terminal.input` is one of them: without a terminal it takes
 one line at a time and goes through the session's Host. A Space behind another

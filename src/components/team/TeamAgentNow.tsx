@@ -86,7 +86,7 @@ export function FailedTurnBar({
 		<WaitBar slot="team-agent-now" tone="danger" stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
 				<span role="status" className="min-w-0 font-semibold text-status-error">
-					{t(failure?.copy ?? "agents.chat.lifecycle.turn_failed")}
+					{t(failure?.copy ?? "agents.chat.lifecycle.turn_failed", failure?.vars)}
 				</span>
 				<Quote message={reported} emphasis />
 				{failure?.detail && (

@@ -16,6 +16,17 @@ pub struct WokenInteractionV1 {
     pub recorded_at_ms: i64,
 }
 
+/// A Work mention by the owner, as attributed by the backend. Its text
+/// still has to be resolved in the personal store before delivery.
+pub fn owner_work_message(message: &InteractionRecord) -> bool {
+    let common = message.common();
+    common.id.as_str().starts_with("message.team-mention.")
+        && matches!(
+            common.sender.as_ref().and_then(|sender| sender.origin.as_ref()),
+            Some(agent_orchestration::domain::SenderOrigin::Channel(origin)) if origin.by_owner
+        )
+}
+
 impl crate::SqliteDomainStore {
     /// Whether a Session read the Message with this ID in its inbox. One that
     /// was never sent, or still waits there, was not read.

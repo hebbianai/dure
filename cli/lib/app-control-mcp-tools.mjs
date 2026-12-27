@@ -28,11 +28,11 @@ const operations = {
       ...(registerBackend === true ? ["--register-backend"] : [])],
   },
   app_observe: {
-    description: "Discover Dure Spaces, windows and exact pane IDs from the saved client projection, with its age. Follow with app_pane_state for current mounted actions.",
+    description: "Discover Dure Spaces, windows and exact pane IDs from the saved client projection, with its age. Follow with app_pane_state for current actions.",
     properties: {}, required: [], args: () => ["observe"], readOnly: true,
   },
   app_pane_state: {
-    description: "Read one mounted Dure pane: status, diagnostics, available actions, parameter choices, current settings and disabled reasons. Status detached means the pane shows no terminal now (too small, hidden or open in its large window), not that its session ended. Use exact pane IDs from app_observe.",
+    description: "Read one Dure pane, opening its Space behind what is on screen if no window has it: status, diagnostics, available actions, parameter choices, current settings and disabled reasons. Status detached means the pane shows no terminal now (too small, hidden or open in its large window), not that its session ended. Use exact pane IDs from app_observe.",
     properties: { paneId: id }, required: ["paneId"],
     args: ({ paneId }) => ["pane", "state", paneId], readOnly: true,
   },

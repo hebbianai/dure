@@ -29,6 +29,16 @@ impl<'a> PreparedInput<'a> {
         effect: ControllerInputEffect,
         admission: InputAdmission,
     ) -> Result<Self, InputTransactionFailure> {
+        // This exact, guarded shortcut is a command to the working
+        // provider. Scanning its escape sequence as text would manufacture
+        // a draft and block the next message in the same burst.
+        let effect = match admission {
+            InputAdmission::DraftGuarded {
+                scope: hmux_host::terminal_replay::DraftGuardScope::QueuedPrompt,
+                ..
+            } => ControllerInputEffect::NonInsertingKey,
+            _ => effect,
+        };
         let encoded = match admission {
             // Answers reach the hook as they are, and the PTY not at all.
             InputAdmission::QuestionAnswers(_) => Cow::Borrowed(&[][..]),
