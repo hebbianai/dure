@@ -2506,5 +2506,4 @@ CREATE INDEX IF NOT EXISTS pull_request_events_agent_idx ON pull_request_events(
 -- step 105 -> 106 (oldest reader 53, oldest writer 53)
 CREATE INDEX IF NOT EXISTS pull_request_events_run_history_idx ON pull_request_events(run_operation_id) WHERE kind <> 'pr.checks';
 CREATE INDEX IF NOT EXISTS pull_request_events_agent_history_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId')) WHERE kind <> 'pr.checks';
-CREATE INDEX IF NOT EXISTS pull_request_events_url_history_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url')) WHERE kind <> 'pr.checks';
-CREATE INDEX IF NOT EXISTS pull_request_events_checks_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), sequence DESC) WHERE kind = 'pr.checks';
+CREATE INDEX IF NOT EXISTS pull_request_events_url_kind_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), kind, sequence);

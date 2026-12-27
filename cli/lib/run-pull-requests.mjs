@@ -19,7 +19,14 @@ function pullRequestsOf(run) {
     : [];
 }
 
-function checksOf({ checks }) {
+function stateOf(entry) {
+  return ["opened", "closed", "reopened", "merged"].includes(entry.state)
+    ? entry.state : Number.isSafeInteger(entry.mergedAtMs) ? "merged" : "opened";
+}
+
+function checksOf(entry) {
+  if (!["opened", "reopened"].includes(stateOf(entry))) return undefined;
+  const { checks } = entry;
   return ["failed", "passed", "running"].includes(checks?.state) &&
     typeof checks.headCommit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(checks.headCommit) &&
     Number.isSafeInteger(checks.atMs) ? checks : undefined;
@@ -31,10 +38,8 @@ export function pullRequestCell(run) {
   const newest = pullRequests.at(-1);
   if (!newest) return "-";
   const more = pullRequests.length > 1 ? ` +${pullRequests.length - 1}` : "";
-  const state = ["opened", "closed", "reopened", "merged"].includes(newest.state)
-    ? newest.state : Number.isSafeInteger(newest.mergedAtMs) ? "merged" : "opened";
-  const checks = state === "opened" || state === "reopened" ? checksOf(newest) : undefined;
-  return `#${newest.number} ${state}${checks ? `, checks ${checks.state}` : ""}${more}`;
+  const checks = checksOf(newest);
+  return `#${newest.number} ${stateOf(newest)}${checks ? `, checks ${checks.state}` : ""}${more}`;
 }
 
 /** One line per pull request of the Run, for `dure runs show`. */

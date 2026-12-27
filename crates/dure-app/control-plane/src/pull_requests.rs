@@ -378,7 +378,16 @@ impl PullRequestObserver {
                     }
                 }
                 let recorded = io.store.record_pull_request_events(&events).await?;
-                self.remember(recorded.into_iter().cloned());
+                // An expired Run may already own an opening in the store.
+                // Keep this Run's lifecycle evidence for the watch, but only
+                // update checks when the store accepted a change.
+                self.remember(
+                    events
+                        .iter()
+                        .filter(|event| event.checks.is_none())
+                        .chain(recorded.into_iter().filter(|event| event.checks.is_some()))
+                        .cloned(),
+                );
                 self.budget.answered(answer.rate_limit.as_ref(), now_ms);
                 io.observations.clear_host_wide();
                 let schedule = self

@@ -250,6 +250,35 @@ fn checked(state: &str, head: &str) -> HeadPullRequest {
 }
 
 #[tokio::test]
+async fn an_opening_already_stored_for_an_expired_run_keeps_the_merge_watched() {
+    let root = TempDir::new().unwrap();
+    let first = branch_run("first", "/app/.git", "agent/fix", T0);
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[first]).await);
+    backend.forge.show("agent/fix", pull_request(12, None));
+    backend.wake(T0 + 70 * MINUTE).await;
+
+    let now = T0 + WATCH_WINDOW_MS + MINUTE;
+    backend
+        .store
+        .start(branch_run("second", "/app/.git", "agent/fix", now));
+    backend.wake(now).await;
+    assert!(backend.kinds("second").await.is_empty());
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2027-01-05T00:02:00Z")));
+    backend.wake_with(now + MINUTE, &|_| false).await;
+
+    assert_eq!(
+        backend.kinds("first").await,
+        [(PullRequestEventKindV1::Opened, 12)]
+    );
+    assert_eq!(
+        backend.kinds("second").await,
+        [(PullRequestEventKindV1::Merged, 12)]
+    );
+}
+
+#[tokio::test]
 async fn checks_follow_pushes_and_reruns_once_across_restarts_and_runs() {
     let root = TempDir::new().unwrap();
     let runs = [

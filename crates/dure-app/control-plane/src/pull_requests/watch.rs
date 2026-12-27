@@ -139,9 +139,9 @@ pub(super) fn watches<'a>(
             branch: branch.to_owned(),
             runs,
         };
-        let seen = events
-            .iter()
-            .any(|event| event.subject.run == watch.newest().run);
+        let seen = events.iter().any(|event| {
+            event.subject.run == watch.newest().run && event.kind != PullRequestEventKindV1::Checks
+        });
         if watch.pace(events, now_ms) == Pace::Finished
             || !(seen || watch.runs.iter().any(|run| exists(&run.checkout_path)))
         {
@@ -344,6 +344,35 @@ pub(super) mod tests {
                 &Learned::default(),
                 NOW,
                 &|_: &str| false
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn checks_alone_do_not_keep_a_removed_worktree_watched() {
+        let first = branch_run("first", "/app/.git", "agent/fix", NOW - 9 * DAY);
+        let second = branch_run("second", "/app/.git", "agent/fix", NOW - 2 * DAY);
+        let opened = event(PullRequestEventKindV1::Opened, &first, NOW - 8 * DAY);
+        let checks = PullRequestEventV1::observed_checks(
+            opened.pull_request.clone(),
+            PullRequestEventSubjectV1 {
+                agent_id: second.agent_id.clone(),
+                run: second.run.clone(),
+            },
+            dure_app::PullRequestChecksV1 {
+                state: PullRequestCheckStateV1::Failed,
+                head_commit: "a".repeat(40),
+            },
+            NOW,
+        );
+        assert!(
+            watches(
+                &[first, second],
+                &[opened, checks],
+                &Learned::default(),
+                NOW,
+                &|_| false
             )
             .is_empty()
         );

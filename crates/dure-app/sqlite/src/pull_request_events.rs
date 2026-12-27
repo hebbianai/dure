@@ -40,12 +40,8 @@ pub(crate) const CREATE_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
 pub(crate) const CREATE_AGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     pull_request_events_agent_history_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId')) \
     WHERE kind <> 'pr.checks'";
-pub(crate) const CREATE_URL_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
-    pull_request_events_url_history_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url')) \
-    WHERE kind <> 'pr.checks'";
-pub(crate) const CREATE_CHECKS_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
-    pull_request_events_checks_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), sequence DESC) \
-    WHERE kind = 'pr.checks'";
+pub(crate) const CREATE_URL_KIND_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_events_url_kind_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), kind, sequence)";
 
 /// The observer reads only the Runs that changed since it last looked, so it
 /// never scans every Run the store has kept.
@@ -57,8 +53,8 @@ pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX: &str = "CREATE INDEX
 const MAX_RUNS_PER_READ: usize = 2048;
 
 impl SqliteDomainStore {
-    /// Return the events actually appended so the observer only caches
-    /// recorded changes. Every event is validated before any is written.
+    /// Return the events actually appended so the observer can distinguish
+    /// new check results. Every event is validated before any is written.
     pub async fn record_pull_request_events<'a>(
         &self,
         events: &'a [PullRequestEventV1],
@@ -87,7 +83,7 @@ impl SqliteDomainStore {
                 if let Some(checks) = &event.checks {
                     let previous: Option<String> = sqlx::query_scalar(
                         "SELECT json_extract(event_json, '$.checks') FROM pull_request_events \
-                         INDEXED BY pull_request_events_checks_idx WHERE kind = 'pr.checks' \
+                         INDEXED BY pull_request_events_url_kind_idx WHERE kind = 'pr.checks' \
                          AND json_extract(event_json, '$.pullRequest.url') = ?1 \
                          ORDER BY sequence DESC LIMIT 1",
                     )
@@ -183,12 +179,12 @@ impl SqliteDomainStore {
                  FROM pull_request_events INDEXED BY {index}
                  WHERE kind <> 'pr.checks' AND {subject}
              )
-             SELECT sequence, event_json FROM pull_request_events INDEXED BY pull_request_events_url_history_idx
-             WHERE kind <> 'pr.checks'
+             SELECT sequence, event_json FROM pull_request_events INDEXED BY pull_request_events_url_kind_idx
+             WHERE kind IN ('pr.opened', 'pr.closed', 'pr.reopened', 'pr.merged')
                AND json_extract(event_json, '$.pullRequest.url') IN (SELECT url FROM urls)
              UNION ALL
              SELECT sequence, event_json FROM pull_request_events WHERE sequence IN (
-                 SELECT (SELECT sequence FROM pull_request_events INDEXED BY pull_request_events_checks_idx
+                 SELECT (SELECT sequence FROM pull_request_events INDEXED BY pull_request_events_url_kind_idx
                          WHERE kind = 'pr.checks' AND json_extract(event_json, '$.pullRequest.url') = urls.url
                          ORDER BY sequence DESC LIMIT 1)
                  FROM urls
@@ -614,8 +610,7 @@ mod tests {
         for statement in [
             "DROP INDEX IF EXISTS pull_request_events_run_history_idx",
             "DROP INDEX IF EXISTS pull_request_events_agent_history_idx",
-            "DROP INDEX IF EXISTS pull_request_events_url_history_idx",
-            "DROP INDEX IF EXISTS pull_request_events_checks_idx",
+            "DROP INDEX IF EXISTS pull_request_events_url_kind_idx",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
         }
@@ -627,6 +622,21 @@ mod tests {
 
         let migrated = SqliteDomainStore::open(&path).await.unwrap();
         assert!(migrated.schema_info().schema_version > 105);
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'pull_request_events' \
+             AND sql IS NOT NULL ORDER BY name"
+        ).fetch_all(&migrated.pool).await.unwrap();
+        assert_eq!(
+            indexes,
+            [
+                "pull_request_events_agent_history_idx",
+                "pull_request_events_agent_idx",
+                "pull_request_events_run_history_idx",
+                "pull_request_events_run_idx",
+                "pull_request_events_url_idx",
+                "pull_request_events_url_kind_idx",
+            ]
+        );
         let events = migrated
             .pull_request_events_of_runs(&[run("spawn-1")])
             .await
@@ -680,11 +690,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listing_reads_one_check_per_url_after_two_hundred_pushes() {
+    async fn two_observations_in_one_millisecond_list_the_last_by_sequence() {
+        use dure_app::{PullRequestCheckStateV1::*, PullRequestChecksV1};
         let root = TempDir::new().unwrap();
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
             .await
             .unwrap();
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        let check = |state| {
+            PullRequestEventV1::observed_checks(
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                PullRequestChecksV1 {
+                    state,
+                    head_commit: "a".repeat(40),
+                },
+                30,
+            )
+        };
+        let batch = [opened.clone(), check(Failed), check(Passed)];
+        assert_eq!(
+            store
+                .record_pull_request_events(&batch)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        let rows = store
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].event, batch[2]);
+        let facts = dure_app::listed_pull_request_facts(&rows, |_| true);
+        assert_eq!(facts[0].checks.as_ref().unwrap().state, Passed);
+    }
+
+    #[tokio::test]
+    async fn listing_reads_one_check_per_url_after_two_hundred_pushes() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        // Both listing paths must run on the connection with the progress handler.
+        let store = store.contending_writer(&[]).await;
         let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
         let mut events = vec![opened.clone()];
         for at in 100..300 {
@@ -706,6 +760,20 @@ mod tests {
                 .len(),
             201
         );
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        store
+            .pool
+            .acquire()
+            .await
+            .unwrap()
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
         for rows in [
             store
                 .pull_request_events_of_runs(&[run("spawn-1")])
@@ -720,6 +788,13 @@ mod tests {
             assert_eq!(rows[0].event, opened);
             assert_eq!(rows[1].event, events[200]);
         }
+        // A full walk of the 200 rows in either query costs more than this
+        // even if only a single check survives the filter.
+        let steps = steps.load(Ordering::Relaxed);
+        assert!(
+            (1..500).contains(&steps),
+            "both listings took {steps} SQLite VM steps"
+        );
     }
 
     #[tokio::test]

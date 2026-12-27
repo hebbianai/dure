@@ -81,7 +81,8 @@ agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
-(opened, closed, reopened or merged) and their latest checks (pullRequests in --json).
+(opened, closed, reopened or merged) and show checks while the pull request is open.
+The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).

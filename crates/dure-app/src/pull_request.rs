@@ -58,6 +58,18 @@ pub struct PullRequestChecksV1 {
     pub head_commit: String,
 }
 
+impl PullRequestChecksV1 {
+    // Two different observations can share the same clock tick.
+    fn event_id(&self, url: &str, at_ms: i64) -> String {
+        let state = match self.state {
+            PullRequestCheckStateV1::Failed => "failed",
+            PullRequestCheckStateV1::Passed => "passed",
+            PullRequestCheckStateV1::Running => "running",
+        };
+        format!("pr.checks:{url}@{at_ms}:{state}:{}", self.head_commit)
+    }
+}
+
 /// How Dure knows a fact. Every event here is the host's own answer.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,6 +146,7 @@ impl PullRequestEventV1 {
         observed_at_ms: i64,
     ) -> Self {
         Self {
+            event_id: checks.event_id(&pull_request.url, observed_at_ms),
             checks: Some(checks),
             ..Self::observed(
                 PullRequestEventKindV1::Checks,
@@ -180,24 +193,26 @@ impl PullRequestEventV1 {
                 "must be 1 to 256 bytes without control characters",
             ));
         }
-        if self.event_id != pull_request_event_id(self.kind, &pull_request.url, self.occurred_at_ms)
-        {
-            return Err(invalid(
-                "eventId",
-                "must identify this pull request and occurrence",
-            ));
-        }
         if self.occurred_at_ms < 0 || self.observed_at_ms < 0 {
             return Err(invalid("occurredAtMs", "times must be nonnegative"));
         }
         if self.checks.is_some() != (self.kind == PullRequestEventKindV1::Checks) {
             return Err(invalid("checks", "required only for pr.checks"));
         }
-        if let Some(checks) = &self.checks {
+        let expected_id = if let Some(checks) = &self.checks {
             crate::domain_store::validate_git_object_id("checks.headCommit", &checks.head_commit)?;
             if self.occurred_at_ms != self.observed_at_ms {
                 return Err(invalid("occurredAtMs", "checks use the observation time"));
             }
+            checks.event_id(&pull_request.url, self.observed_at_ms)
+        } else {
+            pull_request_event_id(self.kind, &pull_request.url, self.occurred_at_ms)
+        };
+        if self.event_id != expected_id {
+            return Err(invalid(
+                "eventId",
+                "must identify this pull request and occurrence",
+            ));
         }
         Ok(())
     }
@@ -288,7 +303,8 @@ pub fn listed_pull_request_facts(
     pull_request_facts(events.filter(|event| urls.contains(&event.pull_request.url)))
 }
 
-/// Keep the latest time of each kind, independent of append order.
+/// Keep the latest host time of each lifecycle kind. Checks follow append
+/// order because the observer's clock may repeat or move backwards.
 #[must_use]
 pub fn pull_request_facts<'a>(
     events: impl IntoIterator<Item = &'a PullRequestEventV1>,
@@ -314,12 +330,7 @@ pub fn pull_request_facts<'a>(
             PullRequestEventKindV1::Reopened => &mut fact.reopened_at_ms,
             PullRequestEventKindV1::Merged => &mut fact.merged_at_ms,
             PullRequestEventKindV1::Checks => {
-                if let Some(checks) = &event.checks
-                    && fact
-                        .checks
-                        .as_ref()
-                        .is_none_or(|last| last.at_ms < event.observed_at_ms)
-                {
+                if let Some(checks) = &event.checks {
                     fact.checks = Some(PullRequestCheckFactV1 {
                         state: checks.state,
                         head_commit: checks.head_commit.clone(),
@@ -460,8 +471,10 @@ mod tests {
         let check = |state: &str, at: i64| {
             let mut value = serde_json::to_value(&opened).unwrap();
             value["kind"] = serde_json::json!("pr.checks");
-            value["eventId"] =
-                serde_json::json!(format!("pr.checks:{}@{at}", opened.pull_request.url));
+            value["eventId"] = serde_json::json!(format!(
+                "pr.checks:{}@{at}:{state}:{head}",
+                opened.pull_request.url
+            ));
             value["occurredAtMs"] = at.into();
             value["observedAtMs"] = at.into();
             value["checks"] = serde_json::json!({"state": state, "headCommit": head});
@@ -473,7 +486,7 @@ mod tests {
         let mut failed = check("failed", 3);
         let running = check("running", 4);
         let passed = check("passed", 5);
-        let facts = pull_request_facts([&passed, &opened, &running, &failed]);
+        let facts = pull_request_facts([&failed, &opened, &running, &passed]);
         assert_eq!(
             serde_json::to_value(facts).unwrap(),
             serde_json::json!([{
@@ -483,6 +496,48 @@ mod tests {
         );
         failed.observed_at_ms += 1;
         assert!(failed.validate().is_err());
+    }
+
+    #[test]
+    fn the_last_check_in_the_listing_wins_when_the_clock_goes_back() {
+        let opened = PullRequestEventV1::observed(
+            PullRequestEventKindV1::Opened,
+            pull_request(12),
+            subject(),
+            1,
+            2,
+        );
+        let check = |state, at| {
+            PullRequestEventV1::observed_checks(
+                pull_request(12),
+                subject(),
+                PullRequestChecksV1 {
+                    state,
+                    head_commit: "a".repeat(40),
+                },
+                at,
+            )
+        };
+        let history = [
+            PullRequestEventRecordV1 {
+                sequence: 1,
+                event: opened,
+            },
+            PullRequestEventRecordV1 {
+                sequence: 2,
+                event: check(PullRequestCheckStateV1::Failed, 10),
+            },
+            PullRequestEventRecordV1 {
+                sequence: 3,
+                event: check(PullRequestCheckStateV1::Passed, 9),
+            },
+        ];
+        let facts = listed_pull_request_facts(&history, |_| true);
+        let last = facts[0].checks.as_ref().unwrap();
+        assert_eq!(
+            (last.state, last.at_ms),
+            (PullRequestCheckStateV1::Passed, 9)
+        );
     }
 
     #[test]
