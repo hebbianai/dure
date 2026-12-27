@@ -914,6 +914,7 @@ export const settings: Record<string, string> = {
 	"settings.accounts.removeFromApp": "アプリ一覧から削除",
 	"settings.accounts.removeAccount": "アカウントを削除",
 	"settings.accounts.activeSignedOut": "サインアウト済み。新しいエージェントはこのアカウントを使うため、再度サインインするか別のアカウントを選んでください。",
+	"settings.accounts.activeSignedOutDetail": "{status} 新しいエージェントはこのアカウントを使うため、再度サインインするか別のアカウントを選んでください。",
 	"settings.storage.appState.name": "アプリの状態",
 	"settings.storage.appHome.name": "アプリホーム",
 	"settings.privacy.diagnostics.desc": "アプリでエラーが起きると、内容を確認できるファイルにまとめます。自分で読んだうえで、コピー、保存、Dure チームへの送信のいずれかを選びます。送信を選ぶと、記入したメモ、そのダイアログに並ぶ環境情報、送信頻度の制限に使う端末ごとのランダムなトークンも一緒に送られます。選ぶまでは何もこの端末から出ません。",

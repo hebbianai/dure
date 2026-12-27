@@ -914,6 +914,7 @@ export const settings: Record<string, string> = {
 	"settings.accounts.removeFromApp": "从应用中移除",
 	"settings.accounts.removeAccount": "移除账号",
 	"settings.accounts.activeSignedOut": "已退出登录。新的智能体会使用此账户，请重新登录或选择其他账户。",
+	"settings.accounts.activeSignedOutDetail": "{status} 新的智能体会使用此账户，请重新登录或选择其他账户。",
 	"settings.storage.appState.name": "应用状态",
 	"settings.storage.appHome.name": "应用主目录",
 	"settings.privacy.diagnostics.desc": "当应用出错时，会将详情汇总为一个可供你查看的文件。你自己读过之后再决定：复制、保存，或者发送给 Dure 团队。选择发送时，还会一并传输你写的备注、该对话框列出的环境信息，以及用于限制发送频率的随机安装标识。在你做出选择之前，没有任何内容离开这台机器。",

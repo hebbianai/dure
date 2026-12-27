@@ -1047,6 +1047,9 @@ export function validateScenario(scenario) {
       const expectedBranch = `agent/${request.name}`;
       const gitStatus = worktree?.gitStatus;
       if (
+        request.worktreePlan?.branch !== expectedBranch ||
+        request.worktreePlan?.worktreePath !== expectedPath ||
+        request.worktreePlan?.action !== "create-new-branch" ||
         worktree?.schemaVersion !== 1 ||
         worktree?.repo !== expectedRepo ||
         worktree?.name !== request.name ||

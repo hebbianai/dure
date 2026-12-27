@@ -920,6 +920,7 @@ export const settingsEnglishTranslations = {
 	"settings.accounts.removeFromApp": "Remove from app",
 	"settings.accounts.removeAccount": "Remove account",
 	"settings.accounts.activeSignedOut": "Signed out. New agents use this account, so sign in again or choose another.",
+	"settings.accounts.activeSignedOutDetail": "{status} New agents use this account, so sign in again or choose another.",
 	"settings.storage.appState.name": "App state",
 	"settings.storage.appHome.name": "App home",
 	"settings.privacy.diagnostics.desc": "When the app hits an error it gathers the details into a file you can review. You read it yourself, then choose: copy it, save it, or send it to the Dure team. Sending also transmits your notes, the environment values that dialog lists, and a random per-install rate-limiting token. Nothing leaves this machine until you pick one.",

@@ -74,6 +74,17 @@ impl OwnTurnReports {
     }
 }
 
+impl AgentStateReportObservation {
+    /// An ordered idle announcement carries no evidence that a turn began.
+    pub(super) fn is_ordered_start(&self) -> bool {
+        self.causality.is_some()
+            && !self.turn_completed
+            && self.projected_activity() != AgentRuntimeActivity::Working
+            && self.attention == AgentRuntimeAttention::None
+            && self.resolved_startup_gate.is_none()
+    }
+}
+
 impl TerminalReplay {
     pub(super) fn causal_report_matches(
         &self,
@@ -118,22 +129,15 @@ impl TerminalReplay {
         // A newer report that the provider signed in ends the gate it is
         // stopped at, which is the provider's own word that it is idle
         // again, and opens its confirmation either way.
-        if report.projected_activity() == AgentRuntimeActivity::Working
-            || report.attention != AgentRuntimeAttention::None
-            || report.resolved_startup_gate.is_some()
-        {
+        if !report.is_ordered_start() {
             return Ok(true);
         }
-        // The first start settles a startup answer even if process
-        // inspection or a new draft arrived since Enter. It has no work
-        // identity to acknowledge a prompt or contradict established work.
+        // Before a provider owns activity, publish its first state even
+        // if the person submitted a prompt while it started. Whether it
+        // took that input is decided separately when the report is folded.
         let startup_keys = self.provider_start == ProviderStart::Unreported
             && !self.provider_reports_turns()
-            && self.input_before_provider_start
-            && matches!(
-                self.pending_controller_input.unacknowledged_submit(),
-                None | Some(SubmittedInput::DialogAnswer)
-            );
+            && self.input_before_provider_start;
         Ok(
             (self.report_causality.is_none() || self.provider_start == ProviderStart::Unreported)
                 && (!self.has_pending_controller_input() || startup_keys)
@@ -156,10 +160,7 @@ impl TerminalReplay {
         let Some(incoming) = &report.causality else {
             return false;
         };
-        !report.turn_completed
-            && report.projected_activity() != AgentRuntimeActivity::Working
-            && report.attention == AgentRuntimeAttention::None
-            && report.resolved_startup_gate.is_none()
+        report.is_ordered_start()
             && self
                 .report_causality
                 .as_ref()

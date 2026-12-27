@@ -270,6 +270,42 @@ describe("terminal viewport links", () => {
 		});
 	});
 
+	// The Host sends no cell for the last column of a row when a wide character
+	// didn't fit there.
+	it("follows a path over a wide character that didn't fit in its row", () => {
+		const wide = create(TerminalTablesSchema, {
+			graphemes: [..."ab/界.md"].map((text) =>
+				create(GraphemeSchema, { text, displayWidth: text === "界" ? 2 : 1 }),
+			),
+			styles: [create(CellStyleSchema)],
+		});
+		const wrapped = [
+			create(TerminalRowSchema, {
+				rowId: 1n,
+				logicalLineId: 1n,
+				logicalCellSpan: 3,
+				cells: cells(0, 3),
+				termination: RowTermination.SOFT_WRAP,
+			}),
+			create(TerminalRowSchema, {
+				rowId: 2n,
+				logicalLineId: 1n,
+				logicalCellOffset: 3,
+				logicalCellSpan: 5,
+				continuesFromPrevious: true,
+				cells: cells(3, 7),
+				termination: RowTermination.HARD_BREAK,
+			}),
+		];
+		expect(terminalViewportLinkAt(wrapped, wide, 1, 0)).toEqual({
+			link: { kind: "path", path: "ab/界.md", start: 0, end: 7 },
+			spans: [
+				{ row: 0, startColumn: 0, endColumn: 3 },
+				{ row: 1, startColumn: 0, endColumn: 5 },
+			],
+		});
+	});
+
 	it("maps columns past a wide grapheme and outside the text to nothing", () => {
 		expect(terminalViewportLinkAt(rows, tables, 1, 7)).toBeNull();
 		expect(terminalViewportLinkAt(rows, tables, 1, 9)).toBeNull();

@@ -917,6 +917,7 @@ export const settings: Record<string, string> = {
 	"settings.accounts.removeFromApp": "앱 목록에서 제거",
 	"settings.accounts.removeAccount": "계정 제거",
 	"settings.accounts.activeSignedOut": "로그아웃됨. 새 에이전트가 이 계정을 쓰니 다시 로그인하거나 다른 계정을 고르세요.",
+	"settings.accounts.activeSignedOutDetail": "{status} 새 에이전트가 이 계정을 쓰니 다시 로그인하거나 다른 계정을 고르세요.",
 	"settings.storage.appState.name": "앱 상태",
 	"settings.storage.appHome.name": "앱 홈",
 	"settings.privacy.diagnostics.desc": "앱에 오류가 나면 그 내용을 검토할 수 있는 파일로 모아 보여줍니다. 직접 읽어 본 뒤 복사, 저장, Dure 팀에 전송 중에서 고릅니다. 전송을 고르면 작성한 메모, 해당 대화상자에 나열된 환경 값, 사용량 제한용 설치별 임의 토큰도 함께 전송됩니다. 고르기 전까지는 이 기기를 벗어나는 것이 없습니다.",

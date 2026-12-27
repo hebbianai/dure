@@ -25,8 +25,7 @@ function completedHeadlessSpawn(diagnostics) {
   if (
     !Array.isArray(diagnostics.requests) ||
     !Array.isArray(diagnostics.presentations) ||
-    !Array.isArray(diagnostics.worktreeCommands) ||
-    !Array.isArray(diagnostics.worktreeCreations) ||
+    !Array.isArray(diagnostics.worktreeProvisions) ||
     !Array.isArray(diagnostics.worktreeStatusReads) ||
     typeof diagnostics.receipts !== "object" ||
     diagnostics.receipts === null
@@ -65,41 +64,29 @@ function completedHeadlessSpawn(diagnostics) {
     worktree?.artifacts?.filter(({ kind }) => kind === "worktree") ?? [];
   const [worktreeArtifact] = worktreeArtifacts;
   const usesWorktree = receipt?.request?.useWorktree === true;
-  const [worktreeCommand] = diagnostics.worktreeCommands;
-  const [worktreeCreation, worktreeReuse] = diagnostics.worktreeCreations;
+  const [worktreeProvision] = diagnostics.worktreeProvisions;
   const worktreeJoined = usesWorktree
     ? worktree?.status === "ok" &&
       worktreeArtifacts.length === 1 &&
       worktreeArtifact?.ownership === "created_by_request" &&
-      diagnostics.worktreeCommands.length === 1 &&
-      diagnostics.worktreeCreations.length === 2 &&
-      worktreeCreation?.outcome === "created" &&
-      worktreeReuse?.outcome === "reused" &&
+      diagnostics.worktreeProvisions.length === 1 &&
+      worktreeProvision?.action === "create-new-branch" &&
       diagnostics.worktreeStatusReads.length > 0 &&
-      worktreeCommand?.repo === worktreeCreation?.repo &&
-      worktreeCommand?.name === worktreeCreation?.name &&
-      worktreeCommand?.path === worktreeCreation?.path &&
-      worktreeCommand?.branch === worktreeCreation?.branch &&
-      worktreeReuse?.repo === worktreeCreation?.repo &&
-      worktreeReuse?.name === worktreeCreation?.name &&
-      worktreeReuse?.path === worktreeCreation?.path &&
-      worktreeReuse?.branch === worktreeCreation?.branch &&
-      worktreeArtifact?.id === worktreeCreation?.path &&
-      worktreeArtifact?.branch === worktreeCreation?.branch &&
-      worktree?.detail?.path === worktreeCreation?.path &&
-      worktree?.detail?.branch === worktreeCreation?.branch &&
-      presentation.worktreePath === worktreeCreation?.path &&
-      presentation.branch === worktreeCreation?.branch &&
+      worktreeArtifact?.id === worktreeProvision?.path &&
+      worktreeArtifact?.branch === worktreeProvision?.branch &&
+      worktree?.detail?.worktree?.path === worktreeProvision?.path &&
+      worktree?.detail?.worktree?.branch === worktreeProvision?.branch &&
+      presentation.worktreePath === worktreeProvision?.path &&
+      presentation.branch === worktreeProvision?.branch &&
       diagnostics.worktreeStatusReads.every(
         ({ path, status }) =>
-          path === worktreeCreation.path &&
-          status?.branch === worktreeCreation.branch &&
+          path === worktreeProvision.path &&
+          status?.branch === worktreeProvision.branch &&
           JSON.stringify(status) === JSON.stringify(presentation.gitStatus),
       )
     : worktree?.status === "skipped" &&
       worktreeArtifacts.length === 0 &&
-      diagnostics.worktreeCommands.length === 0 &&
-      diagnostics.worktreeCreations.length === 0 &&
+      diagnostics.worktreeProvisions.length === 0 &&
       diagnostics.worktreeStatusReads.length === 0;
   const completedSteps = receipt?.steps
     ?.filter(({ status }) => status === "ok" || status === "skipped")
@@ -141,10 +128,10 @@ function completedHeadlessSpawn(diagnostics) {
     ...(usesWorktree
       ? {
           worktree: {
-            branch: worktreeCreation.branch,
+            branch: worktreeProvision.branch,
             gitStatus: presentation.gitStatus,
             ownership: worktreeArtifact.ownership,
-            path: worktreeCreation.path,
+            path: worktreeProvision.path,
           },
         }
       : {}),
