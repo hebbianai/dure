@@ -20,6 +20,21 @@ export function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | u
 	return limit?.groups?.withRoom.some((group) => group !== limit.model) ? limit.groups : undefined;
 }
 
+/** What came of a press: the model stayed, Dure doesn't know whether it
+ * changed, or it changed and the agent wasn't told, with why. */
+type Failed = "unchanged" | "unconfirmed" | TeamNotice;
+
+/** The press, with the facts a surface in another app words itself. */
+export interface GoOnWithModel extends NonNullable<ChatTurnFailureRecovery["goOnWithModel"]> {
+	/** The stop it goes on from. */
+	readonly stop: string;
+	/** The group of models whose limit is used up. */
+	readonly group: string;
+	readonly model: string;
+	/** What `failed` says, as a word. */
+	readonly outcome?: "unchanged" | "unconfirmed" | "untold";
+}
+
 /** That the model changed and the agent wasn't told, with the reason where one
  * is known and, while the button is there, what to press. */
 function untoldText(model: string, notice: TeamNotice, again: boolean): string {
@@ -50,12 +65,10 @@ export function useGoOnWithModel({
 	/** Its runtime changes now. */
 	readonly busy: boolean;
 	readonly goOn: GoOn | undefined;
-}): ChatTurnFailureRecovery["goOnWithModel"] {
+}): GoOnWithModel | undefined {
 	const groups = groupsWithRoom(limit);
 	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
-	// What came of the last press at this stop: the model stayed, Dure doesn't
-	// know whether it changed, or it changed and the agent wasn't told.
-	const [failed, setFailed] = useState<{ stop: string; model: string; why: "refused" | "failed" | TeamNotice }>();
+	const [failed, setFailed] = useState<{ stop: string; model: string; why: Failed }>();
 	const shown = useRef(true);
 	useEffect(() => {
 		shown.current = true;
@@ -63,6 +76,9 @@ export function useGoOnWithModel({
 			shown.current = false;
 		};
 	}, []);
+	// The stop the agent stands at now: a change of model may have ended it.
+	const standing = useRef(goOn?.stop);
+	standing.current = goOn?.stop;
 	const load = useRef(refresh);
 	load.current = refresh;
 	// The button names a model, so the login's models are read for it here and
@@ -84,32 +100,40 @@ export function useGoOnWithModel({
 		limit?.model,
 		modelOptions.filter(({ unavailableReason }) => unavailableReason === undefined),
 	);
-	if (!model) return undefined;
+	const group = limit?.model;
+	if (!model || group === undefined) return undefined;
+	const why = failed?.stop === goOn.stop ? failed.why : undefined;
 	const note =
-		failed?.stop !== goOn.stop
+		failed === undefined || why === undefined
 			? undefined
-			: failed.why === "refused"
+			: why === "unchanged"
 				? t("agents.chat.recovery.goOnWithModelFailed")
-				: failed.why === "failed"
+				: why === "unconfirmed"
 					? t("agents.chat.recovery.goOnWithModelUnconfirmed")
-					: untoldText(failed.model, failed.why, true);
+					: untoldText(failed.model, why, true);
 	const run = async () => {
 		const pressed = { stop: goOn.stop, model: model.label };
 		setFailed(undefined);
 		const { outcome } = await actions["settings.model"]({ value: model.value });
-		if (outcome === "refused" || outcome === "failed") return setFailed({ ...pressed, why: outcome });
+		if (outcome === "refused") return setFailed({ ...pressed, why: "unchanged" });
+		if (outcome === "failed") return setFailed({ ...pressed, why: "unconfirmed" });
 		// One that waits for the agent's rest hasn't changed the model yet.
 		if (outcome === "pending") return;
 		const notice = await goOn.run();
 		if (notice === undefined) return;
 		// A terminal agent starts again with the model, and its card is gone.
-		if (shown.current) setFailed({ ...pressed, why: notice });
+		if (shown.current && standing.current === pressed.stop) setFailed({ ...pressed, why: notice });
 		else showErrorToast(untoldText(model.label, notice, false));
 	};
 	return {
+		stop: goOn.stop,
+		group,
+		model: model.value,
 		name: model.label,
-		moving: busy,
+		moving: launch.switching,
+		...(busy && !launch.switching && { blocked: true }),
 		...(note !== undefined && { failed: note }),
+		...(why !== undefined && { outcome: typeof why === "string" ? why : "untold" }),
 		run: () => void run(),
 	};
 }

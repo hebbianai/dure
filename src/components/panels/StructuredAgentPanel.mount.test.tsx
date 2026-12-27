@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => ({
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
 	openCommand: vi.fn(),
+	noteProviderSignedIn: vi.fn(),
 	openProviderSignIn: vi.fn(() => true),
 	openTerminal: vi.fn(async () => {}),
 	runSignIn: vi.fn(),
@@ -230,6 +231,7 @@ vi.mock(import("@/lib/agents/backendSignIn"), async (importOriginal) => ({
 }));
 vi.mock("@/lib/agents/providerSignIn", () => ({
 	openProviderSignIn: mocks.openProviderSignIn,
+	noteProviderSignedIn: mocks.noteProviderSignedIn,
 }));
 vi.mock("@/components/agents/AgentCredentialSwitcher", () => ({
 	AgentCredentialSwitcher: (props: Record<string, unknown>) => {
@@ -840,6 +842,14 @@ describe("StructuredAgentPanel mount", () => {
 			await expect(run({ kind: "resume_runtime_repair" })).rejects.toMatchObject({
 				code: "client_chat_pane_action_unavailable",
 			});
+
+			// Only a sign-in that worked is noted for its login.
+			await act(async () => void (await run({ kind: "sign_in" })));
+			const { onExit } = mocks.openCommand.mock.lastCall![1];
+			onExit({ exitCode: 1 });
+			expect(mocks.noteProviderSignedIn).not.toHaveBeenCalled();
+			onExit({ exitCode: 0 });
+			expect(mocks.noteProviderSignedIn).toHaveBeenCalledOnce();
 		} finally {
 			act(() => useStore.setState({ agentRuntimeRepair: {} }));
 		}

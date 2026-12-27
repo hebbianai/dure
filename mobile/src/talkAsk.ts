@@ -68,6 +68,8 @@ export interface TalkAskApp {
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
 	/** Opens the account switch of an agent a limit stopped (#4493). */
 	readonly switchAccount?: WaitActions["switchAccount"];
+	/** The model such an agent can go on with, and its press (#4621). */
+	readonly modelOffer?: WaitActions["modelOffer"];
 	/** The choice for an agent that goes on after a fault that passes (#4529). */
 	readonly faultChoices?: () => FaultChoices | undefined;
 }
@@ -270,6 +272,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 				? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 				: {}),
 			...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
+			...(app.modelOffer ? { modelOffer: app.modelOffer } : {}),
 			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 		},
 		app.chatAnswers?.() ?? {},

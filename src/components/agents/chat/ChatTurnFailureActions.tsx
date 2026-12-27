@@ -74,6 +74,8 @@ export interface ChatTurnFailureRecovery {
 	readonly goOnWithModel?: {
 		readonly name: string;
 		readonly moving: boolean;
+		/** Something else replaces the agent's runtime now. */
+		readonly blocked?: true;
 		readonly failed?: string;
 		readonly run: () => void;
 	};
@@ -331,9 +333,12 @@ function accountActions(
  * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	onStep,
 	children,
 }: {
 	failure?: Pick<TurnFailurePresentation, "recoveries">;
+	/** The person goes to do the step that a cloud start waits for. */
+	onStep?: () => void;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
@@ -422,7 +427,7 @@ export function ChatTurnFailureActions({
 						{ model: withModel.name },
 					),
 					run: withModel.run,
-					disabled: withModel.moving,
+					disabled: withModel.moving || withModel.blocked === true,
 					note: withModel.failed,
 				},
 			]
@@ -438,8 +443,19 @@ export function ChatTurnFailureActions({
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
 			recovery.chooseAccount;
+		const step = kind === "set_up_environment" || kind === "sign_in";
 		return [
-			{ kind, ...action },
+			{
+				kind,
+				...action,
+				...(onStep &&
+					step && {
+						run: () => {
+							onStep();
+							action.run();
+						},
+					}),
+			},
 			...(menu
 				? [
 						{

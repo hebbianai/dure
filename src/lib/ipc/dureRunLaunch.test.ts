@@ -243,13 +243,14 @@ describe("readRunLaunch", () => {
 	});
 
 	it.each([
-		["the account's own environment", { kind: "cloud" }],
-		["a chosen environment", { kind: "cloud", environmentId: "environment-1" }],
-	])("reads the launch of an agent that runs in the provider's cloud, in %s", async (_label, worktree) => {
+		["the account's own environment", { kind: "cloud" }, {}],
+		["a chosen environment", { kind: "cloud", environmentId: "environment-1" }, { cloudEnvironmentId: "environment-1" }],
+	])("reads the launch of an agent that runs in the provider's cloud, in %s", async (_label, worktree, chosen) => {
 		answer.receipt = cloudReceipt(worktree);
 		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toEqual({
 			interactionProfile: "structured_protocol",
 			...common,
+			...chosen,
 			worktree: { kind: "project_root" },
 		});
 	});

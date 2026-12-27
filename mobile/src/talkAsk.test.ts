@@ -9,6 +9,7 @@ import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
+import type { ModelOfferPress } from "./modelOfferPresses";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { FaultChoices, FaultChoiceState } from "./faultChoices";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -134,6 +135,17 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 	beforeEach(() => vi.useFakeTimers({ now }));
 	afterEach(() => vi.useRealTimers());
 
+	it("never shows its buttons beside those of another model (#4621)", () => {
+		const both = {
+			recoveryFault: { cause: "connection_lost", attemptId: "attempt-both" },
+			goOnWithModel: { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" },
+		};
+		const buttons = (state: string) =>
+			[...(card(state, both, { of: () => undefined, choose: vi.fn() })?.querySelectorAll("button") ?? [])].map((each) => each.textContent);
+		expect(buttons("waiting")).toEqual([t("agents.recovery.goOnNow"), t("agents.recovery.leaveStopped")]);
+		expect(buttons("error")).toEqual([t("agents.chat.recovery.goOnWithModel", { model: "Gemini 4 Neon" })]);
+	});
+
 	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[]) => {
 		const hub: HubSessions = {
 			hubId: "qa-hub",
@@ -149,6 +161,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 				open: vi.fn(),
 				answer: vi.fn(),
 				faultChoices: () => faultChoices,
+				modelOffer: ({ view }) => view.goOnWithModel && { moving: false, run: vi.fn() },
 			},
 			{ key: talkKey("cut") },
 		);
@@ -523,6 +536,46 @@ describe("a failed turn in the conversation (#4290)", () => {
 		} finally {
 			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
 		}
+	});
+
+	it.each(["chat", "terminal"])("goes on with the model its computer offers a %s agent, before another account (#4621)", (kind) => {
+		const offer = { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		const patch = { limitResetsAtMs: Date.now() + 3_600_000, goOnWithModel: offer };
+		const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+		const { card } = kind === "chat"
+			? draw(chatAgent(patch), limit)
+			: draw(agent("errs", "error", { presentation: patch as never }));
+		if (!card) throw new Error("no card");
+		const run = vi.fn();
+		// A card drawn new takes no press for a moment.
+		vi.useFakeTimers();
+		placeWaits([card], { keys: { cards: [], answers: {} }, folders: { cards: [], answers: {} } });
+		const drawn = (press?: Partial<ModelOfferPress>) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount: () => () => {}, modelOffer: () => press && { moving: false, run, ...press } });
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			return {
+				node,
+				says: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])],
+			};
+		};
+		const offered = drawn({});
+		expect(offered.node?.classList).toContain("talk-ask--limit");
+		expect(offered.says[0]).toBe(t("agents.chat.turnFailure.groupLimit", { model: offer.group }));
+		expect(offered.says[1]).toContain("Resets ");
+		expect(offered.buttons.map((each) => each.textContent)).toEqual([t("agents.chat.recovery.goOnWithModel", { model: offer.name }), t("account.action")]);
+		offered.buttons[0]?.click();
+		expect(run).toHaveBeenCalledOnce();
+
+		const moving = drawn({ moving: true }).buttons;
+		expect(moving.map((each) => [each.textContent, each.disabled])).toEqual([
+			[t("agents.chat.recovery.goOnWithModelMoving", { model: offer.name }), true],
+			[t("account.action"), true],
+		]);
+		expect(drawn({ problem: "It didn't change" }).node?.querySelector("[role=alert]")?.textContent).toBe("It didn't change");
+		// No computer takes the press: the card is as it was without the offer.
+		expect(drawn().buttons.pop()?.textContent).toBe(t(kind === "chat" ? "talk.openChat" : "chat.openTerminal"));
+		vi.useRealTimers();
 	});
 
 	it("adds Dure's own words on a cloud's failure", () => {

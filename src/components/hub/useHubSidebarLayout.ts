@@ -58,6 +58,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
 	publishedWait,
@@ -153,6 +154,8 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// The limit that stopped each Chat agent, said only while it stands on it.
 	const chatLimits = useAgentAttention((state) => state.chatLimits);
+	// The model each of those can go on with (#4621).
+	const modelOffers = useModelOffers();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -277,6 +280,7 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => {
 			const { displayState } = stateOf(agent);
+			const failed = isFailedDisplayState(displayState);
 			return {
 				...publishedWait(
 					recoveryWaits[agent.id],
@@ -286,7 +290,8 @@ export function useHubSidebarLayoutForSpaces(
 				),
 				limitResetsAtMs:
 					matchedLimitResetMs(displayState, runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
-					(isFailedDisplayState(displayState) ? chatLimits[agent.id] : undefined),
+					(failed ? chatLimits[agent.id] : undefined),
+				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
@@ -295,7 +300,7 @@ export function useHubSidebarLayoutForSpaces(
 				recoveryPinned: recoveryKept[agent.id],
 			};
 		},
-		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
