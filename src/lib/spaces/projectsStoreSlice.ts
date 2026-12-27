@@ -17,7 +17,7 @@ import {
 } from "@/lib/spaces/projectAdd";
 import type { Project, SshHostConfig } from "@/types";
 
-export interface AddedServerProject {
+interface AddedServerProject {
 	readonly project: Project;
 	/** Why the server didn't take that the person trusts it, or null. */
 	readonly untrusted: UntrustedProject | null;
