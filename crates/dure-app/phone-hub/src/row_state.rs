@@ -43,19 +43,24 @@ pub struct FaultOver {
     pub terminal_epoch: String,
     pub attention_id: String,
     /// The agent was just told to go on, and its turn has yet to start.
-    /// Otherwise nothing goes on after the error by itself.
+    /// Otherwise nothing goes on after the error by itself: also when the
+    /// person left the agent stopped there, which stays an error as on the
+    /// desktop, though it alerts nobody.
     pub went_on: bool,
 }
 
 /// What recovery says of a failed turn, where it goes on by itself after a
 /// fault that passes (#4529).
 #[derive(Clone, Copy, Debug)]
-pub struct Fault<'a> {
+pub enum Fault<'a> {
     /// It waits to go on after one.
-    pub waits: bool,
-    pub over: Option<&'a FaultOver>,
-    /// How long the error has been seen, in milliseconds.
-    pub age_ms: u64,
+    Waits,
+    /// It does not, or not yet.
+    Recorded {
+        over: Option<&'a FaultOver>,
+        /// How long the error has been seen, in milliseconds.
+        age_ms: u64,
+    },
 }
 
 /// A row's state word, as the catalog spells it. Only words every phone
@@ -317,18 +322,21 @@ pub fn recovery_moves(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) 
 /// waits to go on after it, just told the agent to, or has not said yet, for
 /// the grace a sign-out gets too, whether it does.
 fn fault_held(reading: &Reading, fault: Option<Fault<'_>>) -> bool {
-    let Some(fault) = fault.filter(|_| reading.attention == AgentRuntimeAttention::Error) else {
+    if reading.attention != AgentRuntimeAttention::Error {
         return false;
-    };
-    let over = fault.over.filter(|over| {
-        over.terminal_epoch == reading.terminal_epoch
-            && Some(over.attention_id.as_str()) == reading.attention_id.as_deref()
-    });
-    fault.waits
-        || (reading.turn_failure == Some(AgentTurnFailure::ProviderError)
-            && over.map_or(fault.age_ms < SIGN_OUT_RECOVERY_GRACE_MS, |over| {
-                over.went_on
-            }))
+    }
+    match fault {
+        None => false,
+        Some(Fault::Waits) => true,
+        Some(Fault::Recorded { over, age_ms }) => {
+            let over = over.filter(|over| {
+                over.terminal_epoch == reading.terminal_epoch
+                    && Some(over.attention_id.as_str()) == reading.attention_id.as_deref()
+            });
+            reading.turn_failure == Some(AgentTurnFailure::ProviderError)
+                && over.map_or(age_ms < SIGN_OUT_RECOVERY_GRACE_MS, |over| over.went_on)
+        }
+    }
 }
 
 /// The sign-out episode `reading` shows, by its attention id: a running

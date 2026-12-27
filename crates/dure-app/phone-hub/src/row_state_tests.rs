@@ -90,10 +90,15 @@ fn a_row_shows_what_the_shared_table_says() {
                 .sign_out_move
                 .as_ref()
                 .map(|move_| (move_, step.sign_out_age_ms));
-            let fault = case.fault.as_ref().map(|fault| Fault {
-                waits: fault.waits,
-                over: fault.over.as_ref(),
-                age_ms: step.fault_age_ms,
+            let fault = case.fault.as_ref().map(|fault| {
+                if fault.waits {
+                    Fault::Waits
+                } else {
+                    Fault::Recorded {
+                        over: fault.over.as_ref(),
+                        age_ms: step.fault_age_ms,
+                    }
+                }
             });
             let shown = shows(&reading, sign_out, fault);
             let told = Expected {

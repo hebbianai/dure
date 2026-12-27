@@ -336,7 +336,7 @@ pub struct SessionPresentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_session_id: Option<String>,
     /// When the Agent's backend continues it by itself after its usage
-    /// limit resets, in Unix milliseconds, while recovery waits for that
+    /// limit resets or a passing fault, in Unix milliseconds, while recovery waits for that
     /// (`agent_recovery.waits`). The phone's shared needs-person authority
     /// then leaves its error out of Needs you. Absent while no wait is
     /// known, and from older desktops; an older phone ignores it.

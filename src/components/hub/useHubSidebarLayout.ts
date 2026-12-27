@@ -59,6 +59,7 @@ import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionH
 import { useSpaces } from "@/components/spaces/useSpaces";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
+	publishedWait,
 	type SessionAgentRelation,
 	sessionPresentation,
 } from "@/lib/hub/sessionPresentation";
@@ -268,8 +269,12 @@ export function useHubSidebarLayoutForSpaces(
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
-			continuesAtMs: recoveryWaits[agent.id],
-			fault: recoveryFaults[agent.id],
+			...publishedWait(
+				recoveryWaits[agent.id],
+				recoveryFaults[agent.id],
+				runtimeStates[agent.sessionId]?.attention === "error",
+				Date.now(),
+			),
 			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
@@ -278,7 +283,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryFaults, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

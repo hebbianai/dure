@@ -127,12 +127,14 @@ impl Claude {
     async fn on_a_row(&self) -> (Option<u64>, Option<Option<String>>, Option<bool>) {
         let now = u64::try_from(now_ms().unwrap()).unwrap();
         let read = crate::phone_hub::recovery::recovery(self.state(), now).await;
-        let faults = read.faults.expect("recovery was read");
+        let over = read.faults_over.expect("recovery was read");
         let id = self.agent_id.as_str();
+        assert_eq!(read.continues_at_ms.get(id), None, "no usage limit");
+        let wait = read.fault_waits.get(id);
         (
-            read.continues_at_ms.get(id).copied(),
-            faults.waits.get(id).map(|fault| fault.cause.clone()),
-            faults.over.get(id).map(|over| over.went_on),
+            wait.and_then(|wait| wait.continues_at_ms),
+            wait.map(|wait| wait.fault.cause.clone()),
+            over.get(id).map(|over| over.went_on),
         )
     }
 

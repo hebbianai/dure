@@ -192,12 +192,15 @@ impl Rest {
 pub struct Recovery {
     /// Where recovery moves an expired sign-in to another account.
     pub sign_out_moves: HashMap<String, row_state::SignOutMove>,
-    /// When recovery continues the Agent by itself, in Unix milliseconds:
-    /// after its usage limit resets, or after a passing fault, unless that
-    /// waits for the provider to answer.
+    /// When the same account continues the Agent after its usage limit
+    /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
-    /// What it does after faults that pass; none when it could not be read.
-    pub faults: Option<Faults>,
+    /// The Agents that wait to go on by themselves after a passing fault
+    /// (#4529).
+    pub fault_waits: HashMap<String, FaultWait>,
+    /// The error each Agent's recovery was last done with; none when it
+    /// could not be read, and then no error waits for what recovery says.
+    pub faults_over: Option<HashMap<String, row_state::FaultOver>>,
     /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
     /// listing says it.
     pub resting_sessions: HashMap<SessionKey, Rest>,
@@ -205,13 +208,13 @@ pub struct Recovery {
     pub wait_for_leads: HashSet<String>,
 }
 
-/// Recovery's records of the passing faults it goes on after (#4529), by
-/// Agent id.
+/// A wait to go on after a passing fault.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Faults {
-    /// The Agents that wait to go on.
-    pub waits: HashMap<String, SessionRecoveryFault>,
-    pub over: HashMap<String, row_state::FaultOver>,
+pub struct FaultWait {
+    pub fault: SessionRecoveryFault,
+    /// When it goes on, in Unix milliseconds; none once that has passed, or
+    /// while it waits for the provider to answer.
+    pub continues_at_ms: Option<u64>,
 }
 
 impl Recovery {
@@ -802,16 +805,21 @@ impl WatchedRows {
                 .sign_out_moves
                 .get(&watched.agent_id)
                 .map(|move_| (move_, age_ms));
-            let faults = recovery
-                .faults
-                .as_ref()
-                .filter(|_| writes_api_errors(&row.provider_id));
-            let waits = faults.and_then(|faults| faults.waits.get(&watched.agent_id));
-            let fault = faults.map(|faults| row_state::Fault {
-                waits: waits.is_some(),
-                over: faults.over.get(&watched.agent_id),
-                age_ms,
-            });
+            // A wait listed for an agent whose turn finished since is over.
+            let fault_wait = recovery
+                .fault_waits
+                .get(&watched.agent_id)
+                .filter(|_| watched.reading.attention == AgentRuntimeAttention::Error);
+            let fault = match (fault_wait, &recovery.faults_over) {
+                (Some(_), _) => Some(row_state::Fault::Waits),
+                (None, Some(over)) if writes_api_errors(&row.provider_id) => {
+                    Some(row_state::Fault::Recorded {
+                        over: over.get(&watched.agent_id),
+                        age_ms,
+                    })
+                }
+                (None, _) => None,
+            };
             let shows = row_state::shows(&watched.reading, sign_out, fault);
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
@@ -825,8 +833,11 @@ impl WatchedRows {
                 } else {
                     watched.activity_at_ms
                 };
-            presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
-            presentation.recovery_fault = waits.cloned();
+            presentation.continues_at_ms = match fault_wait {
+                Some(wait) => wait.continues_at_ms,
+                None => recovery.continues_at_ms.get(&watched.agent_id).copied(),
+            };
+            presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
             presentation.waits_for_lead =
                 recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.

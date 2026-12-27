@@ -59,7 +59,7 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The person muted this agent's notifications, as its computer says. */
 	readonly notificationsMuted?: boolean;
 	/** When the computer's backend continues the agent by itself after its
-	 * usage limit resets, while it waits for that. */
+	 * usage limit resets or a passing fault, while it waits for that. */
 	readonly continuesAtMs?: number;
 	/** That it goes on by itself after a fault that passes (#4529), as its
 	 * computer says, and why it was cut off (`goesOnAfterFault`). */

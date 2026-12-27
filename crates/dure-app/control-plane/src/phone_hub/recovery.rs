@@ -2,9 +2,9 @@
 //! rows say it beside their state (`dure_phone_hub::watched_rows`,
 //! #1246 S4): where it moves an expired sign-in, and when the same account
 //! continues an agent after its usage limit resets or a passing fault
-//! (#4529). Beside them, since when an
-//! agent rests (#3928), as `agent_runtime.resting.list` says, and whose request
-//! is still its lead's to answer (`lead_wait.rs`). All are the backend's
+//! (#4529). Beside them, since when an agent rests (#3928), as
+//! `agent_runtime.resting.list` says, and whose request is still its lead's to
+//! answer (`lead_wait.rs`). All are the backend's
 //! records, not a Host's reading, read from the store as the recovery API
 //! lists them (`provider_recovery_api.rs`). The alert watch reads a
 //! sign-out's move from the same record, by the same rule and from the same
@@ -21,7 +21,7 @@ use dure_hub_protocol::catalog::SessionRecoveryFault;
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::{FaultOver, SignOutMove};
 use dure_phone_hub::seats::SessionKey;
-use dure_phone_hub::watched_rows::{Faults, Recovery, Rest};
+use dure_phone_hub::watched_rows::{FaultWait, Recovery, Rest};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -59,76 +59,62 @@ pub(crate) async fn recovery(state: &ServiceState, now_ms: u64) -> Recovery {
         .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
         .collect();
     let waits = state.store.agent_recovery_waits().await;
-    let faults = match &waits {
-        Ok(waits) => faults(state, waits, now).await,
+    let faults_over = match &waits {
+        Ok(waits) => faults_over(state, waits, now).await,
         Err(_) => None,
     };
-    let continues_at_ms = waits
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|wait| !wait.repairs_passing_fault || names_a_time(state, wait, now))
-        .filter_map(|wait| {
-            Some((
-                wait.agent_id.as_str().to_owned(),
-                u64::try_from(wait.resume_at_ms).ok()?,
-            ))
-        })
-        .collect();
+    let mut continues_at_ms = HashMap::new();
+    let mut fault_waits = HashMap::new();
+    for wait in waits.unwrap_or_default() {
+        let agent_id = wait.agent_id.as_str().to_owned();
+        if wait.repairs_passing_fault {
+            fault_waits.insert(agent_id, fault_wait(state, &wait, now));
+        } else if let Ok(at) = u64::try_from(wait.resume_at_ms) {
+            continues_at_ms.insert(agent_id, at);
+        }
+    }
     Recovery {
         sign_out_moves,
         continues_at_ms,
-        faults,
+        fault_waits,
+        faults_over,
         ..Recovery::default()
     }
 }
 
-/// Whether `wait`, after a passing fault, is over at a known time. Past it,
-/// it waits for the provider to answer.
-fn names_a_time(state: &ServiceState, wait: &AgentRecoveryWaitV1, now_ms: i64) -> bool {
-    let unreached = state
-        .native_limits
-        .fault(&wait.agent_id)
-        .is_some_and(|fault| fault.unreached);
-    !unreached && wait.resume_at_ms > now_ms
+fn fault_wait(state: &ServiceState, wait: &AgentRecoveryWaitV1, now_ms: i64) -> FaultWait {
+    let fault = state.native_limits.fault(&wait.agent_id);
+    let unreached = fault.as_ref().is_some_and(|fault| fault.unreached);
+    FaultWait {
+        continues_at_ms: u64::try_from(wait.resume_at_ms)
+            .ok()
+            .filter(|_| !unreached && wait.resume_at_ms > now_ms),
+        fault: SessionRecoveryFault {
+            cause: fault
+                .and_then(|fault| fault.cause)
+                .map(|cause| cause.as_str().to_owned()),
+        },
+    }
 }
 
-async fn faults(
+async fn faults_over(
     state: &ServiceState,
     waits: &[AgentRecoveryWaitV1],
     now_ms: i64,
-) -> Option<Faults> {
+) -> Option<HashMap<String, FaultOver>> {
     let over = passing_fault::over(state, waits, now_ms).await.ok()?;
-    Some(Faults {
-        waits: waits
-            .iter()
-            .filter(|wait| wait.repairs_passing_fault)
-            .map(|wait| {
-                let cause = state
-                    .native_limits
-                    .fault(&wait.agent_id)
-                    .and_then(|fault| fault.cause)
-                    .map(|cause| cause.as_str().to_owned());
-                (
-                    wait.agent_id.as_str().to_owned(),
-                    SessionRecoveryFault { cause },
-                )
-            })
-            .collect(),
-        over: over
-            .into_iter()
-            .map(|over| {
-                let went_on = over.went_on();
-                (
-                    over.agent_id.as_str().to_owned(),
-                    FaultOver {
-                        terminal_epoch: over.terminal_epoch,
-                        attention_id: over.attention_id,
-                        went_on,
-                    },
-                )
-            })
-            .collect(),
-    })
+    let named = over.into_iter().map(|over| {
+        let went_on = over.went_on();
+        (
+            over.agent_id.as_str().to_owned(),
+            FaultOver {
+                terminal_epoch: over.terminal_epoch,
+                attention_id: over.attention_id,
+                went_on,
+            },
+        )
+    });
+    Some(named.collect())
 }
 
 /// The terminal Sessions whose Agent rests. Empty when the store cannot be
