@@ -255,13 +255,14 @@ it.each([
 	["unconfirmed_server", "asksFirst", "hasn't confirmed that this is Windows", "Open Servers"],
 	["shared_folder", "asksEach", "Other accounts on Windows"],
 	["home_folder", "asksEach", "never trusts a home folder"],
-	["failed", "mayAsk", "that you trust this folder. The clocks differ."],
+	["late_answer", "asksFirst", "Check the clock, then add the project again."],
+	["failed", "mayAsk", "Dure couldn't finish recording on Windows"],
 ])("%s: says when agents ask, why, and leads on where Settings helps (#4448)", async (reason, asks, why, leadsOn?: string) => {
 	const before = currentLang();
 	setLang("en");
 	try {
 		mocks.invoke.mockResolvedValue(listing("/srv/cedar"));
-		const untrusted = { reason, profileId: "box", details: "The clocks differ." };
+		const untrusted = { reason, profileId: "box" };
 		mocks.addServerProject.mockResolvedValue({ project: { id: "chosen", path: "/srv/cedar" }, untrusted });
 		render(<AddRemoteProjectDialog hostId="windows" onClose={vi.fn()} />);
 		await tick();

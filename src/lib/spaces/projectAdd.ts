@@ -14,7 +14,7 @@ import {
 import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
 import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
-import { goesByOtherApp, refusalDetails, unpinnedServer } from "@/lib/settings/serverPhones";
+import { goesByOtherApp, unpinnedServer } from "@/lib/settings/serverPhones";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
 import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
 import type { Project, SshHostConfig } from "@/types";
@@ -212,6 +212,7 @@ export async function createLocalProject(path: string): Promise<Project> {
 export type ProjectTrustRefusal =
 	| "other_app"
 	| "unconfirmed_server"
+	| "late_answer"
 	| "no_host_key"
 	| "older_server"
 	| "other_window"
@@ -223,11 +224,10 @@ export interface UntrustedProject {
 	readonly reason: ProjectTrustRefusal;
 	/** The server's Dure backend, where it is known. */
 	readonly profileId?: string;
-	/** What went wrong, where no other reason fits. */
-	readonly details?: string;
 }
 
 const TRUST_REFUSALS: Readonly<Record<string, ProjectTrustRefusal>> = {
+	folder_trust_answer_expired: "late_answer",
 	folder_trust_folder_shared: "shared_folder",
 	folder_trust_home_folder: "home_folder",
 	backend_transport_capability_missing: "older_server",
@@ -261,7 +261,6 @@ export async function trustAddedServerProject(
 		return null;
 	} catch (error) {
 		console.error("[project trust]", project.sshHostId, error);
-		const reason = trustRefusal(error);
-		return { reason, profileId, ...(reason === "failed" && { details: refusalDetails(error) }) };
+		return { reason: trustRefusal(error), profileId };
 	}
 }

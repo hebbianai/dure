@@ -242,7 +242,7 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 
 	// The project stays where the answer isn't taken, and it is said why.
 	const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-	for (const [code, reason, details] of [
+	for (const [code, reason] of [
 		["folder_trust_other_app", "other_app"],
 		["folder_trust_folder_shared", "shared_folder"],
 		["folder_trust_home_folder", "home_folder"],
@@ -251,12 +251,13 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 		["backend_transport_capability_missing", "older_server"],
 		["backend_transport_host_key_not_pinned", "no_host_key"],
 		["full_window_required", "other_window"],
-		["folder_trust_answer_expired", "failed", "refused (folder_trust_answer_expired)"],
+		["folder_trust_answer_expired", "late_answer"],
+		["backend_transport_timeout", "failed"],
 	]) {
 		trustServerProjectsMock.mockRejectedValueOnce({ code, message: "refused" });
 		expect(await host.state.addServerProject("box", "/srv/repo")).toEqual({
 			project: registered,
-			untrusted: { reason, profileId: "box-backend", details },
+			untrusted: { reason, profileId: "box-backend" },
 		});
 	}
 	logged.mockRestore();

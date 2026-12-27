@@ -29,7 +29,7 @@ function whenAsked(reason: ProjectTrustRefusal): string {
 	return t("ssh.projectUntrusted.asksFirst");
 }
 
-function reasonText({ reason, details = "" }: UntrustedProject, server: string): string {
+function reasonText(reason: ProjectTrustRefusal, server: string): string {
 	switch (reason) {
 		case "other_app":
 			return t("ssh.projectUntrusted.otherApp", {
@@ -37,6 +37,8 @@ function reasonText({ reason, details = "" }: UntrustedProject, server: string):
 				trust: t("agents.folderTrust.trust"),
 				replace: t("agents.folderTrust.replace"),
 			});
+		case "late_answer":
+			return t("ssh.projectUntrusted.lateAnswer", { server });
 		case "other_window":
 			return t("ssh.projectUntrusted.otherWindow");
 		case "no_host_key":
@@ -50,7 +52,7 @@ function reasonText({ reason, details = "" }: UntrustedProject, server: string):
 		case "unconfirmed_server":
 			return t("ssh.projectUntrusted.unconfirmedServer", { server });
 		case "failed":
-			return t("ssh.projectUntrusted.failed", { server, error: details });
+			return t("ssh.projectUntrusted.failed", { server });
 	}
 }
 
@@ -59,7 +61,7 @@ function reasonText({ reason, details = "" }: UntrustedProject, server: string):
 export function UntrustedProjectDialog({
 	server,
 	folder,
-	untrusted,
+	untrusted: { reason, profileId },
 	onDone,
 	onLeave,
 }: {
@@ -70,7 +72,6 @@ export function UntrustedProjectDialog({
 	/** Done, and out of what is under the dialog too, to show Settings. */
 	onLeave: () => void;
 }) {
-	const { reason, profileId } = untrusted;
 	return (
 		<Dialog open onOpenChange={(open) => !open && onDone()}>
 			<DialogContent dismiss="none" className="sm:max-w-md">
@@ -82,7 +83,7 @@ export function UntrustedProjectDialog({
 					<p>
 						<FilePath path={visiblePath(folder)} className="text-xs text-muted-foreground" />
 					</p>
-					<p className="break-words">{reasonText(untrusted, server)}</p>
+					<p className="break-words">{reasonText(reason, server)}</p>
 				</div>
 				<DialogFooter>
 					{MENDED_IN_SETTINGS.has(reason) && (
