@@ -44,6 +44,16 @@ describe("buildWorkNewRunSummary", () => {
 		]);
 	});
 
+	it("says that the cloud is used if possible, beside what this computer would use", () => {
+		expect(
+			buildWorkNewRunSummary(baseInput({ provider: "codex", cloudIfPossible: true, model: "gpt" })).map(({ key, text }) => [key, text]),
+		).toEqual([
+			["host", t("work.place.ifPossible", { name: "Codex Cloud" })],
+			["provider", PROVIDERS.codex.label],
+			["model", "gpt"],
+		]);
+	});
+
 	it("keeps the host visible when remote hosts are configured or a remote host is selected", () => {
 		expect(buildWorkNewRunSummary(baseInput({ hasRemoteHosts: true }))).toEqual(
 			[
