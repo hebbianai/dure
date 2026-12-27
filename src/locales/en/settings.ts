@@ -13,6 +13,7 @@ export const settingsEnglishTranslations = {
 	"settings.nav.textSize": "Text size",
 	"settings.nav.rings": "Usage rings",
 	"settings.nav.serverMessages": "Server message permissions",
+	"settings.nav.keyword.portForwarding": "Port forwarding",
 	"settings.recovery.moveUp": "Move {account} up",
 	"settings.recovery.moveDown": "Move {account} down",
 	"settings.recovery.orderHint": "New agents and automatic recovery first use the account whose usage would be lost soonest. An account whose weekly limit for one model is used up still goes first for agents on other models. The order here breaks ties and sorts accounts with unknown usage. Automatic recovery stops when no allowed account is available.",

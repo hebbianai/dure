@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "文字サイズ",
 	"settings.nav.rings": "使用量リング",
 	"settings.nav.serverMessages": "サーバーのメッセージ権限",
+	"settings.nav.keyword.portForwarding": "ポートフォワーディング",
 	"settings.recovery.moveUp": "{account}を上へ",
 	"settings.recovery.moveDown": "{account}を下へ",
 	"settings.recovery.orderHint": "新しいエージェントと自動復旧は、残りの使用量が最も早く失われるアカウントから使います。あるモデルの週間上限に達したアカウントも、ほかのモデルのエージェントには先に使われます。ここの順番は、同じ条件のときと使用量が不明なアカウントに使われます。許可したアカウントがどれも使えないとき、自動復旧は止まります。",

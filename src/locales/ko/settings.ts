@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "글자 크기",
 	"settings.nav.rings": "사용량 링",
 	"settings.nav.serverMessages": "서버 메시지 권한",
+	"settings.nav.keyword.portForwarding": "포트 포워딩",
 	"settings.recovery.moveUp": "{account} 위로 이동",
 	"settings.recovery.moveDown": "{account} 아래로 이동",
 	"settings.recovery.orderHint": "새 에이전트와 자동 복구는 남은 사용량이 가장 먼저 사라질 계정부터 씁니다. 한 모델의 주간 한도를 다 쓴 계정도 다른 모델을 쓰는 에이전트에게는 먼저 쓰입니다. 여기 순서는 조건이 같을 때와 사용량을 모르는 계정에 적용됩니다. 허용한 계정을 모두 쓸 수 없으면 자동 복구가 멈춥니다.",

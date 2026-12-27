@@ -7,10 +7,12 @@ import {
 	type AppCommandUnavailable,
 	appCommandApplies,
 	appCommandSpaceTargets,
+	appCommandSshHostTargets,
 	appCommandViewTargets,
 	appCommands,
 	type PlainAppCommandId,
 	type SpaceCommandId,
+	type SshHostCommandId,
 	type ViewCommandId,
 } from "@/lib/commands/appCommands";
 import { t } from "@/lib/i18n";
@@ -105,6 +107,25 @@ function viewCommandItems(
 	}));
 }
 
+/** One row per registered SSH host so users can open its terminal directly from ⌘P. */
+function sshHostCommandItems(
+	command: AppCommand,
+	context: AppCommandContext,
+): NativeSearchItem[] {
+	return appCommandSshHostTargets(context).map((host) => ({
+		id: `command:app:${command.id}:${host.id}`,
+		kind: "command",
+		title: t(command.title, { name: host.name }),
+		detail: host.address,
+		keywords: [...commandKeywords(command), host.name, host.address],
+		action: {
+			type: "app-command",
+			command: command.id as SshHostCommandId,
+			hostId: host.id,
+		},
+	}));
+}
+
 export function appCommandSearchItems(
 	context: AppCommandContext,
 	overrides: ShortcutOverrides,
@@ -119,11 +140,13 @@ export function appCommandSearchItems(
 				? spaceCommandItems(command, command.perSpace, context)
 				: command.perView
 					? viewCommandItems(command, context)
-					: [
-						commandItem(
-							command,
-							command.shortcutId ? keysById.get(command.shortcutId) : undefined,
-						),
-					],
+					: command.perSshHost
+						? sshHostCommandItems(command, context)
+						: [
+							commandItem(
+								command,
+								command.shortcutId ? keysById.get(command.shortcutId) : undefined,
+							),
+						],
 		);
 }

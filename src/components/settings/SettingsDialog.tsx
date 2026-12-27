@@ -5,6 +5,7 @@ import { PageTitle } from "./PageTitle";
 import { AppUpdatesSection } from "./AppUpdatesSection";
 import { AgentSettings, InterfaceSettings } from "./GeneralPage";
 import { EnvironmentsPage } from "./EnvironmentsPage";
+import { SshHostsSection } from "./SshHostsSection";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
@@ -410,6 +411,7 @@ export function SettingsDialog({
                   ) : (
                     <PageTitle title={t("settings.nav.servers")} />
                   )}
+                  <SshHostsSection first={!backends} onClose={onClose} />
                   <div data-section="environments" className="flex flex-col gap-6"><EnvironmentsPage onClose={onClose} /></div>
                 </>
               )}

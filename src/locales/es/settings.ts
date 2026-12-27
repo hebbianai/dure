@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "Tamaño del texto",
 	"settings.nav.rings": "Anillos de uso",
 	"settings.nav.serverMessages": "Permisos de mensajes del servidor",
+	"settings.nav.keyword.portForwarding": "Reenvío de puertos",
 	"settings.recovery.moveUp": "Subir {account}",
 	"settings.recovery.moveDown": "Bajar {account}",
 	"settings.recovery.orderHint": "Los agentes nuevos y la recuperación automática usan primero la cuenta cuyo uso se perdería antes. Una cuenta con el límite semanal de un modelo agotado sigue yendo primero para los agentes con otros modelos. Este orden resuelve empates y ordena las cuentas de uso desconocido. La recuperación automática se detiene cuando no hay ninguna cuenta permitida disponible.",
