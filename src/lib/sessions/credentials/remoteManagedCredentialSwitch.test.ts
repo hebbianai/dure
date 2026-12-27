@@ -71,6 +71,8 @@ import {
 	requestRemoteManagedBuildRehost,
 	requestRemoteManagedCredentialSwitch,
 } from "@/lib/sessions/credentials/remoteManagedCredentialSwitch";
+import { t } from "@/lib/i18n";
+import * as toast from "@/lib/toast";
 import { useStore } from "@/store";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
@@ -465,6 +467,21 @@ describe("remote managed credential switch", () => {
 		await requestRemoteManagedBuildRehost("agent-1");
 		expect(mocks.rehost).toHaveBeenCalledOnce();
 		expectFieldsTheRehostCommandAccepts(mocks.rehost.mock.calls[0]?.[0]);
+	});
+
+	it("says when an older server could not keep the model and effort", async () => {
+		const said = vi.spyOn(toast, "showToast").mockReturnValue(1);
+		mocks.rehost.mockResolvedValueOnce({
+			...replacementReceipt(),
+			launchReference: "codex-source",
+			settingsNotKept: true,
+		});
+		await requestRemoteManagedBuildRehost("agent-1");
+		expect(useStore.getState().agents[0].sessionId).toBe("session-replacement");
+		expect(said.mock.calls.map(([text]) => text)).toEqual([
+			t("agents.restart.settingsNotKept"),
+		]);
+		said.mockRestore();
 	});
 
 	it("commits an accepted native result without overwriting a pane changed during dispatch", async () => {

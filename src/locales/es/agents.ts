@@ -952,6 +952,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "Finalizar reinicio",
 	"agents.restart.checkFailed": "Dure no pudo comprobar si el reinicio sigue en curso. Inténtalo de nuevo.",
 	"agents.restart.finishFailed": "No se pudo finalizar el reinicio: {error}",
+	"agents.restart.settingsNotKept": "El Dure de este servidor es anterior y no puede conservar el modelo y el esfuerzo de un agente. Compruébalos en el agente reiniciado.",
 	"agents.keepAwake.on": "Mantener activo",
 	"agents.keepAwake.off": "Permitir reposo",
 	"agents.keepAwake.failed": "No se pudo cambiar si {name} permanece activo. Inténtalo de nuevo.",

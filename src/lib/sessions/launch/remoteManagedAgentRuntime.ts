@@ -31,6 +31,7 @@ import {
 } from "@/lib/sessions/launch/remoteManagedAgentLifecycle";
 import { sameManagedCreateSource } from "@/lib/sessions/managed/managedCreateSourceCas";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
+import { noticeSettingsNotKept } from "@/lib/sessions/managed/settingsNotKeptNotice";
 import { useStore } from "@/store";
 import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
 
@@ -309,6 +310,7 @@ export async function advanceRemoteManagedAgentRuntime(
 			default:
 				return assertNeverManagedCreateAdvanceResolution(resolution);
 		}
+		noticeSettingsNotKept(receipt);
 		const initialPromptDigest =
 			options.initialPrompt && receipt.initialPromptAccepted
 				? (await computePromptIdentity(options.initialPrompt)).promptDigest

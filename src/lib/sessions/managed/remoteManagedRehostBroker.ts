@@ -8,6 +8,7 @@ import {
 	remoteHmuxManagedRehostReconcile,
 } from "@/lib/ipc";
 import { shortManagedRuntimeDigest } from "@/lib/sessions/managed/managedAgentRuntimeState";
+import { noticeSettingsNotKept } from "@/lib/sessions/managed/settingsNotKeptNotice";
 import {
 	type RemoteHmuxManagedPaneBindingV1,
 	remoteHmuxManagedBinding,
@@ -201,5 +202,6 @@ export async function executeRemoteManagedRehostBroker(
 			receipt = completed;
 		}
 	}
+	noticeSettingsNotKept(receipt);
 	return projectReceipt(request, receipt);
 }

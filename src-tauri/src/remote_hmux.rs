@@ -658,6 +658,9 @@ pub(crate) struct RemoteHmuxManagedRehostReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     launch_reference: Option<String>,
     replayed: bool,
+    /// The server's Hmux was too old to say what the conversation ran on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    settings_not_kept: bool,
     source_stop_receipt: RemoteHmuxManagedRehostStopReceipt,
     replacement: ManagedRehostTargetReceipt,
 }
@@ -700,6 +703,7 @@ impl From<&ManagedStopReceipt> for RemoteHmuxManagedRehostStopReceipt {
 fn resolve_remote_managed_rehost_receipt(
     receipt: ManagedRehostReceipt,
     bridge_nonce: String,
+    settings_not_kept: bool,
 ) -> Result<RemoteHmuxManagedRehostReceipt, String> {
     let replacement = ManagedRehostTargetReceipt::from_rehost(&receipt)
         .map_err(|error| format!("remote_hmux_managed_rehost_receipt_invalid: {error}"))?;
@@ -710,6 +714,7 @@ fn resolve_remote_managed_rehost_receipt(
         conversation_id,
         launch_reference: receipt.launch_reference().map(str::to_string),
         replayed: receipt.replayed(),
+        settings_not_kept,
         source_stop_receipt: receipt.source_stop_receipt().into(),
         replacement,
     })
@@ -1344,6 +1349,7 @@ struct RemoteManagedCreateProjection {
     workspace_id: String,
     provider_id: String,
     initial_prompt_accepted: bool,
+    settings_not_kept: bool,
 }
 
 struct PreparedRemoteManagedCreate {
@@ -1440,11 +1446,13 @@ fn remote_managed_create_plan(
 }
 
 /// Goes on with the model and effort of the conversation `request` resumes,
-/// unless it selects its own or forks (#4526). True when it now selects them.
+/// unless it selects its own or forks (#4526). True when it now selects them;
+/// `not_kept` when the server's Hmux is too old to say what they were.
 fn select_resumed_settings(
     account_ssh: &ssh::SshOptions,
     runtime: &crate::remote_hmux_install::RemoteHmuxRuntimeLocation,
     request: &mut RemoteHmuxManagedCreateCommand,
+    not_kept: &mut bool,
 ) -> Result<bool, String> {
     let chosen = request
         .launch_options
@@ -1456,7 +1464,7 @@ fn select_resumed_settings(
     if chosen || request.fork_source_conversation_id.is_some() {
         return Ok(false);
     }
-    let (model, effort) = remote_resume_settings::selection(
+    let selection = remote_resume_settings::selection(
         account_ssh,
         runtime,
         ResumedSession {
@@ -1467,6 +1475,8 @@ fn select_resumed_settings(
         },
         remote_resume_settings::Restart::Create,
     )?;
+    *not_kept = selection.is_none();
+    let (model, effort) = selection.unwrap_or_default();
     if model.is_none() && effort.is_none() {
         return Ok(false);
     }
@@ -1488,6 +1498,7 @@ fn prepare_remote_managed_create(
         workspace_id: request.workspace_id.clone(),
         provider_id: request.provider_id.clone(),
         initial_prompt_accepted,
+        settings_not_kept: false,
     };
     Ok(PreparedRemoteManagedCreate {
         catalog_target,
@@ -1512,7 +1523,12 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         mut expected,
     } = prepared;
     let provisioned = crate::remote_hmux_install::ensure(app, &account_ssh)?;
-    if select_resumed_settings(&account_ssh, provisioned.runtime(), &mut request)? {
+    if select_resumed_settings(
+        &account_ssh,
+        provisioned.runtime(),
+        &mut request,
+        &mut expected.settings_not_kept,
+    )? {
         (launch_plan, expected.initial_prompt_accepted) = remote_managed_create_plan(&request)?;
     }
     let provider_state_environment = prepare_remote_provider_state_environment(
@@ -1689,6 +1705,9 @@ fn project_remote_managed_create_receipt(
             ManagedCreateOutcome::Reused => "reused",
         },
         initial_prompt_accepted: expected.initial_prompt_accepted,
+        // A session that ran already lost nothing.
+        settings_not_kept: expected.settings_not_kept
+            && receipt.outcome() == ManagedCreateOutcome::Created,
         session: session.into(),
     })
 }
@@ -1792,7 +1811,7 @@ pub(crate) async fn remote_hmux_managed_rehost_reconcile(
                 Err(RemoteManagedRehostError::IntentNotFound(_)) => return Ok(None),
                 Err(error) => return Err(format!("{}: {error}", error.code())),
             };
-        resolve_remote_managed_rehost_receipt(receipt, request.bridge_nonce).map(Some)
+        resolve_remote_managed_rehost_receipt(receipt, request.bridge_nonce, false).map(Some)
     })
     .await
     .map_err(|error| format!("remote_hmux_managed_rehost_task_failed: {error}"))?
@@ -1826,6 +1845,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
         )
         .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))?;
         let provisioned = crate::remote_hmux_install::ensure(&app, &account_ssh)?;
+        let mut settings_not_kept = false;
         let receipt = crate::hmux::reconcile_managed_rehost_then_initiate(
             || {
                 match reconcile_managed_rehost_over_ssh(
@@ -1839,7 +1859,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
                 }
             },
             || {
-                let (model, effort) = match request.conversation_id.as_deref() {
+                let selection = match request.conversation_id.as_deref() {
                     Some(conversation_id) => remote_resume_settings::selection(
                         &account_ssh,
                         provisioned.runtime(),
@@ -1851,8 +1871,10 @@ pub(crate) async fn remote_hmux_managed_rehost(
                         },
                         remote_resume_settings::Restart::Replace,
                     )?,
-                    None => (None, None),
+                    None => Some((None, None)),
                 };
+                settings_not_kept = selection.is_none();
+                let (model, effort) = selection.unwrap_or_default();
                 let channel_epoch =
                     request.source_fence.channel_epoch.parse::<u64>().map_err(|_| {
                         "remote_hmux_managed_rehost_invalid: channel epoch is not an unsigned integer"
@@ -1963,7 +1985,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     .map_err(|error| format!("{}: {error}", error.code()))
             },
         )?;
-        resolve_remote_managed_rehost_receipt(receipt, request.bridge_nonce)
+        resolve_remote_managed_rehost_receipt(receipt, request.bridge_nonce, settings_not_kept)
     })
     .await
     .map_err(|error| format!("remote_hmux_managed_rehost_task_failed: {error}"))?
@@ -2199,6 +2221,7 @@ mod tests {
                 workspace_id: command.workspace_id,
                 provider_id: command.provider_id,
                 initial_prompt_accepted: false,
+                settings_not_kept: false,
             },
         )
     }

@@ -953,6 +953,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.restart.finish": "Finish restart",
 	"agents.restart.checkFailed": "Dure couldn't check whether the restart is still running. Try again.",
 	"agents.restart.finishFailed": "The restart couldn't finish: {error}",
+	"agents.restart.settingsNotKept": "The Dure on this server is older and can't keep an agent's model and effort. Check them on the restarted agent.",
 	"agents.keepAwake.on": "Keep awake",
 	"agents.keepAwake.off": "Allow to rest",
 	"agents.keepAwake.failed": "Couldn't change whether {name} stays awake. Try again.",

@@ -951,6 +951,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "다시 시작 마치기",
 	"agents.restart.checkFailed": "다시 시작이 아직 진행 중인지 확인하지 못했습니다. 다시 시도하세요.",
 	"agents.restart.finishFailed": "다시 시작을 마치지 못했습니다: {error}",
+	"agents.restart.settingsNotKept": "이 서버의 Dure가 이전 버전이라 에이전트의 모델과 추론 강도를 유지하지 못했습니다. 다시 시작한 에이전트에서 확인하세요.",
 	"agents.keepAwake.on": "계속 깨워 두기",
 	"agents.keepAwake.off": "쉬어도 되게 하기",
 	"agents.keepAwake.failed": "{name} 에이전트를 깨워 둘지 바꾸지 못했습니다. 다시 시도하세요.",

@@ -26,14 +26,16 @@ pub(crate) enum Restart {
     Replace,
 }
 
-/// Fails, before any session changed, when the server can't be
-/// asked: the agent would otherwise start on another model without a word.
+/// `None` when the server's Hmux is too old to say: the restart then goes on
+/// without them, and the app says so (#4526). Fails, before any session
+/// changed, when the server can't be asked: the agent would otherwise start on
+/// another model without a word.
 pub(crate) fn selection(
     opts: &crate::ssh::SshOptions,
     runtime: &RemoteHmuxRuntimeLocation,
     resumed: ResumedSession<'_>,
     restart: Restart,
-) -> Result<Selection, String> {
+) -> Result<Option<Selection>, String> {
     selection_with(runtime, resumed, restart, |command| {
         crate::ssh::exec_once(opts, command)
     })
@@ -44,9 +46,9 @@ fn selection_with(
     resumed: ResumedSession<'_>,
     restart: Restart,
     exec: impl FnOnce(&str) -> Result<crate::ssh::ExecResult, String>,
-) -> Result<Selection, String> {
+) -> Result<Option<Selection>, String> {
     if !records_turn_settings(resumed.provider_id) {
-        return Ok((None, None));
+        return Ok(Some((None, None)));
     }
     let unavailable = |detail: &str| format!("remote_hmux_resume_settings_unavailable: {detail}");
     let provider =
@@ -60,12 +62,15 @@ fn selection_with(
         &format!("--conversation={}", resumed.conversation_id),
     ]);
     let result = exec(&command).map_err(|error| unavailable(&error))?;
+    if result.code == 2 && result.stderr.contains("unrecognized subcommand") {
+        return Ok(None);
+    }
     if result.code != 0 {
         return Err(unavailable(result.stderr.trim()));
     }
     let answer: ResumeSettings = serde_json::from_str(result.stdout.trim())
         .map_err(|error| unavailable(&error.to_string()))?;
-    Ok(select(&provider, answer, restart))
+    Ok(Some(select(&provider, answer, restart)))
 }
 
 fn select(provider: &ProviderIdV1, answer: ResumeSettings, restart: Restart) -> Selection {
@@ -117,7 +122,8 @@ mod tests {
                 stderr: "broken".into(),
             })
         })
-        .map(|(model, effort)| {
+        .map(|selection| {
+            let (model, effort) = selection.expect("this server's Hmux can say");
             (
                 model.map(|model| model.as_str().to_owned()),
                 effort.map(|effort| effort.as_str().to_owned()),
@@ -154,6 +160,30 @@ mod tests {
         };
         assert_eq!(again(""), (None, None));
         assert_eq!(again(" '--model' 'opus'"), (Some("opus".into()), None));
+    }
+
+    #[test]
+    fn an_older_server_restarts_without_the_settings() {
+        let runtime = RemoteHmuxRuntimeLocation::fixture("/home/a", "/home/a/bin/hmux-runtime");
+        let resumed = ResumedSession {
+            workspace_id: "workspace",
+            session_id: "session",
+            provider_id: "claude",
+            conversation_id: "conversation",
+        };
+        for restart in [Restart::Create, Restart::Replace] {
+            let answer = selection_with(&runtime, resumed, restart, |_| {
+                Ok(crate::ssh::ExecResult {
+                    code: 2,
+                    stdout: String::new(),
+                    // As Hmux 0.3.84 answers.
+                    stderr: "error: unrecognized subcommand 'internal-resume-settings'\n\n\
+                             Usage: hmux [OPTIONS] <COMMAND>\n"
+                        .into(),
+                })
+            });
+            assert!(matches!(answer, Ok(None)));
+        }
     }
 
     #[test]
