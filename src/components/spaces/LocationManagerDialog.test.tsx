@@ -49,6 +49,7 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 
 import { LocationManagerDialog } from "@/components/spaces/LocationManagerDialog";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const projects: Project[] = [
 	{
@@ -93,6 +94,24 @@ describe("LocationManagerDialog", () => {
 		const result = await screen.findByText("/work/unseen");
 		fireEvent.click(result);
 		await waitFor(() => expect(mocks.addLocalProject).toHaveBeenCalledWith("/work/unseen"));
+	});
+
+	it("names the computer it connects to on Windows, whole, and does so on Enter", async () => {
+		setDesktopPlatform("windows");
+		mocks.invoke.mockImplementation(async (command: string) =>
+			command === "search_local_directories" ? [] : undefined);
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const field = screen.getByPlaceholderText(t("spaces.locations.searchPlaceholder"));
+		fireEvent.change(field, { target: { value: "\\\\files.example.com\\team" } });
+		const name = screen.getByText(/^\W?files\.example\.com\W?$/);
+		expect(name.parentElement?.textContent).toBe(
+			t("spaces.locations.searchServerHint", { server: "files.example.com" }),
+		);
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
+			"search_local_directories", expect.anything(),
+		));
+		expect(name.isConnected).toBe(false);
 	});
 
 	beforeEach(() => {

@@ -598,7 +598,7 @@ fn alert(kind: &str, agent: &str, episode: &str) -> (String, String, String) {
 
 /// Every case of the shared table, one pass a step, through the real watch:
 /// each episode the rule tells reaches the phone once, as its push kind. A
-/// case of recovery's sign-out move pins only what a row shows.
+/// case of what recovery does pins only what a row shows.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shared_table_through_the_watch() {
     let vectors: Value = serde_json::from_str(include_str!(
@@ -608,7 +608,7 @@ async fn the_shared_table_through_the_watch() {
     let mut watched = Watched::new().await;
     let cases = vectors["cases"].as_array().unwrap().iter();
     for (number, case) in cases
-        .filter(|case| case.get("signOutMove").is_none())
+        .filter(|case| case.get("signOutMove").is_none() && case.get("fault").is_none())
         .enumerate()
     {
         let name = format!("case-{number}");

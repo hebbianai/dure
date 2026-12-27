@@ -2169,6 +2169,25 @@ where
         self.launch_preparer.program_missing(provider)
     }
 
+    /// A suggestion must not create a generation marker or repair a
+    /// registration. Launch resolution repeats the identity check in full.
+    pub(crate) async fn inspect_launch_profile(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
+        let seen = self
+            .inspect_registration(provider, profile, AccountLookup::Registered)
+            .await
+            .map_err(|failure| failure.error)?;
+        Ok(seen.map(|entry| ResolvedProviderCredentialProfileV1 {
+            profile: entry.registration.profile,
+            directory: entry.directory.canonical_path,
+            directory_device: entry.directory.device,
+            directory_inode: entry.directory.inode,
+        }))
+    }
+
     /// Check the launch environment without preparing or copying any profile.
     pub(crate) async fn launch_sign_in(
         &self,
@@ -2176,7 +2195,7 @@ where
         profile: &AgentExecutionProfileV1,
         now: i64,
     ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
-        let resolved = self.resolve(provider, profile).await?;
+        let resolved = self.inspect_launch_profile(provider, profile).await?;
         let environment = native_provider_state_environment(provider, resolved.as_ref())?;
         Ok(self
             .launch_preparer

@@ -159,6 +159,7 @@ export function WorkNewRunLine({
 		hostName: host,
 		hasRemoteHosts: hosts.length > 0,
 		cloud: choices.cloud,
+		cloudIfPossible: choices.cloudIfPossible,
 		environmentName: environment?.name,
 		isRepo: state.isRepo,
 		checkout: state.checkout,
@@ -225,7 +226,13 @@ export function WorkNewRunLine({
 					)}
 					<RunChoice
 						label={t("work.new.computer")}
-						value={choices.cloud ? "place:cloud" : choices.hostId}
+						value={
+							choices.cloud
+								? "place:cloud"
+								: choices.cloudIfPossible
+									? "place:if_possible"
+									: choices.hostId
+						}
 						options={[
 							{ value: "", label: t("common.backend.thisComputer") },
 							...hosts.map((host) => ({ value: host.id, label: host.name })),
@@ -237,9 +244,20 @@ export function WorkNewRunLine({
 										},
 									]
 								: []),
+							...(cloud?.decidable
+								? [
+										{
+											value: "place:if_possible",
+											label: t("work.place.ifPossible", { name: cloud.name }),
+											description: t("work.place.otherwise"),
+										},
+									]
+								: []),
 						]}
 						onChange={(hostId) =>
-							hostId === "place:cloud"
+							hostId === "place:if_possible"
+								? change({ cloudIfPossible: true, hostId: null })
+								: hostId === "place:cloud"
 								? change({
 										cloud: { kind: "cloud" },
 										hostId: null,
@@ -247,8 +265,11 @@ export function WorkNewRunLine({
 										effort: null,
 										permission: "inherit",
 									})
-								: change({
+								: !hostId && choices.hostId === null
+									? change({ cloud: undefined, cloudIfPossible: undefined })
+									: change({
 										cloud: undefined,
+										cloudIfPossible: undefined,
 										hostId: hostId || null,
 										projectId: null,
 										folderPath: undefined,

@@ -47,6 +47,10 @@ vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 vi.mock("@/lib/ipc/dureAgentManager", () => ({
 	setAgentName: fixture.rename,
 }));
+vi.mock("./cloudPlace", async (original) => ({
+	...(await original<typeof import("./cloudPlace")>()),
+	chooseCloudPlace: (body: unknown) => fixture.request("agent_spawn.choose_place", body),
+}));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
 		status: fixture.status,
@@ -168,6 +172,57 @@ describe("New's account preview", () => {
 			.mockResolvedValueOnce(planned(fixed, own));
 		expect((await startNewAgent(fixed)).accountNotice).toMatchObject({
 			selected: null, chosen: null, suggestion: { from: null, id: "home" },
+		});
+	});
+
+	describe("the cloud if possible", () => {
+		const cloud = { kind: "cloud", environmentId: "ws~asenvcfg_saved" } as const;
+		const asked = (patch: Partial<StartNewAgentRequest> = {}) =>
+			request({ accountChoice: "app_selected", accountId: "work", folderPath: "/repo", cloudIfPossible: true, ...patch });
+		const operations = () => fixture.request.mock.calls.map(([operation]) => operation);
+		beforeEach(() => fixture.credential.mockResolvedValue(work));
+
+		it("starts once in the cloud with the login and environment that were checked", async () => {
+			const sent = asked();
+			fixture.request
+				.mockResolvedValueOnce({ ...cloud, executionProfile: home, leftPercent: 82 })
+				.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
+			const started = await startNewAgent(sent);
+			expect(operations()).toEqual(["agent_spawn.choose_place", "agent_spawn.start"]);
+			expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({ executionProfile: work, accountFixed: false });
+			expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: home, worktree: cloud });
+			expect(started).toMatchObject({ cloud: true, placeNotice: { place: { kind: "cloud", leftPercent: 82 }, account: "home" } });
+		});
+
+		it("keeps the place it chose when the first answer is lost", async () => {
+			const sent = asked();
+			fixture.request
+				.mockResolvedValueOnce({ ...cloud, executionProfile: home })
+				.mockRejectedValueOnce(new Error("lost"));
+			await expect(startNewAgent(sent)).rejects.toThrow();
+			expect(readNewAgentAttempt()?.prepared).toMatchObject({ chosenPlace: cloud, body: { worktree: cloud } });
+			fixture.request.mockClear();
+			fixture.request.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
+			await startNewAgent(sent);
+			expect(operations()).toEqual(["agent_spawn.start"]);
+		});
+
+		it("stays here when the check fails, and says so", async () => {
+			const sent = asked({ accountChoice: "fixed" });
+			fixture.request
+				.mockRejectedValueOnce(new Error("no answer"))
+				.mockResolvedValue(planned(sent, work));
+			const started = await startNewAgent(sent);
+			expect(started.cloud).toBeUndefined();
+			expect(started.placeNotice?.place).toEqual({ kind: "here", why: { reason: "unchecked" } });
+		});
+
+		it("asks nothing when what was picked keeps the task here", async () => {
+			const sent = asked({ accountChoice: "fixed", model: "gpt" });
+			fixture.request.mockResolvedValue(planned(sent, work));
+			const { placeNotice } = await startNewAgent(sent);
+			expect(operations()).not.toContain("agent_spawn.choose_place");
+			expect(placeNotice?.place).toEqual({ kind: "here", why: { reason: "picked", picked: ["model"] } });
 		});
 	});
 

@@ -724,7 +724,7 @@ impl crate::SqliteDomainStore {
     /// The second value says whether the winning observation was recent.
     pub async fn best_provider_for_launch(
         &self,
-        request: &AgentSpawnPreviewIntentV1,
+        request: Option<&AgentSpawnPreviewIntentV1>,
         rooms: &[ProviderLaunchRoomV1],
         now: i64,
     ) -> Result<Option<(usize, bool)>, DomainStoreErrorV1> {
@@ -760,9 +760,14 @@ impl crate::SqliteDomainStore {
                     .unwrap_or_default(),
                 None => Arrivals::default(),
             };
-            let parent = Run::Launch(request)
-                .parent_login_on(&mut connection, provider)
-                .await;
+            let parent = match request {
+                Some(request) => {
+                    Run::Launch(request)
+                        .parent_login_on(&mut connection, provider)
+                        .await
+                }
+                None => None,
+            };
             for (index, room) in readings {
                 if room
                     .account
