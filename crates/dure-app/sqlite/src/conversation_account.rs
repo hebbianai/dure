@@ -1,7 +1,7 @@
 //! Whether Dure moved a provider conversation to another account.
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1,
     DomainStoreErrorV1, ProviderIdV1,
 };
 use serde::de::DeserializeOwned;
@@ -12,6 +12,10 @@ use crate::error::{map_sqlx, serialization};
 const COMMITTED_TRANSITIONS: &str = "SELECT record_json FROM agent_runtime_transitions \
     WHERE state = 'committed' \
     AND json_extract(record_json, '$.intent.providerConversationRef') = ?1";
+/// The first change committed after an instant, by the revision it replaced.
+const LEFT_SINCE: &str = "SELECT record_json FROM agent_runtime_transitions \
+    WHERE agent_id = ?1 AND state = 'committed' AND updated_at_ms > ?2 \
+    ORDER BY json_extract(record_json, '$.intent.source.revision') LIMIT 1";
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
     WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
 
@@ -65,6 +69,45 @@ impl SqliteDomainStore {
             }
         }
         Ok(left)
+    }
+
+    /// The provider and login `agent_id` ran on at `at_ms`, such as when a
+    /// turn of it failed: what the first change committed since then left, or
+    /// what it runs on now when none was. No committed change is ever
+    /// removed, so this holds however often the Agent moved since. `None`
+    /// where it came to that login only later: the instant is from before this
+    /// Agent, in a conversation it resumed, or a native rehost, which keeps no
+    /// such record, replaced the login.
+    pub async fn agent_login_at(
+        &self,
+        agent_id: &AgentIdV1,
+        at_ms: i64,
+    ) -> Result<Option<(ProviderIdV1, AgentExecutionProfileV1)>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_login_at", error))?;
+        let left = sqlx::query_scalar::<_, String>(LEFT_SINCE)
+            .bind(agent_id.as_str())
+            .bind(at_ms)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_agent_login_at", error))?;
+        let selection = match left {
+            Some(record) => Some(
+                serde_json::from_str::<AgentRuntimeTransitionRecordV1>(&record)
+                    .map_err(|error| serialization("agent runtime transition", error))?
+                    .intent
+                    .source,
+            ),
+            None => {
+                crate::agent_runtime_transition::selection_on(&mut connection, agent_id).await?
+            }
+        };
+        Ok(selection
+            .filter(|selection| selection.updated_at_ms <= at_ms)
+            .map(|selection| (selection.provider_id, selection.execution_profile)))
     }
 
     async fn records_of<T: DeserializeOwned>(

@@ -1,6 +1,7 @@
-import { agentDisplayName, qualifiedAgentName } from "./client-registry.mjs";
+import { agentDisplayName } from "./client-registry.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
+import { calledNow } from "./run-agent-selection.mjs";
 import { namingProjection } from "./session-naming.mjs";
 
 // The Dure build each session's Host runs, against the build installed on the
@@ -68,8 +69,9 @@ const isLiveOffInstalled = (session) =>
  * Agent's turns where its backend can, or what it does instead. */
 function rehostPreview(agents) {
   const [agent] = agents;
-  return agents.length === 1 && agent.project && agentDisplayName(agent)
-    ? dureCommandLine(["hmux", "rehost", "--name", qualifiedAgentName(agent)])
+  const name = agent && calledNow({ givenName: agent.givenName, name: agentDisplayName(agent) });
+  return agents.length === 1 && agent.project && name
+    ? dureCommandLine(["hmux", "rehost", "--name", `${agent.project}/${name}`])
     : "dure hmux rehost --name <project/agent>";
 }
 

@@ -1010,7 +1010,7 @@ pub(super) async fn load_or_admit_with_activation(
         requested_at_ms,
         target_provider_id: target_provider,
     }
-    .continuing_turn_stopped_by(if activation == TargetActivation::OnNextStart {
+    .continuing_turn_stopped_by(if activation.defers_target() {
         None
     } else {
         stopped_turn

@@ -13,7 +13,7 @@
 //! view can show them beside the work still running. Whether the provider
 //! process is alive at all is the Host's fact, not this reader's: callers
 //! gate the list with it.
-use crate::transcript::bounded_suffix;
+use crate::transcript::{bounded_suffix, safe_id};
 use dure_provider_transcript::final_turn::claude_turn_ended;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -104,6 +104,15 @@ pub struct ScheduledPrompt {
     /// False for a job that fires once and is then deleted.
     pub recurring: bool,
     pub created_unix_ms: u64,
+}
+
+/// A Claude Code workflow run that was cut off when a previous session ended
+/// or stopped on an error before finishing: its run ID and optional workflow
+/// name, as `background_work` already reads them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CutOffWorkflow {
+    pub id: String,
+    pub label: Option<String>,
 }
 
 /// The wakeup a session set for itself with `ScheduleWakeup` and that has
@@ -202,6 +211,96 @@ pub fn read_claude_scheduled_prompts(
         now_unix_ms(),
         &Limits::default(),
     )
+}
+
+/// The workflows in `conversation_file` that were cut off when a previous
+/// session ended or stopped on an error: those started before the new session
+/// (`started_unix_ms`) that either never finished, were marked stopped at or
+/// after `cut_off_from_unix_ms` (as Claude Code reports unfinished background
+/// tasks on resume), or failed after the last completed turn.
+pub fn read_claude_cut_off_workflows(
+    conversation_file: &Path,
+    cut_off_from_unix_ms: u64,
+    started_unix_ms: u64,
+) -> Vec<CutOffWorkflow> {
+    read_claude_cut_off_workflows_at(
+        conversation_file,
+        cut_off_from_unix_ms,
+        started_unix_ms,
+        &Limits::default(),
+    )
+}
+
+pub(crate) fn read_claude_cut_off_workflows_at(
+    conversation_file: &Path,
+    cut_off_from_unix_ms: u64,
+    started_unix_ms: u64,
+    limits: &Limits,
+) -> Vec<CutOffWorkflow> {
+    let Some((tracked, finished, turn_finished_at)) =
+        with_scan(conversation_file, limits, |scan| {
+            (
+                scan.tracked
+                    .iter()
+                    .filter(|entry| entry.item.kind == BackgroundWorkKind::Workflow)
+                    .map(|entry| entry.item.clone())
+                    .collect::<Vec<_>>(),
+                scan.finished
+                    .iter()
+                    .filter(|item| item.kind == BackgroundWorkKind::Workflow)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                scan.turn_finished_at,
+            )
+        })
+    else {
+        return Vec::new();
+    };
+    let side = conversation_file.with_extension("");
+    let from_previous_session =
+        |started: u64| started <= cut_off_from_unix_ms || started < started_unix_ms;
+    let mut cut_off: Vec<BackgroundWorkItem> = tracked
+        .into_iter()
+        .filter(|item| {
+            from_previous_session(item.started_unix_ms)
+                && safe_id(&item.id)
+                && !side
+                    .join("workflows")
+                    .join(format!("{}.json", item.id))
+                    .exists()
+        })
+        .collect();
+    for item in finished {
+        if !from_previous_session(item.started_unix_ms) || !safe_id(&item.id) {
+            continue;
+        }
+        let Some(end) = item.end else {
+            continue;
+        };
+        let interrupted = match end.outcome {
+            BackgroundWorkOutcome::Completed => false,
+            BackgroundWorkOutcome::Stopped => end.ended_unix_ms >= cut_off_from_unix_ms,
+            BackgroundWorkOutcome::Failed => {
+                turn_finished_at.is_none_or(|finished| end.ended_unix_ms > finished)
+            }
+        };
+        if interrupted && !cut_off.iter().any(|existing| existing.id == item.id) {
+            cut_off.push(item);
+        }
+    }
+    cut_off.sort_by(|a, b| {
+        b.started_unix_ms
+            .cmp(&a.started_unix_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    cut_off.truncate(MAX_BACKGROUND_WORK_ITEMS);
+    cut_off
+        .into_iter()
+        .map(|item| CutOffWorkflow {
+            id: item.id,
+            label: item.label,
+        })
+        .collect()
 }
 
 /// The wakeup still pending in `conversation_file`, if its records name one
