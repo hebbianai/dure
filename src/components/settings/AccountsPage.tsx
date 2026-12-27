@@ -201,10 +201,7 @@ function AccountRow({
 	return (
 		<div
 			onClick={onSelect}
-			className={cn(
-				"grid w-full cursor-pointer items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2",
-				"grid-cols-[auto_minmax(0,1fr)_auto] @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]",
-			)}
+			className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2 @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]"
 			role="radio"
 			aria-checked={active}
 			aria-label={login.name}
@@ -239,7 +236,7 @@ function AccountRow({
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
 			<span
 				aria-hidden={menu ? undefined : true}
-				className="col-start-[-2] row-start-1 flex h-5 w-6 items-center justify-center"
+				className="col-start-3 row-start-1 flex h-5 @md:col-start-4 w-6 items-center justify-center"
 				onClick={menu ? (e) => e.stopPropagation() : undefined}
 			>
 				{menu}
