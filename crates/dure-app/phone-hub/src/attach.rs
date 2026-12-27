@@ -13,6 +13,7 @@ use super::permission::PhonePermission;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
 use super::trouble::{HubTrouble, TerminalStep, report};
+use dure_hub_protocol::attach::{Failure, Outcome};
 use hebbian_bounded_process::{CommandSpec, person_launch};
 use hmux_client::gateway_invocation;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
@@ -25,24 +26,40 @@ use std::time::Duration;
 ///
 /// A phone that is removed meanwhile loses it at once, and nothing it typed is
 /// passed on after that.
-pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box_id: &str) {
-    let asked = hub.permission.clone();
+pub(super) fn serve(
+    mut tls: TlsConnection,
+    hub: &ServedHub<'_>,
+    writable: bool,
+    box_id: &str,
+    requested: bool,
+) {
+    let asked = &hub.permission;
+    if !asked.holds() {
+        return;
+    }
+    let reply = Reply { requested, asked };
     if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
         let observer = hub
             .terminal_widths
             .map(|widths| widths.connect(terminal_width::Route::local()));
-        serve_gateway(tls, gateway, writable, observer, hub);
+        serve_gateway(tls, gateway, writable, observer, hub, reply);
     } else if let Some(host) = hub.source.remote_host(box_id) {
-        // Whoever could not open it reported why.
-        if let Ok(gateway) = hub.source.remote_gateway(&host, writable, &asked) {
-            let observer = hub
-                .terminal_widths
-                .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-            if let Some(connection) = hub.connection {
-                let ends = Arc::clone(&gateway.interrupt);
-                connection.ends_with(move || ends.interrupt());
+        match hub.source.remote_gateway(&host, writable, asked) {
+            Err(error) => {
+                if let Some(code) = error.failure {
+                    reply.send(&mut tls, Outcome::Failed { code });
+                }
             }
-            serve_remote_gateway(tls, gateway, observer, asked);
+            Ok(gateway) => {
+                let observer = hub
+                    .terminal_widths
+                    .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
+                if let Some(connection) = hub.connection {
+                    let ends = Arc::clone(&gateway.interrupt);
+                    connection.ends_with(move || ends.interrupt());
+                }
+                serve_remote_gateway(tls, gateway, observer, reply);
+            }
         }
     }
 }
@@ -59,7 +76,28 @@ pub(crate) fn other_host_not_opened(
     }
 }
 
-/// The phone only sees that its terminal closed.
+/// Consumed at the boundary between setup and the unmodified Hmux stream.
+struct Reply<'a> {
+    requested: bool,
+    asked: &'a PhonePermission,
+}
+
+impl Reply<'_> {
+    fn send(self, writer: &mut impl Write, outcome: Outcome) -> bool {
+        if !self.requested {
+            return self.asked.holds();
+        }
+        let Ok(frame) = outcome.encode() else {
+            return false;
+        };
+        self.asked.holds()
+            && writer
+                .write_all(&frame)
+                .and_then(|()| writer.flush())
+                .is_ok()
+    }
+}
+
 fn not_opened(step: TerminalStep, errno: Option<i32>, words: &dyn std::fmt::Display) {
     report(HubTrouble::Terminal(step), errno, words);
 }
@@ -68,12 +106,19 @@ fn serve_remote_gateway(
     tls: TlsConnection,
     gateway: RemoteGateway,
     observer: Option<Arc<ConnectionObserver>>,
-    asked: PhonePermission,
+    reply: Reply<'_>,
 ) {
-    let Ok((reader, writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
+    let Ok((reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
-    let reader = WhileAsked { reader, asked };
+    let reader = WhileAsked {
+        reader,
+        asked: reply.asked.clone(),
+    };
+    if !reply.send(&mut writer, Outcome::Opened) {
+        gateway.interrupt.interrupt();
+        return;
+    }
     copy_gateway(reader, writer, || interrupt.interrupt(), gateway, observer);
 }
 
@@ -155,20 +200,33 @@ fn read_hmux_frame(
 }
 
 fn serve_gateway(
-    tls: TlsConnection,
+    mut tls: TlsConnection,
     gateway: &GatewayProcess,
     writable: bool,
     observer: Option<Arc<ConnectionObserver>>,
     hub: &ServedHub<'_>,
+    reply: Reply<'_>,
 ) {
     if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
         not_opened(TerminalStep::Verify, None, &detail);
+        reply.send(
+            &mut tls,
+            Outcome::Failed {
+                code: Failure::Verify,
+            },
+        );
         return;
     }
     let mut command = match gateway_command(gateway, writable) {
         Ok(command) => command,
         Err(detail) => {
             not_opened(TerminalStep::Capabilities, None, &detail);
+            reply.send(
+                &mut tls,
+                Outcome::Failed {
+                    code: Failure::Capabilities,
+                },
+            );
             return;
         }
     };
@@ -181,6 +239,12 @@ fn serve_gateway(
         Ok(child) => child,
         Err(error) => {
             not_opened(TerminalStep::Start, error.raw_os_error(), &error);
+            reply.send(
+                &mut writer,
+                Outcome::Failed {
+                    code: Failure::Start,
+                },
+            );
             return;
         }
     };
@@ -189,6 +253,11 @@ fn serve_gateway(
         let _ = child.wait();
         return;
     };
+    if !reply.send(&mut writer, Outcome::Opened) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
     let child = Arc::new(Mutex::new(child));
     let end = move |child: &Mutex<Child>| {
         // One that ended already gets no signal.
