@@ -104,6 +104,7 @@ mod native_limit_dialog_tests;
 mod native_passing_fault_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
+mod notice_versions_tests;
 mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
@@ -1799,6 +1800,7 @@ async fn fixture_with_source_launch_authority(
         host_absences: Default::default(),
         native_limits: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),
@@ -2106,6 +2108,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         host_absences: Default::default(),
         native_limits: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),

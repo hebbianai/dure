@@ -30,7 +30,7 @@ import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-resu
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { checkHome } from "./lib/home-check.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -220,7 +220,8 @@ function groupSubcommand(group, args, runs, literalStart) {
 async function resolveLogsAgent(reg, query) {
   if (!query) fail("An agent name is required.");
   const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
-  const agent = await callerScopedAgent(reg, query, "logs", fail, { listedOnly: true });
+  const agent = await callerScopedAgent(reg, query, "logs", fail,
+    { listedOnly: true, backendOf: recordedAgentBackend, requestBackend: requestWithin({ deadlineMs: 2500 }) });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -668,7 +669,7 @@ async function cmdDiagnostics(opts) {
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
-  const { hub, refusals } = await inspectLocalHub();
+  const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
@@ -911,7 +912,7 @@ async function sendExactSession(sessionId, text, opts) {
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
   const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
-  return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
+  return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
 
 /** Input to a registered Agent, terminal or chat, as `dure send` and
@@ -1298,14 +1299,11 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const { listedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
-  // --backend says where the Agent runs, so a same-named Agent the app places
-  // elsewhere is not the one it names.
-  const { agent, error } = listedTranscriptAgent(
-    loadRegistryOptional() ?? { agents: [] },
-    query,
-    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json },
-  );
+  const { resolveListedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
+  const { agent, error } = await resolveListedTranscriptAgent(loadRegistryOptional() ?? { agents: [] }, query, {
+    workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json,
+    ...(opts.backendSpecified ? { backend: await backendProfileQueryContext(opts) } : {}),
+  });
   if (error) fail(error);
   if (agent && agent.interactionProfile?.kind !== "structured_protocol") {
     await writeNativeTranscript(agent, opts);
@@ -1978,16 +1976,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
     return;
   }
-  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
-  let runInterface;
-  let executionProfile;
+  let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
+    if (opts.cloudIfPossible) ({ executionProfile } = place = await (await import("./lib/run-place.mjs")).chooseRunPlace(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent }));
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2005,9 +2002,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
@@ -2016,7 +2014,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
-    worktree,
+    worktree, placeChoice: place,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
@@ -3454,7 +3452,7 @@ ${formatGroupRows(SPACES_COMMANDS)}
   dure jev evaluate <request.json|-> [--json]
                                       Evaluate typed questions with TypeSafe Jev
 ${BACKEND_COMMANDS_HELP}
-  dure diagnostics [--json] [--check] [--require app,hmux,path,cli]
+  dure diagnostics [--since DATE] [--json] [--check] [--require app,hmux,path,cli]
                                       Check CLI/app compatibility; show channel and session-preserving recovery
                                       Live backend/session health requires the reported read-only checks
 ${PROFILES_COMMANDS_HELP}
@@ -3477,7 +3475,7 @@ use dure read <session-id> --workspace <workspace-id> --json instead.`;
 const DIAGNOSTICS_HELP = `dure diagnostics — inspect the selected CLI and app channel
 
 Usage:
-  dure diagnostics [--json]
+  dure diagnostics [--since DATE] [--json]
   dure diagnostics --check [--require app,hmux,path,cli] [--json]
 
 The default check requires app,hmux,path. Add cli to require a known CLI package
@@ -3488,10 +3486,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
-The refusals section counts the starts, account moves and restarts of the last 30
-days that a check stopped here, by first reason, and whether the next try got
-through. It reads this computer's own records, sends nothing and names what the
-records don't hold. A start stopped before it left any other record is kept 30 days.
+The refusals section counts the starts, messages, account moves and restarts of the
+last 30 days, or from --since on (2026-12-28, or with a time: 2026-12-28T09:30), that a
+check stopped here, by first reason, and whether the next try got through. It reads this
+computer's own records, sends nothing and names what isn't counted, and why.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */
@@ -3802,7 +3800,7 @@ async function main() {
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
-      expectedOperationId: opts.expectedOperationId,
+      expectedOperationId: opts.expectedOperationId, model: opts.model, effort: opts.effort,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),

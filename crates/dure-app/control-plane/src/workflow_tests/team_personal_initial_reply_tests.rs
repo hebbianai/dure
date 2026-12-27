@@ -624,6 +624,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         client_id: dure_team::id::ClientId::new("next-message").unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     team_personal_tests::command(&start.state, None, &next)
@@ -1129,6 +1130,7 @@ async fn a_held_terminal_note_agrees_on_the_page_in_the_feed_and_on_the_phone() 
             conversation: conversation.as_str().unwrap().to_owned(),
             range: PersonalRange::Latest,
             limit: 50,
+            reads: Vec::new(),
         };
         let phone = tokio::task::spawn_blocking(move || answer_query(Ok(&phones), Ok(query)))
             .await
@@ -2013,6 +2015,7 @@ async fn old_order_and_report_are_the_agents_on_desktop_and_phone() {
                 conversation,
                 range: PersonalRange::Latest,
                 limit: 50,
+                reads: Vec::new(),
             }),
         )
     })

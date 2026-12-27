@@ -31,6 +31,7 @@ import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
+import { subscribeSettledWork, turnWasStopped } from "@/lib/work/workTurnReads";
 
 /** The newest words, "You: …" when they are the person's own. */
 function rowWords(row: WorkRow): string | undefined {
@@ -64,12 +65,13 @@ const AWAY_WORDS = {
  * provider exited on its own (`useNeedsPerson`): `words` in place of
  * the newest words (a working one's time in whole minutes), or `state` for
  * the row's accessible name alone. `stopped`: the words say why it
- * stopped, so a compact row, which shows none, says them there too. */
+ * stopped, so a compact row, which shows none, says them there too.
+ * `mark`: what its mark shows in place of its own session's activity. */
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; resting?: true; stopped?: true } {
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error"; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
@@ -92,17 +94,25 @@ function useAgentWords(
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
 	);
+	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
-		now?.kind === "responding" ? now.sinceMs : undefined,
+		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
 	);
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
-	if (!now) return {};
+	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
-	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
+	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
 	if (now.kind !== "responding") {
+		// Only a row that stays although its agent is done is known as stopped.
+		if (turnStopped && !now.restsAfterFailure) return {
+			words: t("work.conversations.stopped"),
+			stopped: true,
+			...(resting ? { state: resting, mark: "waiting" as const } : {}),
+			...(now.kind === "unreached" ? {} : { ended: true as const }),
+		};
 		const said = now.restsAfterFailure
 			? stopWords({}).text
 			: !resting
@@ -114,17 +124,17 @@ function useAgentWords(
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
-			...(resting ? { resting: true as const } : {}),
+			mark: !resting ? undefined : now.restsAfterFailure ? "error" : "waiting",
 			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
 	const word = t(
-		now.unconfirmed
+		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
 			: AGENT_STATUS_MARK[now.display].labelKey,
 	);
-	return { words: time ? `${word} · ${time}` : word };
+	return { words: time ? `${word} · ${time}` : word, mark: now.compactingSinceMs !== undefined ? "working" : undefined };
 }
 
 /** Today's time, else the day. */
@@ -257,7 +267,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? (said.stopped ? "error" : "waiting") : waitsForLead ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.mark ?? (waitsForLead ? "waiting" : session))}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

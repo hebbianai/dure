@@ -28,6 +28,7 @@ import {
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
+import { hasLaunchSelection, invalidLaunchSelection } from "./run-launch-selection.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -88,6 +89,7 @@ export const RUNTIME_HELP = `Usage:
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
     [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
+    [--model MODEL [--effort EFFORT]]
     [--account ACCOUNT_ID|default [--credential-generation ID] [--provider PROVIDER]]
   dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
@@ -110,8 +112,8 @@ survives policy changes; enabling can admit an already-idle source after fresh c
 DURE_SESSION_IDLE_AFTER_MS seeds only a missing policy; saved settings take precedence.
 Switch preserves the conversation and selected credential. A busy source is
 retained; a running turn or unsent input is never discarded. Background work a
-session started (shells, subagents, workflows) ends with its restarted provider
-process and is not resumed; let it finish first. Failed stopped targets are
+session started (shells, subagents, workflows) is lost to its restarted provider
+process, though a script may run on by itself; let it finish first. Failed stopped targets are
 replaced through the same backend transition as the app.
 Switch and wake retain the original project and working folder. --project,
 --path and --cwd are refused before backend access. Use dure runs move AGENT
@@ -130,6 +132,10 @@ when it is idle.
 with the others, which the first switch that keeps one needs. Without it such a
 switch is refused before anything stops; runs switch-account previews what changes.
 It is for a person to give: inside an agent's session it is refused.
+--model goes on with that model in the same conversation and permission mode.
+Without --effort the agent runs at the model's default effort. An agent stopped at the
+limit of one group of models can go on with a model of another group this way, on
+the same login: switch it, then dure send it a message. dure inspect names the group.
 An explicit --account changes credentials through that same transition. A named
 account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
@@ -257,6 +263,8 @@ export async function collectAgentRuntimeCommand({
   credentialGeneration,
   // The model, effort and permission mode a switch starts the agent with; without it they stay.
   launchSelection,
+  // Or a person's --model, with --effort or that model's default one.
+  model, effort,
   onlyIfEnded = false,
   // A switch its backend keeps for the Agent's rest instead of refusing it
   // while the Agent is busy (#3902): how long it may wait (`withinMs`), and
@@ -275,6 +283,7 @@ export async function collectAgentRuntimeCommand({
   // get may take the beginning of an Agent ID, made whole below.
   let agentId = args[1];
   const idle = action === "idle";
+  const changesLaunch = hasLaunchSelection({ model, effort });
   const idleConfigure = idle && args.length > 1;
   const idleBody = idleConfigure
     ? agentRuntimeIdleConfigureBody({ command: agentId, afterMs: target, expectedRevision })
@@ -316,6 +325,8 @@ export async function collectAgentRuntimeCommand({
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
+    (changesLaunch && (action !== "switch" || provider !== undefined || launchSelection !== undefined || model === undefined ||
+      invalidLaunchSelection({ model, effort }))) ||
     (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
     ((wakeAfterStop || stopBackgroundWork) && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
@@ -369,7 +380,9 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
-              targetLaunchSelection: launchSelection,
+              // Only what was named, so a replay sends the same request: the
+              // backend keeps the permission mode and resets the effort.
+              targetLaunchSelection: changesLaunch ? { model, effort: effort ?? null } : launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
               atRest,
             })

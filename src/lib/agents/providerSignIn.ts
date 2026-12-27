@@ -91,6 +91,27 @@ export function providerSignIn(
 	};
 }
 
+/** Sign-in target for a provider's default login or a local account ID,
+ * matching Settings → Agents and invoking `onSignedIn` after login completes. */
+export function providerCatalogSignIn(
+	provider: Provider,
+	accountId?: string,
+	onSignedIn?: () => void,
+) {
+	const account = accountId
+		? useStore.getState().accounts.find((candidate) => candidate.id === accountId)
+		: undefined;
+	const name = account?.name ?? t("agents.quickDispatch.defaultAccount");
+	const target = providerSignIn(provider, name, account);
+	return {
+		...target,
+		onSignedIn: () => {
+			target.onSignedIn();
+			onSignedIn?.();
+		},
+	};
+}
+
 /**
  * Opens the provider's sign-in command in the active Space, for an agent's
  * pane there. The pane closes once the sign-in succeeds; a failed one stays

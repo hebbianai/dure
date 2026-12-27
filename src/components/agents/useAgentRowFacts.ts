@@ -289,9 +289,10 @@ export function useAgentRecovery(
 	const continuesAtMs = useAgentAttention(
 		(state) => state.recoveryWaits[agentId],
 	);
+	const fault = useAgentAttention((state) => state.recoveryFaults[agentId]);
 	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
 	const limitResetsAtMs = useAgentAttention(
-		(state) => state.recoveryLimits[agentId],
+		(state) => state.recoveryLimits[agentId]?.resetsAtMs,
 	);
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
@@ -299,7 +300,7 @@ export function useAgentRecovery(
 	const restingSinceMs = useAgentAttention(
 		(state) => state.restingSince[agentId],
 	);
-	return { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs };
+	return { continuesAtMs, fault, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs };
 }
 
 export function useAgentRowFacts(
@@ -312,7 +313,7 @@ export function useAgentRowFacts(
 		(state) => state.sessionAgentRuntimeState[sessionId],
 	);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
-	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
+	const { continuesAtMs, fault, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
 		useAgentRecovery(agentId);
 	const restsAfterFailure = useAgentAttention((state) => state.restingAfterFailure[agentId]);
 	const heldAccount = useAgentAccountName(agent);
@@ -388,6 +389,7 @@ export function useAgentRowFacts(
 		...(questions ? { questions } : {}),
 		...(prompt ? { prompt } : {}),
 		...(continuesAtMs === undefined ? {} : { continuesAtMs }),
+		...(fault ? { fault } : {}),
 		...(heldReason ? { heldReason } : {}),
 		...(heldAccount ? { heldAccount } : {}),
 		...(switchingAccount ? { switchingAccount } : {}),

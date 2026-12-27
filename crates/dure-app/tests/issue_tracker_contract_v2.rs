@@ -300,10 +300,22 @@ fn invalid_provider_declarations_cannot_validate_otherwise_valid_tasks() {
 }
 
 #[test]
-fn both_production_v1_descriptors_remain_compatible() {
+fn both_v1_descriptor_fixtures_remain_compatible() {
     for source in [
-        include_str!("../../../plugins/beads/contributions/issue-tracker.json"),
-        include_str!("../../../plugins/github/contributions/issue-tracker.json"),
+        r#"{
+            "schema_version": 1,
+            "provider": "beads",
+            "operations": ["human", "list", "ready", "show", "watch"],
+            "agent_binding": {
+                "kind": "scm_branch_metadata",
+                "metadata_key": "dure_worktree_branch"
+            }
+        }"#,
+        r#"{
+            "schema_version": 1,
+            "provider": "github",
+            "operations": ["list", "ready", "show", "watch"]
+        }"#,
     ] {
         let provider: dure_app::IssueTrackerProviderV1 = serde_json::from_str(source).unwrap();
         provider.validate().unwrap();

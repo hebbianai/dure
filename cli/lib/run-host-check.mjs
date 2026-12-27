@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AGENT_SPAWN_UNATTENDED_CAPABILITY } from "./agent-start-query.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 
 /** The backend checks what its host keeps a planned Run from doing. */
@@ -22,13 +23,14 @@ const HOST_WARNINGS = Object.freeze({
   },
   code_mode_not_agreed: {
     // Claude asks a person who starts it.
-    concerns: ({ providerId, parent, parentAgent, parentClient }) => providerId === "claude" && Boolean(parent ?? parentAgent ?? parentClient),
+    concerns: ({ providerId, parent, parentAgent, parentClient }, unattended) => providerId === "claude" &&
+      Boolean(unattended || (parent ?? parentAgent ?? parentClient)),
     message: ({ host }) => `This agent works without Code Mode, because its Claude account on ${host} hasn't agreed to it. ` +
       "To agree once for the account, a person starts a Claude terminal agent on it in the Dure app and answers Yes there.",
   },
 });
 
-function hostName({ id, transport }) {
+export function hostName({ id, transport }) {
   return transport.kind === "local" ? "this computer" : transport.host ?? id;
 }
 
@@ -37,23 +39,23 @@ function hostName({ id, transport }) {
  * Advice only: a backend that can't check, or doesn't answer in time, gives
  * none, and a warning only a newer CLI can explain is left out.
  */
-export async function readHostWarnings({ backend, requestBackend = performBackendProfileRequest, receipt, deadlineMs, accountWarning }) {
-  const check = accountWarning || Object.values(HOST_WARNINGS).some(({ concerns }) => concerns(receipt.plan.request));
+export async function readHostWarnings({ backend, requestBackend = performBackendProfileRequest, receipt, deadlineMs, accountWarning, unattended = false }) {
+  const check = accountWarning || Object.values(HOST_WARNINGS).some(({ concerns }) => concerns(receipt.plan.request, unattended));
   const findings = check && backend?.profile?.expected?.capabilities?.includes(HOST_CHECK_CAPABILITY)
-    ? await hostFindings(backend, requestBackend, receipt, deadlineMs) : [];
+    ? await hostFindings(backend, requestBackend, receipt, deadlineMs, unattended) : [];
   const warnings = findings.filter((warning) => Object.hasOwn(HOST_WARNINGS, warning?.code))
     .map(({ code, cause }) => ({ code, cause, message: HOST_WARNINGS[code].message({ host: hostName(backend.profile), cause }) }));
   if (accountWarning) warnings.unshift(accountWarning(findings.some((warning) => warning?.code === "parent_account")));
   return warnings;
 }
 
-async function hostFindings(backend, requestBackend, receipt, deadlineMs) {
+async function hostFindings(backend, requestBackend, receipt, deadlineMs, unattended) {
   try {
     const { result } = await requestBackend(backend.profile, {
       requestId: randomUUID(),
       operation: "agent_spawn.host_check",
-      requiredCapabilities: [HOST_CHECK_CAPABILITY],
-      body: { schemaVersion: 1, operationId: receipt.operationId },
+      requiredCapabilities: [HOST_CHECK_CAPABILITY, ...(unattended ? [AGENT_SPAWN_UNATTENDED_CAPABILITY] : [])],
+      body: { schemaVersion: 1, operationId: receipt.operationId, ...(unattended ? { unattended } : {}) },
     }, { ...backend.transportOptions, deadlineMs: Math.min(deadlineMs ?? HOST_CHECK_DEADLINE_MS, HOST_CHECK_DEADLINE_MS) });
     if (result?.schemaVersion !== 1 || result.operationId !== receipt.operationId || !Array.isArray(result.warnings)) return [];
     return result.warnings;

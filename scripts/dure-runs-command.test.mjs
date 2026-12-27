@@ -1340,21 +1340,24 @@ describe("Run account switching", () => {
     expect(current.error.message).toContain("The switch to home is still pending.");
     const environment = mode === "native_cli" ? { HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "workspace-1" }
       : { DURE_AGENT_ID: f.entry.agentId };
-    expect(await collectRunsCommand({ ...f, environment,
-      opts: { ...f.opts, confirmRestart: true, whenIdle: true } }))
-      .toMatchObject({ ok: false, error: { code: "account_switch_waits_for_itself" } });
-    if (mode === "native_cli") {
-      expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === lookup)[1].body)
-        .toEqual({ schemaVersion: 1, sessionId: "source-session", workspaceId: "workspace-1" });
-    }
     // A switch that is under way holds the Agent, and none waits beside it:
-    // --when-idle asks once, and a busy session is said as it is (#3902).
+    // --when-idle asks once (also from inside the Agent), and a busy session
+    // is said as it is (#3902, #4644).
     const answer = f.requestBackend.getMockImplementation();
     f.requestBackend.mockImplementation(async (profile, request) => {
       if (request.operation !== "agent_runtime.transition") return answer(profile, request);
       throw new BackendTransportError("backend_transport_remote_error", { details: {
         code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode: "agent_working" } });
     });
+    const selfBusy = await collectRunsCommand({ ...f, environment, errorOutput: () => {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(selfBusy.accountSwitch).toMatchObject({ state: "refused", asksOnce: true, fromSelf: true,
+      error: { remoteCode: "agent_runtime_source_busy" } });
+    if (mode === "native_cli") {
+      expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === lookup)[1].body)
+        .toEqual({ schemaVersion: 1, sessionId: "source-session", workspaceId: "workspace-1" });
+    }
+    f.requestBackend.mockClear();
     const busy = await collectRunsCommand({ ...f, environment: {}, errorOutput: () => {},
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
     expect(busy.accountSwitch).toMatchObject({ state: "refused", asksOnce: true, error: { remoteCode: "agent_runtime_source_busy" } });
@@ -1597,7 +1600,7 @@ describe("Run account switching", () => {
     expect(text).toContain("Apply:");
     // The restart takes the session's background work with it; say so before Apply.
     expect(text).toContain("Apply restarts this Agent's provider process with this account and the same conversation.");
-    expect(text).toContain("Background work the session started (shells, subagents or workflows) ends with the old process");
+    expect(text).toContain("The new process does not take over background work the session started (shells, subagents or workflows)");
     expect(text).toContain("Cron jobs and wakeups it scheduled do not hold the switch, and the resumed session is told to check them.");
     expect(text).not.toContain("This Agent is stopped.");
   });
@@ -2391,20 +2394,26 @@ describe("Run account switching", () => {
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
   });
 
-  it("blames a schedule only when the session Host says nothing else holds it", () => {
+  it("blames and lists a schedule only when the session Host says nothing else holds it", () => {
     const scheduled = [{ id: "e5a8992b", schedule: "41 * * * *", recurring: true, createdUnixMs: 7 }];
     const message = (reasonCode, scheduledOnly) => withSourceBusyGuidance({ remoteCode: "agent_runtime_source_busy",
       reasonCode, backgroundWork: { items: [], counts: {}, truncated: false, scheduled,
         ...(scheduledOnly === undefined ? {} : { scheduledOnly }) } }, "claude", "native_cli").message;
     expect(message("agent_background_work", true)).toContain("CronDelete");
-    // Work the provider's records do not list, such as an MCP task, or a turn.
-    expect(message("agent_background_work", false)).not.toContain("CronDelete");
-    expect(message("agent_working", undefined)).not.toContain("CronDelete");
+    expect(message("agent_background_work", true)).toContain("cron e5a8992b");
+    // Work the provider's records do not list, such as an MCP task, or a turn:
+    // cron jobs are neither blamed nor listed (#4644).
+    for (const text of [message("agent_background_work", false), message("agent_working", undefined)]) {
+      expect(text).not.toContain("CronDelete");
+      expect(text).not.toContain("Scheduled in the session");
+      expect(text).not.toContain("cron e5a8992b");
+    }
     // An older session Host cannot say: the records decide, as before.
     expect(message("agent_background_work", undefined)).toContain("CronDelete");
+    expect(message("agent_background_work", undefined)).toContain("cron e5a8992b");
   });
 
-  it("says to leave cron jobs alone while other work runs", async () => {
+  it("lists only running work and omits cron jobs while other work holds the switch", async () => {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();
     const backgroundWork = {
@@ -2420,10 +2429,10 @@ describe("Run account switching", () => {
     });
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
     const text = formatRunsCommand(report);
-    expect(text).toContain("Leave the cron jobs listed below until the running work ends");
     expect(text).not.toContain("CronDelete");
+    expect(text).not.toContain("Scheduled in the session");
+    expect(text).not.toContain("cron e5a8992b");
     expect(text).toContain("Still running in the session (1 shell):\n  shell shell-1: Run the release checks");
-    expect(text).toContain("  cron e5a8992b: 41 * * * * (recurring)");
   });
 
   it("refuses a Chat-mode switch while background work runs, without the terminal-only hint", async () => {
@@ -2818,12 +2827,12 @@ describe("Run account switching", () => {
     expect(report.accountSwitch).toMatchObject({ waited: { outcome: "timed_out", tries: 1 } });
   });
 
-  const ENDS_WORK = "agent_runtime.hibernate.wake_after_stop.stop_background.v1";
+  const LEAVES_WORK = "agent_runtime.hibernate.wake_after_stop.stop_background.v1";
 
-  /** A backend that also ends background work by a restart: the change waits
+  /** A backend that also restarts over background work: the change waits
    * on, and the restarted session is at rest. */
-  function endsWork(f, kept, refusal) {
-    f.backend.profile.expected.capabilities.push(ENDS_WORK);
+  function leavesWork(f, kept, refusal) {
+    f.backend.profile.expected.capabilities.push(LEAVES_WORK);
     const answer = f.requestBackend.getMockImplementation();
     const restarts = [];
     f.requestBackend.mockImplementation(async (backend, r) => {
@@ -2840,16 +2849,16 @@ describe("Run account switching", () => {
   it("--when-idle offers after ten minutes to go on without the work it names, once (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept);
+    const restarts = leavesWork(f, kept);
     const { said } = await waitMinutes(f, 45, () => {});
-    const offer = "To switch without that work, which ends it and any wakeup the session set, press Ctrl-C and run: " +
+    const offer = "To switch without that work, press Ctrl-C and run: " +
       `dure runs switch-account ${f.entry.agentId} --account work ` +
-      "--confirm-restart --when-idle --timeout 2700 --end-background-work shell-1 --backend local";
+      "--confirm-restart --when-idle --timeout 2700 --without-background-work shell-1 --backend local";
     // The first notice comes at once, when waiting is still the answer.
     expect(said).toHaveLength(2);
-    expect(said[0]).not.toContain("--end-background-work");
+    expect(said[0]).not.toContain("--without-background-work");
     expect(said[1]).toContain(offer);
-    // An offer ends nothing.
+    // An offer restarts nothing.
     expect(restarts).toEqual([]);
   });
 
@@ -2859,52 +2868,52 @@ describe("Run account switching", () => {
   ])("--when-idle offers nothing where %s (#2961)", async (_label, change) => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    endsWork(f, kept);
+    leavesWork(f, kept);
     change(f, kept);
     const { said } = await waitMinutes(f, 45, () => {});
-    expect(said.join("\n")).not.toContain("--end-background-work");
+    expect(said.join("\n")).not.toContain("--without-background-work");
   });
 
-  /** The same wait by a person who agreed to end `ids`. */
+  /** The same wait by a person who agreed to go on without `ids`. */
   const waitWithout = (f, ids, minutes, then) =>
-    waitMinutes({ ...f, opts: { ...f.opts, endWork: ids } }, minutes, then);
+    waitMinutes({ ...f, opts: { ...f.opts, withoutWork: ids } }, minutes, then);
 
-  it("--end-background-work ends the named work by one restart, and the switch follows (#2961)", async () => {
+  it("--without-background-work leaves the named work by one restart, and the switch follows (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept);
+    const restarts = leavesWork(f, kept);
     const { report } = await waitWithout(f, ["shell-1"], 60, () => { if (restarts.length && kept.change) kept.rests(); });
-    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", endedWork: [{ id: "shell-1" }] } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", leftWork: [{ id: "shell-1" }] } });
     expect(restarts).toHaveLength(1);
     expect(restarts[0].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1,
       wakeAfterStop: true, stopBackgroundWork: true });
-    expect(restarts[0].requiredCapabilities).toContain(ENDS_WORK);
-    expect(formatRunsCommand(report)).toContain("Background work ended for the switch: shell shell-1: Run the release checks");
+    expect(restarts[0].requiredCapabilities).toContain(LEAVES_WORK);
+    expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\nA script it started may still run.");
   });
 
   it.each([
     ["other work runs too", "agent_background_work", ["shell-2"]],
     ["a turn runs", "agent_working", ["shell-1"]],
-  ])("--end-background-work ends nothing while %s (#2961)", async (_label, busy, ids) => {
+  ])("--without-background-work restarts nothing while %s (#2961)", async (_label, busy, ids) => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, busy, shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept);
+    const restarts = leavesWork(f, kept);
     const { report } = await waitWithout(f, ids, 5, () => {});
     expect(restarts).toEqual([]);
     expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out" });
-    expect(report.accountSwitch).not.toHaveProperty("endedWork");
+    expect(report.accountSwitch).not.toHaveProperty("leftWork");
   });
 
-  it("--end-background-work waits on when the session is at work again by then (#2961)", async () => {
+  it("--without-background-work waits on when the session is at work again by then (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept, new BackendTransportError("backend_transport_remote_error", { details: {
+    const restarts = leavesWork(f, kept, new BackendTransportError("backend_transport_remote_error", { details: {
       code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode: "agent_working" } }));
     const { report, said } = await waitWithout(f, ["shell-1"], 60, () => { if (restarts.length === 2 && kept.change) kept.rests(); });
     expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
-    expect(report.accountSwitch).not.toHaveProperty("endedWork");
+    expect(report.accountSwitch).not.toHaveProperty("leftWork");
     // The person already runs the command an offer would name.
-    expect(said.join("\n")).not.toContain("--end-background-work");
+    expect(said.join("\n")).not.toContain("--without-background-work");
   });
 
   /** The runtime of a restart whose session didn't start, from `when()` on. */
@@ -2918,76 +2927,76 @@ describe("Run account switching", () => {
       : inspect(backend, r));
   }
 
-  it("--end-background-work that gives up before it sees the restart fail still says so (#2961)", async () => {
+  it("--without-background-work that gives up before it sees the restart fail still says so (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept);
+    const restarts = leavesWork(f, kept);
     // Ctrl-C comes in the pause in which the restart fails.
     const aborted = new AbortController();
     parksWhen(f, kept, () => aborted.signal.aborted);
     const { report } = await waitWithout({ ...f, signal: aborted.signal }, ["shell-1"], 5, () => { if (restarts.length) aborted.abort(); });
-    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
-    expect(formatRunsCommand(report)).toContain("The session did not start again after its background work was ended");
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", leftWork: [{ id: "shell-1" }] } });
+    expect(formatRunsCommand(report)).toContain("The session did not start again after its restart without the background work");
   });
 
   it.each([["never arrived", false], ["went through", true]])(
-    "--end-background-work reads from the runtime whether an unanswered restart %s (#2961)", async (_label, through) => {
+    "--without-background-work reads from the runtime whether an unanswered restart %s (#2961)", async (_label, through) => {
       const f = accountFixture("claude");
       const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-      const restarts = endsWork(f, kept, new BackendTransportError("backend_transport_timeout"));
+      const restarts = leavesWork(f, kept, new BackendTransportError("backend_transport_timeout"));
       const { report } = await waitWithout(f, ["shell-1"], 5, () => {
         if (!restarts.length || kept.busy === "agent_working") return;
         if (through) f.runtime.receipt = { ...f.runtime.receipt, selectionRevision: f.runtime.receipt.selectionRevision + 1 };
         kept.busy = "agent_working";
       });
       expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out" });
-      expect(Boolean(report.accountSwitch.endedWork)).toBe(through);
-      expect(formatRunsCommand(report).includes("The named background work was ended")).toBe(through);
+      expect(Boolean(report.accountSwitch.leftWork)).toBe(through);
+      expect(formatRunsCommand(report).includes("The session was restarted without the named background work")).toBe(through);
     });
 
-  it.each(["answered", "lost"])("--end-background-work says so when the session doesn't start again (#2961): answer %s", async (answer) => {
+  it.each(["answered", "lost"])("--without-background-work says so when the session doesn't start again (#2961): answer %s", async (answer) => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept, answer === "lost" ? new BackendTransportError("backend_transport_timeout")
+    const restarts = leavesWork(f, kept, answer === "lost" ? new BackendTransportError("backend_transport_timeout")
       : new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_runtime_repair_required", disposition: "terminal" } }));
     parksWhen(f, kept, () => restarts.length);
     const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
-    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", leftWork: [{ id: "shell-1" }] } });
     expect(restarts).toHaveLength(1);
     // The next look sees it, and the command doesn't wait on for its time to run out.
     expect(report.accountSwitch.waited.waitedMs).toBeLessThan(60_000);
     const text = formatRunsCommand(report);
-    expect(text).toContain("The session did not start again after its background work was ended");
+    expect(text).toContain("The session did not start again after its restart without the background work");
     expect(text).toContain("--confirm-restart");
     expect(text).not.toContain("Nothing was stopped");
   });
 
-  it("--end-background-work that gives up after the restart doesn't say nothing was stopped (#2961)", async () => {
+  it("--without-background-work that gives up after the restart doesn't say nothing was stopped (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    endsWork(f, kept);
+    leavesWork(f, kept);
     const { report } = await waitWithout(f, ["shell-1"], 5, () => { kept.busy ??= "agent_working"; });
-    expect(report.accountSwitch).toMatchObject({ waited: { outcome: "timed_out" }, endedWork: [{ id: "shell-1" }] });
+    expect(report.accountSwitch).toMatchObject({ waited: { outcome: "timed_out" }, leftWork: [{ id: "shell-1" }] });
     const text = formatRunsCommand(report);
-    expect(text).toContain("The named background work was ended and the session restarted on the account it had");
+    expect(text).toContain("The session was restarted without the named background work, on the account it had");
     expect(text).not.toContain("Nothing was stopped");
   });
 
-  it("--end-background-work ends the wait on a backend that can't say what runs (#2961)", async () => {
+  it("--without-background-work ends the wait on a backend that can't say what runs (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept);
+    const restarts = leavesWork(f, kept);
     kept.cannotSay = true;
     const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
-    expect(report.accountSwitch.error.message).toContain("is too old to end background work for a switch");
+    expect(report.accountSwitch.error.message).toContain("is too old to leave background work behind for a switch");
     expect(restarts).toEqual([]);
     expect(kept.change).toBeUndefined();
   });
 
-  it("--end-background-work takes the switch back when the work can't be ended (#2961)", async () => {
+  it("--without-background-work takes the switch back when the restart is refused (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    endsWork(f, kept, new BackendTransportError("backend_transport_remote_error", { details: {
+    leavesWork(f, kept, new BackendTransportError("backend_transport_remote_error", { details: {
       code: "agent_runtime_provider_conversation_unavailable", disposition: "terminal" } }));
     const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
@@ -2995,14 +3004,14 @@ describe("Run account switching", () => {
     expect(kept.change).toBeUndefined();
   });
 
-  it("--end-background-work is refused before anything is asked where it can't work (#2961)", async () => {
+  it("--without-background-work is refused before anything is asked where it can't work (#2961)", async () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work");
     const { report } = await waitWithout(f, ["shell-1"], 5, () => {});
     expect(report).toMatchObject({ ok: false, error: { code: "backend_transport_profile_capability_missing" } });
     expect(kept.asks).toEqual([]);
     const parse = (...extra) => collectRunsCommand({ ...f, opts: parseRunsOptions(["switch-account", f.entry.name, "--account", "work", "--confirm-restart", ...extra]) });
-    for (const extra of [["--end-background-work", "shell-1"], ["--when-idle", "--end-background-work", ""], ["--when-idle", "--end-background-work", "a b"]]) {
+    for (const extra of [["--without-background-work", "shell-1"], ["--when-idle", "--without-background-work", ""], ["--when-idle", "--without-background-work", "a b"]]) {
       expect((await parse(...extra)).error.code).toBe("runs_request_invalid");
     }
   });
@@ -4241,26 +4250,83 @@ describe("Run account switching", () => {
     expect(look).not.toHaveBeenCalled();
   });
 
-  it("--when-idle refuses to wait inside the Agent it would switch, and sends nothing", async () => {
+  it("--when-idle from inside the Agent's own session schedules the switch and returns at once", async () => {
     const f = accountFixture("claude");
     const source = f.runtime.receipt.authority.authority;
+    const deadlineMs = Date.parse("2026-12-28T00:00:00.000Z");
+    const request = f.requestBackend.getMockImplementation();
+    const waitingChange = {
+      changeId: "at-rest-self-1", askedRevision: 1, choice: { account: { id: "work" } },
+      askedAtMs: deadlineMs - 60_000, deadlineMs,
+    };
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition") {
+        return { result: { schemaVersion: 1, atRest: waitingChange, reasonCode: "agent_working" } };
+      }
+      return request(backend, r);
+    });
     for (const environment of [
       { HMUX_SESSION_ID: source.binding.sessionId, HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
       { DURE_AGENT_ID: f.entry.agentId },
     ]) {
       f.requestBackend.mockClear();
       const report = await collectRunsCommand({ ...f, environment, errorOutput: () => {},
-        opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
-      expect(report).toMatchObject({ ok: false, accountSwitch: { error: { code: "account_switch_waits_for_itself" } } });
-      expect(report.accountSwitch).not.toHaveProperty("state");
-      expect(f.requestBackend.mock.calls.map(([, r]) => r.operation)).not.toContain("agent_runtime.transition");
-      // It names no retry: either one, run here, is refused again.
+        opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+      expect(report).toMatchObject({ ok: true, accountSwitch: {
+        ok: true, state: "scheduled", execution: "scheduled", atRest: waitingChange,
+        continuation: { cancel: ["runs", "switch-account", f.entry.agentId, "--account", "default",
+          "--confirm-restart", "--backend", "local"] },
+      } });
+      expect(runsCommandExitCode(report)).toBe(0);
+      // One transition with atRest, no polling or take-back.
+      const transitions = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition");
+      expect(transitions).toHaveLength(1);
+      expect(transitions[0][1].body.atRest).toEqual({ withinMs: 60_000 });
+      // Prints in order: when it happens, until when it waits, and the exact cancel command.
       const text = formatRunsCommand(report);
-      expect(text).toContain("Run the same command from another terminal.");
-      expect(text).not.toContain("Retry");
-      expect(text).not.toContain("Or wait");
+      const whenIdx = text.indexOf("when this turn ends");
+      const untilIdx = text.indexOf("2026-12-28T00:00:00.000Z");
+      const cancelIdx = text.indexOf(
+        `Take it back: dure runs switch-account ${f.entry.agentId} --account default --confirm-restart --backend local`,
+      );
+      expect(whenIdx).toBeGreaterThan(-1);
+      expect(untilIdx).toBeGreaterThan(whenIdx);
+      expect(cancelIdx).toBeGreaterThan(untilIdx);
     }
-    // Another Session's agent waits as usual.
+    // Without --when-idle inside the Agent's own running turn, refusal names --when-idle as the way that works.
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error", { details: {
+          code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode: "agent_working" } });
+      }
+      return request(backend, r);
+    });
+    const busy = await collectRunsCommand({ ...f, errorOutput: () => {},
+      environment: { HMUX_SESSION_ID: source.binding.sessionId, HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
+      opts: { ...f.opts, confirmRestart: true } });
+    expect(busy).toMatchObject({ ok: false, accountSwitch: { state: "refused", fromSelf: true } });
+    const busyText = formatRunsCommand(busy);
+    expect(busyText).toContain(`To schedule this switch for when this turn ends: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
+    expect(busyText).not.toContain("Retry once the session is idle");
+    // On transport response loss while self-scheduling, unconfirmed uses the backend-waiting retry copy.
+    let transitionSent = false;
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition") {
+        transitionSent = true;
+        throw new BackendTransportError("backend_transport_timeout");
+      }
+      if (r.operation === "agent_runtime.projection.inspect" && transitionSent) {
+        throw new BackendTransportError("backend_transport_timeout");
+      }
+      return request(backend, r);
+    });
+    const lost = await collectRunsCommand({ ...f, errorOutput: () => {},
+      environment: { DURE_AGENT_ID: f.entry.agentId },
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(lost.accountSwitch).toMatchObject({ ok: false, state: "unconfirmed" });
+    expect(formatRunsCommand(lost)).toContain("The switch may have happened, or may wait at the backend.");
+    // Another Session's agent still waits as usual (blocking until completed).
+    f.requestBackend.mockImplementation(request);
     const other = await collectRunsCommand({ ...f, errorOutput: () => {},
       environment: { HMUX_SESSION_ID: "session-another", HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } });

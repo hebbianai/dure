@@ -311,10 +311,39 @@ pub(crate) async fn login_reading_keeps_waiting(
     reading_keeps_waiting(state, &reading, source, conversation, now).await
 }
 
+/// The window of `reading` that keeps the model the conversation runs
+/// waiting at `now`: the one over every model, or the model's own
+/// (`session_settings::running_model`), choosing the longest reset when both
+/// are used up. Recovery asks it too, so it moves or reports an agent only
+/// where its switch goes.
+pub(crate) async fn waiting_limit(
+    state: &ServiceState,
+    reading: &crate::provider_login_observation::ProviderLoginObservationV1,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+    now: i64,
+) -> Option<crate::provider_login_observation::LaunchLimit> {
+    let general = reading.launch_limit(None, now);
+    // Only a full model-specific window needs the model's records.
+    if general.is_some()
+        && !reading
+            .usage
+            .model_weekly
+            .iter()
+            .any(|limited| limited.window.used_percent >= 100.0)
+    {
+        return general;
+    }
+    if let Some(model) = super::session_settings::running_model(state, source, conversation).await
+        && let Some(limit) = reading.launch_limit(Some(&model), now)
+    {
+        return Some(limit);
+    }
+    general
+}
+
 /// Whether `reading` of the source's login says a window that keeps the
-/// model the conversation runs waiting is used up at `now`: the one over
-/// every model, or the model's own (`session_settings::running_model`).
-/// Recovery asks it too, so it moves an agent only where its switch goes.
+/// model the conversation runs waiting is used up at `now`.
 pub(crate) async fn reading_keeps_waiting(
     state: &ServiceState,
     reading: &crate::provider_login_observation::ProviderLoginObservationV1,
@@ -322,15 +351,9 @@ pub(crate) async fn reading_keeps_waiting(
     conversation: Option<&str>,
     now: i64,
 ) -> bool {
-    // Only a window that is not over every model needs the model's records.
-    if reading.launch_limit(None, now).is_some() {
-        return true;
-    }
-    let Some(model) = super::session_settings::running_model(state, source, conversation).await
-    else {
-        return false;
-    };
-    reading.launch_limit(Some(&model), now).is_some()
+    waiting_limit(state, reading, source, conversation, now)
+        .await
+        .is_some()
 }
 
 /// Whether the stop of a change that continues a turn its admission let go
@@ -339,7 +362,12 @@ pub(crate) async fn stop_reads_limit(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> bool {
-    transition.intent.continues_turn_stopped_by.is_some()
+    transition
+        .intent
+        .continues_turn_stopped_by
+        .is_some_and(|reason| {
+            reason.account_recovery_cause() == Some(dure_app::AccountRecoveryCauseV1::Limit)
+        })
         && limit_read_goes_over(
             state,
             &transition.intent.source_stop_policy,

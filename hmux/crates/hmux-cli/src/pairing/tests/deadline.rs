@@ -28,10 +28,10 @@ impl AuthorizedKeyInstaller for SlowFleet {
     fn install(
         &self,
         host: &InventoryHost,
-        _entry: &str,
+        _request: &ApplyRequest,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String> {
+    ) -> Result<installer::Installation, String> {
         assert_eq!(
             deadline,
             Some(self.deadline.get()),
@@ -45,7 +45,7 @@ impl AuthorizedKeyInstaller for SlowFleet {
         }
         before_mutation("SHA256:fixture-endpoint")?;
         self.mutated.lock().unwrap().push(host.id.clone());
-        Ok(true)
+        Ok(installer::Installation::Managed)
     }
 }
 

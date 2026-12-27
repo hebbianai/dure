@@ -20,7 +20,7 @@ import { hubTitle } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
-import type { NewResult } from "./newAgent";
+import type { LaunchNotice, NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { keepWorkChoices, keptWorkChoices, unconfirmedTalks } from "./personalKept";
@@ -29,6 +29,15 @@ import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
 import { workRowState } from "./workList";
+
+/** The person's first message to an agent whose account Dure chose, and why. */
+export interface Launch {
+	readonly seq: number;
+	readonly notice: LaunchNotice;
+}
+/** By conversation, while the app runs. */
+const launches = new Map<string, Launch>();
+export const launchOf = (key: string): Launch | undefined => launches.get(key);
 
 /** The way from a conversation to its agent: its project, and its session,
  * where home lists the agent and its session opens; and whether it works
@@ -47,7 +56,7 @@ export function agentWay(
 	const opens = sourceOpenable(source);
 	const state = workRowState(view);
 	return {
-		...(state === "working" ? { works: workingTurn(view) } : {}),
+		...(state === "working" || (state === "waiting" && view.compactingSinceMs !== undefined) ? { works: workingTurn(view) } : {}),
 		...(view.projectName ? { project: view.projectName } : {}),
 		...(opens ? { open: () => open(source) } : {}),
 		...(opens && !opensChatOnly(source.session) && state !== "exited" ? { terminal: source } : {}),
@@ -234,6 +243,9 @@ export function createHomeListing(
 				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
 			if ("problem" in found) throw new Error("The new conversation could not be read yet");
 			first = startedTalk(found.key, state().lastConversation, inbox.sources());
+			const notice = result.accountNotice;
+			const seq = result.conversation?.seq;
+			if (seq !== undefined && notice?.name !== undefined) launches.set(found.key, { seq, notice });
 			return found;
 		},
 		/** Every row home lists, as it is now. */

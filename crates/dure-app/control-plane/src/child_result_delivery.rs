@@ -1264,9 +1264,21 @@ async fn observe_child(
         None if archived => None,
         None => inspect_terminal(state, &selection, &authority)
             .await?
-            .map(|inspection| TerminalReading {
-                authority: authority.clone(),
-                inspection,
+            .map(|inspection| {
+                if selection.provider_id.as_str() == "claude" {
+                    let conversation =
+                        crate::agent_runtime_transition_apply::native_source_conversation(
+                            &authority,
+                            &inspection,
+                        );
+                    state
+                        .compactions
+                        .observed(&child.agent_id, conversation.as_deref());
+                }
+                TerminalReading {
+                    authority: authority.clone(),
+                    inspection,
+                }
             }),
     };
     let host = child.terminal.as_ref().map(|held| &held.inspection);
@@ -1404,6 +1416,12 @@ async fn observe_chat_child(
         && reading.interaction_session_id == binding.interaction_session_id
     {
         return Ok(reading.observation.clone());
+    }
+    if binding.provider_id.as_str() == "claude" {
+        state.compactions.observed(
+            &child.agent_id,
+            binding.provider_conversation_ref.as_deref(),
+        );
     }
     // A turn its parent doesn't hear of needs no word on background work.
     let Some(ChatReading {

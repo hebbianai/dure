@@ -27,6 +27,7 @@ export interface SessionAccountSummary {
 /** A live working turn. No start when Work cannot date it. */
 export interface WorkingTurn {
 	readonly workingSinceMs?: number;
+	readonly compactingSinceMs?: number;
 	readonly progressUnconfirmed?: true;
 	readonly programReport?: string;
 }
@@ -89,9 +90,10 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
-	/** When the Agent's model group's usage limit resets while recovery is off
-	 * and nothing continues it by itself (`agent_recovery.waits`'s
-	 * `limitsReached`). Shown on the phone only while in the future. Absent
+	/** When the usage limit that stopped the Agent resets: a terminal Agent's
+	 * model group's, while recovery is off and nothing continues it by itself
+	 * (`agent_recovery.waits`'s `limitsReached`), or a Chat Agent's, while it
+	 * is in error (`chatLimitsReached`, #4588). Shown on the phone only while in the future. Absent
 	 * otherwise and from older desktops. */
 	readonly limitResetsAtMs?: number;
 	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its
@@ -104,6 +106,17 @@ export interface SessionPresentation
 	 * the earlier of its `activityAt` and `restingSinceMs`.
 	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
 	readonly settledAtMs?: number;
+	/** Where Work read that the last turn was stopped before it was done,
+	 * instead of `settledAtMs`: the row stays for a week of rest and says so.
+	 * Not when it was stopped, but the time `settledAtMs` would have: the
+	 * newest direct message, or since when the agent was quiet. Absent
+	 * otherwise and from older desktops. */
+	readonly stoppedAtMs?: number;
+	/** The computer's backend doesn't know how the last turn of this agent in a
+	 * cloud ended (`observedCloudTurnUnconfirmed`, #4607): the hub says it, not
+	 * this desktop's sidebar. Absent once the turn is settled, for an agent
+	 * that isn't in a cloud and from older computers. */
+	readonly cloudTurnUnconfirmed?: true;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
 	 * `displayState` still says the request. Absent otherwise and from older
@@ -170,6 +183,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: number;
+	readonly stoppedAtMs?: number;
 	readonly waitsForLead?: boolean;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
@@ -202,6 +216,9 @@ export function sessionPresentation(
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
+			compactingSinceMs: row.now.compactingSinceMs,
+		}),
 		...(row.displayState === "working" && row.now?.kind === "responding" && {
 			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
 			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
@@ -236,6 +253,7 @@ export function sessionPresentation(
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
+		...(row.stoppedAtMs === undefined ? {} : { stoppedAtMs: row.stoppedAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
 		...(row.waitsForLead ? { waitsForLead: true as const } : {}),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),

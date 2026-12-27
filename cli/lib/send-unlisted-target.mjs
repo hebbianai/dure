@@ -1,5 +1,6 @@
 import { recordedSendDelivery } from "./send-delivery.mjs";
 import { askingFirstPrompt, firstPromptLines, supportsFirstPrompt } from "./run-first-prompt.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
@@ -62,8 +63,19 @@ const unreadable = (target, error) => new SendFailure("dure_send_target_unreadab
 /** A send to a target that names several Agents, whether the app's list or
  * the backend's records name them (`ambiguity`, the selection's refusal):
  * nothing was sent, and each is listed with the send that selects only it. */
-export const ambiguousSendTarget = (ambiguity) =>
+const ambiguousSendTarget = (ambiguity) =>
   new SendFailure("dure_send_target_ambiguous", ambiguousSelectionText(ambiguity, "Nothing was sent."));
+
+/** The registered Agent a send names (chooseLiveAgent), or the name itself
+ * as one its backend may know, or an exact Session ID. A name Agents in
+ * several projects share means the sending Agent's own; one several running
+ * Agents still share selects none. */
+export async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
+  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
+    callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
+  if (error) throw ambiguousSendTarget(error);
+  return agent ?? query;
+}
 
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
  * with its runtime observation and the name of its project. When the target

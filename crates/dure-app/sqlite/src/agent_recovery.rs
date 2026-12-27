@@ -1594,18 +1594,98 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let mut waits = Vec::with_capacity(rows.len());
             for source in &rows {
                 let attempt = decode(source)?;
-                if let Some(resume_at_ms) = attempt
-                    .resume_at_ms()
-                    .filter(|_| !attempt.repairs_passing_fault())
-                {
+                if let Some(resume_at_ms) = attempt.resume_at_ms() {
                     waits.push(dure_app::AgentRecoveryWaitV1 {
                         agent_id: attempt.agent_id().clone(),
                         attempt_id: attempt.attempt_id().to_owned(),
                         resume_at_ms,
+                        repairs_passing_fault: attempt.repairs_passing_fault(),
                     });
                 }
             }
             Ok(waits)
+        })
+    }
+
+    fn settle_passing_fault<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        attempt_id: &'a str,
+        go_on: bool,
+        now_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async move {
+            let mut transaction = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            let Some(mut attempt) = read_on(&mut transaction, attempt_id).await? else {
+                return Ok(false);
+            };
+            let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
+            match &mut attempt {
+                AgentRecoveryAttemptV1::Native(record)
+                    if repairs
+                        && record.stopped.is_none()
+                        && record.continuation == AgentNativeRecoveryContinuationV1::NotStarted =>
+                {
+                    if go_on {
+                        record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
+                    } else {
+                        record.stopped = Some(AgentRecoveryStopV1::Failed {
+                            code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
+                        });
+                    }
+                }
+                _ => return Ok(false),
+            }
+            save_on(&mut transaction, &attempt).await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            Ok(true)
+        })
+    }
+
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
+            // No attempt is ever deleted, so only one whose terminal its Agent
+            // still has can be on a screen, also while a close stops it.
+            let terminals: BTreeMap<String, String> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT sb.agent_id, authority.terminal_epoch FROM {AUTHORITY_TABLES} \
+                 WHERE NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                 JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                 WHERE selections.agent_id = sb.agent_id AND closes.state = 'stopped')"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_open_agent_terminals", error))?
+            .into_iter()
+            .collect();
+            let mut settled = Vec::new();
+            for (agent_id, unfinished, source) in latest_native_attempts_on(&mut connection).await?
+            {
+                let Some(terminal_epoch) = terminals.get(&agent_id) else {
+                    continue;
+                };
+                let attempt = decode(&source)?;
+                if unfinished || !attempt.repairs_passing_fault() {
+                    continue;
+                }
+                if let AgentRecoveryAttemptV1::Native(record) = attempt
+                    && record.native_failure.terminal_epoch == *terminal_epoch
+                {
+                    settled.push(*record);
+                }
+            }
+            Ok(settled)
         })
     }
 
@@ -1842,6 +1922,7 @@ async fn update_native_continuation(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeRecoveryCandidateV1 {
     pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
     /// See `NativeTerminalAgentV1::recovery_candidate`: `false` for an Agent
@@ -1900,6 +1981,7 @@ const READS_QUOTA_GROUPS: &str = "(selections.provider_id IN (SELECT value FROM 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeTerminalAgentV1 {
     pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
     /// Native account recovery lists the Agent too, as
     /// `agent_native_recovery_candidates` does, for its provider's switching
     /// or continuing policy or its unfinished attempt. Not for an Agent that
@@ -1920,6 +2002,7 @@ impl From<NativeRecoveryCandidateV1> for NativeTerminalAgentV1 {
     fn from(candidate: NativeRecoveryCandidateV1) -> Self {
         Self {
             agent_id: candidate.agent_id,
+            provider_id: candidate.provider_id,
             recovery_candidate: candidate.recovers,
             unfinished_attempt: candidate.unfinished_attempt,
             reads_quota_groups: candidate.reads_quota_groups,
@@ -1942,6 +2025,7 @@ async fn native_recovery_candidates_on(
         .into_iter()
         .map(|agent| NativeRecoveryCandidateV1 {
             agent_id: agent.agent_id,
+            provider_id: agent.provider_id,
             unfinished_attempt: agent.unfinished_attempt,
             recovers: agent.recovery_candidate,
             reads_quota_groups: agent.reads_quota_groups,
@@ -1964,7 +2048,9 @@ async fn native_terminal_agents_on(
     let (open, operation) = if every_provider {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, \
+                 selections.provider_id AS selection_provider, NULL AS recovery_provider, \
+                 COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
@@ -1976,7 +2062,9 @@ async fn native_terminal_agents_on(
     } else {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, \
+                 selections.provider_id AS selection_provider, NULL AS recovery_provider, \
+                 COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
@@ -1990,10 +2078,12 @@ async fn native_terminal_agents_on(
     let quota_group_providers =
         serde_json::to_string(&dure_app::quota_group_providers_v1().collect::<Vec<_>>())
             .map_err(|error| serialization("quota group providers", error))?;
-    let rows = sqlx::query_as::<_, (String, bool, bool, bool)>(AssertSqlSafe(format!(
-        "SELECT agent_id, MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
+    let rows = sqlx::query_as::<_, (String, String, bool, bool, bool)>(AssertSqlSafe(format!(
+        "SELECT agent_id, COALESCE(MAX(selection_provider), MAX(recovery_provider)), \
+         MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
-         UNION ALL SELECT agent_id, 1, 1, 0 FROM agent_recoveries \
+         UNION ALL SELECT agent_id, NULL, json_extract(record_json, '$.providerId'), 1, 1, 0 \
+         FROM agent_recoveries \
          WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
          WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
     )))
@@ -2005,10 +2095,19 @@ async fn native_terminal_agents_on(
     .map_err(|error| map_sqlx(operation, error))?;
     rows.into_iter()
         .map(
-            |(agent_id, recovery_candidate, unfinished_attempt, reads_quota_groups)| {
+            |(
+                agent_id,
+                provider_id,
+                recovery_candidate,
+                unfinished_attempt,
+                reads_quota_groups,
+            )| {
                 Ok(NativeTerminalAgentV1 {
                     agent_id: AgentIdV1::new(agent_id)
                         .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
+                    provider_id: ProviderIdV1::new(provider_id).map_err(|error| {
+                        corrupt_identifier("native recovery candidate provider", error)
+                    })?,
                     recovery_candidate,
                     unfinished_attempt,
                     reads_quota_groups,

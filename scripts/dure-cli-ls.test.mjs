@@ -222,6 +222,20 @@ describe("dure ls canonical session projection", () => {
     expect(result.stdout).toContain("working");
   });
 
+  it.each(["working", "waiting"])("shows compacting but keeps %s in the JSON activity", (activity) => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1, {
+      agentRuntimeState: {
+        terminal_epoch: "terminal-1", revision: "3", observed_through_output_seq: "11",
+        lifecycle: "running", activity, attention: "none", source: "provider_event",
+        compacting_since_unix_ms: 1700000000000, turn_completed_count: "0", attention_id: null,
+      },
+    })], { capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"] });
+    expect(runSessionCli(root, hmux, ["ls"]).stdout).toMatch(/compacting for \d+[dhms]/u);
+    const row = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions[0];
+    expect(row.runtime.agentRuntimeState).toMatchObject({ activity, compactingSinceMs: 1700000000000 });
+  });
+
   it("shows a ready prompt with background work in flight", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [
@@ -1529,6 +1543,43 @@ describe("dure ls recovery waits", () => {
     ]);
   });
 
+  it("names the group of models whose limit stopped a terminal agent, and when it resets (#4621)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const resetsAtMs = inTwoHoursTenMinutes();
+    const stopped = (index) => hmuxSession(index, { agentRuntimeState: { terminal_epoch: "terminal-1", revision: "2",
+      observed_through_output_seq: "11", lifecycle: "running", activity: "waiting", attention: "error",
+      attention_id: `attention-${index}`, source: "provider_event", turn_completed_count: "1" } });
+    const limit = (index, overrides) => ({ agentId: `remote-agent-${index}`, terminalEpoch: "terminal-1",
+      attentionId: `attention-${index}`, models: "Claude and GPT models", resetsAtMs, ...overrides });
+    const remote = installRemoteBackendFixture(root, [1, 2, 3, 4, 5].map(stopped), {
+      capabilities: [...SESSION_CAPABILITIES, RECOVERY_WAITS_CAPABILITY],
+      results: { "agent_recovery.waits": { schemaVersion: 1, waits: [], limitsReached: [
+        limit(1),
+        // A backend that predates the group's name.
+        limit(2, { models: undefined }),
+        // An earlier error of this terminal, and one of an earlier terminal.
+        limit(3, { attentionId: "attention-earlier" }),
+        limit(4, { terminalEpoch: "terminal-0" }),
+        // An entry this client can't read.
+        limit(5, { resetsAtMs: "soon" }),
+      ] } },
+    });
+    writeRegistry(root, [1, 2, 3, 4, 5].map((index) => remoteAgent(`remote-agent-${index}`, index)));
+    const environment = remoteEnvironment(root, remote);
+
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], environment);
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], environment);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions.map(({ limitStop }) => limitStop)).toEqual([
+      { models: "Claude and GPT models", resetsAtMs }, { models: null, resetsAtMs }, null, null, null,
+    ]);
+    expect([1, 2, 3, 4, 5].map((index) => rowOf(table.stdout, `session-${index}`)[CONTINUES])).toEqual([
+      "no, Claude and GPT models limit resets in 2h 10m", "no, limit resets in 2h 10m", "-", "-", "-",
+    ]);
+  });
+
   it("asks this machine's running backend for plain dure ls", async () => {
     const root = mkdtempSync(join(tmpdir(), "dure-lsw-"));
     temporaryRoots.push(root);
@@ -1587,7 +1638,7 @@ describe("dure ls recovery waits", () => {
       localBackend: local,
       readWaits: async (backend) => {
         seen.push(backend?.profile?.id ?? (backend?.error ? "error" : null));
-        return backend?.profile ? [{ agentId: "agent-1", attemptId: "a", resumeAtMs: 1 }] : null;
+        return backend?.profile ? { waits: [{ agentId: "agent-1", attemptId: "a", resumeAtMs: 1 }], limits: [] } : null;
       },
     });
 
@@ -1978,7 +2029,7 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
     }), {
       readProjection: async () => ({ state: "current", agents: [{ id: "agent-run", accountReference: "acc-1" }] }),
     }), {
-      readWaits: async () => [{ agentId: "agent-run", attemptId: "attempt-1", resumeAtMs: 1 }],
+      readWaits: async () => ({ waits: [{ agentId: "agent-run", attemptId: "attempt-1", resumeAtMs: 1 }], limits: [] }),
     });
 
     const report = await collect({ backend: { profile: { id: "local", transport: { kind: "local" } } } });
@@ -2047,6 +2098,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       reasonCode: null,
       reasonCheck: null,
       limitResetsAtMs: null,
+      limitModels: null,
       turnCompletedSequence: "4",
       accountReference: "acc-chat",
     });
@@ -2109,7 +2161,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       failed(1, { turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
       // Recovery continues this one, which its own wait says.
       failed(2, { turnFailure: "rate_limit", limitResetsAtMs: resetsAtMs }),
-      failed(3, { turnFailure: "usage_limit", limitResetsAtMs: 1 }),
+      failed(3, { turnFailure: "usage_limit", limitResetsAtMs: 1, limitModels: "Gemini Models" }),
       // No reset anything names, another failure, and a backend that predates both.
       failed(4, { turnFailure: "rate_limit" }),
       failed(5, { turnFailure: "context_window_exceeded" }),
@@ -2138,7 +2190,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(shown).toEqual([
       ["error:rate_limit", "no, limit resets in 2h 10m"],
       ["error:rate_limit", "in 2h 10m"],
-      ["error:usage_limit", "no, limit has reset"],
+      ["error:usage_limit", "no, Gemini Models limit has reset"],
       ["error:rate_limit", "-"],
       ["error:context_window_exceeded", "-"],
       ["error", "-"],
@@ -2150,6 +2202,9 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
         ["rate_limit", resetsAtMs], ["rate_limit", resetsAtMs], ["usage_limit", 1], ["rate_limit", null],
         ["context_window_exceeded", null], [null, null], [null, null], [null, null],
       ]);
+    expect(JSON.parse(json.stdout).sessions.slice(0, 4).map(({ limitStop }) => limitStop)).toEqual([
+      { models: null, resetsAtMs }, null, { models: "Gemini Models", resetsAtMs: 1 }, null,
+    ]);
   });
 
   it("says why a Chat's prompt waits for its own login, in the words a Resume uses, and only for a code it knows (#2662)", () => {

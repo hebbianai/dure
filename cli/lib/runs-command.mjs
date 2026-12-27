@@ -58,7 +58,7 @@ export const RUNS_HELP = `Usage:
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]
-                           [--end-background-work ID[,ID...]]]] [--backend ID] [--json]
+                           [--without-background-work ID[,ID...]]]] [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
@@ -206,8 +206,9 @@ Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends,
 A full window counts until it resets. The command names the limit and its reset
 before switching. Add --anyway to proceed.
 Claude's general limits alone never block a switch because extra usage may cover them.
-The check skips switches scheduled for later with --when-idle.
+The check skips --when-idle waits from outside the session.
 A stopped agent switches immediately and is checked even with --when-idle.
+A switch scheduled from inside the agent's own session is checked too.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs
@@ -215,8 +216,8 @@ names what changes and where the old folders stay; applying it also needs
 person to give: inside an agent's session it is refused, also for resume.
 A closed, stopped Agent restarts with the selected account and its retained conversation.
 The preview's source is running or stopped. A running Agent's provider process
-restarts: background work it started (shells, subagents or workflows) ends with it
-and is not resumed, so let that work finish before you apply. Cron jobs and
+restarts: it loses background work it started (shells, subagents or workflows), and
+a script among it may run on by itself, so let that work finish before you apply. Cron jobs and
 wakeups it scheduled do not hold a Terminal switch: the resumed conversation is
 told the jobs' ids and schedules, and to create again only what is missing.
 Choosing the current login keeps the session running. If another switch is pending,
@@ -251,18 +252,20 @@ changes while it waits, and the app shows the switch as waiting. The backend dec
 so it waits only for work the session reports. Stderr names what it waits on (JSON
 lines with --json), and again when that differs ten minutes later. Background work
 that still holds the switch then is named with the command that goes on without
-it: --end-background-work and its IDs. That ends the named work, and any wakeup the
-session set, by restarting the session once on its old account; the switch follows.
-It ends nothing while the provider's records name other work.
-A running turn, an open question or unsent text is still waited for. A change made meanwhile that keeps the switch, such as a model
+it: --without-background-work and its IDs. That restarts the session once on its
+old account, and the switch follows. The session loses the named work and any wakeup
+it set; a script it started may run on by itself. It restarts nothing while the
+provider's records name other work, and still waits for a running turn, an open
+question or unsent text. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then
-or later. Where it can't be taken back the command says that it still waits. Only
+or later, except the restart --without-background-work already made. Where it can't be taken back the command says that it still waits. Only
 a command that is killed outright leaves the switch waiting unsaid: until its
---timeout, or for as long as a change that replaced its own waits. It is refused
-inside the Agent it would switch, which cannot become idle while the command waits,
-and by a backend too old to keep a switch. An Agent that runs on the account already
+--timeout, or for as long as a change that replaced its own waits. Run from inside
+the Agent's own session, --when-idle schedules the switch for when this turn ends
+and returns at once (state scheduled), leaving it queued until --timeout or until
+taken back. It is refused by a backend too old to keep a switch. An Agent that runs on the account already
 is asked once, without waiting. So is one that another switch already holds: if
 the answer ends that switch the command waits after all, and if not it says how to
 cancel it.
@@ -323,7 +326,7 @@ export function parseRunsOptions(args) {
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
-      "end-background-work": { type: "string" },
+      "without-background-work": { type: "string" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
@@ -354,7 +357,7 @@ export function parseRunsOptions(args) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], endWork: values["end-background-work"]?.split(","), shareConversations: values["share-conversations"],
+    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
@@ -457,7 +460,7 @@ export async function collectRunsCommand({
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
-      (opts.endWork && (!opts.whenIdle || !validWorkIds(opts.endWork))) ||
+      (opts.withoutWork && (!opts.whenIdle || !validWorkIds(opts.withoutWork))) ||
       (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
@@ -571,9 +574,9 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
-        stay: opts.stay, anyway: opts.anyway,
+        stay: opts.stay, anyway: opts.anyway, environment,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
-        backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? { endWork: opts.endWork,
+        backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? { withoutWork: opts.withoutWork,
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
           resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
@@ -617,7 +620,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
-      opts.whenIdle || opts.endWork || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
+      opts.whenIdle || opts.withoutWork || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||

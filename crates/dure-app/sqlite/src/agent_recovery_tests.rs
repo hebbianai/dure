@@ -2580,6 +2580,52 @@ mod native {
         );
     }
 
+    /// No attempt is ever deleted: only an error the Agent's own terminal can
+    /// still show is listed.
+    #[tokio::test]
+    async fn a_settled_fault_is_listed_while_its_agent_has_that_terminal() {
+        let root = TempDir::new().unwrap();
+        for closes in [true, false] {
+            let store = native_store(
+                &root.path().join(format!("settled-{closes}.sqlite")),
+                AgentInteractionProfileV1::NativeCli,
+                continue_policy(),
+            )
+            .await;
+            let fault = prepare_passing_fault(&store, "cut-1", 1_000, None).await;
+            assert_eq!(store.settled_passing_faults().await.unwrap(), Vec::new());
+            assert!(
+                store
+                    .settle_passing_fault(&agent(), &fault.attempt_id, false, 2_000)
+                    .await
+                    .unwrap()
+            );
+            let listed = store.settled_passing_faults().await.unwrap();
+            assert_eq!(listed.len(), 1, "left stopped in its living terminal");
+            assert_eq!(listed[0].attempt_id, fault.attempt_id);
+            if closes {
+                let source = selection(AgentInteractionProfileV1::NativeCli);
+                let close = admit_close(&store, &source, "stopped-close").await;
+                assert_eq!(store.settled_passing_faults().await.unwrap(), listed);
+                settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+            } else {
+                store
+                    .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                        binding: SessionBindingRecordV1 {
+                            binding_generation: 2,
+                            ..authority().binding
+                        },
+                        terminal_epoch: "terminal-epoch-2".into(),
+                        updated_at_ms: 3_000,
+                        ..authority()
+                    })
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(store.settled_passing_faults().await.unwrap(), Vec::new());
+        }
+    }
+
     /// Going on after a passing fault waited for no reset: a limit the same
     /// turn meets then still has its one wait.
     #[tokio::test]
@@ -2615,6 +2661,7 @@ mod native {
         let candidate = |unfinished_attempt| {
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt,
                 recovers: true,
                 reads_quota_groups: false,
@@ -2661,6 +2708,7 @@ mod native {
             agent_id: agent(),
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
+            repairs_passing_fault: false,
         };
         assert_eq!(store.agent_recovery_waits().await.unwrap(), vec![wait]);
         deliver(&store, &record.attempt_id).await;
@@ -3054,6 +3102,7 @@ mod native {
                 agent_id: agent(),
                 attempt_id: record.attempt_id.clone(),
                 resume_at_ms,
+                repairs_passing_fault: false,
             }]
         );
 
@@ -3075,6 +3124,7 @@ mod native {
         let store = antigravity_store(&root.path().join("agy-listed.sqlite"), None).await;
         let listed = vec![crate::NativeRecoveryCandidateV1 {
             agent_id: agent(),
+            provider_id: dure_app::ProviderIdV1::new("antigravity").unwrap(),
             unfinished_attempt: false,
             recovers: false,
             reads_quota_groups: true,
@@ -3491,6 +3541,7 @@ mod native {
             candidates,
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt: true,
                 recovers: true,
                 reads_quota_groups: false,
@@ -4176,6 +4227,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             agent_id: record.source.agent_id.clone(),
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
+            repairs_passing_fault: false,
         }]
     );
     // Once due, the same account resends the failed turn.

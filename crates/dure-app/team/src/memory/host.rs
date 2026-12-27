@@ -607,6 +607,15 @@ impl MemoryHost {
                         message.ask = Some(*ask);
                     }
                 }
+                Change::SetReplacedBy {
+                    conversation,
+                    seq,
+                    by,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        message.replaced_by = by;
+                    }
+                }
                 Change::EditMessage {
                     conversation,
                     seq,
@@ -975,6 +984,16 @@ impl Membership for MemoryHost {
     }
 }
 
+impl MemoryHost {
+    /// The messages of one conversation, in order.
+    fn said_in(&self, conversation: &ResourceId) -> impl DoubleEndedIterator<Item = &Message> {
+        let place = |seq| (conversation.clone(), seq);
+        self.messages
+            .range(place(0)..=place(u64::MAX))
+            .map(|(_, message)| message)
+    }
+}
+
 impl HostFacts for MemoryHost {
     fn charter(&self) -> Option<Charter> {
         self.charter.clone()
@@ -1168,6 +1187,46 @@ impl HostFacts for MemoryHost {
 
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         self.messages.get(&(conversation.clone(), seq)).cloned()
+    }
+
+    fn newest_version(&self, conversation: &ResourceId, first: u64) -> Option<u64> {
+        self.said_in(conversation)
+            .rfind(|message| {
+                message.deleted_at_ms.is_none()
+                    && message.replaces.is_some_and(|it| it.first == first)
+            })
+            .map(|message| message.seq)
+    }
+
+    fn replaced_after(&self, conversation: &ResourceId, seq: u64) -> u64 {
+        self.said_in(conversation)
+            .filter(|message| message.seq > seq && message.replaced_by.is_some())
+            .count() as u64
+    }
+
+    fn last_by(&self, conversation: &ResourceId, author: &PrincipalId) -> Option<u64> {
+        self.said_in(conversation)
+            .rfind(|message| &message.author == author)
+            .map(|message| message.seq)
+    }
+
+    fn file_sent_before(
+        &self,
+        conversation: &ResourceId,
+        uploader: &PrincipalId,
+        name: &str,
+        seq: u64,
+    ) -> Option<u64> {
+        self.uploads
+            .values()
+            .filter(|upload| {
+                &upload.conversation == conversation
+                    && &upload.uploader == uploader
+                    && upload.file.name == name
+            })
+            .filter_map(|upload| upload.attached_to)
+            .filter(|at| *at < seq)
+            .max()
     }
 
     fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {

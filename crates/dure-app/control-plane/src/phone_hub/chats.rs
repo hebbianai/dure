@@ -8,13 +8,15 @@
 //! The list comes from this backend's records, not from what a screen
 //! published, so it holds with the app closed and after a restart.
 
+use crate::agent_conversation_activity::ended_cloud_turn_unconfirmed;
 use crate::agent_conversation_api::{AgentConversationApiErrorV1, ReadForm};
 use crate::agent_conversation_outcome::{ChatRuntime, chat_runtime};
+use crate::refusal_record::Asked;
 use crate::{
     BackendDispatchError, REQUEST_DEADLINE, ServiceState, WORKFLOW_REQUEST_DEADLINE,
     agent_conversation_api_error, child_result_notices, execution_result, request_execution,
 };
-use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
+use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _, DomainStoreErrorV1};
 use dure_phone_hub::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
 use dure_phone_hub::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
@@ -160,30 +162,68 @@ impl BackendChats {
     }
 }
 
-/// Whether a direct chat request may reach this Agent, including one that is
-/// dormant and wakes on the next message.
-async fn reachable_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
-    Ok(match chat_runtime(&backend.store, agent_id).await? {
+/// What a direct chat request may do with an Agent.
+enum Reach {
+    /// It takes messages, also one that is dormant and wakes on the next.
+    Chat,
+    /// It was stopped with its last turn in a cloud unconfirmed (#4607): its
+    /// conversation is read, and it takes nothing.
+    Reading,
+}
+
+async fn reach_on_chat(
+    backend: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<Reach>, String> {
+    let store = &backend.store;
+    let binding = match chat_runtime(store, agent_id).await? {
         Some(
             ChatRuntime::Running(_)
             | ChatRuntime::Changing(_)
             | ChatRuntime::RepairRequired(_)
             | ChatRuntime::Dormant { .. },
-        ) => true,
-        Some(ChatRuntime::Stopped(_)) | None => false,
-    })
+        ) => return Ok(Some(Reach::Chat)),
+        Some(ChatRuntime::Stopped(binding)) => binding,
+        None => return Ok(None),
+    };
+    // An Agent that ran on this computer costs no read of its conversation.
+    let failed = |error: DomainStoreErrorV1| error.to_string();
+    let reads = store.agent_runs_in_cloud(agent_id).await.map_err(failed)?
+        && ended_cloud_turn_unconfirmed(store, &binding)
+            .await
+            .map_err(failed)?
+        && !store
+            .removable_agents(&[agent_id.as_str()])
+            .await
+            .map_err(failed)?
+            .is_empty()
+        && store
+            .scheduled_spawn_for_agent(agent_id)
+            .await
+            .map_err(failed)?
+            .is_none();
+    Ok(reads.then_some(Reach::Reading))
 }
 
 /// The chat agents the phone lists. One that was stopped is not among them,
-/// nor one a schedule started that sleeps, so sleeping scheduled runs do not
-/// flood the mobile Work list (#3595). Any other that rests is, and says since
-/// when (#3928): a message wakes it.
+/// unless nobody knows how its last turn in a cloud ended ([`ended`]), nor one
+/// a schedule started that sleeps, so sleeping scheduled runs do not flood the
+/// mobile Work list (#3595). Any other that rests is, and says since when
+/// (#3928): a message wakes it.
 async fn all(backend: &ServiceState) -> ListedChats {
     let Ok(possible) = backend.store.possible_chat_agents().await else {
         return unread();
     };
     let mut listed = ListedChats::default();
+    // Listed unless a schedule started them.
     let mut resting = Vec::new();
+    // The store names no stopped agent here.
+    let told: Vec<_> = backend
+        .phone_hub
+        .unconfirmed_cloud_turns()
+        .into_iter()
+        .filter(|id| !possible.iter().any(|agent| agent.agent_id.as_str() == id))
+        .collect();
     for agent in possible {
         match chat_runtime(&backend.store, &agent.agent_id).await {
             Ok(Some(
@@ -196,7 +236,7 @@ async fn all(backend: &ServiceState) -> ListedChats {
             })) => resting.push(ChatAgent {
                 rest: u64::try_from(since_ms).ok().map(|since_ms| Rest {
                     since_ms,
-                    after_failure,
+                    after_failure: after_failure.is_some(),
                 }),
                 ..chat_agent(agent)
             }),
@@ -205,6 +245,15 @@ async fn all(backend: &ServiceState) -> ListedChats {
             // list may be short.
             Err(_) => listed.unread = Some(UNREADABLE.to_string()),
         }
+    }
+    match ended(backend, &told).await {
+        Ok((ended, read)) => {
+            resting.extend(ended);
+            if !read {
+                listed.unread = Some(UNREADABLE.to_string());
+            }
+        }
+        Err(_) => listed.unread = Some(UNREADABLE.to_string()),
     }
     if resting.is_empty() {
         return listed;
@@ -220,12 +269,50 @@ async fn all(backend: &ServiceState) -> ListedChats {
     listed
 }
 
-async fn one(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
-    if !reachable_on_chat(backend, agent_id).await? {
-        return Ok(None);
+/// The agents of `told` that were stopped, not removed, and whether each could
+/// be read. `told` are the ones whose last turn in a cloud the hub's feed read
+/// as unconfirmed, so no list reads a conversation, and other stopped agents
+/// cost it nothing. The next list after a feed starts, or reads that a turn was
+/// settled, follows it.
+async fn ended(
+    backend: &ServiceState,
+    told: &[String],
+) -> Result<(Vec<ChatAgent>, bool), DomainStoreErrorV1> {
+    if told.is_empty() {
+        return Ok((Vec::new(), true));
     }
+    let told: Vec<_> = told.iter().map(String::as_str).collect();
+    let (mut ended, mut read) = (Vec::new(), true);
+    // A removed agent's turn stays unconfirmed too.
+    for agent_id in backend.store.removable_agents(&told).await? {
+        let Ok(agent_id) = AgentIdV1::new(agent_id) else {
+            continue;
+        };
+        match chat_runtime(&backend.store, &agent_id).await {
+            Ok(Some(ChatRuntime::Stopped(_))) => {}
+            Ok(_) => continue,
+            Err(_) => {
+                read = false;
+                continue;
+            }
+        }
+        match backend.store.agent(&agent_id).await {
+            Ok(agent) => ended.extend(agent.map(ended_agent)),
+            Err(_) => read = false,
+        }
+    }
+    ended.sort_by(|left, right| left.agent_id.cmp(&right.agent_id));
+    Ok((ended, read))
+}
+
+async fn one(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
+    let as_listed = match reach_on_chat(backend, agent_id).await? {
+        Some(Reach::Chat) => chat_agent,
+        Some(Reach::Reading) => ended_agent,
+        None => return Ok(None),
+    };
     let agent = backend.store.agent(agent_id).await;
-    Ok(agent.map_err(|error| error.to_string())?.map(chat_agent))
+    Ok(agent.map_err(|error| error.to_string())?.map(as_listed))
 }
 
 fn unread() -> ListedChats {
@@ -243,6 +330,14 @@ fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
         provider_id: agent.provider_id.as_str().to_string(),
         name: Some(agent.display_name),
         rest: None,
+        ended: false,
+    }
+}
+
+fn ended_agent(agent: AgentRecordV1) -> ChatAgent {
+    ChatAgent {
+        ended: true,
+        ..chat_agent(agent)
     }
 }
 
@@ -281,10 +376,16 @@ impl ChatBackend for BackendChats {
             // each kind it doesn't know by its summary; an older phone draws
             // each as the message it was. Its own sends are the person's
             // (#2239), which the hub says.
-            child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
-                .await
-                .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
-                .map_err(agent_conversation_api_error)
+            let send = Asked::of(&asked, &body, origin.as_ref());
+            let answer =
+                child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
+                    .await
+                    .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
+                    .map_err(agent_conversation_api_error);
+            if let Some(send) = send {
+                send.answered(&backend, &answer);
+            }
+            answer
         })
     }
 

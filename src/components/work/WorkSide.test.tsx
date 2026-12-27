@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readAgentLoad } from "@/lib/ipc/dureAgentLoad";
 import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
@@ -17,7 +18,7 @@ import { WorkDirectConversation } from "@/components/work/WorkDirectConversation
 import { WorkSide } from "@/components/work/WorkSide";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import {
 	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeTransitionResultV1,
@@ -62,6 +63,8 @@ function sshBindingFixture(
 		...patch,
 	};
 }
+
+vi.mock("@/lib/ipc/dureAgentLoad", () => ({ readAgentLoad: vi.fn(async () => undefined) }));
 
 const mocks = vi.hoisted(() => ({
 	revealAgent: vi.fn(),
@@ -1107,6 +1110,39 @@ describe("WorkSide right panel", () => {
 		expect(screen.getByTestId("account-switcher").textContent).toBe("account:agent-a");
 		show(agentB);
 		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
+	});
+
+	it("puts the two load facts immediately after Branch with labels and separate values", async ({ onTestFinished }) => {
+		const language = currentLang();
+		onTestFinished(() => {
+			setLang(language);
+			vi.mocked(readAgentLoad).mockReset();
+		});
+		setLang("en");
+		const managed = { ...agentA, runtimeBinding: managedBindingFixture({ sessionId: agentA.sessionId }) };
+		useStore.setState({ agents: [managed] });
+		vi.mocked(readAgentLoad).mockResolvedValue({
+			heldUpSeconds: 4320, todayHeldUpSeconds: 5820, todayCompactionCount: 17,
+			episode: "one", untilMs: Date.now() + 60_000, messageCount: 52,
+			senders: [{ kind: "agent", name: "Billing export", count: 33 }, { kind: "person", count: 19 }],
+		});
+		useWorkSideStore.getState().openTab(directRow(managed).key, "about");
+		renderConversation(directRow(managed));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const label = await within(aside).findByText("Compacted today");
+		const branch = within(aside).getByText("agent/login-fix").closest("dd");
+		expect(label.tagName).toBe("DT");
+		expect(branch?.parentElement?.nextElementSibling).toBe(label.parentElement);
+		expect(label.parentElement?.querySelector("dd")?.textContent).toBe("17 times · 1\u00a0h\u00a037\u00a0min");
+		const messages = label.parentElement?.nextElementSibling;
+		expect(messages?.querySelector("dt")?.textContent).toBe("Messages, last 3 hours");
+		expect(messages?.querySelector("dd")?.textContent).toBe("52");
+		const billing = messages?.nextElementSibling;
+		expect(billing?.querySelector("dt")?.textContent).toBe("Billing export");
+		expect(billing?.querySelector("dd")?.textContent).toBe("33");
+		const person = billing?.nextElementSibling;
+		expect(person?.querySelector("dt")?.textContent).toBe("You");
+		expect(person?.querySelector("dd")?.textContent).toBe("19");
 	});
 
 	it("exposes Agent, Account, Runs on, Branch, Rename, Show in Space, and conditional Update in About", () => {

@@ -13,9 +13,25 @@ it.each([
 	["connectionError", "Connection error", true],
 	["notResponding", "Not responding", true],
 ] as const)(
-	"says %s in its text and first in its tooltip, so a header that shows only the glyph still says it",
+	"says %s in its text and the state first in its tooltip, so a header that shows only the glyph still says it",
 	async (chip, word, warns) => {
-		render(<PaneHealthBadge chip={chip} detail="web-dev · Hmux state" />);
+		render(
+			<PaneHealthBadge
+				chip={chip}
+				detail={{
+					says: "This is what happened.",
+					groups: [
+						{ facts: [{ id: "reason", label: "Reason: it broke" }] },
+						{
+							facts: [
+								{ id: "session", label: "Session name: web-dev" },
+								{ id: "details", label: "Details: it_broke", code: true },
+							],
+						},
+					],
+				}}
+			/>,
+		);
 
 		const text = screen.getByText(word);
 		// Hidden from sight in a narrow header, never from a screen reader.
@@ -24,6 +40,19 @@ it.each([
 		expect(
 			text.previousElementSibling?.classList.contains("text-status-error"),
 		).toBe(warns);
-		expect(await hoverHint(text)).toBe(`${word} · web-dev · Hmux state`);
+		await hoverHint(text);
+		const bubble = document.querySelector("[data-slot='tooltip-content']");
+		// The facts stand in the tooltip's quiet part, under the sentence.
+		const description = bubble?.querySelector(
+			"[data-slot='tooltip-description']",
+		);
+		expect(
+			bubble?.querySelector("[data-slot='tooltip-label']")?.textContent,
+		).toBe("This is what happened.");
+		expect(
+			[...(description?.querySelectorAll("[data-slot='hover-fact']") ?? [])].map(
+				(fact) => [...fact.children].map((part) => part.textContent),
+			),
+		).toEqual([["Reason: it broke"], ["Session name: web-dev"], ["Details: it_broke"]]);
 	},
 );

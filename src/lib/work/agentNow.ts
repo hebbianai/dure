@@ -1,6 +1,7 @@
 // What the agent of a conversation is doing now, for the one line under its
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
+import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import { type AgentDisplayState, hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { type AgentRecoveryNote, agentRecoveryNote } from "@/lib/agents/agentRowModel";
 import { currentLang } from "@/lib/i18n";
@@ -18,7 +19,7 @@ import type { Agent } from "@/types";
 
 /** The error that an agent's Host, or a Chat's backend, reports of it. */
 export interface AgentReportedError {
-	/** When it began, where they say so. A Chat's backend doesn't yet. */
+	/** When it began, where they say so: an older Host or backend doesn't. */
 	sinceMs?: number;
 	/** No turn failed: a Chat's message waits, and only a person can start its
 	 * runtime again (`DureAgentActivityV1.wait`). */
@@ -44,6 +45,7 @@ export type AgentNow =
 			display: "working" | "connecting";
 			reported?: string;
 			sinceMs?: number;
+			compactingSinceMs?: number;
 			unconfirmed?: true;
 			switchingAccount?: true;
 	  }
@@ -51,9 +53,10 @@ export type AgentNow =
 	 * program's own words for it when they say something. `stop` only beside
 	 * `error`. */
 	| { kind: "waits"; display: AgentDisplayState; reported?: string; stop?: AgentStop }
-	/** Its turn stopped at its account's limit, and its backend continues it
-	 * by itself then: no one needs to act. */
-	| { kind: "continues"; atMs: number }
+	/** Its turn stopped at its account's limit, or a passing fault (`fault`)
+	 * cut it off, and its backend continues it by itself then: no one needs to
+	 * act. */
+	| { kind: "continues"; atMs: number; fault?: RecoveryFault }
 	/** Its session ended, or this window can't reach it: each as its mark
 	 * names it, so one that can't be reached is never called ended. One that
 	 * its backend lists as resting ended, and says since when it rests. */
@@ -62,7 +65,9 @@ export type AgentNow =
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
 	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> &
-		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress">>;
+		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress" | "compactingSinceUnixMs">>;
+	/** A Chat dates compaction from the exact driver, independently of its timeline. */
+	chatCompactingSinceMs?: number;
 	/** Whether a live stream supports `runtime`; without one its program's
 	 * last report may be long over and its words are not repeated. */
 	observed?: boolean;
@@ -79,7 +84,7 @@ export interface AgentNowFacts {
 	/** The error reported of it now (`reportedError`). */
 	error?: AgentReportedError;
 	/** What its backend's recovery last reported for it. */
-	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "limitResetsAtMs" | "switchingAccount">;
+	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "fault" | "limitResetsAtMs" | "switchingAccount">;
 }
 
 /** The error reported of `agent` now. A Chat's session id may still name the
@@ -140,12 +145,21 @@ export function workedFor(sinceMs: number | undefined, nowMs: number): string {
 	return workedForIn(currentLang(), sinceMs, nowMs);
 }
 
+export function hostCompactingSince(runtime: AgentNowFacts["runtime"], observed: boolean | undefined) {
+	return observed !== false && runtime?.lifecycle === "running" ? runtime.compactingSinceUnixMs : undefined;
+}
+
 /** At rest there is no line. */
 export function agentNow(
 	display: AgentDisplayState,
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
 	const { runtime, observed, error } = facts;
+	const compactingSinceMs = facts.chatCompactingSinceMs ?? hostCompactingSince(runtime, observed);
+	// A manual /compact can run at the prompt without opening a turn.
+	if (display === "waiting" && compactingSinceMs !== undefined) {
+		return { kind: "responding", display: "working", compactingSinceMs };
+	}
 	const recovery = agentRecoveryNote(facts.recovery ?? {}, display, false);
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
@@ -160,9 +174,10 @@ export function agentNow(
 		return {
 			kind: "responding",
 			display,
+			...(display === "working" && compactingSinceMs !== undefined && { compactingSinceMs }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
-			...(unconfirmed ? { unconfirmed: true } : {}),
+			...(unconfirmed && compactingSinceMs === undefined ? { unconfirmed: true } : {}),
 			...(display === "connecting" && recovery.switchingAccount ? { switchingAccount: true } : {}),
 		};
 	}
@@ -183,7 +198,7 @@ export function agentNow(
 	// (`recoveryAdjustedDisplayState`). A wait listed for one that finished
 	// since is over.
 	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
-		return { kind: "continues", atMs: recovery.continuesAtMs };
+		return { kind: "continues", atMs: recovery.continuesAtMs, ...(recovery.fault ? { fault: recovery.fault } : {}) };
 	}
 	if (display === "exited" || display === "unknown") {
 		const { restingSinceMs, restsAfterFailure } = facts;

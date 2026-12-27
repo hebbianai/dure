@@ -6,6 +6,7 @@ import {
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { AGENT_SPAWN_UNATTENDED_CAPABILITY } from "./agent-start-query.mjs";
 import { TERMINAL_ONLY_REFUSALS } from "./refusal-records.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
@@ -26,6 +27,7 @@ import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } fr
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
+import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
@@ -275,6 +277,9 @@ export function collectAgentRun(options = {}) {
 
 async function startAgentRun({
   newAgent = false,
+  unattended: nobodyThere = nobodyAtTerminal(),
+  issue,
+  registry,
   appSelected = false,
   implicitProject = false,
   projectId,
@@ -303,6 +308,7 @@ async function startAgentRun({
   sendDelivery,
   notify,
   noRecovery = false,
+  placeChoice,
   ephemeral = false,
   verbose = false,
   json = false,
@@ -366,11 +372,15 @@ async function startAgentRun({
       { disposition: "terminal", message: choice.error }), presentationProject: null };
     worktree = { kind: "cloud", ...choice };
   }
+  // An older backend can't be told, and starts the agent as a person's.
+  const unattended = nobodyThere && newAgent &&
+    backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
   const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     previewWait,
     newAgent,
+    unattended,
     implicitProject,
     projectId: project.projectId,
     projectPath,
@@ -388,7 +398,7 @@ async function startAgentRun({
     parent,
     sendDelivery,
     setupCommand,
-    includePresentationProject,
+    includePresentationProject: includePresentationProject || Boolean(issue && backend.profile?.transport.kind === "local"),
     prompt,
     idempotencyKey,
     backend,
@@ -470,9 +480,14 @@ async function startAgentRun({
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
     accountWarning: checkLead ? accountWarning : undefined });
-  if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
+  const place = placeChoice && await import("./run-place.mjs");
+  if (accountNotice && !checkLead && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
+  if (place) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
+  const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
+    issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,
+  });
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",
@@ -488,6 +503,7 @@ async function startAgentRun({
     verbose,
   });
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
+  if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {

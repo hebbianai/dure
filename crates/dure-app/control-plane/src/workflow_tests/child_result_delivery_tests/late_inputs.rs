@@ -205,6 +205,14 @@ async fn check(child: bool, reply: Reply) {
         handler.abort();
         return;
     }
+    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = heard.clone();
+    state
+        .agent_conversations
+        .service()
+        .on_accepted_input(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
     let hand = || {
         AgentInbox::Conversation(binding.clone()).hand(
             &state,
@@ -367,6 +375,12 @@ async fn check(child: bool, reply: Reply) {
         }
         assert_eq!(busy.queue(&state).await.len(), usize::from(!taken));
     }
+    // An acceptance counts once, also when it comes after the sender left.
+    let heard = || heard.load(std::sync::atomic::Ordering::SeqCst);
+    if taken {
+        eventually(async || heard() > 0).await.unwrap();
+    }
+    assert_eq!(heard(), usize::from(taken));
     if matches!(reply, Reply::Disconnected) {
         peer.await.unwrap()
     } else {

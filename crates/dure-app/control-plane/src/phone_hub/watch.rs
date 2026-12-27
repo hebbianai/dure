@@ -67,6 +67,7 @@ use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::agent_recovery::passing_fault::{self, FaultCallV1};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostAbsences, HostReader, HostReading, Nudges};
@@ -517,7 +518,7 @@ impl Watch {
     /// What the feed of the chat agents has to say.
     async fn chat_news(&mut self, news: ChatNews) {
         match news {
-            ChatNews::Shows(activity) => self.look_at_chat(activity).await,
+            ChatNews::Shows(activity) => self.look_at_chat(*activity).await,
             ChatNews::Left(agent) => {
                 self.limits.forget(&agent);
                 self.untold.remove(&agent);
@@ -618,11 +619,15 @@ impl Watch {
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
-        if due
-            .as_ref()
-            .is_some_and(|episode| episode.kind == EpisodeKind::SignIn)
-            && self.recovery_takes(shown).await
-        {
+        let call = match due.as_ref().map(|episode| episode.kind) {
+            Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => FaultCallV1::NotYet,
+            Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
+            _ => FaultCallV1::Now,
+        };
+        if call == FaultCallV1::Never {
+            due = None;
+        }
+        if call == FaultCallV1::NotYet {
             // Not a wait yet: the reading tells what else it shows.
             let mut reading = shown.reading.clone();
             reading.attention = AgentRuntimeAttention::None;
@@ -728,6 +733,35 @@ impl Watch {
         }
         owner.looked(&shown.key);
         dealt_with
+    }
+
+    /// Whether this failed turn calls the person: not while recovery goes on
+    /// after a passing fault by itself (#4529). When recovery cannot be read,
+    /// it does.
+    async fn fault_calls(&self, shown: &Shown) -> FaultCallV1 {
+        let failed = shown.failure.as_ref().is_some_and(|runtime| {
+            runtime.settled_reason().map(|(reason, _)| reason)
+                == Some(dure_app::AgentTurnFailureReasonV1::ProviderError)
+        });
+        let (true, Some(alerting), Some(state), Some(attention_id)) = (
+            failed,
+            &self.alerting,
+            self.backend.upgrade(),
+            shown.reading.attention_id.as_deref(),
+        ) else {
+            return FaultCallV1::Now;
+        };
+        let rows = &alerting.rows;
+        passing_fault::calls_person(
+            &state,
+            &shown.agent_id,
+            &shown.reading.terminal_epoch,
+            attention_id,
+            rows.wait_age(&shown.key, &shown.reading, rows.now_ms()),
+            i64::try_from(rows.now_ms()).unwrap_or(i64::MAX),
+        )
+        .await
+        .unwrap_or(FaultCallV1::Now)
     }
 
     /// Whether account recovery takes this sign-in, so it is no wait yet:

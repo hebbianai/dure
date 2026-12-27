@@ -257,9 +257,6 @@ export interface ClipboardImageBytes {
 	ext: string;
 }
 
-export const readClipboardImage = () =>
-	invoke<ClipboardImageBytes | null>("read_clipboard_image");
-
 export const saveTempImage = (image: ClipboardImageBytes) =>
 	invoke<string>("save_temp_image", {
 		dataB64: image.dataB64,
@@ -270,6 +267,9 @@ export interface DroppedFilePayload {
 	fileName: string;
 	dataB64: string;
 }
+
+export const readClipboardFiles = () =>
+	invoke<DroppedFilePayload[]>("read_clipboard_files");
 
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
@@ -373,6 +373,21 @@ export interface QrMatrix {
 /** A hint for the server step. The native start still checks the binary it uses. */
 export const mobilePairingSupportsHostIds = () =>
 	invoke<boolean>("mobile_pairing_supports_host_ids");
+
+export interface PhoneAccess {
+	deviceId: string;
+	hosts: { id: string; installed: boolean; unconfirmed: boolean; unmanaged: boolean }[];
+}
+
+export type AccessOutcome =
+	| "added" | "removed" | "connectionsPending" | "unmanaged" | "updateRequired" | "unreachable"
+	| "identityChanged" | "notSent";
+
+export const mobilePairingAccess = () => invoke<PhoneAccess[]>("mobile_pairing_access");
+export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>
+	invoke<AccessOutcome>("mobile_pairing_set_access", { deviceId, hostId, enabled });
+export const onMobilePairingAccess = (callback: () => void) =>
+	listen<unknown>("mobile-pairing-access-changed", () => callback());
 
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");

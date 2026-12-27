@@ -182,7 +182,7 @@ describe("window sidebar state", () => {
 		});
 	});
 
-	it.each(["ssh", "recovery"] as const)(
+	it.each(["ssh", "recovery", "extension"] as const)(
 		"normalizes legacy persisted %s sidebar tab to a valid default (#4620)",
 		(retired) => {
 			const dedicated = JSON.stringify({

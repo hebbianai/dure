@@ -340,6 +340,11 @@ fn hebbian_read(name: String) -> Result<String, String> {
     Ok(std::fs::read_to_string(control_file(&name)?).unwrap_or_default())
 }
 
+#[tauri::command(async)]
+fn read_clipboard_files() -> Result<Vec<crate::dropped_files::DroppedFilePayload>, String> {
+    Ok(Vec::new())
+}
+
 pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
@@ -494,6 +499,7 @@ pub fn run() {
             crate::quick_message::capture::quick_message_capture_ask,
             crate::quick_message::capture::quick_message_capture_settings,
             crate::quick_message::capture::quick_message_capture_target,
+            read_clipboard_files,
             crate::dictation::dictation_status,
             crate::dictation::dictation_model_download,
             crate::dictation::dictation_start,
@@ -512,6 +518,12 @@ pub fn run() {
             crate::dropped_files::save_quick_dispatch_attachments,
             crate::dropped_files::save_chat_attachments,
             crate::dropped_files::read_chat_attachment,
+            crate::desktop_notification::notification_status,
+            crate::desktop_notification::notification_request_authorization,
+            crate::desktop_notification::notification_dispatch,
+            crate::notification_withdrawal::notification_withdraw,
+            crate::desktop_notification::notification_activation_take,
+            crate::desktop_notification::notification_open_settings,
         ]))
         .build(context)
         .expect("failed to build the Dure Windows desktop app");

@@ -2,13 +2,13 @@
 //! itself in the same terminal (#4529): after a short wait, only while the
 //! provider answers, a few times in a row, and never over a person.
 
-use dure_app::{AgentNativeRecoveryContinuationV1, AgentRecoveryStopV1, AgentRecoveryStore as _};
+use dure_app::{AgentNativeRecoveryContinuationV1, AgentRecoveryStopV1, AgentRecoveryStore};
 use serde_json::{Value, json};
 
 use super::native_limit_dialog_tests::{CLAUDE, Claude, claude};
 use super::*;
 use crate::agent_recovery::AgentRecoveryHoldV1;
-use crate::agent_recovery::passing_fault::{PROVIDER, is_repaired};
+use crate::agent_recovery::passing_fault::{FaultCallV1, PROVIDER, calls_person, is_repaired};
 use crate::host_pass::tests::resting;
 
 const MINUTE_MS: i64 = 60_000;
@@ -72,7 +72,32 @@ async fn cut_off() -> Claude {
     claude
 }
 
+/// The Agent's error as `agent_recovery.waits` lists one that is over.
+fn over(claude: &Claude, attention: &str, outcome: &str) -> Value {
+    json!({"agentId": claude.agent_id, "terminalEpoch": "g-terminal",
+        "attentionId": attention, "outcome": outcome})
+}
+
 impl Claude {
+    /// Whether the error `attention`, seen for `age_ms`, calls the person's phone.
+    async fn calls(&self, attention: &str, age_ms: u64) -> FaultCallV1 {
+        self.calls_after(attention, age_ms, 0).await
+    }
+
+    /// The same, asked `later_ms` from now.
+    async fn calls_after(&self, attention: &str, age_ms: u64, later_ms: i64) -> FaultCallV1 {
+        calls_person(
+            self.state(),
+            &self.agent_id,
+            "g-terminal",
+            attention,
+            age_ms,
+            now_ms().unwrap() + later_ms,
+        )
+        .await
+        .unwrap()
+    }
+
     /// The wait of the Agent's open attempts is over.
     async fn wait_is_over(&self) {
         self.wait_was_over(1).await;
@@ -95,6 +120,20 @@ impl Claude {
         .await
         .unwrap();
         pool.close().await;
+    }
+
+    /// The person presses "Go on now" (`go_on`) or "Leave it stopped" on what
+    /// `listed` shows; whether that still applied.
+    async fn settle(&self, listed: &Value, go_on: bool) -> bool {
+        let fault = &listed["faults"][0];
+        let body = json!({"schemaVersion": 1, "agentId": fault["agentId"],
+            "attemptId": fault["attemptId"], "goOn": go_on});
+        let answer = crate::provider_recovery_api::invoke(
+            self.state(),
+            "agent_recovery.fault.settle",
+            &body,
+        );
+        answer.await.unwrap()["settled"].as_bool().unwrap()
     }
 
     /// Whether the agent that started this one hears nothing of its error,
@@ -134,15 +173,13 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     );
     assert!(claude.prompts.requests().is_empty());
     assert!(claude.is_no_news(MINUTE_MS).await);
-    // Clients show each listed wait as a usage limit.
-    assert!(
-        claude
-            .state()
-            .store
-            .agent_recovery_waits()
-            .await
-            .unwrap()
-            .is_empty()
+    // A client shows when it goes on, and why it was cut off.
+    let listed = claude.waits().await;
+    assert_eq!(listed["waits"][0]["resumeAtMs"], at);
+    assert_eq!(
+        listed["faults"],
+        json!([{"agentId": claude.agent_id, "attemptId": listed["waits"][0]["attemptId"],
+            "cause": "connection_lost", "unreached": false}])
     );
 
     claude.wait_is_over().await;
@@ -156,7 +193,23 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
          where you left off; before you run a command again that you had started, check what it \
          has done."
     );
-    // The Host still shows the error until the prompt starts its turn.
+    // The Host still shows the error until the prompt starts its turn, which
+    // is no news for a minute.
+    let lists = claude.waits().await;
+    assert_eq!(lists["waits"], json!([]));
+    assert_eq!(lists["faults"], json!([]));
+    assert_eq!(
+        lists["faultsOver"],
+        json!([over(&claude, "cut-1", "went_on")])
+    );
+    assert_eq!(
+        claude.calls_after("cut-1", 90_000, 0).await,
+        FaultCallV1::NotYet
+    );
+    assert_eq!(
+        claude.calls_after("cut-1", 90_000, 61_000).await,
+        FaultCallV1::Now
+    );
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert_eq!(claude.prompts.requests().len(), 1);
 }
@@ -260,6 +313,12 @@ async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
     );
     assert!(!claude.is_no_news(0).await);
     assert_eq!(claude.prompts.requests().len(), 5);
+    // The screens hear it from the attempt, also after a restart.
+    assert_eq!(
+        claude.waits().await["faultsOver"],
+        json!([over(&claude, "cut-6", "lasts")])
+    );
+    assert_eq!(claude.calls("cut-6", 0).await, FaultCallV1::Now);
 
     // Once a turn completed, the next fault is a first one again.
     let mut later = provider_error("cut-7");
@@ -311,6 +370,12 @@ async fn an_error_that_does_not_pass_or_is_old_is_left_to_a_person() {
         assert!(claude.attempts().await.is_empty(), "{record}");
         assert!(claude.is_no_news(0).await);
         assert!(!claude.is_no_news(MINUTE_MS).await, "{record}");
+        // The screens need not hold it back any longer.
+        assert_eq!(
+            claude.waits().await["faultsOver"],
+            json!([over(&claude, "cut-1", "lasts")])
+        );
+        assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Now);
     }
 }
 
@@ -352,4 +417,110 @@ async fn nothing_is_typed_over_a_person() {
         AgentNativeRecoveryContinuationV1::NotStarted
     );
     assert!(claude.prompts.requests().is_empty());
+}
+
+/// "Go on now" ends the wait, though not the look whether the provider answers.
+#[tokio::test]
+async fn a_person_makes_it_go_on_before_its_time() {
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let listed = claude.waits().await;
+
+    network_is_gone();
+    assert!(claude.settle(&listed, true).await);
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    assert!(claude.prompts.requests().is_empty());
+    assert_eq!(claude.waits().await["faults"][0]["unreached"], true);
+
+    tokio::spawn(answer_each(new_network().await));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(claude.prompts.requests().len(), 1);
+    // It went on: a press on a list read before changes nothing.
+    assert!(!claude.settle(&listed, true).await);
+    assert!(!claude.settle(&listed, false).await);
+    assert_eq!(claude.waits().await["faults"], json!([]));
+}
+
+/// "Leave it stopped" holds for this error, however often the Host shows it.
+#[tokio::test]
+async fn a_person_leaves_it_stopped() {
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let listed = claude.waits().await;
+    assert!(claude.settle(&listed, false).await);
+    for ago_ms in [1_000, 61 * MINUTE_MS] {
+        claude.record(&[api_error("server_error", None, ago_ms)]);
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        let lists = claude.waits().await;
+        assert_eq!(lists["waits"], json!([]));
+        assert_eq!(lists["faultsOver"], json!([over(&claude, "cut-1", "left")]));
+        assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
+        // A Host pass, or a restart, forgets what is only in memory.
+        claude
+            .state()
+            .native_limits
+            .retain_open(&std::collections::BTreeSet::new());
+        assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
+    }
+    assert!(claude.prompts.requests().is_empty());
+    assert!(!claude.settle(&listed, true).await);
+}
+
+/// Recovery gives an attempt up by itself too, such as when the Host could not
+/// be read for a moment. Nobody chose that, so its error is news.
+#[tokio::test]
+async fn an_attempt_recovery_gave_up_calls_the_person() {
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let attempt_id = claude.attempts().await[0].attempt_id.clone();
+    claude
+        .state()
+        .store
+        .stop_agent_recovery(&attempt_id, &AgentRecoveryStopV1::Superseded)
+        .await
+        .unwrap();
+    assert_eq!(
+        claude.waits().await["faultsOver"],
+        json!([over(&claude, "cut-1", "lasts")])
+    );
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Now);
+}
+
+/// The backend restarted in an outage of more than an hour, and the agent then
+/// goes on: that is no news either.
+#[tokio::test]
+async fn an_agent_that_goes_on_after_a_long_outage_calls_nobody() {
+    let mut claude = cut_off().await;
+    claude.advance().await.unwrap();
+    claude.wait_was_over(61 * MINUTE_MS).await;
+    claude.record(&[api_error("server_error", None, 62 * MINUTE_MS)]);
+    claude.hosts.state.native_limits = Default::default();
+    network_is_gone();
+    claude.advance().await.unwrap();
+    assert_eq!(claude.waits().await["faults"][0]["unreached"], true);
+    tokio::spawn(answer_each(new_network().await));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::NotYet);
+}
+
+/// No phone is called for an error recovery has yet to take up, or goes on
+/// after; one it never took up calls after the time it had.
+#[tokio::test]
+async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
+    let claude = cut_off().await;
+    assert_eq!(claude.calls("cut-1", 44_000).await, FaultCallV1::NotYet);
+    assert_eq!(claude.calls("cut-1", 45_000).await, FaultCallV1::Now);
+    claude.advance().await.unwrap();
+    assert_eq!(claude.calls("cut-1", 60_000).await, FaultCallV1::NotYet);
+    // An outage of more than an hour changes nothing while it still waits.
+    claude.record(&[api_error("server_error", None, 61 * MINUTE_MS)]);
+    claude.advance().await.unwrap();
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::NotYet);
+    let lists = claude.waits().await;
+    assert_eq!(lists["faults"].as_array().unwrap().len(), 1);
+    assert_eq!(lists["faultsOver"], json!([]));
 }

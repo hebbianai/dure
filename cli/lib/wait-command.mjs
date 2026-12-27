@@ -22,6 +22,7 @@ import { locateAgent } from "./agent-current-session.mjs";
 import { listedTerminal } from "./agent-terminal.mjs";
 import { listedAgentBackend, requestWithin } from "./backend-query-context.mjs";
 import { agentRuntimeChatBinding, agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
+import { listedNow } from "./listed-agent-names.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { ambiguousSelectionText, inspectAgentRuntime, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
@@ -307,7 +308,15 @@ async function waitParent(options, registry, { runs, environment, agentBackend, 
   }
   if (options.workspaceId !== undefined) return { sessionId: options.query, workspaceId: options.workspaceId };
   const retry = (agentId) => ["wait", "--children", options.childrenMode, agentId, ...(options.backendSpecified ? ["--backend", options.backend] : [])];
-  const { agent, error } = registry?.state === "available" ? await chooseLiveAgent({ selector: options.query, registry, retry,
+  const now = registry?.state === "available"
+    ? await listedNow({
+      registry,
+      selector: options.query,
+      ...(options.backendSpecified && runs?.profile ? { backend: runs } : { backendOf: agentBackend }),
+      requestBackend,
+    })
+    : registry;
+  const { agent, error } = now?.state === "available" ? await chooseLiveAgent({ selector: options.query, registry: now, retry,
     callerSessionId: environment.HMUX_SESSION_ID, backendOf: agentBackend, requestBackend }) : {};
   if (error) invalid(ambiguousSelectionText(error));
   if (!agent && runs?.profile) {
@@ -316,7 +325,7 @@ async function waitParent(options, registry, { runs, environment, agentBackend, 
     if (located.session) return located.session;
     if (located.agent && agentRuntimeChatBinding(located.observation)) return { agentId: located.agent.agentId };
   }
-  return registryParent(agent?.id ?? options.query, registry, runs);
+  return registryParent(agent?.id ?? options.query, now, runs);
 }
 
 const TRANSIENT_OBSERVATION_ERRORS = ["hmux_session_query_timeout", "backend_transport_timeout"];

@@ -21,7 +21,7 @@ import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredRec
 
 import "./talkView.css";
 import { programReport } from "@/lib/agents/programStatus";
-import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
+import { followWorkingMinutes, isCompacting, type LiveTurn, sameTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
@@ -30,69 +30,32 @@ import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
-import type { CopyText } from "./chatCodeBlock";
 import { composerProblemText } from "./chatCopy";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import type { ImageCache } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { type ComposerItem, type ComposerProblem, createComposerPictures, pictureStrip } from "./composerPictures";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
+import { launchRow } from "./launchLine";
 import { keepReadingCards } from "./requestCardsScroll";
-import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
-import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { type PersonalCommand, readPersonal, talkAgent, UNSURE } from "./personalCommands";
+import { type Answer, before } from "./personalKept";
+import { after, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
 import { talkOpenButton } from "./talkAsk";
 import { type CaptionLine, createTalkDelivery } from "./talkDelivery";
-import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
-import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
-import { createSecretCards, type SecretPort } from "./secretCards";
+import { createTalkFiles } from "./talkFiles";
+import { createTalkQuestions } from "./talkQuestion";
+import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
+import { createTalkVersions } from "./talkVersions";
+import type { TalkViewOptions } from "./talkViewOptions";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
-
-export interface TalkViewOptions {
-	/** The conversation, as the list had it when it was opened. */
-	readonly row: PersonalTalk["row"];
-	/** What the person calls the computer that keeps it. */
-	readonly computer: string;
-	/** Whether files go with an answer, and open from a message: not yet on a
-	 *  server's conversation. */
-	readonly files?: boolean;
-	readonly secrets?: SecretPort;
-	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
-	readonly command: (command: PersonalCommand) => Promise<PersonalOutcome>;
-	/** What was read of it last, from before. */
-	readonly kept?: Kept;
-	readonly keep: (kept: Kept) => void;
-	/** What the person left in the field, kept while the conversation is closed. */
-	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
-	/** What a code block's copy button calls. */
-	readonly copyText: CopyText;
-	/** Shows a file in the phone's own viewer. */
-	readonly showFile: TalkFilesOptions["show"];
-	/** Where the pictures seen are kept, past this conversation's screen. */
-	readonly pictures?: ImageCache;
-	/** How a picture shown large takes the platform's Back. */
-	readonly holdBack?: (close: () => void) => () => void;
-	readonly now?: () => number;
-	/** Names an answer (`actionId.newActionId`). */
-	readonly answerId?: () => string;
-	/** Why an agent's question isn't answered here with its choices or
-	 * fields now; none where its computer takes them. Asked again on `asked`. */
-	readonly unanswered?: () => Unanswered | undefined;
-	/** What the person did on its questions' cards, kept past this screen. */
-	readonly questionDrafts?: Map<number, QuestionDraft>;
-	/** What the agent asks the person now, drawn above the box (#3113), or
-	 * nothing. Asked again on `asked`. */
-	readonly asks?: () => HTMLElement | undefined;
-	/** Resolve the agent's terminal from the current listing, including at tap time. */
-	readonly terminal?: () => (() => void) | undefined;
-}
 
 export interface TalkController {
 	giveFirst?(): void;
@@ -112,47 +75,6 @@ export interface TalkController {
 	sent(): Promise<void> | undefined;
 	dispose(): void;
 }
-
-const UNREACHABLE = "talk.refused.unreachable";
-const UNCONFIRMED = "talk.refused.unconfirmed";
-const FILES_LOST = "talk.filesLost";
-
-/** Why an answer was not taken, in words. An answer the phone could not send
- * at all has no reason. */
-const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
-	[undefined, UNREACHABLE],
-	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
-	["invalid_body.too_long", "talk.refused.tooLong"],
-]);
-
-/** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
-function after(answer: string, typed: string): string | undefined {
-	if (answer === "") return typed;
-	if (typed.trim() === answer) return "";
-	return typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
-}
-
-/** What an answer says, and the files it carries. */
-interface Said {
-	readonly text: string;
-	readonly items: readonly ComposerItem[];
-}
-
-/** One on its way, under its name. */
-interface Sending extends Said {
-	readonly answer: Answer;
-}
-
-const idsOf = (items: readonly ComposerItem[]) => items.map(({ id }) => id);
-
-function named(clientId: string, { text, items }: Said): Sending {
-	const files = items.length > 0 ? { files: idsOf(items) } : {};
-	return { text, items, answer: { text, clientId, ...files } };
-}
-
-/** Whether the field holds that answer still, words and files. */
-const isSame = (answer: Answer | undefined, { text, items }: Said) =>
-	answer?.text === text && (answer.files ?? []).join() === idsOf(items).join();
 
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
@@ -183,7 +105,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
-	let loadingOlder = false;
+	let readingOlder: Promise<boolean> | undefined;
+	/** What the last read asked for (`options.reads`). */
+	let reads: readonly string[] | undefined;
 	const left = options.draft.read();
 	/** The last answer that isn't known to have arrived. */
 	let answer = left?.answer;
@@ -282,6 +206,17 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		words: refusedWords,
 		changed: () => frame.followEnd(),
 	});
+	const versions = createTalkVersions({
+		computer,
+		now,
+		draw: (version) => drawSaid(version),
+		showOlder: () => showOlder(),
+		shown: () => visible && !disposed,
+		goTo: frame.goTo,
+		hold: frame.hold,
+		stay: frame.stay,
+		changed: paintRows,
+	});
 	const images = createChatImages({
 		ask: files.ask,
 		cache: options.pictures,
@@ -339,7 +274,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		last: boolean,
 		next?: TeamMessage,
 	): { lines: readonly CaptionLine[]; waiting: boolean } {
-		const lines = delivery.lines(message);
+		const lines = delivery.lines(message, isCompacting(works) ? agent?.principal : undefined);
 		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
@@ -384,8 +319,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 					((role === "agent" && open) || message.ask.state === "answered");
 				const sent = role === "user" && isSentSecret(message);
 				const secret = offered && (asked || sent) ? secrets : undefined;
+				const fold = versions.fold(message, item.versions, pages?.older === true);
+				const { newer } = item;
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
@@ -410,17 +347,29 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
-						if (meta.lines.length === 0) return drawn;
-						const caption = element("div", "chat__meta-text");
-						caption.append(...meta.lines.map((line) => delivery.draw(line, message)));
-						if (meta.waiting) caption.dataset.terminalWait = "";
-						return withMeta(drawn, caption);
+						if (meta.lines.length > 0) {
+							const caption = element("div", "chat__meta-text");
+							caption.append(...meta.lines.map((line) => delivery.draw(line, message)));
+							if (meta.waiting) caption.dataset.terminalWait = "";
+							withMeta(drawn, caption);
+						}
+						if (fold) drawn.append(fold.draw());
+						if (newer !== undefined) drawn.append(versions.newer(newer));
+						drawn.dataset.seq = String(message.seq);
+						return drawn;
 					},
 				};
 			}
 			default:
 				return undefined;
 		}
+	}
+
+	/** An earlier version of what the agent sent, as its message was drawn. */
+	function drawSaid(message: TeamMessage): HTMLElement {
+		const pictures = files.pictures(message);
+		const shown = pictures.length > 0 ? images.render(row.conversation, pictures) : undefined;
+		return messageRow("agent", message.body, false, options.copyText, shown, files.others(message));
 	}
 
 	/** Rows stand in timeline order. Change just the action under the newest
@@ -444,8 +393,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	function paintRows(): void {
 		const messages = pages?.messages ?? [];
-		older.hidden = pages?.older !== true;
-		older.disabled = loadingOlder;
 		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
@@ -454,7 +401,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			viewer: person,
 		});
 		frame.keepPlace(() => {
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			older.hidden = pages?.older !== true;
+			older.disabled = readingOlder !== undefined;
+			frame.showRows(rows.flatMap((item, index) => [logRow(item, rows[index + 1]) ?? [], launchRow(item, options.launch, now()) ?? []].flat()));
 			paintTerminal();
 			images.prune();
 		});
@@ -495,13 +444,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			// The status is a live region. Leave its loader and unchanged words
 			// mounted when a different row or just the program's report changed.
 			const words = status.querySelector<HTMLElement>(".working-turn");
-			if (!drawnTurn || !words) {
+			if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs) {
 				status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
 			} else {
 				if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
 					if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
 					else status.prepend(loader(12));
-					if (words.firstChild) words.firstChild.nodeValue = stateWords("working", turn);
+					if (words.firstChild && turn.compactingSinceMs === undefined) words.firstChild.nodeValue = stateWords("working", turn);
 				}
 				if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
 					setWorkingTime(words, turn);
@@ -600,17 +549,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 		paint();
 		if (visible && read) void secrets?.read();
+		if (read) versions.reached();
 		followWait();
 		void markRead();
 	}
 
 	async function ask(range: TeamRange): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
 		try {
+			reads = options.reads?.();
 			const outcome = await options.query({
 				read: "timeline",
 				conversation: row.conversation,
 				range,
 				limit: PAGE,
+				...(reads ? { reads } : {}),
 			});
 			const said = readPersonal<unknown>(outcome, (document) => document.answer);
 			const page = readPage(said);
@@ -781,19 +733,37 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		void refresh();
 	}
 
-	older.addEventListener("click", async () => {
-		const first = pages?.messages[0]?.seq;
-		if (first === undefined || loadingOlder) return;
-		loadingOlder = true;
+	/** Reads the page before the first message held. Whether it went through. */
+	function showOlder(): Promise<boolean> {
+		readingOlder ??= readOlder().finally(() => {
+			readingOlder = undefined;
+			older.disabled = false;
+		});
 		older.disabled = true;
+		return readingOlder;
+	}
+
+	async function readOlder(): Promise<boolean> {
+		const first = pages?.messages[0]?.seq;
+		if (first === undefined || !pages?.older) return false;
 		const read = await ask({ before: first });
-		loadingOlder = false;
-		if (disposed) return;
+		if (disposed) return false;
 		// A read that landed meanwhile may begin elsewhere: the two would leave a gap.
 		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
 		paint();
-		if (read) void secrets?.read();
-	});
+		if (read) {
+			void secrets?.read();
+			versions.reached();
+		}
+		return read !== undefined;
+	}
+
+	/** Its computer was listed since, and says more of a message than it was asked for. */
+	function readMore(): void {
+		if (visible && (pages || reading) && options.reads?.()?.join() !== reads?.join()) void refresh();
+	}
+
+	older.addEventListener("click", () => void showOlder());
 	send.addEventListener("click", () => {
 		if (sent) return;
 		sent = sendAnswer().finally(() => {
@@ -839,6 +809,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		listed() {
 			if (!visible) return;
+			readMore();
 			paintAsks();
 			frame.keepPlace(paintTerminal);
 			frame.followEnd();
@@ -851,19 +822,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				if (visible && offered) void secrets?.read();
 			}
 			questions.recheck();
+			readMore();
 		},
 		agentWorks(now) {
 			if (works === now) return;
-			if (typeof works === "object" && typeof now === "object" &&
-				works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
-				works.programReport === now.programReport) {
+			if (typeof works === "object" && typeof now === "object" && sameTurn(works, now)) {
 				if (works.turnClock !== now.turnClock) {
 					works = now;
 					if (drawnTurn) paintStatus();
 				}
 				return;
 			}
+			const wasCompacting = isCompacting(works);
 			works = now;
+			if (wasCompacting !== isCompacting(works) && hasDeliveryWait(pages?.messages ?? [])) paintRows();
 			paintStatus();
 			frame.followEnd();
 		},
