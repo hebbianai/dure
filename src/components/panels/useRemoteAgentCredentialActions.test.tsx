@@ -52,13 +52,20 @@ beforeEach(() => vi.resetAllMocks());
 
 describe("remote Agent credential actions", () => {
 	it("opens the shared login command only on an explicit action", async () => {
-		mocks.prepareLogin.mockResolvedValue("profile-codex-login --device-auth");
+		mocks.prepareLogin.mockResolvedValue({
+			commandLine: "profile-codex-login --device-auth",
+			signedIn: false,
+		});
 		const actions = renderHook(() =>
 			useRemoteAgentCredentialActions({ agent, host, containerApi }),
 		);
 		expect(mocks.prepareLogin).not.toHaveBeenCalled();
 		await act(async () => actions.result.current.openRemoteLogin(account));
-		expect(mocks.prepareLogin).toHaveBeenCalledWith(host, agent.worktreePath, account);
+		expect(mocks.prepareLogin).toHaveBeenCalledWith({
+			host,
+			account,
+			cwd: agent.worktreePath,
+		});
 		expect(mocks.openTerminal).toHaveBeenCalledWith(containerApi, {
 			kind: "ssh",
 			hostId: host.id,
@@ -107,6 +114,7 @@ describe("remote Agent credential actions", () => {
 			"codex",
 			"/credentials/codex-account-b",
 			expect.any(String),
+			true,
 		);
 	});
 });

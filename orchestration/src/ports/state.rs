@@ -824,6 +824,16 @@ impl StoreState {
             DeliveryWakeTransition::QueuedUntilNextTurn { reason_code }
                 if current.is_some_and(|wake| wake.state == DeliveryWakeState::Uncertain) =>
             {
+                // An answer may have arrived while the Host was deciding.
+                let reason_code = if self
+                    .settled_message_cursors()
+                    .contains(&self.deliveries[delivery_index].receipt.event_cursor)
+                {
+                    WakeReasonCode::new(crate::contract::REPLACED_WAKE_REASON)
+                        .expect("static wake reason is valid")
+                } else {
+                    reason_code
+                };
                 Some(DeliveryWakeReceipt {
                     state: DeliveryWakeState::QueuedUntilNextTurn,
                     effect_ref: None,

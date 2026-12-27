@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 /** A failed attachment may outlive the Git checkout that originally hosted
  * its provider conversation. Inspection is advisory presentation state: it
  * must never become admission for the ordinary Resume action. */
@@ -62,6 +64,14 @@ export interface TerminalAttachRecovery {
 	readonly worktree?: TerminalAttachWorktreeRecovery;
 	/** Offered instead of self-healing after a sign-in exit. */
 	readonly signIn?: TerminalAttachSignInRecovery;
+	/** Asks how to sign the account in on its server, after a start that was
+	 * refused because the server has no sign-in for it. `start` tries again. */
+	readonly askServerSignIn?: (question: {
+		readonly placement: "pane" | "card";
+		/** The refusal, which says whether copying is a choice. */
+		readonly refusal: string;
+		readonly start: () => void;
+	}) => ReactNode;
 	/** Offered instead of every way to resume while it is present. */
 	readonly continuation?: TerminalAttachContinuation;
 	/** Whether another session holds the conversation is not known yet.
@@ -118,5 +128,8 @@ export function terminalReconnectRecovery(
 		transitioning: recovery?.transitioning,
 		restart: recovery?.restart,
 		...(recovery?.startSession ? { startSession: recovery.startSession } : {}),
+		...(recovery?.askServerSignIn
+			? { askServerSignIn: recovery.askServerSignIn }
+			: {}),
 	};
 }

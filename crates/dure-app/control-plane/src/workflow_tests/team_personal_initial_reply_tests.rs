@@ -2414,6 +2414,9 @@ async fn late_work_start(accepted: bool, lost: bool) {
                 "delivery.failed"
             }
         );
+        // The Work list's row says the same of it (#4301).
+        let row = &kept_notice_tests::recent(&state).await["items"][0];
+        assert_eq!(row.get("messagesUnconfirmed").is_some(), lost, "{row}");
         return;
     }
     let mut chat = children::ChatConversation {

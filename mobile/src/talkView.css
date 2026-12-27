@@ -174,7 +174,8 @@
   margin: 0;
 }
 
-.talk-ask__why > .needs-you__ask {
+.talk-ask__why > .needs-you__ask,
+.talk-ask--goes-on > .needs-you__problem {
   color: var(--error);
 }
 
