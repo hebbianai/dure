@@ -87,7 +87,7 @@ describe("answerHubAgentSetting", () => {
 		expect(run).toHaveBeenCalledOnce();
 		expect(report.mock.calls).toEqual([
 			["agent-setting-0", { applied: true }],
-			["agent-setting-0", { applied: true }],
+			["agent-setting-0", expect.objectContaining({ applied: false, code: "apply_failed" })],
 		]);
 		withdraw();
 		await press();

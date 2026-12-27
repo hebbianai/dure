@@ -47,9 +47,12 @@ vi.mock("@/lib/toast", async (original) => ({
 	showErrorToast: calls.toast,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
-vi.mock("@/components/work/useWorkLaunchSelection", () => ({
-	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false, catalogSource: { key: "models", load: async () => ({ models }) } }),
-}));
+vi.mock("@/components/work/useWorkLaunchSelection", async () => {
+	const { useAgentRuntimeReplacing } = await import("@/components/work/useAgentRuntimeReplacing");
+	return {
+		useWorkLaunchSelection: (agent: Agent) => ({ launch: calls.launch(), busy: useAgentRuntimeReplacing(agent), catalogSource: { key: "models", load: async () => ({ models }) } }),
+	};
+});
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
 	useBackendLogins: (profileId?: string) => calls.logins(profileId),
