@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkConversations, type WorkRow } from "@/components/work/useWorkConversations";
 import { WorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+import { withAgentPinned } from "@/lib/agents/agentPin";
 import { t } from "@/lib/i18n";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
@@ -307,6 +308,122 @@ function ServerConversation() {
 		</TooltipProvider>
 	);
 }
+
+function SelectedAgent({ id }: { id: string }) {
+	const { every } = useWorkConversations();
+	const row = every.find((each) => each.agent?.id === id && each.agent.profile === "server-1");
+	return (
+		<TooltipProvider>
+			<WorkConversationSource profile={row?.direct?.source.profile}>
+				<WorkDirectConversation row={row} />
+			</WorkConversationSource>
+		</TooltipProvider>
+	);
+}
+
+// A saved direct conversation behind several pages on the same host.
+function olderConversation(pages = 1) {
+	const there = server();
+	const { query } = there.calls;
+	there.calls.query = async (asked) => {
+		const { read, after } = asked as { read: string; after?: { atMs: number } };
+		const start = after ? 1_797_760_010_001 - after.atMs : 0;
+		if (read !== "recent" || start >= pages * 50) return query(asked);
+		const items = Array.from({ length: 50 }, (_, i) => ({
+			conversation: `cnv-new-${start + i}`,
+			kind: "dm",
+			with: [{ principal: `p-${start + i}`, kind: "agent", agentId: `new-${start + i}` }],
+			newest: { seq: 1, atMs: 1_797_760_010_000 - start - i, author: `p-${start + i}`, text: "New", files: 0 },
+			unread: 0,
+			lastReadSeq: 1,
+		}));
+		const next = { atMs: items[49].newest.atMs, conversation: items[49].conversation };
+		return { answer: { answer: "recent", with: { items, next } } };
+	};
+	return there;
+}
+
+describe("a saved Work conversation outside the first page (#4415)", () => {
+	const { agents, pinnedPanes } = useStore.getState();
+	const app = agentFixture({
+		id: "agent-docs",
+		displayName: "Reviewer",
+		provider: "codex",
+		runtimeBinding: managedBindingFixture({ backendProfileId: "server-1" }),
+	});
+	beforeEach(() => {
+		useStore.setState({ agents: [app], pinnedPanes: withAgentPinned({}, "server-1", app.id, true) });
+	});
+	afterEach(() => {
+		localStorage.clear();
+		useStore.setState({ agents, pinnedPanes });
+	});
+
+	it("finds an existing pinned conversation on page five only on the selected backend", async () => {
+		const there = olderConversation(4);
+		const here = olderConversation();
+		const list = listOf(there, here);
+		const stop = list.watch();
+		await pass(2_000);
+		expect(list.getState().rows).toHaveLength(100);
+		render(<SelectedAgent id={app.id} />);
+		for (let i = 0; i < 6; i++) await pass(1_000);
+		expect(messages()[0]).toContain("Deployed the install page.");
+		expect(list.getState().rows.filter((row) => row.conversation === "cnv-docs").map((row) => row.source.profile))
+			.toEqual(["server-1"]);
+		expect(here.asked).toEqual([]);
+		expect(there.commands.some((op) => (op as { do: string }).do === "post")).toBe(false);
+		stop();
+	});
+
+	it("keeps a failed lookup open for recovery without offering to write first", async () => {
+		const there = olderConversation();
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(2_000);
+		there.down = true;
+		render(<SelectedAgent id={app.id} />);
+		await pass(2_000);
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+		expect(there.commands).toEqual([]);
+		there.down = false;
+		for (let i = 0; i < 5; i++) await pass(2_000);
+		expect(messages()[0]).toContain("Deployed the install page.");
+		stop();
+	});
+
+	it("does not switch the person's new selection back when the old page arrives", async () => {
+		const there = olderConversation();
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(2_000);
+		const { query } = there.calls;
+		let release!: () => void;
+		const pending = new Promise<void>((done) => { release = done; });
+		there.calls.query = async (asked) => {
+			await pending;
+			return query(asked);
+		};
+		const other = agentFixture({
+			id: "agent-unwritten",
+			displayName: "Fresh",
+			provider: "gemini",
+			sessionId: "new-session",
+			runtimeBinding: managedBindingFixture({ backendProfileId: "server-1", sessionId: "new-session" }),
+		});
+		useStore.setState({ agents: [app, other] });
+		const view = render(<SelectedAgent id={app.id} />);
+		await pass(0);
+		expect(reading()).toBeTruthy();
+		view.rerender(<SelectedAgent id={other.id} />);
+		release();
+		await pass(2_000);
+		expect(messages()).toEqual([]);
+		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(there.commands).toEqual([]);
+		stop();
+	});
+});
 
 describe("Work message authors (#3136)", () => {
 	const original = useStore.getState().agents;

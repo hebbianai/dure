@@ -262,6 +262,15 @@ impl<T: Kept> KeptFile<T> {
         self.record.state().value.clone()
     }
 
+    /// Nothing here touches the disk while this is held.
+    #[cfg(test)]
+    pub(super) fn hold_disk(&self) -> MutexGuard<'_, ()> {
+        self.record
+            .disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Until the disk followed what was said so far, where it can.
     #[cfg(test)]
     pub(super) fn flush(&self) {

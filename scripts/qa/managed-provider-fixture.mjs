@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { builtPrograms } from "../lib/cargo-tests.mjs";
 
 export async function run(executable, arguments_, options = {}) {
   const child = spawn(executable, arguments_, { stdio: ["ignore", "pipe", "inherit"], ...options });
@@ -18,13 +19,6 @@ export async function run(executable, arguments_, options = {}) {
 export async function cargoArtifacts(arguments_, { kind = "cli" } = {}) {
   const output = await run(process.execPath, ["scripts/run-with-build-storage.mjs", kind, "--", "cargo", ...arguments_, "--message-format=json"]);
   return builtPrograms(output);
-}
-
-/** The programs in what cargo prints with `--message-format=json`. */
-export function builtPrograms(output) {
-  return output.split("\n").flatMap((line) => {
-    try { return [JSON.parse(line)]; } catch { return []; }
-  }).filter((event) => event.reason === "compiler-artifact" && event.executable);
 }
 
 export async function cargoArtifact(arguments_, targetName, options) {
