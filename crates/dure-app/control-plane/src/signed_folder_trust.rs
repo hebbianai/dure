@@ -75,9 +75,14 @@ const NOT_GIVEN: &str = "folder_trust_not_given";
 const CHANGED: &str = "folder_trust_folder_changed";
 /// The provider's record couldn't be changed; the message says why.
 const NOT_WRITTEN: &str = "folder_trust_not_written";
-/// Others can write to the projects' folders, so none is trusted.
-const SHARED: &str = "folder_trust_folder_shared";
+/// Why a project's folder is never trusted, and the code where that is all that
+/// kept the projects from it.
 const OTHERS_WRITE: &str = "others can write to the folder";
+const HOME_OR_ABOVE: &str = "the home folder and those above it are not trusted";
+const NEVER_TRUSTED: [(&str, &str); 2] = [
+    (OTHERS_WRITE, "folder_trust_folder_shared"),
+    (HOME_OR_ABOVE, "folder_trust_home_folder"),
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -332,8 +337,7 @@ fn project_folders(
         return Err("this is no project's folder".into());
     }
     let chosen = Path::new(chosen);
-    let main = dure_git_checkout::project_folder_to_trust(home, chosen)?
-        .ok_or("the home folder and those above it are not trusted")?;
+    let main = dure_git_checkout::project_folder_to_trust(home, chosen)?.ok_or(HOME_OR_ABOVE)?;
     let own = chosen.canonicalize().map_err(|error| error.to_string())?;
     let mut folders = vec![main];
     if own != folders[0] {
@@ -400,15 +404,16 @@ pub(crate) async fn give_projects(
     if refused.is_empty() {
         return Ok(json!({ "schemaVersion": 1 }));
     }
-    let shared = refused.iter().all(|(_, why)| why == OTHERS_WRITE);
+    let never = NEVER_TRUSTED
+        .iter()
+        .find(|(never, _)| refused.iter().all(|(_, why)| why == never));
     let named = refused
         .iter()
         .map(|(folder, why)| format!("{folder}: {why}"));
     let named = named.collect::<Vec<_>>().join("; ");
-    Err(if shared {
-        self::refused(SHARED, &named)
-    } else {
-        not_written(named)
+    Err(match never {
+        Some((_, code)) => self::refused(code, &named),
+        None => not_written(named),
     })
 }
 

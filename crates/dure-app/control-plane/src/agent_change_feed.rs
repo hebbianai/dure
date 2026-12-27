@@ -219,6 +219,9 @@ async fn next_while_there(
             }
         };
         tokio::select! {
+            // A sign of life that waited while this process was held up counts
+            // before the silence it seems to end.
+            biased;
             read = reader.read_u8() => match (read, silence) {
                 (Ok(_), Some(_)) => *heard = Instant::now(),
                 _ => return None,

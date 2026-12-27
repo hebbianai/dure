@@ -14,6 +14,7 @@ import {
 import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
 import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
+import { goesByOtherApp, unpinnedServer } from "@/lib/settings/serverPhones";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
 import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
 import type { Project, SshHostConfig } from "@/types";
@@ -208,13 +209,26 @@ export async function createLocalProject(path: string): Promise<Project> {
 }
 
 /** Why a server didn't take that the person trusts the folder they added. */
-export type ProjectTrustRefusal = "other_app" | "older_server" | "shared_folder" | "failed";
+export type ProjectTrustRefusal =
+	| "other_app"
+	| "unconfirmed_server"
+	| "older_server"
+	| "shared_folder"
+	| "home_folder"
+	| "failed";
 
 const TRUST_REFUSALS: Readonly<Record<string, ProjectTrustRefusal>> = {
-	folder_trust_other_app: "other_app",
 	folder_trust_folder_shared: "shared_folder",
+	folder_trust_home_folder: "home_folder",
 	backend_transport_capability_missing: "older_server",
 };
+
+function trustRefusal(cause: unknown): ProjectTrustRefusal {
+	if (goesByOtherApp(cause)) return "other_app";
+	if (unpinnedServer(cause)) return "unconfirmed_server";
+	const code = asRecord(cause)?.code;
+	return (typeof code === "string" ? TRUST_REFUSALS[code] : undefined) ?? "failed";
+}
 
 /**
  * The person added `project`, on a server: its backend is told that they trust
@@ -233,7 +247,6 @@ export async function trustAddedServerProject(
 		return null;
 	} catch (error) {
 		console.error("[project trust]", project.sshHostId, error);
-		const code = asRecord(error)?.code;
-		return (typeof code === "string" ? TRUST_REFUSALS[code] : undefined) ?? "failed";
+		return trustRefusal(error);
 	}
 }

@@ -18,6 +18,10 @@ function reasonText(reason: ProjectTrustRefusal, server: string): string {
 			return t("ssh.projectUntrusted.olderServer", { server });
 		case "shared_folder":
 			return t("ssh.projectUntrusted.sharedFolder", { server });
+		case "home_folder":
+			return t("ssh.projectUntrusted.homeFolder");
+		case "unconfirmed_server":
+			return t("ssh.projectUntrusted.unconfirmedServer", { server, page: t("settings.nav.servers") });
 		case "failed":
 			return t("ssh.projectUntrusted.failed", { server });
 	}

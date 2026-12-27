@@ -659,9 +659,14 @@ async fn a_folder_no_project_may_be_is_left_out() {
     assert_eq!(untrusted_folders(state, &folders).await, asked);
     // The app says why where that is the only reason (#4448).
     let at = now();
-    let alone = trust_projects(state, 1, &folders[1..2], at - 1_000);
-    let refused = call(state, GIVE_PROJECTS, alone).await.unwrap_err();
-    assert_eq!(refused.code, "folder_trust_folder_shared");
+    for (only, before, code) in [
+        (&folders[..1], 2_000, "folder_trust_home_folder"),
+        (&folders[1..2], 1_000, "folder_trust_folder_shared"),
+    ] {
+        let alone = trust_projects(state, 1, only, at - before);
+        let refused = call(state, GIVE_PROJECTS, alone).await.unwrap_err();
+        assert_eq!(refused.code, code);
+    }
     let given = trust_projects(state, 1, &folders, at);
     let refused = call(state, GIVE_PROJECTS, given).await.unwrap_err();
     assert_eq!(refused.code, "folder_trust_not_written");
@@ -695,4 +700,51 @@ async fn a_worktree_the_person_added_is_trusted_with_its_repository() {
     let agy: Value = serde_json::from_slice(&fs::read(&agy).unwrap()).unwrap();
     assert_eq!(agy["trustedWorkspaces"], json!([on.folder, worktree]));
     assert_eq!(untrusted_folders(state, &[worktree]).await, json!([]));
+}
+
+/// An app that says so is heard on its connection and stays, and one that never
+/// did leaves with its first byte, as before (#4448).
+#[tokio::test]
+async fn a_sign_of_life_keeps_only_the_app_that_said_it_gives_them() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    for says_alive in [true, false] {
+        let on = server().await;
+        let state = Arc::new(on.state);
+        let mut wire = orchestration_backend_request(&state, "questions-feed", "", Value::Null);
+        wire.operation = crate::folder_questions::SUBSCRIBE.into();
+        wire.expected.required_capabilities = vec![PERSISTENT_CONNECTION_CAPABILITY.into()];
+        if says_alive {
+            let says = crate::agent_change_feed::SAYS_ALIVE;
+            wire.expected.required_capabilities.push(says.into());
+        }
+        wire.body = json!({ "schemaVersion": 1 });
+        wire.connection = Some(BackendConnection {
+            mode: PERSISTENT_CONNECTION_MODE.into(),
+        });
+        let (client, served) = UnixStream::pair().unwrap();
+        let feed = crate::agent_change_feed::handle_subscription(
+            Arc::clone(&state),
+            BufReader::new(served),
+            wire,
+            |state| state.folder_questions.changes(),
+        );
+        let task = tokio::spawn(feed);
+        let (read, mut write) = client.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let opened = lines.next_line().await.unwrap().unwrap();
+        let opened: Value = serde_json::from_str(&opened).unwrap();
+        assert_eq!(opened["result"]["schemaVersion"], 1, "{opened}");
+        // Past the look at what came with the request itself.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        write.write_all(b"\n").await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let changes = state.folder_questions.changes();
+        assert_eq!(changes.followed(), says_alive);
+        changes.announce(&AgentIdV1::new("agent-1").unwrap());
+        let event = lines.next_line().await.unwrap();
+        assert_eq!(event.is_some(), says_alive);
+        drop((lines, write));
+        task.await.unwrap().unwrap();
+    }
 }

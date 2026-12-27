@@ -245,6 +245,9 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 	for (const [code, untrusted] of [
 		["folder_trust_other_app", "other_app"],
 		["folder_trust_folder_shared", "shared_folder"],
+		["folder_trust_home_folder", "home_folder"],
+		["backend_scope_mismatch", "unconfirmed_server"],
+		["server_id_shared", "unconfirmed_server"],
 		["backend_transport_capability_missing", "older_server"],
 		["backend_transport_timeout", "failed"],
 	]) {
