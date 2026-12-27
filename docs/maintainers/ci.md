@@ -224,8 +224,9 @@ the desktop app's Windows program, the same two commands as in
 `pnpm app:windows:verify`, which no other check runs. On another Windows machine
 [a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
 it installs the app without choices, opens a terminal, closes the app, installs
-it again as an update does, finds that terminal still running, and uninstalls the
-app over another open terminal, with nothing left behind but the person's data.
+it again, finds that terminal still running, and uninstalls the app with
+terminals open, first cancelling at the warning about them. Nothing is left
+behind but the person's data.
 [The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
 last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
 installs the last nightly build and updates it to the new one from the app, with
