@@ -128,6 +128,8 @@ impl LimitedChild {
             .join(format!("session-{}.json", authority.binding.session_id));
         let mut host: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
         host["agentRuntimeState"]["turn_failure"] = json!("provider_error");
+        host["capabilities"] =
+            json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]);
         fs::write(&shown, host.to_string()).unwrap();
         format!("error:{}:0:attention-3", authority.terminal_epoch)
     }
