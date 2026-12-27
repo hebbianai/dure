@@ -232,7 +232,11 @@ it again, finds that terminal still running, and uninstalls the app with
 terminals open, first cancelling at the warning about them. Nothing is left
 behind but the person's data.
 [The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
-last two work. The workflow is not part of
+last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
+installs the last nightly build and updates it to the new one from the app, with
+a terminal open. It answers the update feed's address on its own machine and never
+reads the public feed. The kept build's own updater does the work, so a change
+that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -248,7 +252,7 @@ label, a change to the desktop's code still gets the Windows compile check
 smoke, and those tests and lint.
 
 [Windows release build](../../.github/workflows/windows-release.yml) runs the same
-build and smoke for every release once its Release run has succeeded, from the
+build and smokes for every release once its Release run has succeeded, from the
 release's own commit. The release doesn't wait for it, and it takes no Mac: the
 checkout helpers come from the release's Linux supply, and the terminal core
 proof from the newest nightly Windows build with the same recipe. It publishes
