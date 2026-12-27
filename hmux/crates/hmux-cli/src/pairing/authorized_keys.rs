@@ -45,7 +45,9 @@ pub(crate) enum AppendOutcome {
 /// `entry` must be a single line with no terminator; callers get that from
 /// [`super::entry::AuthorizedKeyEntry`], which refuses embedded newlines.
 pub(crate) fn append_entry(existing: &[u8], entry: &str) -> AppendOutcome {
-    if contains_entry(existing, entry) {
+    if fields(entry.as_bytes())
+        .is_some_and(|(_, key)| matching_options(existing, key).next().is_some())
+    {
         return AppendOutcome::AlreadyPresent;
     }
     let mut appended = Vec::with_capacity(existing.len() + entry.len() + 2);
@@ -142,27 +144,28 @@ fn managed(options: &[u8], recorded: &[u8], others: &[String]) -> bool {
             })
 }
 
-/// Unparseable lines can prevent a claim of absence, never authorize a
-/// deletion. A comment or a different parsed key does neither.
 fn matching_options<'a>(existing: &'a [u8], key: Key<'a>) -> impl Iterator<Item = &'a [u8]> {
     terminated_lines(existing).filter_map(move |line| {
-        let line = line_content(line).trim_ascii_start();
-        if line.starts_with(b"#") {
-            return None;
-        }
-        match fields(line) {
-            Some((options, other)) => (other == key).then_some(options),
-            None => line
-                .split(u8::is_ascii_whitespace)
-                .any(|word| word == key.data)
-                .then_some(&line[..0]),
-        }
+        let (options, other) = fields(line_content(line))?;
+        (other == key).then_some(options)
     })
 }
 
-fn contains_entry(existing: &[u8], entry: &str) -> bool {
-    fields(entry.as_bytes())
-        .is_some_and(|(_, key)| matching_options(existing, key).next().is_some())
+/// A broken line cannot supply access when adding a key. On removal it
+/// still prevents us from promising absence. Ignore comments and other keys.
+fn may_contain_key(existing: &[u8], key: Key<'_>) -> bool {
+    terminated_lines(existing).any(|line| {
+        let line = line_content(line).trim_ascii_start();
+        match fields(line) {
+            Some((_, other)) => other == key,
+            None => {
+                !line.starts_with(b"#")
+                    && line
+                        .split(u8::is_ascii_whitespace)
+                        .any(|word| word == key.data)
+            }
+        }
+    })
 }
 
 /// Remove all managed copies in one edit. During pairing, put the new
@@ -256,21 +259,14 @@ impl AuthorizedKeysFile {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, None)?;
         let existing = read_optional(&self.path)?;
-        let secondary = contains_entry(&read_optional(&self.secondary)?, entry);
         let (recorded, key) =
             fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
         let mut matches = matching_options(&existing, key);
         let first = matches.next();
         let personal = |options: &[u8]| !managed(options, recorded, others);
-        let unmanaged = if pairing {
-            first.map_or(secondary, personal)
-        } else {
-            secondary || first.is_some_and(personal) || matches.any(personal)
-        };
+        let unmanaged = first.is_some_and(personal) || (!pairing && matches.any(personal));
         let edit = if pairing && first.is_some() {
             remove_entry(&existing, entry, others, true)
-        } else if secondary {
-            None
         } else {
             match append_entry(&existing, entry) {
                 AppendOutcome::AlreadyPresent => None,
@@ -300,13 +296,14 @@ impl AuthorizedKeysFile {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
         let existing = read_optional(&self.path)?;
-        let secondary = contains_entry(&read_optional(&self.secondary)?, entry);
+        let (_, key) =
+            fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
+        let secondary = may_contain_key(&read_optional(&self.secondary)?, key);
         let removed = remove_entry(&existing, entry, others, false);
         if let Some(contents) = &removed {
             self.replace_contents(&directory, contents)?;
         }
-        let change = if secondary || contains_entry(removed.as_deref().unwrap_or(&existing), entry)
-        {
+        let change = if secondary || may_contain_key(removed.as_deref().unwrap_or(&existing), key) {
             AppliedChange::Unmanaged
         } else if removed.is_some() {
             AppliedChange::Written

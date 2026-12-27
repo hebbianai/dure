@@ -479,7 +479,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.removing": "Eliminando la clave…",
 	"settings.mobile.access.unreachable": "La clave sigue en este servidor. No se pudo contactar con él.",
 	"settings.mobile.access.mayRemain": "Es posible que la clave siga en este servidor.",
-	"settings.mobile.access.identityChanged": "La identidad del servidor ha cambiado. Compruébala en Ajustes → Servidores y vuelve a intentarlo.",
+	"settings.mobile.access.identityChanged": "La identidad del servidor ha cambiado. Si lo has reinstalado, vuelve a emparejar este teléfono.",
 	"settings.mobile.access.notSent": "No se cambió nada. No se pudo conectar con el servidor.",
 	"settings.mobile.access.unconfirmed": "No se pudo confirmar si se añadió la clave.",
 	"settings.mobile.access.updateServer": "Actualiza Dure en este servidor para cambiar el acceso.",

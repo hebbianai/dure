@@ -18,7 +18,9 @@
 //! the desktop app already holds. The file is still written 0600 in a 0700
 //! directory, because it is a map of which device can reach which server.
 
-use super::{PairingDeadline, authorized_keys, inventory::InventoryHost};
+use super::{
+    HostTarget, PairingDeadline, SshInvocation, authorized_keys, inventory::InventoryHost,
+};
 use crate::CliError;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
@@ -66,17 +68,58 @@ pub(crate) struct PairedDevice {
 }
 
 impl PairedHostRecord {
-    /// One SSH account can appear under several inventory IDs or aliases.
-    /// Credentials still follow the stricter route check in revocation_host.
-    pub(super) fn same_account(&self, host: &InventoryHost) -> bool {
+    pub(super) fn same_route(&self, host: &InventoryHost) -> bool {
+        match (&host.target, self.this_laptop, &self.ssh_config_alias) {
+            (HostTarget::ThisLaptop, true, None)
+            | (HostTarget::Remote(SshInvocation::Explicit), false, None) => true,
+            (HostTarget::Remote(SshInvocation::ConfigAlias(alias)), false, Some(saved)) => {
+                alias == saved
+            }
+            _ => false,
+        }
+    }
+
+    /// Two jump hosts can lead to different machines at the same address.
+    /// Only a recorded host key can join different routes.
+    pub(super) fn same_account(&self, host: &InventoryHost, pin: Option<&str>) -> bool {
         !self.this_laptop
             && self.host == host.host
             && self.port == host.port
             && self.user == host.user
+            && (self.same_route(host)
+                || pin.is_some_and(|pin| {
+                    !pin.is_empty() && self.host_key_fingerprint.as_deref() == Some(pin)
+                }))
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PhoneHost<'a> {
+    pub(super) record: &'a PairedHostRecord,
+    pub(super) exact: bool,
+}
+
 impl PairedDevice {
+    /// A pin is evidence of a possible installation even without an error
+    /// message. Only a successful, non-installed row with a second route
+    /// to the same pinned account is just an alias association.
+    pub(super) fn may_hold_key(&self, row: &PairedHostRecord) -> bool {
+        if row.installed {
+            return true;
+        }
+        let Some(pin) = row.host_key_fingerprint.as_deref() else {
+            return false;
+        };
+        if row.failure.is_some() {
+            return true;
+        }
+        let host = super::revocation_host(row, None);
+        !self
+            .hosts
+            .iter()
+            .any(|other| !other.same_route(&host) && other.same_account(&host, Some(pin)))
+    }
+
     pub(super) fn key(&self) -> Option<authorized_keys::Key<'_>> {
         authorized_keys::fields(self.authorized_keys_entry.as_bytes()).map(|(_, key)| key)
     }
@@ -259,7 +302,7 @@ impl DeviceRegistry {
         key: authorized_keys::Key<'_>,
         host: &InventoryHost,
         inventory: &[InventoryHost],
-    ) -> Option<&PairedHostRecord> {
+    ) -> Option<PhoneHost<'_>> {
         let same_id = |row: &PairedHostRecord| {
             row.id == host.id
                 || inventory.iter().any(|alias| {
@@ -267,30 +310,36 @@ impl DeviceRegistry {
                         && alias.host == host.host
                         && alias.port == host.port
                         && alias.user == host.user
+                        && alias.target == host.target
                 })
         };
-        self.devices
+        let records = self
+            .devices
             .iter()
             .filter(|device| device.key() == Some(key))
-            .flat_map(|device| {
-                device
-                    .hosts
-                    .iter()
-                    .map(move |row| (device.paired_at_unix_ms, row))
+            .flat_map(|device| device.hosts.iter().map(move |row| (device, row)));
+        let pin = records
+            .clone()
+            .filter(|(_, row)| row.same_account(host, None))
+            .max_by_key(|(device, row)| (row.installed, device.paired_at_unix_ms))
+            .and_then(|(_, row)| row.host_key_fingerprint.as_deref());
+        records
+            .filter(|(device, row)| !row.this_laptop && device.may_hold_key(row))
+            .filter_map(|(device, row)| {
+                let exact = row.same_account(host, pin);
+                let moved = !exact && same_id(row);
+                let orphan = || {
+                    row.host == host.host
+                        && row.same_route(host)
+                        && !inventory.iter().any(|other| row.same_account(other, None))
+                };
+                (exact || moved || orphan()).then_some((
+                    (exact, moved, row.installed, device.paired_at_unix_ms),
+                    PhoneHost { record: row, exact },
+                ))
             })
-            .filter(|(_, row)| {
-                !row.this_laptop
-                    && (row.installed || row.host_key_fingerprint.is_some())
-                    && (row.same_account(host)
-                        || same_id(row)
-                        || (row.host == host.host
-                            && !inventory.iter().any(|other| row.same_account(other))))
-            })
-            .max_by_key(|(time, row)| {
-                let exact = row.same_account(host);
-                (exact, !exact && same_id(row), row.installed, *time)
-            })
-            .map(|(_, row)| row)
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, host)| host)
     }
 
     /// Finds a device by exact id, unique id prefix, or exact name.
@@ -364,21 +413,51 @@ impl DeviceRegistry {
 }
 
 impl DeviceRegistryLease {
-    /// One write for the whole phone. None is safe only after the server
-    /// has confirmed absence. Keep old endpoints when an id was reused.
+    /// Update all pairings in one write. Retain each distinct route when
+    /// a common pin is the only evidence that two aliases reach this account.
     pub(super) fn set_access(
         &mut self,
         key: authorized_keys::Key<'_>,
         host: &InventoryHost,
-        record: Option<&PairedHostRecord>,
+        record: &PairedHostRecord,
     ) -> Result<(), CliError> {
+        // A pin learned just before sending identifies the new route. Its
+        // pending grant cannot supersede a confirmation on another route.
+        let pin = if !record.installed && record.failure.is_some() {
+            None
+        } else {
+            record.host_key_fingerprint.as_deref()
+        };
+        let matches = |row: &PairedHostRecord| row.same_account(host, pin);
+        let mut routes = vec![record.clone()];
+        for row in self
+            .devices()
+            .iter()
+            .filter(|device| device.key() == Some(key))
+            .flat_map(|device| &device.hosts)
+            .filter(|row| matches(row))
+        {
+            if !routes
+                .iter()
+                .any(|route| route.ssh_config_alias == row.ssh_config_alias)
+            {
+                routes.push(PairedHostRecord {
+                    installed: record.installed,
+                    failure: record.failure.clone(),
+                    ..row.clone()
+                });
+            }
+        }
+        if !record.installed && record.failure.is_none() && routes.len() == 1 {
+            routes.clear();
+        }
         let mut devices = self.registry.devices.clone();
         for device in devices
             .iter_mut()
             .filter(|device| device.key() == Some(key))
         {
-            device.hosts.retain(|row| !row.same_account(host));
-            device.hosts.extend(record.cloned());
+            device.hosts.retain(|row| !matches(row));
+            device.hosts.extend_from_slice(&routes);
         }
         self.registry.write(&devices)?;
         self.registry.devices = devices;
@@ -395,16 +474,26 @@ impl DeviceRegistryLease {
     ) -> Result<(), CliError> {
         let mut devices = self.registry.devices.clone();
         let mut changed = false;
-        for row in devices
+        for device in devices
             .iter_mut()
             .filter(|device| device.key() == Some(key))
-            .flat_map(|device| &mut device.hosts)
         {
-            if row.installed
-                && row.same_account(host)
-                && row.host_key_fingerprint.as_deref() != Some(pin)
-            {
-                row.host_key_fingerprint = Some(pin.to_owned());
+            let mut shared = false;
+            for row in &mut device.hosts {
+                if row.installed && row.same_account(host, Some(pin)) {
+                    shared = true;
+                    if row.host_key_fingerprint.as_deref() != Some(pin) {
+                        row.host_key_fingerprint = Some(pin.to_owned());
+                        changed = true;
+                    }
+                }
+            }
+            if shared && !device.hosts.iter().any(|row| row.same_account(host, None)) {
+                // Preserve the association, not another installation to revoke.
+                let mut route = super::pending_record(host);
+                route.failure = None;
+                route.host_key_fingerprint = Some(pin.to_owned());
+                device.hosts.push(route);
                 changed = true;
             }
         }

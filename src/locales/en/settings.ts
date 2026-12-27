@@ -485,7 +485,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.access.removing": "Removing the key…",
 	"settings.mobile.access.unreachable": "The key is still on this server. It couldn't be reached.",
 	"settings.mobile.access.mayRemain": "The key may still be on this server.",
-	"settings.mobile.access.identityChanged": "This server's identity changed. Check it in Settings, Servers, then try again.",
+	"settings.mobile.access.identityChanged": "This server's identity changed. If you reinstalled it, pair this phone again.",
 	"settings.mobile.access.notSent": "Nothing changed. The server couldn't be reached.",
 	"settings.mobile.access.unconfirmed": "Couldn't confirm whether the key was added.",
 	"settings.mobile.access.updateServer": "Update Dure on this server to change access.",

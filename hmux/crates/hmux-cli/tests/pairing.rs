@@ -215,6 +215,14 @@ for argument in "$@"; do
     identity_file="$argument"
   fi
   case "$argument" in
+    jump-a|jump-copy) destination="kattpish@build.example" ;;
+    jump-b)
+      destination="kattpish@build.example"
+      FAKE_REMOTE_HOME="$FAKE_REMOTE_HOME-b"
+      FAKE_KNOWN_HOSTS="$FAKE_KNOWN_HOSTS-b"
+      FAKE_REMOTE_KEY="$FAKE_SECOND_KEY"
+      FAKE_REMOTE_HOST_KEY_FINGERPRINT="$FAKE_SECOND_PIN"
+      ;;
     *@*) destination="$argument" ;;
     *capabilities*) mode="capabilities" ;;
     *apply-authorized-key*) mode="apply-authorized-key" ;;
@@ -270,6 +278,10 @@ if [ "$mode" = capabilities ]; then
   if [ "$FAKE_OLDER" = yes ]; then echo pairing_v1; exit 0; fi
   exec "$HMUX_UNDER_TEST" capabilities
 fi
+if [ "$FAKE_ACCESS_V1" = yes ]; then
+  tee "$HOME/request.json" | "$HMUX_UNDER_TEST" pair "$mode"
+  exit $?
+fi
 if [ -n "$FAKE_WAIT_FOR_RELEASE" ]; then
   receipt=$("$HMUX_UNDER_TEST" pair "$mode") || exit 1
   until [ -f "$FAKE_WAIT_FOR_RELEASE" ]; do sleep 0.02; done
@@ -303,6 +315,11 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
             .env("HMUX_PAIRING_SSH", self.path("ssh-stub.sh"))
             .env("FAKE_SSH_LOG", self.path("ssh.log"))
             .env("FAKE_REMOTE_HOME", self.remote_home())
+            .env(
+                "FAKE_SECOND_KEY",
+                sample_public_key(7).split_whitespace().nth(1).unwrap(),
+            )
+            .env("FAKE_SECOND_PIN", fingerprint_of(&sample_public_key(7)))
             .env("FAKE_KNOWN_HOSTS", self.known_hosts())
             .env(
                 "FAKE_REMOTE_KEY",
@@ -317,6 +334,24 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
             )
             .env("HMUX_UNDER_TEST", hmux());
         command
+    }
+
+    fn with_routes(second: &str) -> Self {
+        let f = Self::remote_only();
+        std::fs::create_dir_all(f.path("remote-home-b/.ssh")).unwrap();
+        std::fs::write(
+            f.path("known_hosts-b"),
+            format!("build.example {}\n", sample_public_key(7)),
+        )
+        .unwrap();
+        let mut inventory: serde_json::Value =
+            serde_json::from_slice(&read(&f.inventory())).unwrap();
+        inventory["sshHosts"][0]["sshConfigAlias"] = serde_json::json!("jump-a");
+        inventory["sshHosts"][1] = inventory["sshHosts"][0].clone();
+        inventory["sshHosts"][1]["id"] = serde_json::json!("other");
+        inventory["sshHosts"][1]["sshConfigAlias"] = serde_json::json!(second);
+        std::fs::write(f.inventory(), inventory.to_string()).unwrap();
+        f
     }
 
     fn pair_phone(&self, id: &str, hosts: &[&str]) {
@@ -1542,7 +1577,9 @@ fn secondary_file_keeps_access_and_is_never_changed() {
     assert_eq!(f.switch("build", "off", "FAKE_OK"), "unmanaged");
     assert!(read(&f.remote_authorized_keys()).is_empty());
     assert_eq!(f.access()["devices"][0]["hosts"][0]["installed"], true);
-    assert_eq!(f.switch("build", "on", "FAKE_OK"), "unmanaged");
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    assert!(!read(&f.remote_authorized_keys()).is_empty());
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "unmanaged");
     assert!(read(&f.remote_authorized_keys()).is_empty());
     assert_eq!(read(&second), own.as_bytes());
 }
@@ -1659,7 +1696,7 @@ fn unconfirmed_removal_does_not_need_another_grant() {
     let f = Fixture::remote_only();
     f.pair_phone("phone", &[]);
     assert_eq!(f.switch("archive", "on", "FAKE_OK"), "notSent");
-    assert_eq!(f.switch("build", "on", "FAKE_ACCESS_V1"), "updateRequired");
+    assert_eq!(f.switch("build", "on", "FAKE_OLDER"), "updateRequired");
     assert_eq!(f.switch("build", "on", "FAKE_DROP_REPLY"), "unreachable");
     assert_eq!(f.access()["devices"][0]["hosts"][0]["unconfirmed"], true);
     assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
@@ -1706,12 +1743,205 @@ fn removing_both_pairings_uses_the_last_confirmed_host_key_in_either_order() {
 }
 
 #[test]
-fn removal_only_requires_valid_settings_for_the_selected_account() {
+fn removal_uses_the_same_complete_inventory_as_the_list() {
     let f = Fixture::remote_only();
     f.pair_phone("phone", &["build"]);
     let mut inventory: serde_json::Value = serde_json::from_slice(&read(&f.inventory())).unwrap();
     inventory["sshHosts"][1]["port"] = serde_json::json!("unrelated invalid port");
     std::fs::write(f.inventory(), inventory.to_string()).unwrap();
+    let before = read(&f.devices());
+    std::fs::write(f.path("ssh.log"), "").unwrap();
+    let result = f
+        .command()
+        .args([
+            "pair",
+            "set-access",
+            "--device-id=phone",
+            "--host-id=build",
+            "--set=off",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("could not parse"));
+    assert_eq!(read(&f.devices()), before);
+    assert!(read(&f.path("ssh.log")).is_empty());
+    inventory["sshHosts"][1]["port"] = serde_json::json!(22);
+    std::fs::write(f.inventory(), inventory.to_string()).unwrap();
     assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+}
+
+#[test]
+fn separate_routes_do_not_share_a_switch_or_erase_the_other_pin() {
+    let f = Fixture::with_routes("jump-b");
+    f.pair_phone("phone", &["build", "other"]);
+    let second = f.path("remote-home-b/.ssh/authorized_keys");
+    let before = read(&f.remote_authorized_keys());
+    assert!(!before.is_empty());
+    assert_eq!(f.switch("other", "off", "FAKE_OK"), "removed");
+    assert!(read(&second).is_empty());
+    assert_eq!(read(&f.remote_authorized_keys()), before);
+    let access = f.access();
+    let rows = &access["devices"][0]["hosts"];
+    assert_eq!(rows[0]["installed"], true);
+    assert_eq!(rows[1]["installed"], false);
+    assert_eq!(rows[1]["unconfirmed"], false);
+    assert_eq!(f.switch("other", "on", "FAKE_OK"), "added");
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+    assert!(!read(&second).is_empty());
+}
+
+#[test]
+fn separate_routes_do_not_skip_revocation_on_a_different_machine() {
+    let f = Fixture::with_routes("jump-b");
+    f.pair_phone("phone", &["other"]);
+    f.pair_phone("old", &["build"]);
+    assert!(
+        f.command()
+            .args(["pair", "revoke", "old"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+    assert!(!read(&f.path("remote-home-b/.ssh/authorized_keys")).is_empty());
+    assert_eq!(f.access()["devices"][0]["hosts"][1]["installed"], true);
+}
+
+#[test]
+fn matching_routes_or_matching_pins_share_access() {
+    for alias in ["jump-a", "jump-copy"] {
+        let f = Fixture::with_routes(alias);
+        f.pair_phone("old", &["build"]);
+        let access = f.access();
+        let other = &access["devices"][0]["hosts"][1];
+        assert_eq!(other["installed"], alias == "jump-a");
+        assert_eq!(other["unconfirmed"], false);
+        f.pair_phone("phone", &["other"]);
+        assert!(
+            f.command()
+                .args(["pair", "revoke", "old"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(!read(&f.remote_authorized_keys()).is_empty());
+        assert_eq!(f.access()["devices"][0]["hosts"][0]["installed"], true);
+        f.pair_phone("again", &["build"]);
+        assert_eq!(f.switch("other", "off", "FAKE_OK"), "removed");
+        assert!(read(&f.remote_authorized_keys()).is_empty());
+        for device in f.access()["devices"].as_array().unwrap() {
+            for row in device["hosts"].as_array().unwrap() {
+                assert_eq!(row["installed"], false);
+                assert_eq!(row["unconfirmed"], false);
+            }
+        }
+        assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+        assert_eq!(f.access()["devices"][0]["hosts"][1]["installed"], true);
+    }
+}
+
+#[test]
+fn older_row_grants_only_the_newest_pairings_rights() {
+    let f = Fixture::remote_only();
+    f.pair_build("phone", &["--writable"]);
+    f.pair_phone("newer", &[]);
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    registry["devices"].as_array_mut().unwrap().reverse();
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    let watch = registry["devices"][0]["authorized_keys_entry"]
+        .as_str()
+        .unwrap();
+    assert!(!watch.contains("--role controller"));
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    assert_eq!(
+        read(&f.remote_authorized_keys()),
+        format!("{watch}\n").as_bytes()
+    );
+}
+
+#[test]
+fn pairing_and_on_write_a_usable_line_despite_a_broken_or_secondary_copy() {
+    for secondary in [false, true] {
+        let f = Fixture::remote_only();
+        let path = f.remote_authorized_keys();
+        let other = path.with_file_name("authorized_keys2");
+        let broken = format!("command=\"broken {}\r\n", sample_public_key(9));
+        let primary = if secondary { "# header\n" } else { &broken };
+        std::fs::write(&path, primary).unwrap();
+        let personal = sample_public_key(9);
+        if secondary {
+            std::fs::write(&other, &personal).unwrap();
+        }
+        assert!(f.pair_build("phone", &[])["failure"].is_null());
+        let registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+        let entry = registry["devices"][0]["authorized_keys_entry"]
+            .as_str()
+            .unwrap();
+        for pairing in [true, false] {
+            if !pairing {
+                assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+            }
+            assert_eq!(read(&path), format!("{primary}{entry}\n").as_bytes());
+            assert_eq!(f.switch("build", "off", "FAKE_OK"), "unmanaged");
+            assert_eq!(read(&path), primary.as_bytes());
+            if secondary {
+                assert_eq!(read(&other), personal.as_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+fn access_v1_uses_the_second_authorized_key_protocol() {
+    let f = Fixture::remote_only();
+    f.pair_phone("phone", &[]);
+    for (state, expected) in [("on", "added"), ("off", "removed")] {
+        assert_eq!(f.switch("build", state, "FAKE_ACCESS_V1"), expected);
+        let request: serde_json::Value =
+            serde_json::from_slice(&read(&f.remote_home().join("request.json"))).unwrap();
+        assert_eq!(request["version"], 2);
+    }
+}
+
+#[test]
+fn losing_the_reply_from_a_second_route_preserves_the_confirmed_grant() {
+    let f = Fixture::with_routes("jump-copy");
+    f.pair_phone("phone", &["build"]);
+    assert_eq!(f.switch("other", "on", "FAKE_DROP_REPLY"), "unreachable");
+    let access = f.access();
+    for row in access["devices"][0]["hosts"].as_array().unwrap() {
+        assert_eq!(row["installed"], true);
+    }
+    assert_eq!(f.switch("other", "off", "FAKE_OK"), "removed");
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+}
+
+#[test]
+fn a_lone_pin_without_failure_text_still_needs_removal() {
+    let f = Fixture::with_routes("jump-b");
+    f.pair_phone("phone", &["build"]);
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    let host = &mut registry["devices"][0]["hosts"][0];
+    host["installed"] = serde_json::json!(false);
+    host.as_object_mut().unwrap().remove("failure");
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    let access = f.access();
+    let rows = &access["devices"][0]["hosts"];
+    assert_eq!(rows[0]["unconfirmed"], true);
+    assert_eq!(rows[1]["unconfirmed"], false);
+    assert!(
+        f.command()
+            .args(["pair", "revoke", "phone"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert!(read(&f.remote_authorized_keys()).is_empty());
 }

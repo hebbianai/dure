@@ -479,7 +479,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.removing": "正在移除密钥…",
 	"settings.mobile.access.unreachable": "无法连接到这台服务器，密钥仍在服务器上。",
 	"settings.mobile.access.mayRemain": "密钥可能仍在这台服务器上。",
-	"settings.mobile.access.identityChanged": "服务器的身份信息已更改。请在“设置 → 服务器”中确认后重试。",
+	"settings.mobile.access.identityChanged": "服务器的身份信息已更改。如果你重新安装了服务器，请重新配对这部手机。",
 	"settings.mobile.access.notSent": "无法连接到服务器，未做任何更改。",
 	"settings.mobile.access.unconfirmed": "无法确认是否已添加密钥。",
 	"settings.mobile.access.updateServer": "请更新这台服务器上的 Dure 以更改访问权限。",

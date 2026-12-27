@@ -479,7 +479,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.removing": "Suppression de la clé…",
 	"settings.mobile.access.unreachable": "La clé est toujours sur ce serveur. Il est injoignable.",
 	"settings.mobile.access.mayRemain": "La clé est peut-être encore sur ce serveur.",
-	"settings.mobile.access.identityChanged": "L’identité du serveur a changé. Vérifiez-la dans Réglages → Serveurs, puis réessayez.",
+	"settings.mobile.access.identityChanged": "L’identité du serveur a changé. Si vous l’avez réinstallé, appairez à nouveau ce téléphone.",
 	"settings.mobile.access.notSent": "Rien n’a changé. Le serveur est injoignable.",
 	"settings.mobile.access.unconfirmed": "Impossible de confirmer l’ajout de la clé.",
 	"settings.mobile.access.updateServer": "Mettez Dure à jour sur ce serveur pour modifier l’accès.",

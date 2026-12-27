@@ -274,6 +274,12 @@ describe("Direct server access for a paired phone", () => {
 		expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 	});
 
+	it("directs the owner of a reinstalled server to pair again", () => {
+		expect(english["settings.mobile.access.identityChanged"]).toBe(
+			"This server's identity changed. If you reinstalled it, pair this phone again.",
+		);
+	});
+
 	it("does not ask for keys without servers", async () => {
 		open([]);
 		await screen.findByText("Pixel");

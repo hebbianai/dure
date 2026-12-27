@@ -53,12 +53,12 @@ fn access<'a>(
     host: &'a InventoryHost,
     inventory: &[InventoryHost],
 ) -> Access<'a> {
-    let record = registry.phone_host(key, host, inventory);
+    let found = registry.phone_host(key, host, inventory);
     Access {
         id: &host.id,
-        installed: record.is_some_and(|row| row.installed),
-        unconfirmed: record.is_some_and(|row| !row.installed || !row.same_account(host)),
-        unmanaged: record.is_some_and(|row| row.failure.as_deref() == Some(UNMANAGED)),
+        installed: found.is_some_and(|host| host.record.installed),
+        unconfirmed: found.is_some_and(|host| !host.record.installed || !host.exact),
+        unmanaged: found.is_some_and(|host| host.record.failure.as_deref() == Some(UNMANAGED)),
     }
 }
 
@@ -99,7 +99,8 @@ enum Outcome {
 
 pub(super) fn change(args: ChangeArgs) -> CommandResult {
     let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
-    let (host, others) = inventory::selected_host(&args.list.path()?, &args.host_id)?;
+    let hosts = inventory::load_configured_hosts(&args.list.path()?)?;
+    let host = inventory::selected_host(&hosts, &args.host_id)?;
     let entry = registry
         .devices()
         .iter()
@@ -110,7 +111,7 @@ pub(super) fn change(args: ChangeArgs) -> CommandResult {
     let home =
         dirs::home_dir().ok_or_else(|| CliError("Could not locate the home directory".into()))?;
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
-    let outcome = set(&mut registry, &host, &others, &entry, args.set, &installer)?;
+    let outcome = set(&mut registry, host, &hosts, &entry, args.set, &installer)?;
     cli_println!(
         "{}",
         serde_json::json!({"schemaVersion": 1, "outcome": outcome})
@@ -128,6 +129,17 @@ fn set(
 ) -> Result<Outcome, CliError> {
     let (_, key) = authorized_keys::fields(entry.as_bytes())
         .ok_or_else(|| CliError("Missing paired public key".into()))?;
+    // The clicked row selects a key. Only its latest pairing sets the rights
+    // for a grant, even if that pairing selected no servers.
+    let entry = match switch {
+        Switch::On => registry
+            .devices()
+            .iter()
+            .filter(|pairing| pairing.key() == Some(key))
+            .max_by_key(|pairing| pairing.paired_at_unix_ms)
+            .map_or(entry, |latest| latest.authorized_keys_entry.as_str()),
+        Switch::Off => entry,
+    };
     if key.public_key().is_none()
         || !authorized_keys::is_restricted(entry)
         || entry.contains(['\n', '\r'])
@@ -138,10 +150,12 @@ fn set(
     // An edited row may name a different machine. Only the saved route
     // and its recorded pin can establish absence on the old one.
     let previous = known
-        .filter(|row| !row.same_account(host) && matches!(switch, Switch::Off))
-        .map(|row| super::revocation_host(row, None));
+        .filter(|found| !found.exact && matches!(switch, Switch::Off))
+        .map(|found| super::revocation_host(found.record, None));
     let host = previous.as_ref().unwrap_or(host);
-    let known = known.filter(|row| row.same_account(host));
+    let known = known
+        .filter(|found| found.exact || previous.is_some())
+        .map(|found| found.record);
     let pin = known.and_then(|row| row.host_key_fingerprint.clone());
     let mut record = pending_record(host);
     record.installed = known.is_some_and(|row| row.installed);
@@ -166,9 +180,7 @@ fn set(
             // Losing the receipt cannot create an unrecorded installation.
             record.host_key_fingerprint = Some(observed.to_owned());
             record.failure = Some("Installation has not been confirmed".into());
-            registry
-                .set_access(key, host, Some(&record))
-                .map_err(|e| e.0)?;
+            registry.set_access(key, host, &record).map_err(|e| e.0)?;
         }
         may_have_sent = true;
         Ok(())
@@ -189,14 +201,16 @@ fn set(
     if matches!(switch, Switch::On) || receipt.unmanaged == Some(true) {
         record.installed = true;
         record.failure = (receipt.unmanaged == Some(true)).then(|| UNMANAGED.to_owned());
-        registry.set_access(key, host, Some(&record))?;
+        registry.set_access(key, host, &record)?;
         return Ok(if record.failure.is_some() {
             Outcome::Unmanaged
         } else {
             Outcome::Added
         });
     }
-    registry.set_access(key, host, None)?;
+    record.installed = false;
+    record.failure = None;
+    registry.set_access(key, host, &record)?;
     Ok(if receipt.warning().is_some() {
         Outcome::ConnectionsPending
     } else {

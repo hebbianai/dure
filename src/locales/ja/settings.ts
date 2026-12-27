@@ -479,7 +479,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.removing": "キーを削除中…",
 	"settings.mobile.access.unreachable": "サーバーに接続できなかったため、キーはまだ残っています。",
 	"settings.mobile.access.mayRemain": "このサーバーにキーが残っている可能性があります。",
-	"settings.mobile.access.identityChanged": "サーバーの識別情報が変わりました。設定 → サーバーで確認し、もう一度お試しください。",
+	"settings.mobile.access.identityChanged": "サーバーの識別情報が変わりました。サーバーを再インストールした場合は、このスマホをもう一度ペアリングしてください。",
 	"settings.mobile.access.notSent": "サーバーに接続できなかったため、何も変更されていません。",
 	"settings.mobile.access.unconfirmed": "キーが追加されたか確認できませんでした。",
 	"settings.mobile.access.updateServer": "アクセスを変更するには、このサーバーの Dure を更新してください。",

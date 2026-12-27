@@ -96,10 +96,8 @@ struct WireApplyReceipt<'a> {
 }
 
 pub(crate) const APPLY_PROTOCOL_VERSION: u32 = 1;
-pub(super) const LEGACY_ACCESS_VERSION: u32 = 2;
-pub(super) const ACCESS_VERSION: u32 = 3;
-pub(crate) const LEGACY_ACCESS_CAPABILITY: &str = "pairing_access_v1";
-pub(crate) const ACCESS_CAPABILITY: &str = "pairing_access_v2";
+pub(super) const ACCESS_VERSION: u32 = 2;
+pub(crate) const ACCESS_CAPABILITY: &str = "pairing_access_v1";
 
 pub(super) enum RemoteError {
     IdentityChanged(String),
@@ -380,11 +378,9 @@ impl SshExecInstaller {
                 )
                 .map_err(|failure| RemoteError::ssh(&failure, failure.message.clone()))?;
             let supports_access = capabilities.lines().any(|line| line == ACCESS_CAPABILITY);
-            let shares_keys = supports_access
-                || capabilities
-                    .lines()
-                    .any(|line| line == LEGACY_ACCESS_CAPABILITY);
-            if (shared && shares_keys) || (!shared && !supports_access) {
+            // A capable server keeps a shared key. An older server cannot
+            // run a switch, but still needs its original per-pairing revoke.
+            if shared == supports_access {
                 return Ok(None);
             }
         }

@@ -196,34 +196,31 @@ impl PairingInventory {
             Some(path) => path,
             None => default_inventory_path()?,
         };
-        let hosts = read_hosts(&path, self.host_ids.as_deref(), None)?;
+        let hosts = read_hosts(&path, self.host_ids.as_deref())?;
         Ok((path, hosts))
     }
 }
 
 /// Reads every SSH host the desktop app has configured.
 pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, CliError> {
-    read_hosts(path, None, None)
+    read_hosts(path, None)
 }
 
-/// Keep the other accounts from the same snapshot for resolving moved
-/// and duplicate rows. Only the selected account needs valid credentials.
-pub(super) fn selected_host(
-    path: &Path,
+pub(super) fn selected_host<'a>(
+    hosts: &'a [InventoryHost],
     id: &str,
-) -> Result<(InventoryHost, Vec<InventoryHost>), CliError> {
-    let mut others = Vec::new();
-    let host = read_hosts(path, Some(&[id.to_owned()]), Some(&mut others))?
-        .pop()
+) -> Result<&'a InventoryHost, CliError> {
+    let mut matches = hosts.iter().filter(|host| host.id == id);
+    let host = matches
+        .next()
         .ok_or_else(|| CliError(format!("unknown SSH host ID '{id}'")))?;
-    Ok((host, others))
+    if matches.next().is_some() {
+        return Err(CliError(format!("ambiguous SSH host ID '{id}'")));
+    }
+    Ok(host)
 }
 
-fn read_hosts(
-    path: &Path,
-    ids: Option<&[String]>,
-    mut others: Option<&mut Vec<InventoryHost>>,
-) -> Result<Vec<InventoryHost>, CliError> {
+fn read_hosts(path: &Path, ids: Option<&[String]>) -> Result<Vec<InventoryHost>, CliError> {
     let raw = std::fs::read(path).map_err(|error| {
         CliError(format!(
             "pairing could not read the desktop app's host inventory at {}: {error}\n\
@@ -253,17 +250,7 @@ fn read_hosts(
                     return Err(CliError(format!("ambiguous SSH host ID '{id}'")));
                 }
             }
-            rows.retain(|row| {
-                let selected = ids.iter().any(|id| row["id"] == *id);
-                if !selected
-                    && let Some(others) = others.as_deref_mut()
-                    && let Ok(exported) = serde_json::from_value::<ExportedHost>(row.clone())
-                    && let Ok(host) = inventory_host(exported)
-                {
-                    others.push(host);
-                }
-                selected
-            });
+            rows.retain(|row| ids.iter().any(|id| row["id"] == *id));
         }
         ExportedRegistry {
             ssh_hosts: registry

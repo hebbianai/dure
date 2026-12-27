@@ -482,7 +482,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.removing": "키를 삭제하는 중…",
 	"settings.mobile.access.unreachable": "서버에 연결할 수 없어 키가 그대로 남아 있습니다.",
 	"settings.mobile.access.mayRemain": "이 서버에 키가 남아 있을 수 있습니다.",
-	"settings.mobile.access.identityChanged": "서버의 신원 정보가 바뀌었습니다. 설정 → 서버에서 확인한 뒤 다시 시도하세요.",
+	"settings.mobile.access.identityChanged": "서버의 신원 정보가 바뀌었습니다. 서버를 다시 설치했다면 이 폰을 다시 페어링하세요.",
 	"settings.mobile.access.notSent": "서버에 연결할 수 없어 아무것도 바뀌지 않았습니다.",
 	"settings.mobile.access.unconfirmed": "키가 추가됐는지 확인할 수 없습니다.",
 	"settings.mobile.access.updateServer": "연결 설정을 바꾸려면 이 서버의 Dure를 업데이트하세요.",
