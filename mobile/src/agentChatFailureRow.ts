@@ -16,18 +16,60 @@ const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
   retry: "chat.retry",
 };
 
+/** How one failed turn looks. */
+export interface FailureLook {
+  readonly failure: AgentChatTurnFailure;
+  /** When the limit that stopped it resets. */
+  readonly resets?: string;
+  /** The conversation went on after it, so it asks nothing of anybody. */
+  readonly past: boolean;
+  /** Dure goes on by itself after it. */
+  readonly goesOn?: GoesOn;
+}
+
+/** How the turn that `failed` looks. `stands`: the conversation did not go on
+ * after it. `quiet`: it was sent again, or a message is on its way, so it
+ * offers nothing. `closed`: the agent ended. `repairs`: what its computer's
+ * listing says Dure does about it (`AgentChatViewOptions.repairs`). */
+export function failureLook(failed: AgentChatTurnFailure, now: {
+  readonly stands: boolean;
+  readonly quiet: boolean;
+  readonly closed: boolean;
+  readonly repairs: { readonly goesOn?: GoesOn } | undefined;
+  readonly resets: string | undefined;
+}): FailureLook {
+  // The listing may still be of an earlier turn: only a fault that passes is
+  // repaired.
+  const goesOn = now.repairs && now.stands && failed.passing
+    ? now.repairs.goesOn ?? { words: t(failed.passing) }
+    : undefined;
+  return {
+    failure: now.quiet || now.closed ? { ...failed, recoveries: [] } : failed,
+    ...(now.resets !== undefined && { resets: now.resets }),
+    past: !now.stands,
+    ...(goesOn && { goesOn: now.quiet ? { words: goesOn.words } : goesOn }),
+  };
+}
+
+/** The row of a failed turn: what Dure does about it, or the failure. */
+export function failedTurnRow(
+  look: FailureLook,
+  presses: RequestPresses,
+  recover: (recovery: AgentChatRecovery) => void,
+  onRemove?: () => void,
+): HTMLElement {
+  return look.goesOn ? goesOnRow(look.goesOn, presses) : failureRow(look, recover, onRemove);
+}
+
 /**
  * A failed turn the computer said why of, as the desktop draws it: Dure's
  * sentence first, the provider's own words quieter beneath it, and what the
- * phone can do about it. `resets`: when the limit that stopped it resets.
- * `past`: the conversation went on after it, so it asks nothing of anybody.
+ * phone can do about it.
  */
-export function failureRow(
-  failure: AgentChatTurnFailure,
+function failureRow(
+  { failure, resets, past }: FailureLook,
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
-  resets?: string,
-  past = false,
 ): HTMLElement {
   const look = past ? " agent-chat__failure--quiet" : failure.atLimit ? " agent-chat__failure--limit" : "";
   const block = element("div", `agent-chat__failure${look}`);
@@ -61,7 +103,7 @@ export function failureRow(
 /** A turn that a passing fault cut off, while Dure goes on by itself (#4529):
  * a quiet line in the failure's place, with the two choices once there is a
  * wait to choose about. */
-export function goesOnRow({ words, choice }: GoesOn, presses: RequestPresses): HTMLElement {
+function goesOnRow({ words, choice }: GoesOn, presses: RequestPresses): HTMLElement {
   const block = element("div", "agent-chat__failure agent-chat__failure--quiet");
   const line = element("p", "agent-chat__failure-sentence", words);
   line.setAttribute("role", "status");

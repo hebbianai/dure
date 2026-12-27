@@ -54,7 +54,7 @@ import {
   unconfirmedMessage,
   unconfirmedMessages,
 } from "./agentChat";
-import { detailText, failureRow, goesOnRow } from "./agentChatFailureRow";
+import { detailText, failedTurnRow, failureLook, type FailureLook } from "./agentChatFailureRow";
 import type { GoesOn } from "./goesOn";
 import { openedDiffs } from "./agentChatFiles";
 import { limitResetsText } from "./agentRowText";
@@ -168,13 +168,7 @@ interface ItemRowContext {
   readonly compacting?: string;
   readonly copyText: CopyText;
   readonly opened: Set<string>;
-  readonly failure?: AgentChatTurnFailure;
-  /** When the limit behind `failure` resets. */
-  readonly resets?: string;
-  /** The conversation went on after `failure`. */
-  readonly past?: boolean;
-  /** Dure goes on by itself after `failure`. */
-  readonly goesOn?: GoesOn;
+  readonly failure?: FailureLook;
   readonly presses: RequestPresses;
   readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
@@ -190,9 +184,9 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, resets, past, goesOn, presses, unconfirmed, recover, onRemove } = context;
+  const { copyText, opened, failure, presses, unconfirmed, recover, onRemove } = context;
   const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, resets, past, goesOn, unconfirmed, heldCaption]), draw });
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed, heldCaption]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -220,9 +214,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
     }
     case "status":
       return row(() =>
-        goesOn
-          ? goesOnRow(goesOn, presses)
-          : failure ? failureRow(failure, recover, onRemove, resets, past) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
+        failure ? failedTurnRow(failure, presses, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
       return row(() =>
@@ -360,19 +352,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           // Nothing to offer while a message is on its way, or once it was
           // sent again from this failure.
           const quiet = sending !== undefined || sequence === retried;
-          const offersNothing = quiet || options.closed !== undefined;
-          // The listing may still be of an earlier turn: only a fault that
-          // passes is repaired.
-          const passing = sequence === standing ? failed?.passing : undefined;
-          const goesOn = repairs && passing ? repairs.goesOn ?? { words: t(passing) } : undefined;
           const row = itemRow(item, {
             compacting,
             copyText: options.copyText,
             opened: openedRows,
-            failure: failed && offersNothing ? { ...failed, recoveries: [] } : failed,
-            ...(resets !== undefined && sequence === timeline?.latest_failure?.sequence ? { resets } : {}),
-            past: failed !== undefined && sequence !== standing,
-            goesOn: goesOn && quiet ? { words: goesOn.words } : goesOn,
+            failure: failed && failureLook(failed, {
+              stands: sequence === standing,
+              quiet,
+              closed: options.closed !== undefined,
+              repairs,
+              resets: sequence === timeline?.latest_failure?.sequence ? resets : undefined,
+            }),
             presses: goesOnPresses,
             unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {
