@@ -48,6 +48,7 @@ import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConv
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
+import { matchedLimitResetMs } from "@/lib/agents/terminalTurnFailure";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
@@ -271,7 +272,7 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
 			limitResetsAtMs:
-				recoveryLimits[agent.id]?.resetsAtMs ??
+				matchedLimitResetMs(runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
 				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
@@ -280,7 +281,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryLimits, runtimeStates, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

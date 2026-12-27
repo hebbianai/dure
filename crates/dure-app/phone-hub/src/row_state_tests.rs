@@ -30,6 +30,8 @@ struct Case {
     name: String,
     #[serde(default)]
     sign_out_move: Option<SignOutMove>,
+    #[serde(default)]
+    limit_reached: Option<LimitReached>,
     steps: Vec<Step>,
 }
 
@@ -39,6 +41,9 @@ struct Step {
     reading: serde_json::Value,
     #[serde(default)]
     sign_out_age_ms: u64,
+    /// The time the row is shown at, in a case with `limitReached`.
+    #[serde(default)]
+    now_ms: u64,
     shows: Expected,
 }
 
@@ -55,6 +60,8 @@ struct Expected {
     terminal_dialog: bool,
     #[serde(default)]
     held_prompts: Option<u64>,
+    #[serde(default)]
+    limit_resets_at_ms: Option<u64>,
     dated: bool,
 }
 
@@ -78,13 +85,18 @@ fn a_row_shows_what_the_shared_table_says() {
                 .sign_out_move
                 .as_ref()
                 .map(|move_| (move_, step.sign_out_age_ms));
-            let shown = shows(&reading, sign_out);
+            let shown = shows(&reading, sign_out).at_limit(
+                &reading,
+                case.limit_reached.as_ref(),
+                step.now_ms,
+            );
             let told = Expected {
                 display_state: shown.display_state.as_str().to_owned(),
                 signed_out: shown.signed_out,
                 switching_account: shown.switching_account,
                 terminal_dialog: shown.terminal_dialog,
                 held_prompts: shown.held_prompts,
+                limit_resets_at_ms: shown.limit_resets_at_ms,
                 dated: turn_moved(before.as_ref(), &reading),
             };
             assert_eq!(told, step.shows, "{context}");

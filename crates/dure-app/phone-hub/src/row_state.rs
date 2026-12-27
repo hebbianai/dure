@@ -36,6 +36,17 @@ pub struct SignOutMove {
     pub stopped_attention_id: Option<String>,
 }
 
+/// The usage limit the backend lists a terminal agent at (`limitsReached`,
+/// `AgentLimitReachedV1`): the episode of its Host the limit began, and when
+/// it resets, in Unix milliseconds.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitReached {
+    pub terminal_epoch: String,
+    pub attention_id: String,
+    pub resets_at_ms: u64,
+}
+
 /// A row's state word, as the catalog spells it. Only words every phone
 /// knows: a sign-out travels as `input` with [`Shows::signed_out`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +88,38 @@ pub struct Shows {
     pub terminal_dialog: bool,
     /// How many messages the person's unsent text holds back.
     pub held_prompts: Option<u64>,
+    /// Beside `error`: when the usage limit it stands at resets.
+    pub limit_resets_at_ms: Option<u64>,
+}
+
+impl Shows {
+    /// What the row shows once the backend lists the agent at `limit`: while
+    /// `reading` stands at that very episode and the reset is ahead of
+    /// `now_ms`, the limit stopped it. A failed turn then says its reset.
+    /// Claude's own limit dialog says the same, as an error, which a phone
+    /// already out reads too, and not as a dialog (#4708). Any other wait
+    /// stays as it is (`matchedLimitResetMs`).
+    #[must_use]
+    pub fn at_limit(self, reading: &Reading, limit: Option<&LimitReached>, now_ms: u64) -> Self {
+        let dialog = reading.attention == AgentRuntimeAttention::InputRequired
+            && reading.input_reason == Some(AgentInputReason::TerminalDialog);
+        let reached = limit.filter(|limit| {
+            reading.lifecycle == AgentRuntimeLifecycle::Running
+                && (reading.attention == AgentRuntimeAttention::Error || dialog)
+                && reading.terminal_epoch == limit.terminal_epoch
+                && reading.attention_id.as_ref() == Some(&limit.attention_id)
+                && limit.resets_at_ms > now_ms
+        });
+        match reached {
+            Some(limit) => Self {
+                display_state: RowState::Error,
+                terminal_dialog: false,
+                limit_resets_at_ms: Some(limit.resets_at_ms),
+                ..self
+            },
+            None => self,
+        }
+    }
 }
 
 /// What a row shows of `reading`. `sign_out` is recovery's move with how
@@ -108,6 +151,7 @@ pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows 
             Some(HostWait::HeldPrompts(count)) => Some(count),
             _ => None,
         },
+        limit_resets_at_ms: None,
     }
 }
 

@@ -71,6 +71,12 @@ const working = (message: string): HmuxAgentRuntimeState => ({
 	programStatus: { state: "working", message },
 });
 
+/** The Host's reading of a turn that failed as the episode `attentionId`. */
+const failedAt = (attentionId: string): HmuxAgentRuntimeState => ({
+	terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+	lifecycle: "running", activity: "waiting", attention: "error", attentionId, source: "provider_event",
+});
+
 describe("useHubSidebarLayout — mobile presentation", () => {
 	beforeEach(() => {
 		mocks.spaces = [];
@@ -799,8 +805,12 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		for (const gone of ["heldReason", "heldAccount", "recoveryPinned", "limitResetsAtMs"]) {
 			expect(wire).not.toContain(gone);
 		}
-		// Recovery off, model-group limit reached: carried to the phone.
-		act(() =>
+		// Recovery off, model-group limit reached: carried to the phone while
+		// the Host's reading stands at that same failed turn (#4708).
+		const resetsAtMs = Date.now() + 3_600_000;
+		act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
+			useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-1") } });
 			useAgentAttention.getState().setRecoveryFacts({
 				waits: {},
 				signedOutSwitches: {},
@@ -810,12 +820,58 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 						agentId: agent.id,
 						terminalEpoch: "terminal-1",
 						attentionId: "attention-1",
-						resetsAtMs: 1_700_000_900_000,
+						resetsAtMs,
 					},
 				},
-			}),
-		);
-		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(1_700_000_900_000);
+			});
+		});
+		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(resetsAtMs);
+		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-2") } }));
+		expect(presentation("hmux-1")?.limitResetsAtMs).toBeUndefined();
+	});
+
+	/** #4708: Claude's own limit dialog reaches the phone as a turn the limit
+	 * stopped, open or unopened; any other dialog stays a dialog. */
+	it("sends an agent at Claude's own limit dialog as stopped at its limit", () => {
+		const dialog = (attentionId: string, terminalEpoch = "terminal-1"): HmuxAgentRuntimeState => ({
+			...failedAt(attentionId), terminalEpoch, attention: "input_required", inputReason: "terminal_dialog",
+		});
+		const show = (runtime: HmuxAgentRuntimeState, displayState: "input" | "waiting" = "input") => act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: displayState } });
+			useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: runtime } });
+		});
+		const limit = (resetsAtMs: number) => act(() => useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
+			limitsReached: {
+				[agent.id]: { agentId: agent.id, terminalEpoch: "terminal-1", attentionId: "dialog-1", resetsAtMs },
+			},
+		}));
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const says = () => {
+			const { displayState, limitResetsAtMs, terminalDialog } = lastSent(send).placements["hmux-1"].presentation ?? {};
+			return { displayState, limitResetsAtMs, terminalDialog };
+		};
+		const plain = { displayState: "input", limitResetsAtMs: undefined, terminalDialog: true };
+		show(dialog("dialog-1"));
+		expect(says()).toEqual(plain);
+		const resetsAtMs = Date.now() + 3_600_000;
+		limit(resetsAtMs);
+		const limited = { displayState: "error", limitResetsAtMs: resetsAtMs, terminalDialog: undefined };
+		expect(says()).toEqual(limited);
+		show(dialog("dialog-2"));
+		expect(says()).toEqual(plain);
+		show(dialog("dialog-1", "terminal-2"));
+		expect(says()).toEqual(plain);
+		// It went on before its backend's lists were read again.
+		show({ ...dialog("dialog-1"), attention: "none", attentionId: undefined, inputReason: undefined }, "waiting");
+		expect(says()).toEqual({ ...plain, displayState: "waiting", terminalDialog: undefined });
+		show(dialog("dialog-1"));
+		expect(says()).toEqual(limited);
+		limit(Date.now() - 1);
+		expect(says()).toEqual(plain);
 	});
 
 	/** #4588: the phone's card of a Chat agent says when the limit that

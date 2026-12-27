@@ -5,6 +5,7 @@
 // `attention_tests.rs`, so the two can never drift apart.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import type { RecoveryLimitReached } from "@/lib/agents/accountRecoveryContract";
 import type { AttentionEpisodeKind } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentAttentionSource,
@@ -17,6 +18,7 @@ import type {
 } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { hostWaitOf } from "@/lib/agents/inputReason";
+import { matchedLimitResetMs } from "@/lib/agents/terminalTurnFailure";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { sessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
@@ -55,6 +57,7 @@ interface Shows {
 	readonly switchingAccount?: true;
 	readonly terminalDialog?: true;
 	readonly heldPrompts?: number;
+	readonly limitResetsAtMs?: number;
 	readonly dated: boolean;
 }
 
@@ -66,6 +69,8 @@ interface Due {
 interface Step {
 	readonly reading: HostReading;
 	readonly signOutAgeMs?: number;
+	/** The time the row is shown at, in a case with `limitReached`. */
+	readonly nowMs?: number;
 	readonly due?: Due | null;
 	readonly shows: Shows;
 }
@@ -93,6 +98,7 @@ interface Case {
 	readonly name: string;
 	readonly desktopDiffers?: string;
 	readonly signOutMove?: NonNullable<AgentTierInputs["signedOutSwitch"]>;
+	readonly limitReached?: Omit<RecoveryLimitReached, "agentId">;
 	readonly steps: readonly Step[];
 }
 
@@ -193,6 +199,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 			displayState: resolved.displayStates["agent-1"],
 			switchingAccount: resolved.switchingAccount["agent-1"],
 			hostWait: hostWaitOf(hmux),
+			limitResetsAtMs: matchedLimitResetMs(hmux, item.limitReached, step.nowMs ?? 0),
 		});
 		const shows: Shows = {
 			displayState: presentation.displayState ?? "",
@@ -204,6 +211,9 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 			...(presentation.heldPrompts === undefined
 				? {}
 				: { heldPrompts: presentation.heldPrompts }),
+			...(presentation.limitResetsAtMs === undefined
+				? {}
+				: { limitResetsAtMs: presentation.limitResetsAtMs }),
 			dated: hostTurnMoved(before, hmux),
 		};
 		const prefix = `hmux:seat-1:${hmux.terminalEpoch}:`;

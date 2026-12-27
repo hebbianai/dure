@@ -43,6 +43,23 @@ export function matchedLimitReached<
 		: undefined;
 }
 
+interface LimitedRuntime {
+	readonly lifecycle?: string;
+	readonly terminalEpoch?: string;
+	readonly attention?: string;
+	readonly attentionId?: string;
+	readonly inputReason?: string;
+}
+
+/** Whether a limit can be what `runtime` waits on: a failed turn, or a dialog
+ * the program shows by itself, as Claude's own limit dialog is (#4592). */
+function canStandAtLimit(runtime: LimitedRuntime | undefined): boolean {
+	return (
+		runtime?.attention === "error" ||
+		(runtime?.attention === "input_required" && runtime.inputReason === "terminal_dialog")
+	);
+}
+
 /** A terminal agent's failed turn as a Chat's: the Host's error episode
  * names it and says when it began. Where the Host has no reason (an error of
  * agy's, #1925, or Claude's own limit dialog, #4592), the backend's
@@ -61,12 +78,9 @@ export function terminalTurnFailure(
 		| undefined,
 	limitReached?: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId">,
 ): LatestTurnFailure | undefined {
-	const limited =
-		runtime?.attention === "error" ||
-		(runtime?.attention === "input_required" && runtime.inputReason === "terminal_dialog");
 	const reason =
 		runtime?.turnFailure ??
-		(limited && matchedLimitReached(runtime, limitReached) ? "usage_limit" : undefined);
+		(canStandAtLimit(runtime) && matchedLimitReached(runtime, limitReached) ? "usage_limit" : undefined);
 	if (!reason || !runtime?.attentionId || runtime.attentionSinceUnixMs === undefined) {
 		return undefined;
 	}
@@ -75,4 +89,19 @@ export function terminalTurnFailure(
 		createdAtMs: runtime.attentionSinceUnixMs,
 		reason,
 	};
+}
+
+/** When the usage limit `runtime` stands at resets, while the backend lists
+ * that very episode and the reset is ahead of `nowMs`: what a phone's row
+ * says of it (#4708). The hub's own rows go by the same rule
+ * (`Shows::at_limit` in `crates/dure-app/phone-hub/src/row_state.rs`). */
+export function matchedLimitResetMs(
+	runtime: LimitedRuntime | undefined,
+	limitReached: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId" | "resetsAtMs"> | undefined,
+	nowMs: number,
+): number | undefined {
+	const resetsAtMs = canStandAtLimit(runtime)
+		? matchedLimitReached(runtime, limitReached)?.resetsAtMs
+		: undefined;
+	return resetsAtMs !== undefined && resetsAtMs > nowMs ? resetsAtMs : undefined;
 }

@@ -136,6 +136,18 @@ describe("the conversation an alert opens on (#3113)", () => {
 		expect(askingTalk(list, rowKey(list, "asks"))?.key).toBe(talkKey("asks"));
 	});
 
+	it("is the conversation of a terminal agent at its limit, whose card offers the switch (#4708)", () => {
+		const errs = (limitResetsAtMs: number, patch: Partial<HubProbeSession> = {}) =>
+			listOf([agent("errs", "error", { ...patch, presentation: { limitResetsAtMs } })], ["errs"]);
+		const ahead = Date.now() + 3_600_000;
+		const limited = errs(ahead);
+		expect(askingTalk(limited, rowKey(limited, "errs"))?.key).toBe(talkKey("errs"));
+		// The limit is over, or the agent's screen is its chat already.
+		for (const list of [errs(Date.now() - 1), errs(ahead, { agent_chat: true, session_class: "chat_owned" })]) {
+			expect(askingTalk(list, rowKey(list, "errs"))).toBeUndefined();
+		}
+	});
+
 	it("is none for an agent with no conversation, or one that asks nothing there", () => {
 		const list = everyWait();
 		expect(askingTalk(list, rowKey(list, "alone"))).toBeUndefined();
@@ -442,6 +454,56 @@ describe("a failed turn in the conversation (#4290)", () => {
 
 	it("stays for an agent that rests after it", () => {
 		expect(draw(chatAgent({ restingSinceMs: now - 1000 } as never), lost).says).toBe(t(lost.copy));
+	});
+
+	it("says the limit a terminal agent stands at, and offers the switch before its terminal (#4708)", () => {
+		const resetsAtMs = Date.now() + 26 * 3_600_000;
+		const at = (limitResetsAtMs?: number) =>
+			talkAsk(
+				listOf([agent("errs", "error", { presentation: { ...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }) } })], ["errs"]),
+				talkKey("errs"),
+			)!;
+		const run = vi.fn();
+		const drawn = (card: ReturnType<typeof at>, switchAccount?: WaitActions["switchAccount"]) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount })!;
+			return {
+				limit: node.classList.contains("talk-ask--limit"),
+				lines: [...node.querySelectorAll("[role=status] p")].map((line) => line.textContent),
+				buttons: [...node.querySelectorAll("button")],
+			};
+		};
+		const words = ({ buttons }: ReturnType<typeof drawn>) => buttons.map((button) => button.textContent);
+		const limited = at(resetsAtMs);
+		const card = drawn(limited, () => run);
+		expect(card.limit).toBe(true);
+		expect(card.lines).toEqual([
+			t("agents.chat.turnFailure.usageLimit"),
+			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", resetsAtMs, Date.now()) }),
+		]);
+		expect(words(card)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		openTerminal.mockClear();
+		card.buttons[0].click();
+		expect(run).toHaveBeenCalledOnce();
+		expect(openTerminal).not.toHaveBeenCalled();
+		card.buttons[1].click();
+		expect(openTerminal).toHaveBeenCalledWith(limited.view.row.source);
+		// A computer that can't switch this agent now: no button that is refused.
+		expect(words(drawn(limited, () => undefined))).toEqual([t("chat.openTerminal")]);
+		// No reset, or one that passed: the failed turn's card, as before.
+		for (const plain of [at(), at(Date.now() - 1)]) {
+			const failed = drawn(plain, () => run);
+			expect(failed.limit).toBe(false);
+			expect(failed.lines).toEqual([t("agents.chat.turnFailure.providerError")]);
+			expect(words(failed)).toEqual([t("chat.openTerminal")]);
+		}
+	});
+
+	it("keeps the dialog of a terminal agent as an older computer sends it (#4708)", () => {
+		const list = listOf([agent("asks", "input", { presentation: { terminalDialog: true } })], ["asks"]);
+		const node = renderTalkAsk(talkAsk(list, talkKey("asks"))!, {}, { open, openTerminal, switchAccount: () => () => {} });
+		expect(node?.classList).not.toContain("talk-ask--limit");
+		expect(node?.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.dialog"));
+		expect([...(node?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([t("chat.openTerminal")]);
 	});
 
 	it("leads to a terminal agent's terminal, whose computer sends no reason", () => {

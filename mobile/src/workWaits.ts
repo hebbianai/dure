@@ -206,10 +206,25 @@ export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 	return said === undefined ? needsPersonParts(card.status, card.server) : [{ text: said }];
 }
 
+/** Whether a usage limit stopped the agent in error: a chat-owned one's
+ * timeline says so, and a terminal agent's computer says when it resets, while
+ * that is ahead (#4708). */
+export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = Date.now()): boolean {
+	if (failure) return failure.atLimit === true;
+	return (
+		status.kind === "error" &&
+		!opensChatOnly(view.row.source.session) &&
+		view.limitResetsAtMs !== undefined &&
+		view.limitResetsAtMs > nowMs
+	);
+}
+
 /** What stopped an agent in error, in its own chat's sentences: Dure's own
  * second sentence too, such as a cloud's, and never a provider's raw words,
- * which that chat shows. A terminal agent's computer sends no reason. */
-function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
+ * which that chat shows. A terminal agent's computer sends no reason but the
+ * reset of its limit. */
+function failureSentences(card: NeedsYouCard): readonly string[] {
+	const { failure, view } = card;
 	if (failure) {
 		const { copy, detail, atLimit } = failure;
 		const resets = atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
@@ -218,6 +233,10 @@ function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 			...(resets ? [resets] : []),
 			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
 		];
+	}
+	if (stoppedAtLimit(card)) {
+		const resets = limitResetsText(view.limitResetsAtMs);
+		return [t(presentTurnFailure("usage_limit").copy), ...(resets ? [resets] : [])];
 	}
 	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
 	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];
@@ -236,7 +255,7 @@ export function renderFailureRow(
 ): HTMLElement {
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
-	const atLimit = card.failure?.atLimit === true;
+	const atLimit = stoppedAtLimit(card);
 	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);

@@ -27,6 +27,7 @@ import {
 	renderApprovalRow,
 	renderFailureRow,
 	renderQuestionRow,
+	stoppedAtLimit,
 	type WaitActions,
 	waitParts,
 	waitShown,
@@ -101,11 +102,14 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
- * asks the person something there, or nothing: an alert about the agent opens
- * its screen then. */
+ * asks the person something there, or is a terminal agent at its usage limit,
+ * whose account is switched there (#4708). Else nothing: an alert about the
+ * agent opens its screen then. */
 export function askingTalk(list: WorkList, rowKey: string): RecentListRow | undefined {
 	const item = workItems(list).find((each) => each.view?.row.key === rowKey);
-	return item?.talk && asked(item) ? item.talk : undefined;
+	if (!item?.talk) return undefined;
+	const limited = item.card && !item.card.failure && stoppedAtLimit(item.card);
+	return asked(item) || limited ? item.talk : undefined;
 }
 
 /** The way out of a conversation to the agent, normally to its terminal. */

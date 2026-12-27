@@ -46,7 +46,7 @@
  *   `&limit=<minutes>`; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
- *   terminal agent's.
+ *   terminal agent's, which `&limit=<minutes>` stops at its limit.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -581,7 +581,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));
