@@ -4,7 +4,7 @@
 import type { HmuxStructuredTerminalAttachReceipt } from "@/lib/ipc";
 import type { StructuredTerminalCarrierRecord } from "@/lib/terminal/structuredTerminalRecord";
 
-export interface UnseenTerminalEnd {
+interface UnseenTerminalEnd {
 	readonly receipt: HmuxStructuredTerminalAttachReceipt;
 	/** One whole picture, then the exit. */
 	readonly records: readonly StructuredTerminalCarrierRecord[];

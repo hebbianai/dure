@@ -83,8 +83,6 @@ export function useStructuredTerminalViewportTransport({
 }: UseStructuredTerminalViewportTransportOptions): StructuredTerminalViewportTransport {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const workspaceActive = useWorkspaceRuntimeActive();
-	const workspaceActiveRef = useRef(workspaceActive);
-	workspaceActiveRef.current = workspaceActive;
 	const [access, setAccess] = useState<HmuxStructuredTerminalAccess>(
 		workspaceActive ? "writer" : "hidden",
 	);
@@ -137,10 +135,7 @@ export function useStructuredTerminalViewportTransport({
 	);
 	const onWorkingDirectoryRef = useRef(onWorkingDirectory);
 	const onHeldDraftRef = useRef(onHeldDraft);
-	const callbacksRef = useRef({
-		onInputReceipt,
-		onViewportFrameReceived,
-	});
+	const callbacksRef = useRef({ onInputReceipt, onViewportFrameReceived });
 	const onExitRef = useRef(onExit);
 	const onAttachmentStartedRef = useRef(onAttachmentStarted);
 	const onPaneConnectionStateRef = useRef(onPaneConnectionState);
@@ -194,7 +189,7 @@ export function useStructuredTerminalViewportTransport({
 		pendingRecoveryFailureRef,
 		upstreamSequenceRef,
 	});
-	const retireSettledWriter = useStructuredTerminalWriterRetirement({
+	const { retireSettledWriter, onScreen } = useStructuredTerminalWriterRetirement({
 		workspaceActive,
 		hasRetainedInteraction,
 		hasRefusal: failure.hasRefusal,
@@ -744,7 +739,7 @@ export function useStructuredTerminalViewportTransport({
 				requireInitialViewportFrame,
 				signal: attachmentAbortController.signal,
 				isCurrent: () => attachmentLive && isCurrentAttachment(attachment),
-				onScreen: () => workspaceActiveRef.current,
+				onScreen,
 			});
 		};
 		const startAttach = () =>
@@ -874,6 +869,7 @@ export function useStructuredTerminalViewportTransport({
 		reportRecoverableFailure,
 		publishPace,
 		recoveryAdmission,
+		onScreen,
 		resolveFailureWithCompleteFrame,
 		retireSettledWriter,
 		schedulePresentation,
