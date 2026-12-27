@@ -4,7 +4,8 @@
 //! heard, or under a policy that reports no turns, stays in the Run and the
 //! parent's waits without a notice ([`stops`]). A terminal parent's exact
 //! Session receives one durable Message through the same path as `dure send
-//! --track`, and is woken to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
+//! --track`, and is woken to read it ([`crate::agent_inbox`]). A Chat parent
+//! receives the same text
 //! in its conversation: a running turn takes it at the provider's next step,
 //! and otherwise it waits in the parent's queue in one notice for all its
 //! children, each child with its newest outcome
