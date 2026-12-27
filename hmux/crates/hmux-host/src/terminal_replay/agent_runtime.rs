@@ -809,6 +809,7 @@ impl TerminalReplay {
         // even if the program acknowledged Enter before the first report.
         let may_recall = self.provider_start == ProviderStart::Unreported
             && self.past_start_question
+            && !self.start_held()
             && self.keys_reach_line_editor()
             && edit == ControllerDraftEdit::InsertedUncounted;
         if (may_recall || (matches!(edit, ControllerDraftEdit::Inserted(_)) && !startup_line))
