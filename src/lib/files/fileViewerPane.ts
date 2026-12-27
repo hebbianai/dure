@@ -4,6 +4,7 @@ import {
 	fileTargetFromPane,
 	type FileTarget,
 } from "@/lib/files/fileTarget";
+import { pathBasename } from "@/lib/files/paths";
 import type { DockviewApi } from "dockview-react";
 import { withDesktopDockview } from "@/lib/workspace/dock";
 import {
@@ -54,8 +55,7 @@ function addFilePane(
 		component,
 		title:
 			(component === "mockup" ? mockupPaneTitle(target.path) : null) ??
-			target.path.split("/").pop() ??
-			target.path,
+			pathBasename(target.path),
 		params: component === "mockup" ? { path: target.path } : target,
 		...placementOptions(position ?? autoSplitPosition(api)),
 	});

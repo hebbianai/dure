@@ -169,7 +169,9 @@ fn commit_with_message(worktree: &str, argv: &[&str], message: &str) -> Result<(
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| format!("git: {error}"))?;
+    let mut child = crate::gitx::unseen(&mut command)
+        .spawn()
+        .map_err(|error| format!("git: {error}"))?;
     child
         .stdin
         .as_mut()
@@ -549,6 +551,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let p = dir.path();
         git(p, &["init", "-b", "main"]);
+        // Git for Windows can be set to change line ends.
+        git(p, &["config", "core.autocrlf", "false"]);
         fs::write(p.join("a.txt"), "one\n").unwrap();
         git(p, &["add", "."]);
         git(p, &["commit", "-m", "base"]);

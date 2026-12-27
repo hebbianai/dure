@@ -275,6 +275,21 @@ describe("Windows desktop build gate", () => {
     );
   });
 
+  test("registers the same desktop notification commands as the other desktops", () => {
+    const notificationUses = (shell) =>
+      [
+        ...new Set(
+          read(shell).match(
+            /\b(?:desktop_notification|notification_withdrawal)::notification_\w+/g,
+          ),
+        ),
+      ].sort();
+
+    expect(notificationUses("src-tauri/src/windows.rs")).toEqual(
+      notificationUses("src-tauri/src/lib.rs"),
+    );
+  });
+
   // Nothing else runs these tests on Windows, so the step names no test: a
   // filter would leave the others out unseen, as it once did (#4365).
   test("tests the whole Windows Host, a terminal that runs ssh.exe included", () => {

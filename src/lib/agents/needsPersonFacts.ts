@@ -4,7 +4,10 @@
 // and every surface holds the same object. Work's rows and the counts that
 // lead to them read it as `readWorkNeedsPerson` narrows it.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type {
+	AgentDisplayState,
+	RestingAfterFailure,
+} from "@/lib/agents/agentStateModel";
 import {
 	currentEpochFailure,
 	deriveNeedsPerson,
@@ -71,7 +74,7 @@ let mapCache: {
 	failures?: AgentExitFailures;
 	recoveryWaits?: Readonly<Record<string, number>>;
 	waitsForLead?: Readonly<Record<string, true>>;
-	restingAfterFailure?: Readonly<Record<string, true>>;
+	restingAfterFailure?: Readonly<Record<string, RestingAfterFailure>>;
 	value: NeedsPersonMap;
 } = { value: new Map() };
 
@@ -84,7 +87,7 @@ function needsPersonFor(
 	failures: AgentExitFailures,
 	recoveryWaits: Readonly<Record<string, number>>,
 	waitsForLead: Readonly<Record<string, true>>,
-	restingAfterFailure: Readonly<Record<string, true>>,
+	restingAfterFailure: Readonly<Record<string, RestingAfterFailure>>,
 ): NeedsPersonMap {
 	if (
 		mapCache.agents === agents &&

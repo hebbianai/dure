@@ -391,6 +391,16 @@ pub(crate) async fn cancel_pending_on(
         let intent =
             crate::child_result_notices::as_it_reads_on(connection, decode(&source)?.intent)
                 .await?;
+        let id = intent.client_message_id.as_str();
+        sqlx::query(
+            "UPDATE pull_request_deliveries SET state='withdrawing'
+            WHERE agent_id=?1 AND state='queued' AND input_id=?2",
+        )
+        .bind(binding.agent_id.as_str())
+        .bind(dure_app::refused_steer_original_id(id).unwrap_or(id))
+        .execute(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("cancel_queued_turns", e))?;
         record_state_on(
             connection,
             binding,

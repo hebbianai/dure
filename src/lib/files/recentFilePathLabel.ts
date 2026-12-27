@@ -1,3 +1,4 @@
+import { pathNames } from "@/lib/files/paths";
 /**
  * "최근 파일" 행의 두 줄 — Figma 2391:46828 "Row/Label" + "Row/Path".
  *
@@ -24,7 +25,7 @@ export function recentFileLabel(
 	filePath: string,
 	maxSegments = DEFAULT_SEGMENTS,
 ): RecentFileLabel {
-	const segments = filePath.split("/").filter(Boolean);
+	const segments = pathNames(filePath);
 	const name = segments.length > 0 ? segments[segments.length - 1] : filePath;
 	const directory = segments.slice(0, -1);
 	if (directory.length === 0) return { name, directory: "" };
