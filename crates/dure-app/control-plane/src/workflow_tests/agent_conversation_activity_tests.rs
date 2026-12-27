@@ -83,6 +83,7 @@ fn reading(
         attention,
         attention_id: attention_id.map(str::to_owned),
         attention_since_ms: attention_id.filter(|_| attention != "error").map(|_| 10),
+        compacting_since_ms: None,
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
@@ -264,7 +265,8 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     assert_quiet(&mut feed, state).await;
 
     // A failed turn is an error named by its failure; the sequence stays at
-    // the last finished turn.
+    // the last finished turn. It is dated by that failure (#4550).
+    let failed_at = u64::try_from(conversation.at_ms()).unwrap();
     conversation
         .commit(
             state,
@@ -277,14 +279,17 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
         .await;
     assert_eq!(
         next_change(&mut feed, state).await,
-        reading(
-            binding,
-            ActivityLifecycle::Running,
-            "waiting",
-            "error",
-            Some("failed-2"),
-            &completed.to_string()
-        )
+        AgentActivityV1 {
+            attention_since_ms: Some(failed_at),
+            ..reading(
+                binding,
+                ActivityLifecycle::Running,
+                "waiting",
+                "error",
+                Some("failed-2"),
+                &completed.to_string()
+            )
+        }
     );
 
     // Stopping the runtime announces itself: the Agent exits once stopped.
@@ -1318,6 +1323,39 @@ async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_request_began() 
     ] {
         let (client, served, opened) = subscribe_activity(&state, agent, Some(form)).await;
         assert_eq!(opened["attentionId"], "permission-1", "{opened}");
+        assert_eq!(opened["attentionSinceUnixMs"], since, "{opened}");
+        drop(client);
+        served.await.unwrap().unwrap();
+    }
+}
+
+/// A failed turn is dated the same way (#4550), and only in the since form.
+#[tokio::test]
+async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_turn_failed() {
+    let chat = chat_agent().await;
+    let mut conversation = ChatConversation {
+        binding: chat.binding.clone(),
+        sequence: 0,
+    };
+    let failed_at = conversation.at_ms();
+    conversation
+        .commit(
+            &chat.state,
+            vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+                conversation.lifecycle("failed-1", AgentTimelineLifecycleStateV1::TurnFailed),
+            ],
+        )
+        .await;
+    let state = Arc::new(chat.state);
+    let agent = &chat.binding.agent_id;
+    for (form, since) in [
+        (SINCE_CAPABILITY, json!(failed_at)),
+        (WAIT_CAPABILITY, Value::Null),
+    ] {
+        let (client, served, opened) = subscribe_activity(&state, agent, Some(form)).await;
+        assert_eq!(opened["attention"], "error", "{opened}");
         assert_eq!(opened["attentionSinceUnixMs"], since, "{opened}");
         drop(client);
         served.await.unwrap().unwrap();

@@ -1081,6 +1081,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "dunce",
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-protocol",
@@ -1102,6 +1103,7 @@ dependencies = [
  "dure-team",
  "dure-team-qa",
  "dure-team-sqlite",
+ "fs2",
  "futures-util",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1152,6 +1154,7 @@ dependencies = [
  "dirs",
  "dunce",
  "dure-app-protocol",
+ "dure-private-files",
  "fs2",
  "getrandom 0.4.3",
  "hebbian-bounded-process",
@@ -1257,6 +1260,7 @@ dependencies = [
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "dure-app",
  "hmux-runtime-contract",
  "hmux-session-protocol",
@@ -1327,6 +1331,7 @@ name = "dure-session-runtime"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "dunce",
  "dure-app",
  "dure-app-sqlite",
  "dure-git-checkout",

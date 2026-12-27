@@ -293,12 +293,17 @@ describe("rows", () => {
     vi.useFakeTimers();
     const hold = vi.fn();
     const screen = renderHomeScreen(model(onLaptop([agent("a", "working", 2)])), { ...noActions, hold });
-    const row = opens(screen)[0]!;
-    // jsdom has no pointer to capture.
-    row.setPointerCapture = () => {};
-    row.dispatchEvent(new Event("pointerdown"));
-    vi.advanceTimersByTime(600);
-    expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
+    document.body.append(screen);
+    try {
+      const row = opens(screen)[0]!;
+      // jsdom has no pointer to capture.
+      row.setPointerCapture = () => {};
+      row.dispatchEvent(new Event("pointerdown"));
+      vi.advanceTimersByTime(600);
+      expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
+    } finally {
+      screen.remove();
+    }
   });
 
   it("keeps unreachable SSH rows visible but shut", () => {
@@ -790,6 +795,28 @@ describe("the Work list", () => {
       visibility.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it("gives a manual compaction the working dot and short label", () => {
+    const screen = renderHomeScreen(model({
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [
+        agent("manual", "waiting", 30, { presentation: { compactingSinceMs: NOW } }),
+      ] }],
+    }), noActions, NOW);
+    const row = rowOf(screen, "manual");
+    expect(row?.querySelector(".work-row__words")?.textContent).toBe("Compacting");
+    const mark = row?.querySelector(".agent-status-dot");
+    for (const [name, value] of Object.entries(agentStatusMarkData("working"))) expect(mark?.getAttribute(name)).toBe(value);
+  });
+
+  it("shows just this compaction’s time in a working row", () => {
+    const screen = renderHomeScreen(model({
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [
+        agent("busy", "working", 30, { presentation: { workingSinceMs: NOW - 10 * MINUTE, compactingSinceMs: NOW - 2 * MINUTE } }),
+      ] }],
+      said: inbox([said("busy", "Done.", 5)]),
+    }), noActions, NOW);
+    expect(rowOf(screen, "busy")?.querySelector(".work-row__words")?.textContent).toBe("Compacting · 2 min");
   });
 
   it("shares one timer across working rows and resumes only on a fresh answer", () => {
@@ -1285,6 +1312,23 @@ describe("a row whose agent isn't running (#3407)", () => {
     for (const [name, value] of Object.entries(agentStatusMarkData("exited"))) expect(mark?.getAttribute(name)).toBe(value);
     for (const id of ["stopped", "done"])
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("says that its agent's last turn was stopped, in place of the newest words (#4436)", () => {
+    const atMs = NOW - 5 * MINUTE;
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([
+          agent("stopped", "waiting", 9, { presentation: { stoppedAtMs: atMs } }),
+          agent("rests", "exited", 9, { presentation: { stoppedAtMs: atMs, restingSinceMs: atMs } }),
+        ]),
+        said: inbox(["stopped", "rests"].map((id) => ({ ...mine(id, "Ship it?", 5), messagesReceived: true }))),
+      }),
+      noActions,
+      NOW,
+    );
+    // Also at rest it says only that, as the desktop's row does.
+    for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {

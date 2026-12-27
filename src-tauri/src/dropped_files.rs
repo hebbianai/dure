@@ -16,11 +16,11 @@ const PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop-";
 const REMOTE_PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop.";
 const REMOTE_DROP_DIRECTORY_PREFIX: &str = "dure-drop.";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DroppedFilePayload {
-    data_b64: String,
-    file_name: String,
+    pub(crate) data_b64: String,
+    pub(crate) file_name: String,
 }
 
 #[derive(Debug)]

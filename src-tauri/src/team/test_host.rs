@@ -697,6 +697,8 @@ pub(super) fn signed(
         attachments: Vec::new(),
         ask: None,
         answers: None,
+        replaces: None,
+        replaced_by: None,
         device: Some(joined.device.clone()),
         sent_at_ms: Some(1_000),
         signed: Some(SignedAs {

@@ -485,6 +485,36 @@ impl HostFacts for Facts<'_> {
         self.found(found.and_then(|message| self.with_files(message)))
     }
 
+    fn newest_version(&self, conversation: &ResourceId, first: u64) -> Option<u64> {
+        let values = params![conversation.as_str(), bound(first)];
+        let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");
+        self.found(sql::NEWEST_VERSION.one(self.connection, values, seq))
+    }
+
+    fn replaced_after(&self, conversation: &ResourceId, seq: u64) -> u64 {
+        let values = params![conversation.as_str(), bound(seq)];
+        let replaced = sql::REPLACED_AFTER.number(self.connection, values);
+        u64::try_from(self.found(replaced)).unwrap_or(0)
+    }
+
+    fn last_by(&self, conversation: &ResourceId, author: &PrincipalId) -> Option<u64> {
+        let values = [conversation.as_str(), author.as_str()];
+        let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");
+        self.found(sql::LAST_MESSAGE_BY.one(self.connection, values, seq))
+    }
+
+    fn file_sent_before(
+        &self,
+        conversation: &ResourceId,
+        uploader: &PrincipalId,
+        name: &str,
+        seq: u64,
+    ) -> Option<u64> {
+        let values = params![conversation.as_str(), bound(seq), uploader.as_str(), name];
+        let at = |row: &rusqlite::Row<'_>| row::number(row, "attached_to");
+        self.found(sql::FILE_SENT_BEFORE.one(self.connection, values, at))
+    }
+
     fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
         let values = params![conversation.as_str(), bound(limit)];
         let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");

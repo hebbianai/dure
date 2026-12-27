@@ -70,7 +70,8 @@ export type TurnFailureRecovery =
 	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
 	| "retry"
-	/** Tell the agent to go on from where it stopped (#4550). */
+	/** Tell the agent to go on from where it stopped (#4550), offered only
+	 * where nothing else can be pressed. */
 	| "go_on";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
@@ -282,7 +283,8 @@ export function stoppedByLimit(
 	return {
 		...failure,
 		...(model === undefined
-			? { copy: REASON_COPY.usage_limit.copy }
+			? // The provider spoke of the model that ran: a reset says no more (#1925).
+				failure.copy !== THIS_MODEL_LIMIT.copy && { copy: REASON_COPY.usage_limit.copy }
 			: {
 					copy: groups ? "agents.chat.turnFailure.groupLimit" : "agents.chat.turnFailure.modelLimit",
 					vars: { model },

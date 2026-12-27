@@ -27,6 +27,7 @@ export function useFailureLimit({
 	model,
 	pool,
 	failure,
+	fallbackResetAtMs,
 }: {
 	readonly provider: Provider;
 	readonly currentCredentialId: string | undefined;
@@ -34,6 +35,9 @@ export function useFailureLimit({
 	readonly model: string | null | undefined;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
+	/** Reset time the backend already reported for this episode, used when
+	 * the local usage reading lacks one (#4592). */
+	readonly fallbackResetAtMs?: number;
 }): FailureLimit | undefined {
 	const stopped = failure && stoppedAtLimit(failure.reason) ? failure : undefined;
 	const reason = stopped?.reason;
@@ -94,9 +98,13 @@ export function useFailureLimit({
 			shown = false;
 		};
 	}, [key, reason, failedAtMs, words, provider, currentCredentialId, model, reading, roomRead]);
-	const limit = known?.limit;
-	const resetsAtMs = limit?.resetsAtMs;
+	const knownLimit = known?.limit;
+	const resetsAtMs = knownLimit?.resetsAtMs ?? (stopped ? fallbackResetAtMs : undefined);
 	// A reset that has passed no longer says when the agent can go on.
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
-	return useMemo(() => (limit && passed ? { ...limit, resetsAtMs: undefined } : limit), [limit, passed]);
+	return useMemo(() => {
+		const effectiveReset = passed ? undefined : resetsAtMs;
+		if (!knownLimit && effectiveReset === undefined) return undefined;
+		return { ...knownLimit, resetsAtMs: effectiveReset };
+	}, [knownLimit, resetsAtMs, passed]);
 }

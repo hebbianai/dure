@@ -886,6 +886,7 @@ async function createController(prepared, observed, query, factoryOptions = {}) 
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
 		ownTurn: ownTurnRecorder(observed),
+		onCompaction: observed.onCompaction,
 		signal: new AbortController().signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -1802,6 +1803,272 @@ function compactionMessages(trigger, summary, { typed = false } = {}) {
 
 const RECORDED_SUMMARY =
 	"This session is being continued.\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Fix the menu";
+
+test("a live status times just one compaction without adding a timeline event", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	let output;
+	const changes = [];
+	observed.onCompaction = (since) => changes.push(since);
+	const status = (status) => ({ type: "system", subtype: "status", status, session_id: SESSION_ID, uuid: crypto.randomUUID() });
+	const controller = await createController(prepared, observed, steeredQuery(observed, (stream) => {
+		output = stream;
+		stream.push(status("compacting"));
+	}));
+	assert.equal(controller.compactingSinceMs(), undefined);
+	const turn = controller.startTurn({ clientMessageId: "compact-turn", input: "build" });
+	await waitForCondition(() => controller.compactingSinceMs() > 0);
+	output.push(status("compacting"));
+	output.push(status("requesting"));
+	await waitForCondition(() => controller.compactingSinceMs() === undefined);
+	output.push(status("compacting"));
+	await waitForCondition(() => controller.compactingSinceMs() > 0);
+	output.push({ ...status(null), compact_result: "failed" });
+	await waitForCondition(() => controller.compactingSinceMs() === undefined);
+	output.push(status("compacting"));
+	await waitForCondition(() => controller.compactingSinceMs() > 0);
+	output.push(compactionMessages("auto", RECORDED_SUMMARY)[0]);
+	await waitForCondition(() => controller.compactingSinceMs() === undefined);
+	answerPrompt(output, observed.inputs.at(-1).uuid, "done", "message-1");
+	await turn;
+	assert.deepEqual(changes.map((since) => since === null ? null : since > 0), [true, null, true, null, true, null]);
+	assert.equal(observed.events.some(({ payload }) => payload?.status === "compacting"), false);
+	await controller.close();
+});
+
+test("context usage pairs only the final main request with its own model window", async () => {
+	const prepared = binding(42, null);
+	const observed = observations(prepared);
+	const beforeResult = [];
+	const resultPatch = {
+		modelUsage: { opus: { contextWindow: 200_000 }, small: { contextWindow: 80_000 } },
+		usage: { input_tokens: 987_000, output_tokens: 42 },
+	};
+	const controller = await createController(prepared, observed,
+		scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch, initialization: { model: "opus" } }));
+	const request = (input, model = "opus", parent = null) => ({
+		type: "assistant", session_id: SESSION_ID, parent_tool_use_id: parent,
+		message: {
+			id: `message-${input}`, model, content: [],
+			usage: {
+				input_tokens: input, output_tokens: 500,
+				cache_read_input_tokens: 100_000, cache_creation_input_tokens: 20_000,
+			},
+		},
+	});
+	const compact = compactionMessages("auto", RECORDED_SUMMARY);
+	const turns = [
+		[request(1), request(3500), request(2, "small", "child")],
+		[request(3, "other")],
+		[request(4), ...compact],
+		[request(5), ...compact, request(500)],
+		[request(6), request(-1)],
+		[request(7)],
+		[],
+	];
+	for (const [index, messages] of turns.entries()) {
+		beforeResult.splice(0, beforeResult.length, ...messages);
+		resultPatch.is_error = index >= turns.length - 2;
+		const turn = controller.startTurn({ clientMessageId: `usage-${index}`, input: "go" });
+		if (resultPatch.is_error) await assert.rejects(turn, { reason: "provider_error" });
+		else await turn;
+	}
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[
+			{ usedTokens: 124_000, capacityTokens: 200_000, model: "opus" },
+			{ usedTokens: 121_000, capacityTokens: 200_000, model: "opus" },
+			{ usedTokens: 120_507, capacityTokens: 200_000, model: "opus" },
+		],
+	);
+});
+
+const apiModel = "claude-opus-5-5";
+const extendedModel = apiModel + "[1m]";
+const modelWindows = {
+	[extendedModel]: { contextWindow: 1_000_000 },
+	[apiModel]: { contextWindow: 200_000 },
+};
+function mainRequest(model = apiModel) {
+	return {
+		type: "assistant", session_id: SESSION_ID, parent_tool_use_id: null,
+		message: { id: "answer", model, content: [],
+			usage: { input_tokens: 100, cache_read_input_tokens: 800, output_tokens: 1 } },
+	};
+}
+
+test("context usage takes the initialized window, even with a plain subagent, and follows a model change", async () => {
+	const prepared = binding(45, null);
+	const observed = observations(prepared);
+	const beforeResult = [mainRequest(), { ...mainRequest(), parent_tool_use_id: "child" }];
+	const resultPatch = { modelUsage: modelWindows };
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: extendedModel }, beforeResult, resultPatch,
+	}));
+	await controller.startTurn({ clientMessageId: "extended", input: "go" });
+	resultPatch.modelUsage = { [apiModel]: modelWindows[apiModel] };
+	await controller.startTurn({ clientMessageId: "wrong-window", input: "go" });
+	await controller.takeTurnSettings({ model: "claude-haiku-5", effort: null });
+	resultPatch.modelUsage = { ...modelWindows, "claude-haiku-5": { contextWindow: 100_000 } };
+	await controller.startTurn({ clientMessageId: "wrong-message", input: "go" });
+	beforeResult.splice(0, beforeResult.length, mainRequest("claude-haiku-5"));
+	await controller.startTurn({ clientMessageId: "changed", input: "go" });
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[
+			{ model: extendedModel, usedTokens: 901, capacityTokens: 1_000_000 },
+			{ model: "claude-haiku-5", usedTokens: 901, capacityTokens: 100_000 },
+		],
+	);
+});
+
+test("context usage keeps the real main request before an API error or synthetic message", async () => {
+	const prepared = binding(47, null);
+	const observed = observations(prepared);
+	const error = apiErrorMessage("server_error", "API Error: 529 Overloaded");
+	const beforeResult = [];
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: extendedModel }, beforeResult,
+		resultPatch: { modelUsage: modelWindows, is_error: true, result: "API Error: 529 Overloaded" },
+	}));
+	for (const [index, failure] of [
+		error,
+		{ ...error, error: undefined },
+		{ ...mainRequest(), error: "server_error", message: { ...mainRequest().message, usage: {} } },
+	].entries()) {
+		beforeResult.splice(0, beforeResult.length, mainRequest(), failure);
+		await assert.rejects(controller.startTurn({ clientMessageId: `failed-${index}`, input: "go" }));
+	}
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		Array(3).fill({ model: extendedModel, usedTokens: 901, capacityTokens: 1_000_000 }),
+	);
+});
+
+// steeredQuery starts as claude-sonnet-4-6. A pick takes effect on a later
+// call, so even a message arriving after it may be from the previous model.
+const initialModel = "claude-sonnet-4-6";
+for (const [pick, ran, expected] of [
+	["default", initialModel, initialModel],
+	["opus", apiModel, extendedModel],
+	["opus", initialModel, initialModel],
+	["unknown", initialModel, initialModel],
+]) {
+	test(`context usage after picking ${pick} mid-turn records the model that ran ${ran}`, async () => {
+		const prepared = binding(48, null);
+		const observed = observations(prepared);
+		const modelUsage = { ...modelWindows, [initialModel]: { contextWindow: 100_000 } };
+		let stream;
+		const query = steeredQuery(observed, (output) => {
+			stream = output;
+			output.push(mainRequest(initialModel));
+		});
+		const controller = await createController(prepared, observed, (options) => ({
+			...query(options),
+			async supportedModels() {
+				return [
+					{ value: "opus", resolvedModel: extendedModel },
+					{ value: "default", resolvedModel: initialModel },
+				];
+			},
+			async applyFlagSettings() {},
+		}));
+		const turn = controller.startTurn({ clientMessageId: "alias", input: "go" });
+		await waitForCondition(() => ["provider_catalog", "assistant_message_completed"].every(
+			(name) => observed.events.some(({ kind }) => kind === name),
+		));
+		await controller.takeTurnSettings({ model: pick, effort: null });
+		const next = mainRequest(ran);
+		next.message.id = "next";
+		next.message.usage.output_tokens = 100;
+		stream.push(next);
+		stream.push({ ...successResult(observed.inputs[0].uuid), modelUsage });
+		await turn;
+		await controller.close();
+		assert.deepEqual(
+			observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+			[{ model: expected, usedTokens: 1000, capacityTokens: modelUsage[expected].contextWindow }],
+		);
+	});
+}
+
+test("context usage keeps the turn's request when a queued steer gets only an API error", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const modelUsage = { [initialModel]: { contextWindow: 200_000 } };
+	const controller = await createController(prepared, observed, steeredQuery(observed, (output, inputs) => {
+		if (inputs.length < 2) return;
+		const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+		output.push(commandLifecycle(steer, "queued"));
+		output.push(mainRequest(initialModel));
+		output.push({ ...successResult(prompt), modelUsage });
+		output.push(commandLifecycle(prompt, "completed"));
+		output.push(commandLifecycle(steer, "started"));
+		output.push(initializationMessage(observed.bindings.at(-1)));
+		const error = "API Error: 529 Overloaded";
+		output.push(apiErrorMessage("server_error", error));
+		output.push({ ...successResult(steer, error), is_error: true, modelUsage });
+		output.push(commandLifecycle(steer, "completed"));
+	}));
+	const turn = controller.startTurn({ clientMessageId: "prompt", input: "go" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "steer", input: "go further" });
+	await assert.rejects(turn, {
+		code: "DURE_CLAUDE_AGENT_SDK_CONTRACT",
+		message: "dure_claude_agent_sdk_turn_failed",
+	});
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[{ model: initialModel, usedTokens: 901, capacityTokens: 200_000 }],
+	);
+});
+
+test("context usage takes the final delta of the same main request only", async () => {
+	const prepared = binding(46, null);
+	const observed = observations(prepared);
+	const stream = (event, parent = null) => ({
+		type: "stream_event", session_id: SESSION_ID, parent_tool_use_id: parent, event,
+	});
+	const start = (id) => ({ type: "message_start", message: { id } });
+	const delta = (output_tokens) => ({ type: "message_delta", usage: { output_tokens } });
+	const beforeResult = [
+		stream(start("answer")), mainRequest(), stream(start("child"), "tool"),
+		stream(delta(8000), "tool"), stream({ type: "message_stop" }, "tool"),
+		stream(delta(100)), stream(delta(9000), "tool"),
+		stream(start("other")), stream(delta(6000)),
+	];
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: apiModel }, beforeResult,
+		resultPatch: { modelUsage: modelWindows },
+	}));
+	await controller.startTurn({ clientMessageId: "usage-stream", input: "go" });
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[{ model: apiModel, usedTokens: 1000, capacityTokens: 200_000 }],
+	);
+});
+
+test("context usage after a manual compaction uses only the reported post-compaction size", async () => {
+	const prepared = binding(44, null);
+	const observed = observations(prepared);
+	const beforeResult = compactionMessages("manual", RECORDED_SUMMARY);
+	beforeResult[0].compact_metadata.post_tokens = 11_000;
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: "opus" }, beforeResult,
+		resultPatch: { modelUsage: { opus: { contextWindow: 200_000 }, small: { contextWindow: 80_000 } } },
+	}));
+	await controller.startTurn({ clientMessageId: "usage-compact", input: "/compact" });
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[{ usedTokens: 11_000, capacityTokens: 200_000, model: "opus" }],
+	);
+});
 
 test("a compaction is one summary event in the turn it ran in", async () => {
 	const summaries = async (index, input, messages) => {

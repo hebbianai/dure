@@ -24,7 +24,6 @@ import { ipc } from "./ja/ipc";
 import { hmux } from "./ja/hmux";
 import { theme } from "./ja/theme";
 import { files } from "./ja/files";
-import { github } from "./ja/github";
 import { feedback } from "./ja/feedback";
 import { platform } from "./ja/platform";
 import { updates } from "./ja/updates";
@@ -58,7 +57,6 @@ export const ja: Record<string, string> = {
 	...hmux,
 	...theme,
 	...files,
-	...github,
 	...feedback,
 	...platform,
 	...updates,

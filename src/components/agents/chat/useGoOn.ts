@@ -16,6 +16,13 @@ import type { Agent } from "@/types";
  * and a new stop is a new one to go on from. */
 const useToldStops = create<Record<string, string | undefined>>(() => ({}));
 
+const stopPlace = (profile: string | undefined, agentId: string) => JSON.stringify([profile, agentId]);
+
+/** Whether the agent was told to go on from `stop` already. */
+export function useToldToGoOn(profile: string, agentId: string, stop: string | undefined): boolean {
+	return useToldStops((stops) => stop !== undefined && stops[stopPlace(profile, agentId)] === stop);
+}
+
 /** A press that also answers why it didn't reach the agent, for one that
  * changes the bar it stood in. */
 export interface GoOn extends ChatGoOn {
@@ -29,8 +36,8 @@ export interface GoOn extends ChatGoOn {
  * there is nothing to press. */
 export function useGoOn(agent: Agent, stop: string | undefined): GoOn | undefined {
 	const profile = agentBackendProfileId(agent);
-	const place = JSON.stringify([profile, agent.id]);
-	const told = useToldStops((stops) => stop !== undefined && stops[place] === stop);
+	const place = stopPlace(profile, agent.id);
+	const told = useToldToGoOn(profile, agent.id, stop);
 	const [refused, setRefused] = useState<{ stop: string; notice: TeamNotice }>();
 	return useMemo(() => {
 		if (stop === undefined) return undefined;

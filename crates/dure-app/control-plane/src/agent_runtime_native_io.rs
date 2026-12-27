@@ -690,12 +690,17 @@ pub(super) async fn native_final_turns(
     let roots = native_transcript_roots(state, selection).await?;
     let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
+    // Antigravity's inputs keep their own reading (#1925): it can join
+    // several typed messages into one, and only its latest turn is read.
+    let typed = (provider != "antigravity")
+        .then_some(dure_app::typed_work_message as transcript::final_turn::TypedMessage);
     tokio::task::spawn_blocking(move || {
         transcript::final_turn::read_since(
             &roots,
             &provider,
             &conversation,
             initial_prompt_at,
+            typed,
             |at| {
                 chrono::DateTime::parse_from_rfc3339(at)
                     .is_ok_and(|time| time.timestamp_millis() < since)

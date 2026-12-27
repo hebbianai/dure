@@ -14,6 +14,7 @@ mod fixture_executable;
 mod launch_features;
 pub mod managed_environment;
 mod managed_input;
+pub mod program_files;
 mod recorded_resume;
 
 pub use managed_input::ManagedInput;
@@ -294,7 +295,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         plan_arguments: Some(&["--mode", "plan"]),
         skip_permissions_argument: Some("--force"),
         model_argument: Some(LaunchFlag::Always("--model")),
-        effort_argument: None,
+        effort_argument: Some(EffortArgument::Flag("--reasoning-effort", &[])),
         resume: ResumeArgument::Inline("--resume"),
         exact_identity_is_uuid: true,
         accepts_input_while_working: false,
@@ -342,7 +343,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         plan_arguments: None,
         skip_permissions_argument: Some("--always-approve"),
         model_argument: Some(LaunchFlag::Always("--model")),
-        effort_argument: None,
+        effort_argument: Some(EffortArgument::Flag("--reasoning-effort", &[])),
         resume: ResumeArgument::Adjacent(&["--resume"]),
         exact_identity_is_uuid: true,
         accepts_input_while_working: false,

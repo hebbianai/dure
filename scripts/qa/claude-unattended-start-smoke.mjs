@@ -3,9 +3,9 @@
 //
 // With Code Mode on in Dure, Claude asks once per account whether to turn it
 // on. The login "ada" never answered, and "bo" said yes. On each, a new agent
-// is started by another agent, by a schedule and by a person. Where the account
-// never answered, the first two go to work without Code Mode and the person's
-// is asked; where it said yes, all three work in Code Mode. The stand-in logins
+// is started by another agent, by a schedule, by a script and by a person at a
+// terminal. Where the account never answered, the first three go to work without
+// Code Mode and the person's is asked; where it said yes, all work in Code Mode. The stand-in logins
 // are backed by no account (scripts/qa/lib/claude-login-standin.mjs).
 //
 // Run with run-hmux-tests.mjs, with `claude` on PATH, DURE_QA_HMUX_BIN,
@@ -24,8 +24,9 @@ const { account, dure, observe, passed, requests, selected } = qa;
 const worked = (prompt) => until(() => requests.find(({ last }) => last.includes(prompt)),
   `${prompt} never reached the API`, { timeoutMs: 90_000 });
 
-const run = (login, prompt, ...options) => dure("run", "--project", "qa", "--provider", "claude", "--runtime", "terminal",
-  "--account", `claude-${login}`, ...options, prompt);
+const command = (login, prompt, ...options) => ["run", "--project", "qa", "--provider", "claude", "--runtime", "terminal",
+  "--account", `claude-${login}`, ...options, prompt];
+const run = (...start) => dure(...command(...start));
 
 try {
   const profiles = await qa.start();
@@ -53,13 +54,18 @@ try {
       .catch(async (error) => { throw new Error(`${error.message}\n${JSON.stringify(await dure("schedule", "runs", `nightly-${login}`))}`); });
     assert.equal(scheduled.codeMode, codeMode);
     passed("started by a schedule", { login, codeMode });
+
+    // As from cron: no terminal, and nothing records who started it.
+    const script = await run(login, `QA_SCRIPT_${login}`, "--no-parent");
+    assert.equal((await worked(`QA_SCRIPT_${login}`)).codeMode, codeMode);
+    assert.deepEqual((script.hostWarnings ?? []).map(({ code }) => code), codeMode ? [] : ["code_mode_not_agreed"]);
+    passed("started by a script", { login, codeMode });
   }
 
-  await run("bo", "QA_PERSON_bo", "--no-parent");
+  await qa.byPerson(...command("bo", "QA_PERSON_bo", "--no-parent"));
   assert.equal((await worked("QA_PERSON_bo")).codeMode, true);
   passed("started by a person", { login: "bo", codeMode: true });
-  const asked = await qa.attempt("run", "--project", "qa", "--provider", "claude", "--runtime", "terminal", "--account", "claude-ada",
-    "--no-parent", "QA_PERSON_ada");
+  const asked = await qa.byPerson(...command("ada", "QA_PERSON_ada", "--no-parent"));
   await until(async () => (await observe(asked.receipt.plan.agentId)).screen.includes(QUESTION),
     "Claude did not ask the person", { timeoutMs: 60_000, intervalMs: 500 });
   assert.equal(requests.some(({ last }) => last.includes("QA_PERSON_ada")), false);

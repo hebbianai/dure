@@ -1,4 +1,5 @@
 import { useMemo, useRef } from "react";
+import { shallow } from "zustand/shallow";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	type ObservedTurnSettings,
@@ -17,14 +18,32 @@ export function useObservedTurnSettings(
 		() => observedTurnSettings(rows ? { rows } : undefined),
 		[rows],
 	);
+	return (
+		useKeptObservation<ObservedTurnSettings | null>(
+			runtime,
+			[observed],
+			(previous) => (observed === undefined ? previous : observed),
+		) ?? null
+	);
+}
+
+/** A page can lose an observation as newer rows arrive. Give the reader its
+ * last value only while it still belongs to the same runtime or conversation.
+ * It reads again only when one of `inputs` changed, not for every keystroke. */
+export function useKeptObservation<T>(
+	key: string | null,
+	inputs: readonly unknown[],
+	read: (previous: T | undefined) => T | undefined,
+) {
 	const kept = useRef<{
-		runtime: string;
-		settings: ObservedTurnSettings | null;
+		key: string;
+		inputs: readonly unknown[];
+		value: T | undefined;
 	} | null>(null);
-	if (runtime === null) return null;
-	if (observed !== undefined) {
-		kept.current = { runtime, settings: observed };
-		return observed;
-	}
-	return kept.current?.runtime === runtime ? kept.current.settings : null;
+	if (key === null) return;
+	const last = kept.current?.key === key ? kept.current : null;
+	if (last && shallow(last.inputs, inputs)) return last.value;
+	const value = read(last?.value);
+	kept.current = { key, inputs, value };
+	return value;
 }

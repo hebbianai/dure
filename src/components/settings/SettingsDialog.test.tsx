@@ -10,12 +10,20 @@ import { LANGUAGES } from "@/locales/languages";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import { ServerPhones } from "./ServerPhones";
-import { onOpenSettings } from "@/lib/settings/settingsBus";
+import { onOpenSettings, openSettingsPage } from "@/lib/settings/settingsBus";
+import { resetPluginViewCatalogForTests } from "@/components/plugins/usePluginViewCatalog";
 import type { PageId } from "./settingsNav";
 import { useStore } from "@/store";
 
-const reads = vi.hoisted(()=>({get:vi.fn(),servers:vi.fn(),trust:vi.fn(),home:vi.fn(async()=>({appRoot:"/demo"}))}));
+const reads = vi.hoisted(()=>({
+  get:vi.fn(),
+  servers:vi.fn(),
+  trust:vi.fn(),
+  home:vi.fn(async()=>({appRoot:"/demo"})),
+  plugins:vi.fn(async()=>({schema_version:2 as const,outcomes:[]})),
+}));
 vi.mock("@/lib/ipc/hmux",async original=>({...await original<typeof import("@/lib/ipc/hmux")>(),appHomeInfo:reads.home}));
+vi.mock("@/lib/ipc/plugins",async original=>({...await original<typeof import("@/lib/ipc/plugins")>(),durePluginCatalogV2:reads.plugins}));
 vi.mock("@/lib/ipc/dureBackendProfiles",async original=>({
   ...await original<typeof import("@/lib/ipc/dureBackendProfiles")>(),
   listDureBackendProfiles: async()=>[{id:"local",kind:"local",default:true},{id:"work-server",kind:"ssh"}],
@@ -33,6 +41,7 @@ beforeEach(()=>{
   reads.servers.mockReset().mockResolvedValue([]);
   reads.trust.mockReset();
   reads.home.mockClear();
+  reads.plugins.mockReset().mockResolvedValue({ schema_version: 2, outcomes: [] });
   useStore.setState({installedAgents:["claude","codex"],accounts:[]});
 });
 const installed = ()=>document.querySelector('[data-section="accounts"]');
@@ -79,6 +88,7 @@ vi.mock("@/components/team/TeamSpaceRoot", () => ({
 
 afterEach(() => {
   cleanup();
+  resetPluginViewCatalogForTests();
   backendsShown.value = true;
   space.says = undefined;
   space.personal = undefined;
@@ -219,6 +229,21 @@ describe("SettingsDialog", () => {
     const title = t("settings.general.interfaceMode.title");
     fireEvent.click(screen.getByRole("button", { name: title }));
     expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+    expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
+  });
+
+  it.each([
+    "automations.title",
+    "settings.shortcuts.group.pinpoint",
+    "environments.title",
+  ])("shows the Beta notice when searching %s in Basic mode", (key) => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const label = t(key);
+    fireEvent.change(input, { target: { value: label } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText(t("settings.nav.beta", { label }))).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("settings.general.interfaceMode.title") })).toBeTruthy();
     expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
   });
 
@@ -437,7 +462,7 @@ describe("SettingsDialog", () => {
   });
 });
 
-it.each(["accounts","providers","agentTooling","usage"] as const)("opens and scrolls to the old %s destination", (initialPage) => {
+it.each(["accounts","providers","agentTooling","plugins","usage"] as const)("opens and scrolls to the old %s destination", (initialPage) => {
   const scrollIntoView = vi.fn();
   HTMLElement.prototype.scrollIntoView = scrollIntoView;
   try {
@@ -519,6 +544,9 @@ it.each([
   ["settings.nav.keyword.otherAgents", "[data-install-agents]"],
   ["settings.providers.rawFiles.title", "[data-provider-details]"],
   ["settings.agentTooling.title", "[data-section=agentTooling]"],
+  ["common.plugin", "[data-section=plugins]"],
+  ["settings.nav.keyword.extensions", "[data-section=plugins]"],
+  ["settings.nav.keyword.pluginCatalog", "[data-section=plugins]"],
   ["settings.stats.title", "[data-section=usage]"],
 ])("takes the %s search hit to its real control", async (key, selector) => {
   useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
@@ -568,4 +596,30 @@ it.each([
   expect(document.querySelector(selector)?.closest("details:not([open])")).toBeNull();
   expect(select.textContent).toContain(t("common.backend.thisComputer"));
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
+
+it("keeps Plugins collapsed on Agents until opened, and expands it for openSettingsPage('plugins')", async () => {
+  render(<SettingsDialog initialPage="agents" onClose={vi.fn()} />);
+  const pluginsDisclosure = document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')!;
+  expect(pluginsDisclosure).toBeTruthy();
+  expect(pluginsDisclosure.open).toBe(false);
+  expect(reads.plugins).not.toHaveBeenCalled();
+
+  fireEvent.click(pluginsDisclosure.querySelector("summary")!);
+  await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
+  expect(screen.getByPlaceholderText(t("sidebar.plugins.search"))).toBeTruthy();
+  cleanup();
+  resetPluginViewCatalogForTests();
+  reads.plugins.mockClear();
+
+  const opened = vi.fn();
+  const stop = onOpenSettings(opened);
+  openSettingsPage("plugins");
+  stop();
+  expect(opened).toHaveBeenCalledWith("plugins", undefined);
+
+  render(<SettingsDialog initialPage={opened.mock.calls[0][0] as PageId} onClose={vi.fn()} />);
+  expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
+  expect(document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')?.open).toBe(true);
+  await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
 });

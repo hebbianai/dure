@@ -1,4 +1,7 @@
-import type { RecoveryHold, RecoveryLimitReached } from "@/lib/agents/accountRecoveryContract";
+import type {
+	RecoveryHold,
+	RecoveryLimitReached,
+} from "@/lib/agents/accountRecoveryContract";
 import type { AgentReadMarks, AgentTurns } from "@/lib/agents/agentReadMarks";
 import { shallow } from "zustand/shallow";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";

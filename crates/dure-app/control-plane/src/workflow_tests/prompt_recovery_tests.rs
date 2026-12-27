@@ -332,7 +332,7 @@ async fn unprepared_starting_recovery_requires_current_launch_inputs() {
                 LaunchProjectionChange::ReplacedProvider => &launches[0].provider_executable,
                 _ => &launches[0].working_directory,
             };
-            assert_eq!(Path::new(actual), fs::canonicalize(expected).unwrap());
+            assert_eq!(Path::new(actual), dunce::canonicalize(expected).unwrap());
             assert_eq!(deliverer.requests().len(), 1);
             assert_eq!(observer.requests().len(), 1);
             assert_eq!(

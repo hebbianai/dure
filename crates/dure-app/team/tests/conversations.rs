@@ -724,6 +724,7 @@ fn sending_a_message_twice_posts_it_once() {
         client_id: ClientId::new(client).expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
 

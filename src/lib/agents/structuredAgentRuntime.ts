@@ -7,6 +7,7 @@
 //
 // Pure: no store, i18n or React.
 
+import { shallow } from "zustand/shallow";
 import type { AgentTierInputs, HmuxStateInput } from "@/lib/agents/agentStateModel";
 import type {
 	DureAgentActivityV1,
@@ -69,6 +70,7 @@ export function structuredAgentHmuxState(
 		...(activity.attentionSinceUnixMs === undefined
 			? {}
 			: { attentionSinceUnixMs: activity.attentionSinceUnixMs }),
+		...(activity.compactingSinceUnixMs !== undefined && { compactingSinceUnixMs: activity.compactingSinceUnixMs }),
 		source: "provider_event",
 		turnCompletedCount: activity.turnCompletedSequence,
 	};
@@ -87,6 +89,23 @@ export function structuredAgentActivity(
 	return activity?.interactionSessionId === profile.interactionSessionId
 		? activity
 		: undefined;
+}
+
+/** Keep sidebar rows stable across feed updates that leave compaction times unchanged. */
+export function createChatCompactionTimes() {
+	let previous = new Map<string, number>();
+	return (
+		agents: readonly Pick<Agent, "id" | "interactionProfile">[],
+		tiers: StructuredAgentRuntimeTiers,
+	): ReadonlyMap<string, number> => {
+		const next = new Map<string, number>();
+		for (const agent of agents) {
+			const since = structuredAgentActivity(agent, tiers)?.compactingSinceUnixMs;
+			if (since !== undefined) next.set(agent.id, since);
+		}
+		if (!shallow(previous, next)) previous = next;
+		return previous;
+	};
 }
 
 /** The Host-like tier inputs of a chat Agent, or `undefined` for an Agent on
