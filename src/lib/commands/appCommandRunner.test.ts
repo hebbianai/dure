@@ -129,9 +129,12 @@ describe("readAppCommandContext Spaces", () => {
 		});
 		const basic = keys(readAppCommandContext(NO_TEAM));
 		// Basic folds Automations; Channels waits for the team space.
+		// Retired SSH and Sessions tabs are no longer offered as sidebar views.
 		expect(basic).not.toContain("automations");
 		expect(basic).not.toContain("channels");
-		expect(basic).toContain("recovery");
+		expect(basic).not.toContain("ssh");
+		expect(basic).not.toContain("recovery");
+		expect(basic).toContain("files");
 		useStore.setState({
 			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
 		});
@@ -211,9 +214,9 @@ describe("runAppCommand", () => {
 		const sidebar = useWindowSidebarStore.getState();
 		if (sidebar.open) sidebar.toggle();
 		const marks = useStore.getState().uiPrefs.railViews;
-		runAppCommand({ command: "open-view", view: "recovery" });
+		runAppCommand({ command: "open-view", view: "files" });
 		expect(useWindowSidebarStore.getState()).toMatchObject({
-			tab: "recovery",
+			tab: "files",
 			open: true,
 		});
 		expect(useStore.getState().uiPrefs.railViews).toBe(marks);

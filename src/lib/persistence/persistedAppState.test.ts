@@ -49,12 +49,18 @@ describe("rail view marks (#2847, #4620)", () => {
     expect(legacyV1.uiPrefs.railViews).toEqual({ files: "hidden" });
     expect(legacyV1.uiPrefs.railViewsVersion).toBe(2);
 
-    // Explicit pins saved after upgrading to v2 persist across reloads.
+    // Explicit pins saved after upgrading to v2 persist across reloads,
+    // while retired ssh/recovery marks are dropped.
     const saved = persistedSlice({
       ...legacyV1,
       uiPrefs: {
         ...legacyV1.uiPrefs,
-        railViews: { files: "hidden", spaces: "shown" },
+        railViews: {
+          files: "hidden",
+          spaces: "shown",
+          ssh: "shown",
+          recovery: "hidden",
+        },
       },
     });
     expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({

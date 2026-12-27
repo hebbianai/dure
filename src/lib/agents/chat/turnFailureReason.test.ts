@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	cloudTurnFailure,
-	limitedToModel,
 	parseTurnFailureReason,
 	presentTurnFailure,
+	stoppedByLimit,
 	type TurnFailureCause,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
@@ -135,6 +135,7 @@ describe("presentTurnFailure", () => {
 			presentTurnFailure("usage_limit", cause("rate_limit", 429, words)),
 		).toEqual({
 			copy: "agents.chat.turnFailure.usageLimit",
+			atLimit: true,
 			detail: words,
 			recoveries: ["switch_account"],
 		});
@@ -149,8 +150,22 @@ describe("presentTurnFailure", () => {
 	it("says a used-up quota is the model's when the provider says only that (#1925)", () => {
 		expect(presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null))).toEqual({
 			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
 			detail: null,
 			recoveries: ["switch_account"],
+		});
+		// Still where a reading says when, but not that other models have room.
+		expect(
+			stoppedByLimit(
+				presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null)),
+				{ resetsAtMs: Date.UTC(2026, 11, 29) },
+				"en",
+				Date.UTC(2026, 11, 28),
+			),
+		).toMatchObject({
+			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
+			detail: { key: "agents.chat.turnFailure.resets" },
 		});
 	});
 
@@ -170,16 +185,30 @@ describe("presentTurnFailure", () => {
 	});
 });
 
-describe("a limit of one model (#4493)", () => {
-	it("names the model and offers another one after the account", () => {
-		const words = "You've hit your Opus limit";
-		expect(
-			limitedToModel(presentTurnFailure("usage_limit", cause("rate_limit", 429, words)), "Opus"),
-		).toEqual({
+describe("a limit Dure knows (#4493)", () => {
+	const words = "You've hit your Opus limit · resets Dec 29 at 6pm";
+	const said = presentTurnFailure("rate_limit", cause("rate_limit", null, words));
+	const now = new Date(2026, 11, 27, 9).getTime();
+	const resetsAtMs = new Date(2026, 11, 29, 18).getTime();
+
+	it("names its model, and offers another one after the account", () => {
+		expect(stoppedByLimit(said, { model: "Opus" }, "en", now)).toEqual({
 			copy: "agents.chat.turnFailure.modelLimit",
 			vars: { model: "Opus" },
+			atLimit: true,
 			detail: words,
 			recoveries: ["switch_account", "choose_model"],
 		});
+	});
+
+	it("says when it resets in the reader's language, and keeps the provider's words", () => {
+		const read = stoppedByLimit(said, { resetsAtMs }, "ko", now);
+		expect(read).toMatchObject({ copy: "agents.chat.turnFailure.usageLimit", said: words, recoveries: ["switch_account"] });
+		expect(read.detail).toEqual({
+			key: "agents.chat.turnFailure.resets",
+			vars: { time: expect.stringMatching(/^12월 29일 .*6:00$/) },
+		});
+		const today = new Date(2026, 11, 27, 18).getTime();
+		expect(stoppedByLimit(said, { resetsAtMs: today }, "ko", now).detail).toMatchObject({ vars: { time: expect.stringMatching(/^\D*6:00$/) } });
 	});
 });

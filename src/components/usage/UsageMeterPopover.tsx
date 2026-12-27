@@ -1,6 +1,7 @@
 import { Popover } from "radix-ui";
 import { type ReactNode, type Ref, useId } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { UsageRing } from "@/components/ui/usage-ring";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
@@ -19,12 +20,6 @@ function UsageMeter({
 	partialLimitReached?: boolean;
 }) {
 	const indicator = compactUsageIndicator(pct, { partialLimitReached });
-	const ringColor =
-		indicator.level === "danger"
-			? "var(--status-error)"
-			: indicator.level === "warning"
-				? "var(--status-warn)"
-				: "var(--muted-foreground)";
 	const trackClass =
 		partialLimitReached && indicator.level === "warning"
 			? indicator.pct === 0
@@ -43,38 +38,11 @@ function UsageMeter({
 				data-partial-limit={partialLimitReached || undefined}
 				className="relative grid size-[22px] shrink-0 place-items-center"
 			>
-				<svg
-					viewBox="0 0 24 24"
-					className="absolute inset-0 size-full -rotate-90"
-					aria-hidden="true"
-				>
-					<circle
-						data-slot="usage-meter-ring-track"
-						cx="12"
-						cy="12"
-						r="10"
-						fill="none"
-						strokeWidth="2"
-						strokeDasharray={indicator.pct == null ? "2 3" : undefined}
-						className={trackClass}
-					/>
-					{indicator.pct != null && indicator.pct > 0 && (
-						<circle
-							data-slot="usage-meter-ring-value"
-							cx="12"
-							cy="12"
-							r="10"
-							pathLength="100"
-							fill="none"
-							stroke={ringColor}
-							strokeWidth="2"
-							strokeLinecap="round"
-							strokeDasharray="100"
-							strokeDashoffset={100 - indicator.pct}
-							className="transition-[stroke-dashoffset,stroke]"
-						/>
-					)}
-				</svg>
+				<UsageRing
+					pct={indicator.pct}
+					level={indicator.level}
+					trackClassName={trackClass}
+				/>
 				<ProviderGlyph provider={provider} className="relative size-3" />
 			</span>
 			{indicator.showLabel && indicator.pct != null && (

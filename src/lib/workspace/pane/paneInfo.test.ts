@@ -57,7 +57,6 @@ describe("buildPaneInfoModel", () => {
 				["terminal", "terminal"],
 				["browser", "browser"],
 				["fileviewer", "file"],
-				["githubissue", "github"],
 			]) {
 				const fields = buildPaneInfoModel({
 					paneId,

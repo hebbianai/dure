@@ -369,6 +369,7 @@ later with `dure runs notify CHILD MODE`
 
 - `all` (the default): every outcome.
 - `attention`: input, approval, error, exit and stop, but no finished turns.
+  The stop of a child that rests with nothing open is held back too.
 - `none`: nothing.
 
 `dure runs notify CHILD` with no mode shows the current one. A change applies
@@ -610,12 +611,15 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+### How to hand work over
+
 Hand over one part at a time, and see whether it helped before you hand over
 another:
 
-1. **Write the brief to a file:** the state of the work, what is open, where it
-   is (branch, worktree, issue), whom to report to, and the limits and safety
-   rules you were given that apply to it. Put no passwords, keys or tokens in
+1. **Check who owns the work.** If another agent already owns it, stop here.
+   Don't send it again. Otherwise write a brief to a file with the state of
+   the work, what is open, where it is (branch, worktree, issue), whom to
+   report to, and the limits and safety rules that apply. Put no secrets in
    it, and keep the file out of what gets committed. Ask the new agent to
    answer once it has read the brief and looked at the current state itself.
 2. **Pass on nothing you can't give.** The new agent has no permission you
@@ -623,12 +627,13 @@ another:
    agent asks again, unless the person said that the approval may go with the
    work: then quote their words in the brief. Decisions that belong to the
    person stay with the person.
-3. **Give it to one agent.** An idle agent that already knows that work is
-   best; `dure ls` shows who is idle. Send it the brief with
-   `dure send AGENT --file brief.md`. Otherwise start one with
-   `dure run --prompt-file brief.md`: it becomes your child, and its results
-   come back to you. Limits on accounts, usage and this computer's load apply
-   as for every start.
+3. **Choose one agent.** Check `dure ls` first.
+   - No idle agent and a free slot? Start one with `dure run --prompt-file brief.md`.
+     Check that `parentAgent` or `parent` in `dure runs list --json` links the
+     Run to you. If the start is uncertain, find its record before retrying.
+   - Use `dure send AGENT --file brief.md` only for an agent you found idle in
+     `dure ls`. Prefer one familiar with the work. Never guess a recipient.
+   - With no capacity, start nobody. Account, usage and load limits still apply.
 4. **Wait for its answer.** Until the new agent says it has read the brief and
    looked at the current state itself, the work is still yours. This matters
    most for what must never run twice or be dropped: a deploy, a payment, an
@@ -639,6 +644,8 @@ another:
    <work> to <agent>."` Forward what still arrives about it to the new agent.
 7. **Say what you did, in one line of your answer:** `Handed <work> to
    <agent>.` Tell the agent that manages you the same with `dure send`.
+   Count only agents the person can reach in Work. A task inside your own
+   session does not count as a separate worker.
 
 If a limit stops the start, or no agent can take the work, tell the agent that
 manages you, or the person with `dure notify` if nobody manages you, and carry
@@ -765,7 +772,9 @@ again on the new account, unless it was stopped or removed in Dure. The app show
 the switch as waiting. Stderr names what it waits on, and again when that differs
 ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
 so nothing switches later; only a command killed outright leaves it waiting until
-its timeout.
+its timeout. Background work that still holds it after ten minutes comes with the
+command that goes on without it (`--end-background-work` and its IDs). It ends that
+work for good, so run it only when the person, or the agent whose work it is, agrees.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.

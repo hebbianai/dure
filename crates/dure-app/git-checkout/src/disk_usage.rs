@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(vectors.schema_version, 1);
         for case in vectors.cases {
             let temporary = tempfile::tempdir().unwrap();
-            let root = temporary.path().canonicalize().unwrap();
+            let root = dunce::canonicalize(temporary.path()).unwrap();
             for directory in &case.directories {
                 fs::create_dir_all(root.join(directory)).unwrap();
             }

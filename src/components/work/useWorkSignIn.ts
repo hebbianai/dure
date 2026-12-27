@@ -28,7 +28,13 @@ interface WorkSignInTarget {
 
 export interface WorkSignIn {
 	/** The sign-in under way; its terminal once that is there. */
-	readonly panel?: { readonly title: string; readonly shell?: Shell };
+	readonly panel?: {
+		readonly attemptId: number;
+		readonly title: string;
+		readonly shell?: Shell;
+		/** Present once the terminal command exited non-zero and stays open to be read. */
+		readonly failed?: { readonly exitCode: number | null };
+	};
 	/** A named login of a remote backend signs in here instead. */
 	readonly dialog?: BackendSignInDialogTarget;
 	/** Signs `target` in; true once its terminal is there, or runs on after its
@@ -40,11 +46,13 @@ export interface WorkSignIn {
 		target: WorkSignInTarget,
 		confirm?: () => Promise<WorkSignInTarget | undefined>,
 	): Promise<boolean>;
+	/** Re-runs the current failed terminal attempt cleanly. */
+	retry(): Promise<boolean>;
 	/** The dialog's sign-in worked. What waits for it hears so once the dialog
 	 * closes: a child's row goes with the answer, before the person read it. */
 	signedIn(): void;
 	/** Its terminal ended. One that failed stays to be read. */
-	exited(exitCode: number | null | undefined): void;
+	exited(exitCode: number | null | undefined, attemptId?: number): void;
 	close(): void;
 }
 
@@ -53,7 +61,9 @@ export interface WorkSignIn {
 export const WorkSignInPlace = createContext<WorkSignIn["open"] | null>(null);
 
 interface Attempt {
+	readonly id: number;
 	readonly target: WorkSignInTarget;
+	readonly confirm?: () => Promise<WorkSignInTarget | undefined>;
 	shell?: Shell;
 	failed?: boolean;
 	signedIn?: boolean;
@@ -78,6 +88,7 @@ export function useWorkSignIn(
 	onShow: () => void,
 	{ replaces = true }: { replaces?: boolean } = {},
 ): WorkSignIn {
+	const nextAttemptId = useRef(0);
 	const current = useRef<Attempt | null>(null);
 	const gone = useRef(false);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
@@ -115,10 +126,11 @@ export function useWorkSignIn(
 		}
 		if (running && !replaces) return false;
 		end(running);
-		const attempt: Attempt = { target };
+		const attemptId = ++nextAttemptId.current;
+		const attempt: Attempt = { id: attemptId, target, confirm };
 		current.current = attempt;
 		const { label, title = label } = target;
-		setPanel(inTerminal ? { title } : undefined);
+		setPanel(inTerminal ? { attemptId, title } : undefined);
 		setDialog(undefined);
 		try {
 			const checked = confirm ? await confirm() : target;
@@ -139,11 +151,11 @@ export function useWorkSignIn(
 			if (current.current !== attempt) {
 				// One that finishes alone did start, which a removal goes by.
 				if (attempt.left) return true;
-				end({ target, shell });
+				end({ id: attemptId, target, shell });
 				return false;
 			}
 			attempt.shell = shell;
-			setPanel({ title, shell });
+			setPanel({ attemptId, title, shell });
 			return true;
 		} catch (cause) {
 			if (current.current !== attempt) return false;
@@ -163,12 +175,29 @@ export function useWorkSignIn(
 			return false;
 		}
 	};
-	const exited: WorkSignIn["exited"] = (exitCode) => {
+	const retry: WorkSignIn["retry"] = () => {
+		const attempt = current.current;
+		if (!attempt?.failed) return Promise.resolve(false);
+		current.current = null;
+		end(attempt);
+		return open(attempt.target, attempt.confirm);
+	};
+	const exited: WorkSignIn["exited"] = (exitCode, attemptId) => {
 		const attempt = current.current;
 		if (!attempt) return;
+		if (attemptId !== undefined && attempt.id !== attemptId) return;
 		attempt.target.onExit?.();
 		if (exitCode !== 0) {
 			attempt.failed = true;
+			const normalizedCode =
+				typeof exitCode === "number" && Number.isFinite(exitCode)
+					? exitCode
+					: null;
+			setPanel((prev) =>
+				prev && prev.attemptId === attempt.id
+					? { ...prev, failed: { exitCode: normalizedCode } }
+					: prev,
+			);
 			return;
 		}
 		attempt.signedIn = true;
@@ -177,7 +206,7 @@ export function useWorkSignIn(
 	const signedIn = () => {
 		if (current.current) current.current.signedIn = true;
 	};
-	return { panel, dialog, open, signedIn, exited, close };
+	return { panel, dialog, open, retry, signedIn, exited, close };
 }
 
 /** The rest of a host's record can change under it. */

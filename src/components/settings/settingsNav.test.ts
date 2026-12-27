@@ -54,12 +54,38 @@ describe("Settings by subject", () => {
 
   it("retains all old deep links and new update checks", () => {
     for (const [route, page] of Object.entries({
-      accounts: "agents", providers: "agents", agentTooling: "agents", usage: "agents",
+      accounts: "agents", providers: "agents", agentTooling: "agents", plugins: "agents", usage: "agents",
       general: "appearance", appearance: "appearance", terminal: "terminal",
       mobile: "mobile", workspaces: "workspaces", environments: "servers", backends: "servers",
       storage: "storage", updates: "storage", privacy: "privacy", macos: "privacy",
       notifications: "notifications", shortcuts: "shortcuts",
     })) expect(settingsPageFor(nav, route as PageId)).toBe(page);
+  });
+
+  it.each(LANGUAGES)("finds Settings → Agents plugins by English and localized keywords in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const localizedNav = settingsNavigationGroups(true, true, true);
+      expect(settingsPageFor(localizedNav, "plugins")).toBe("agents");
+      for (const query of [
+        "plugins",
+        "extensions",
+        "catalog",
+        t("common.plugin"),
+        t("settings.nav.keyword.extensions"),
+        t("settings.nav.keyword.pluginCatalog"),
+      ]) {
+        const results = filterSettingsNavigation(localizedNav, query).flatMap((group) => group.items);
+        expect(
+          results.some((item) => item.id === "agents" && item.target === "plugins"),
+          `${id}:${query}`,
+        ).toBe(true);
+      }
+    } finally {
+      setLang(previous);
+    }
   });
 
   it("keeps VM cleanup and SSH hosts when Backends is hidden, and omits unavailable subjects", () => {
@@ -122,6 +148,7 @@ it("keeps search destinations for the old agent labels and every folded section"
       providers: ["CLI", "Raw files", "Agent CLI", "Install another agent", "Other agents", "Completion notification source",
         "Details", "Wiring", "Version", "Provider", "Update", "notify", "provider"],
       agentTooling: ["Agent tooling", "Dure CLI", "Installation status", "Checkpoint", "Skills", "Hooks", "hooks", "Install"],
+      plugins: ["Plugins", "Plugin settings", "Extensions", "Plugin catalog"],
       usage: ["Stats and usage", "Scan period", "Daily Intensity", "Aggregation scope", "Providers", "Claude usage", "Codex usage",
         "Usage rings", "Agent Work Time", "Agents Started", "PR compose page opened", "Usage Overview", "Token Composition"],
     };

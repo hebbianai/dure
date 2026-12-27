@@ -17,12 +17,10 @@ impl PreparedRequest {
         }
     }
 
-    #[cfg(unix)]
     pub(in crate::authority) fn operation_digest(&self) -> &str {
         &self.request_digest
     }
 
-    #[cfg(unix)]
     pub(in crate::authority) fn creation_abort(
         &self,
         operation_id: OperationIdV1,
@@ -44,7 +42,6 @@ impl PreparedRequest {
 
     /// Abort the exact reservation and start named by the caller, which must
     /// already hold the proof that the start's execution has ended.
-    #[cfg(unix)]
     pub(in crate::authority) fn creation_abort_of(
         &self,
         operation_id: OperationIdV1,
@@ -63,7 +60,6 @@ impl PreparedRequest {
         })
     }
 
-    #[cfg(unix)]
     pub(in crate::authority) fn creation_start(
         &self,
         operation_id: OperationIdV1,
@@ -80,7 +76,6 @@ impl PreparedRequest {
         })
     }
 
-    #[cfg(unix)]
     pub(in crate::authority) fn retire_absent(
         &self,
         operation_id: OperationIdV1,
@@ -94,12 +89,10 @@ impl PreparedRequest {
         })
     }
 
-    #[cfg(unix)]
     pub(in crate::authority) fn is_operation(&self, id: &str) -> bool {
         self.operation_id.as_str() == id
     }
 
-    #[cfg(unix)]
     pub(in crate::authority) fn matches_operation(&self, id: &str, digest: &str) -> bool {
         self.operation_id.as_str() == id && self.request_digest == digest
     }

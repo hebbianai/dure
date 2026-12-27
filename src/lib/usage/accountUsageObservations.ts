@@ -56,7 +56,9 @@ function loginReading(
 ): AccountReading {
 	if (!usage) return UNREAD;
 	const nowMs = nowSec * 1000;
-	const limit = fullAccountWindow(usage, model, nowMs);
+	// A full window over every model stops the account, whatever its model.
+	const limit =
+		fullAccountWindow(usage, null, nowMs) ?? fullAccountWindow(usage, model, nowMs);
 	const groups = (usage.groupWindows ?? []).filter(
 		// A window that reset since the reading says nothing now.
 		({ resetsAtMs }) => resetsAtMs == null || resetsAtMs > nowMs,
@@ -70,13 +72,12 @@ function loginReading(
 		.filter((window) => window.group === group)
 		.reduce<number | null>((used, window) => Math.max(used ?? 0, window.usedPercent), null);
 	const full = new Set(groups.filter((window) => window.usedPercent >= 100).map((window) => window.group));
-	// A full window over every model stops the account, whatever its model,
-	// and so does a full quota group while no other group is known to have room.
+	// A full quota group is only its models' limit where another group is
+	// known to have room.
 	const limitedModel =
-		fullAccountWindow(usage, null, nowMs) ||
-		(limit?.scope !== undefined &&
-			full.has(limit.scope) &&
-			groups.every((window) => full.has(window.group)))
+		limit?.scope !== undefined &&
+		full.has(limit.scope) &&
+		groups.every((window) => full.has(window.group))
 			? undefined
 			: limit?.scope;
 	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
@@ -90,7 +91,12 @@ function loginReading(
 			seconds(usage.weekly?.resetsAtMs),
 		),
 		observedAtSec: seconds(usage.capturedAtMs),
-		...(limit && { full: limitedModel === undefined ? {} : { model: limitedModel } }),
+		...(limit && {
+			full: {
+				...(limitedModel !== undefined && { model: limitedModel }),
+				resetsAtMs: limit.resetsAtMs,
+			},
+		}),
 		...(modelWindows.length > 0 && { modelWindows }),
 		...(quotaGroups.length > 0 && { quotaGroups }),
 	};

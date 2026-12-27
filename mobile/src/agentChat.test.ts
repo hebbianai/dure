@@ -290,6 +290,8 @@ describe("a failed turn in the chat", () => {
     const items = failedTurn("prompt-a", 1, { reason, cause, words });
     const failure = turnFailures(failedTimeline(items)).get(4);
     expect(failure).toMatchObject({ copy, detail });
+    // A limit takes the phone's limit card, with Switch account.
+    expect(failure?.atLimit).toBe(reason === "usage_limit" || reason === "rate_limit" ? true : undefined);
     expect(en[copy]).toBeDefined();
     expect(ko[copy]).toBeDefined();
     // What the provider reported and said is drawn with the failure.

@@ -179,14 +179,14 @@ it("names the one model whose own limit is full while the account has room for o
 			NOW,
 			model,
 		)[0]?.full;
-	expect(limit(30, "claude-opus-4-1")).toEqual({ model: "Opus" });
+	expect(limit(30, "claude-opus-4-1")).toEqual({ model: "Opus", resetsAtMs: (NOW + 9_000) * 1000 });
 	// Use only grows until the reset, however old the reading.
-	expect(limit(30, "claude-opus-4-1", NOW - 90 * 60)).toEqual({ model: "Opus" });
+	expect(limit(30, "claude-opus-4-1", NOW - 90 * 60)).toEqual({ model: "Opus", resetsAtMs: (NOW + 9_000) * 1000 });
 	expect(limit(30, "claude-sonnet-4-5")).toBeUndefined();
 	expect(limit(30, null)).toBeUndefined();
 	// A full week over every model is the account's own limit.
-	expect(limit(100, "claude-opus-4-1")).toEqual({});
-	expect(limit(100, null, NOW - 90 * 60)).toEqual({});
+	expect(limit(100, "claude-opus-4-1")).toEqual({ resetsAtMs: (NOW + 10_000) * 1000 });
+	expect(limit(100, null, NOW - 90 * 60)).toEqual({ resetsAtMs: (NOW + 10_000) * 1000 });
 });
 
 it("reads an Antigravity account by the quota group of the agent's model (#1925)", () => {
@@ -215,14 +215,15 @@ it("reads an Antigravity account by the quota group of the agent's model (#1925)
 			NOW,
 			model,
 		)[0];
-		const full = (model: string | null, claudeUsed: number | null) => read(model, claudeUsed)?.full;
-		expect(read("claude-opus-5", 40)?.usedPercent).toBe(40);
-	expect(full("gemini-4-neon", 40)).toEqual({ model: "Gemini Models" });
+	const full = (model: string | null, claudeUsed: number | null) => read(model, claudeUsed)?.full;
+	expect(read("claude-opus-5", 40)?.usedPercent).toBe(40);
+	const resetsAtMs = (NOW + 900) * 1000;
+	expect(full("gemini-4-neon", 40)).toEqual({ model: "Gemini Models", resetsAtMs });
 	expect(full("claude-opus-5", 40)).toBeUndefined();
 	expect(full(null, 40)).toBeUndefined();
 	// Room for other models is said only where a reading shows it.
-	expect(full("gemini-4-neon", 100)).toEqual({});
-	expect(full("gemini-4-neon", null)).toEqual({});
+	expect(full("gemini-4-neon", 100)).toEqual({ resetsAtMs });
+	expect(full("gemini-4-neon", null)).toEqual({ resetsAtMs });
 	// A window that reset since the reading fills nothing.
 	const [reset] = accountUsageObservations(
 		"antigravity",
