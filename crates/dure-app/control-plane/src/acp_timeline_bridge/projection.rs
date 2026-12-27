@@ -462,6 +462,11 @@ pub(super) fn turn_end(
     };
     let stopped = match reason {
         Some("end_turn") => match failure {
+            // agy types no failure: its words alone say that a limit ended
+            // the turn (#4621).
+            Some(words) if words.to_ascii_lowercase().contains("usage limit reached") => {
+                return failed(AgentTurnFailureReasonV1::UsageLimit, &words);
+            }
             Some(words) => words,
             None => return (TurnBoundary::Completed, None),
         },
