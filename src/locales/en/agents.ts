@@ -17,6 +17,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.handover.withdraw": "Cancel handover",
 	"agents.handover.uncertain": "The new conversation started, but its handover may not have arrived.",
 	"agents.handover.resend": "Send it again",
+	"agents.handover.resendFailed": "The handover couldn't be sent. Try again when the agent is running.",
+	"agents.handover.tooLong": "the handover is too long",
 	"agents.handover.unconfirmed": "the request could not be confirmed",
 	"agents.compaction.hide": "Hide",
 	"agents.compaction.often": "This agent compacted {n} times in the last 3 hours.",

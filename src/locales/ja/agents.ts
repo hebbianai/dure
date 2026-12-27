@@ -15,6 +15,8 @@ export const agents: Record<string, string> = {
 	"agents.handover.withdraw": "引き継ぎを取り消す",
 	"agents.handover.uncertain": "新しい会話が始まりましたが、引き継ぎが届いていない可能性があります。",
 	"agents.handover.resend": "もう一度送る",
+	"agents.handover.resendFailed": "引き継ぎを送信できませんでした。エージェントが実行中のときにもう一度お試しください。",
+	"agents.handover.tooLong": "引き継ぎが長すぎます",
 	"agents.handover.unconfirmed": "リクエストを確認できませんでした",
 	"agents.compaction.hide": "非表示",
 	"agents.compaction.often": "このエージェントは直近3時間で{n}回圧縮しました。",

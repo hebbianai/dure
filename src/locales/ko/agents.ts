@@ -15,6 +15,8 @@ export const agents: Record<string, string> = {
 	"agents.handover.withdraw": "인수인계 취소",
 	"agents.handover.uncertain": "새 대화를 시작했지만 인수인계가 전달되지 않았을 수 있습니다.",
 	"agents.handover.resend": "다시 보내기",
+	"agents.handover.resendFailed": "인수인계를 보내지 못했습니다. 에이전트가 실행 중일 때 다시 시도하세요.",
+	"agents.handover.tooLong": "인수인계가 너무 깁니다",
 	"agents.handover.unconfirmed": "요청을 확인하지 못했습니다",
 	"agents.compaction.hide": "숨기기",
 	"agents.compaction.often": "이 에이전트는 최근 3시간 동안 {n}번 압축했습니다.",

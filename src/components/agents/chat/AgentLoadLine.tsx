@@ -157,6 +157,8 @@ export function NativeAgentLoad({
 
 function handoverReason(reason?: string) {
 	switch (reason) {
+		case "too_long":
+			return t("agents.handover.tooLong");
 		case "empty":
 			return t("agents.handover.empty");
 		case "question":
@@ -203,6 +205,8 @@ export function AgentLoadLine({
 	const [waiting, setWaiting] = useState<string>();
 	const [sending, setSending] = useState(false);
 	const [failed, setFailed] = useState(false);
+	const [resendFailed, setResendFailed] = useState<string>();
+	const dismissedAt = useRef(-Infinity);
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
@@ -216,13 +220,14 @@ export function AgentLoadLine({
 		const resend = async () => {
 			if (!key || sending) return;
 			setSending(true);
+			setResendFailed(undefined);
 			try {
 				await reduceAgentContext(agentId, undefined, key);
+				refreshAgentLoad("local", [agentId]);
 			} catch {
-				// Reload the retained answer even if the receipt was lost.
+				setResendFailed(key);
 			} finally {
 				setSending(false);
-				refreshAgentLoad("local", [agentId]);
 			}
 		};
 		return (
@@ -236,7 +241,9 @@ export function AgentLoadLine({
 						: status.state === "writing"
 							? t("agents.handover.writing")
 							: status.state === "uncertain"
-								? t("agents.handover.uncertain")
+								? key && resendFailed === key
+									? t("agents.handover.resendFailed")
+									: t("agents.handover.uncertain")
 								: status.reason === "busy"
 									? t("agents.handover.busy")
 									: t("agents.handover.failed", {
@@ -263,6 +270,7 @@ export function AgentLoadLine({
 								: t("agents.compaction.hide")
 						}
 						onClick={() => {
+							dismissedAt.current = performance.now();
 							if (started?.fact === fact && status.state === "failed")
 								setStarted(undefined);
 							else if (key) hide.current(key);
@@ -359,7 +367,14 @@ export function AgentLoadLine({
 			</div>
 			<IconButton
 				title={t("agents.compaction.hide")}
-				onClick={() => hide.current()}
+				onClick={(event) => {
+					// A replacement button can restart the browser's click count.
+					if (
+						event.detail < 2 &&
+						performance.now() - dismissedAt.current >= 500
+					)
+						hide.current();
+				}}
 			>
 				<X />
 			</IconButton>

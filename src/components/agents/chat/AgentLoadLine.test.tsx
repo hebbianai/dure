@@ -621,6 +621,59 @@ it.each(["waiting", "failed", "uncertain"] as const)(
 	},
 );
 
+it("keeps both actions and explains a failed resend", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		handover: { state: "uncertain" },
+	});
+	vi.mocked(reduceAgentContext).mockRejectedValue(new Error("offline"));
+	showHandover();
+	fireEvent.click(await screen.findByText("Send it again"));
+	await screen.findByText(
+		"The handover couldn't be sent. Try again when the agent is running.",
+	);
+	expect(
+		screen
+			.getByRole("button", { name: "Send it again" })
+			.hasAttribute("disabled"),
+	).toBe(false);
+	expect(
+		screen.getByRole("button", { name: "Hide" }).hasAttribute("disabled"),
+	).toBe(false);
+});
+
+it("does not dismiss the returned actions on the second click of a double-click", async () => {
+	vi.mocked(readAgentLoad)
+		.mockResolvedValueOnce({ ...facts, handover: { state: "uncertain" } })
+		.mockResolvedValue({ ...facts, canHandover: true, episode: "long" });
+	showHandover();
+	const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+	fireEvent.click(await screen.findByRole("button", { name: "Hide" }), {
+		detail: 1,
+	});
+	await screen.findByText(button);
+	const hide = screen.getByRole("button", { name: "Hide" });
+	fireEvent.click(hide, { detail: 2 });
+	fireEvent.click(hide, { detail: 1 });
+	expect(readAgentLoad).toHaveBeenCalledTimes(2);
+	expect(screen.getByText("Start fresh with a handover")).toBeTruthy();
+	clock.mockReturnValue(601);
+	fireEvent.click(hide, { detail: 1 });
+	clock.mockRestore();
+	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "long");
+});
+
+it("explains why an oversized handover stopped before the switch", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		handover: { state: "failed", reason: "too_long" },
+	});
+	showHandover();
+	await screen.findByText(
+		"The handover couldn't be written: the handover is too long. This conversation is unchanged.",
+	);
+});
+
 it("queues a retained answer only on request", async () => {
 	vi.mocked(readAgentLoad)
 		.mockResolvedValueOnce({

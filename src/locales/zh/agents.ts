@@ -15,6 +15,8 @@ export const agents: Record<string, string> = {
 	"agents.handover.withdraw": "取消交接",
 	"agents.handover.uncertain": "新对话已开始，但交接内容可能尚未送达。",
 	"agents.handover.resend": "重新发送",
+	"agents.handover.resendFailed": "无法发送交接说明。请在智能体运行时重试。",
+	"agents.handover.tooLong": "交接说明过长",
 	"agents.handover.unconfirmed": "无法确认请求",
 	"agents.compaction.hide": "隐藏",
 	"agents.compaction.often": "此智能体在过去 3 小时内压缩了 {n} 次。",
