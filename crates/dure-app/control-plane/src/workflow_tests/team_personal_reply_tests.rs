@@ -355,7 +355,17 @@ async fn a_final_response_that_ends_with_a_question_asks_it_with_a_card() {
     assert_eq!(kept[1]["ask"]["response"]["options"][1]["label"], "A table");
 }
 
-#[cfg(unix)]
+/// Waits for the files of `turn`, which are read beside the route.
+async fn until_posted(mentioned: &Mentioned, turn: &Completed) {
+    for _ in 0..200 {
+        if reply(mentioned, turn).await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the answer was not posted");
+}
+
 #[tokio::test]
 async fn a_file_a_final_response_names_goes_with_it_once() {
     // The backend is running before the turn ends.
@@ -376,7 +386,7 @@ async fn a_file_a_final_response_names_goes_with_it_once() {
     let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
     turn.response = Some(response.into());
     turn.finished_at_ms = Some(crate::now_ms().unwrap());
-    assert!(reply(&mentioned, &turn).await);
+    until_posted(&mentioned, &turn).await;
     assert!(!reply(&mentioned, &turn).await);
     let kept = messages(&mentioned, &conversation).await;
     assert_eq!(kept.as_array().unwrap().len(), 2);
@@ -394,7 +404,7 @@ async fn a_file_a_final_response_names_goes_with_it_once() {
     let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-2").await;
     turn.response = Some("Here.\n\n```dure\nfile: chart.txt\n```".into());
     turn.finished_at_ms = Some(1);
-    assert!(reply(&mentioned, &turn).await);
+    until_posted(&mentioned, &turn).await;
     let kept = messages(&mentioned, &conversation).await;
     assert_eq!(kept[3]["attachments"], Value::Null);
     let body = kept[3]["body"].as_str().unwrap();

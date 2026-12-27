@@ -23,12 +23,20 @@ const MAX_DEPTH: usize = 16;
 /// part on the way is not a folder, or the file is not a plain file this
 /// account owns. A missing part is `NotFound`.
 pub fn open_owned_file_under(root: &Path, relative: &Path) -> io::Result<File> {
+    if relative.components().count() > MAX_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is too deep",
+        ));
+    }
     open_owned_file_judged(root, relative, |_, _| Ok(()))
 }
 
 /// [`open_owned_file_under`], where `judge` also has a say about each folder
 /// on the way: `root` first, as 0, then each one below it by its depth, as it
-/// stands open. What `judge` refuses is not walked through.
+/// stands open. What `judge` refuses is not walked through. From `/` as the
+/// `root`, no link is followed anywhere, and the path may be as deep as one of
+/// the system's.
 ///
 /// # Errors
 /// Those of [`open_owned_file_under`], and what `judge` answers.
@@ -55,12 +63,6 @@ pub fn open_owned_file_judged(
             "the path names no file",
         ));
     };
-    if parts.len() > MAX_DEPTH {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the path is too deep",
-        ));
-    }
     let file = imp::open(root, folders, file_name, &judge)?;
     let entry = Entry::of(&file)?;
     if !entry.metadata().is_file() {

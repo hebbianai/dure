@@ -10,6 +10,13 @@ use std::path::Path;
 use crate::Entry;
 use crate::entry::refused;
 
+/// Opens a folder on the way. Linux need not be allowed to list it.
+const FOLDER: libc::c_int = WALK | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+#[cfg(target_os = "linux")]
+const WALK: libc::c_int = libc::O_PATH;
+#[cfg(not(target_os = "linux"))]
+const WALK: libc::c_int = libc::O_RDONLY;
+
 pub(super) fn open(
     root: &Path,
     folders: &[&OsStr],
@@ -18,19 +25,10 @@ pub(super) fn open(
 ) -> io::Result<File> {
     let root_path = c_string(root.as_os_str())?;
     // SAFETY: `root_path` is a valid C string for the call.
-    let mut folder = File::from(owned(unsafe {
-        libc::open(
-            root_path.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    })?);
+    let mut folder = File::from(owned(unsafe { libc::open(root_path.as_ptr(), FOLDER) })?);
     judge(0, &Entry::of(&folder)?)?;
     for (above, name) in folders.iter().enumerate() {
-        folder = File::from(open_at(
-            folder.as_raw_fd(),
-            name,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )?);
+        folder = File::from(open_at(folder.as_raw_fd(), name, FOLDER)?);
         judge(above + 1, &Entry::of(&folder)?)?;
     }
     open_at(

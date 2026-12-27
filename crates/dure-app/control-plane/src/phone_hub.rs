@@ -376,6 +376,8 @@ pub(crate) struct PhoneHubService {
     pub(crate) secrets: personal_secret::Secrets,
     /// Quiet interim progress updates for unanswered direct conversations (#3568).
     pub(crate) personal_progress: personal_progress::PersonalProgressStore,
+    /// The files agents' answers carry, while they are read (#4479).
+    pub(crate) answer_files: answer_files::Reads,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
     /// a test.
     rows_clock: watched_rows::Clock,
@@ -819,6 +821,7 @@ impl PhoneHubService {
             notices: notices::Notices::new(dure_home, notices::offered()),
             secrets: personal_secret::Secrets::default(),
             personal_progress: personal_progress::PersonalProgressStore::new(dure_home),
+            answer_files: answer_files::Reads::default(),
             rows_clock: Arc::new(alerts::now_ms),
         }
     }

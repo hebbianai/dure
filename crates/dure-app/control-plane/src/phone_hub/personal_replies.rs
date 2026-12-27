@@ -7,7 +7,7 @@ use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
-use dure_team::host::{Answer, Command, Query, Refusal};
+use dure_team::host::{Answer, Command, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +25,9 @@ tokio::task_local! {
     pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
 }
 
+/// How long an answer waits to learn its question's project.
+const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
@@ -38,9 +41,9 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
             "A choice for the person, or a picture, page or document: end your response with a \
              fenced code block marked `dure`. It holds a line `file: <path>` for each file, and \
              `question: <question>` with 2 to 6 lines `- <choice>`, not a numbered list. A file \
-             outside your working folder and temporary folder: `dure notify --file PATH -- \
-             <text>`. A question that asks leave to spend, delete, publish, give access or sign \
-             in: `dure notify --permission --option A --option B -- <question>`.",
+             outside your working folder: `dure notify --file PATH -- <text>`. A question that asks \
+             leave to spend, delete, publish, give access or sign in: `dure notify --permission \
+             --option A --option B -- <question>`.",
             " Once a message by `dure notify` without `--progress` is kept, your final response is \
              not sent: put your whole answer in that message.",
         )
@@ -141,6 +144,8 @@ pub(crate) struct Finished {
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
+    /// An answer waits for its files, and later ones for it.
+    pub(super) reading: bool,
     pub(super) missing: bool,
     pub(super) limited: bool,
     pub(super) expired: Vec<String>,
@@ -292,6 +297,12 @@ pub(super) async fn finish_with_read_limit(
                 }
             }
             Ok(TurnAnswer::NoText) => result.unanswered = true,
+            Ok(TurnAnswer::Reading) => {
+                result.unanswered = false;
+                result.waiting = true;
+                result.reading = true;
+                return Ok(result);
+            }
             Ok(TurnAnswer::Skipped) => result.skipped.push(completed.key.clone()),
             Err(_) => return Err(Failure::Post(completed.key.clone())),
         }
@@ -446,6 +457,8 @@ async fn finish_unsupported_native(
 pub(crate) enum TurnAnswer {
     Skipped,
     NoText,
+    /// Its files are still read. The route is woken when they are.
+    Reading,
     Posted,
 }
 
@@ -617,46 +630,62 @@ pub(crate) async fn conclude(
         agent_id: Some(agent.clone()),
         session: None,
     };
-    let mut said = TurnSaid {
+    let as_written = TurnSaid {
         text: cut(text, MAX_BODY_BYTES).0.to_owned(),
         ..TurnSaid::default()
     };
-    let as_written = said.text.clone();
+    // A question or a file the host does not take is no reason to lose the
+    // answer: then it goes as it was written, with its files if it can.
+    let mut ways = vec![as_written];
     if let Some(block) = super::answer_block::read(text) {
-        // One already answered reads no file again.
+        // The files of one already answered are not read.
         if !opened.turn_waits(kept.clone()).await? {
             return Ok(TurnAnswer::Skipped);
         }
         let sender = super::notices::resolve(state, &claim).await;
-        let sent = super::answer_files::send(
-            state,
-            opened,
-            &kept,
-            sender.as_ref(),
-            turn.finished_at_ms,
-            &block.files,
-        )
-        .await;
-        said.text = block.body(&sent.not_sent, MAX_BODY_BYTES);
-        said.attachments = sent.attachments;
-        said.ask = block.asks.map(|(_, question)| question);
-        // As for `dure notify`, only this backend names the project.
-        if let (Some(question), Some(sender)) = (&mut said.ask, &sender) {
-            question.project = super::notices::project_of(state, sender).await;
+        let finished = turn.finished_at_ms;
+        let sender = sender.as_ref();
+        let sent =
+            super::answer_files::sent(state, opened, &kept, sender, finished, &block.files).await;
+        let Some(sent) = sent else {
+            return Ok(TurnAnswer::Reading);
+        };
+        let mut said = TurnSaid {
+            text: block.body(&sent.not_sent, MAX_BODY_BYTES),
+            ask: None,
+            attachments: sent.attachments.clone(),
+        };
+        let not_sent = sent.not_sent.join("\n");
+        let room = MAX_BODY_BYTES.saturating_sub(not_sent.len() + 2);
+        let plain = format!("{}\n\n{not_sent}", cut(text, room).0.trim_end());
+        ways.push(TurnSaid {
+            text: plain.trim_end().to_owned(),
+            ..said.clone()
+        });
+        if let Some((_, mut question)) = block.asks {
+            // As for `dure notify`, only this backend names the project.
+            if let Some(sender) = sender {
+                // A disk that does not answer holds no answer back.
+                let project = super::notices::project_of(state, sender);
+                let project = tokio::time::timeout(PROJECT_WITHIN, project).await;
+                question.project = project.ok().flatten();
+            }
+            said.ask = Some(question);
         }
+        ways.push(said);
     }
-    let mut posted = opened.answer_turn(kept.clone(), said.clone()).await?;
-    // A question the host does not take, such as one with a single choice,
-    // is no reason to lose the answer: it goes as it was written.
-    if said.ask.is_some() && matches!(posted, Decided::Refused(Refusal::InvalidAsk(_))) {
-        said.ask = None;
-        said.text = as_written;
-        posted = opened.answer_turn(kept, said.clone()).await?;
-    }
-    let seq = match posted {
-        Decided::Done(Some(seq)) => seq,
-        Decided::Done(None) => return Ok(TurnAnswer::Skipped),
-        _ => return Err(unavailable("reply_post_failed")),
+    let (said, posted) = loop {
+        let Some(said) = ways.pop() else {
+            return Err(unavailable("reply_post_failed"));
+        };
+        let posted = opened.answer_turn(kept.clone(), said.clone()).await?;
+        if let Decided::Done(posted) = posted {
+            break (said, posted);
+        }
+    };
+    state.phone_hub.answer_files.forget(kept.client_id.as_str());
+    let Some(seq) = posted else {
+        return Ok(TurnAnswer::Skipped);
     };
     #[cfg(test)]
     if let Ok(limit) = LIMIT_PASSED_AFTER_STORING.try_get() {

@@ -31,29 +31,6 @@ pub(super) const RECEIVED: &str = "received";
 /// How long an upload waits for its next part, or its end: a slow link
 /// takes as long as it needs, part by part.
 const UPLOAD_WAITS: Duration = Duration::from_secs(60);
-/// Copies `file` into the store's own folder, a part at a time. None when it
-/// is not done by `until`. One that grows past the largest file is refused by
-/// the rules for its size.
-fn copy_until(
-    store: &TeamStore,
-    mut file: File,
-    until: Instant,
-) -> Result<Option<Staged>, StoreError> {
-    let mut incoming = store.incoming()?;
-    let mut part = vec![0_u8; MAX_PART_BYTES];
-    while incoming.bytes() <= MAX_FILE_BYTES {
-        if Instant::now() >= until {
-            return Ok(None);
-        }
-        let read = file.read(&mut part)?;
-        if read == 0 {
-            break;
-        }
-        incoming.write(&part[..read])?;
-    }
-    incoming.finish().map(Some)
-}
-
 /// How many uploads come in at once.
 const MOST_AT_ONCE: usize = 8;
 
@@ -241,29 +218,37 @@ impl Opened {
             .map_err(UploadError::Workspace)
     }
 
-    /// Keeps a file the agent of `turn` named in its response, from its open
-    /// `file`, in parts and off the async threads. None when it is not read
-    /// by `until`.
+    /// Copies `file` into the store's own folder, a part at a time. None when
+    /// it is not done by `until`. One that grows past the largest file is
+    /// refused by the rules for its size. Not for an async thread.
+    pub(crate) fn stage(
+        &self,
+        mut file: File,
+        until: Instant,
+    ) -> Result<Option<Staged>, StoreError> {
+        let mut incoming = self.store.incoming()?;
+        let mut part = vec![0_u8; MAX_PART_BYTES];
+        while incoming.bytes() <= MAX_FILE_BYTES {
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            let read = file.read(&mut part)?;
+            if read == 0 {
+                break;
+            }
+            incoming.write(&part[..read])?;
+        }
+        incoming.finish().map(Some)
+    }
+
+    /// Keeps a file the agent of `turn` named in its response.
     pub(crate) async fn keep_file(
         &self,
         turn: &Turn,
         name: String,
         client_id: ClientId,
-        file: File,
-        until: Instant,
-    ) -> Result<Option<Decided<AttachmentId>>, PersonalError> {
-        let store = self.store.clone();
-        let read = tokio::task::spawn_blocking(move || copy_until(&store, file, until));
-        let staged = tokio::time::timeout_at(until.into(), read).await;
-        let Ok(staged) = staged else {
-            return Ok(None);
-        };
-        let staged = staged
-            .map_err(|_| PersonalError::Store(StoreError::Failed))?
-            .map_err(PersonalError::Store)?;
-        let Some(staged) = staged else {
-            return Ok(None);
-        };
+        staged: Staged,
+    ) -> Result<Decided<AttachmentId>, PersonalError> {
         let command = Command::Upload {
             conversation: turn.conversation.clone(),
             name,
@@ -277,12 +262,12 @@ impl Opened {
         let kept = self
             .serve_bringing(&turn.home, &who, upload, Vec::new(), Some(staged))
             .await?;
-        Ok(Some(match kept {
+        Ok(match kept {
             Decided::Done(Reply::Uploaded { attachment }) => Decided::Done(attachment),
             Decided::Done(_) => return Err(PersonalError::Unavailable("not a file".to_string())),
             Decided::Refused(refusal) => Decided::Refused(refusal),
             Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
-        }))
+        })
     }
 
     /// Up to `limit` bytes from `offset` of a file a message carries, for

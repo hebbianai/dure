@@ -7,39 +7,58 @@
 //! work leaves for its person:
 //! - only for an agent whose program runs on this computer;
 //! - in the working folder this backend recorded, unless that holds the
-//!   person's home folder, or in this account's own temporary folders; never in
-//!   Dure's home, and never through a part whose name starts with a dot;
-//! - a plain file of this account with one name, through no link;
-//! - once, as the answer first comes in: after a restart the file at the path
-//!   may be another one.
+//!   person's home folder, or in a temporary folder only this account can
+//!   write to; never in Dure's home, and never through a part whose name
+//!   starts with a dot;
+//! - a plain file of this account with one name, through no link from `/` on:
+//!   an agent can put one where its folder was;
+//! - once, as the answer first comes in: later the file at the path may be
+//!   another one.
 //!
 //! The place is judged before the disk is touched, so a refusal outside it
 //! never says whether a file is there. What was not sent, and why, stands in
 //! the answer.
+//!
+//! The one loop that carries every agent's messages never waits for a disk:
+//! files are read beside it, and it is woken when they are.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use dure_app::DomainStore as _;
 use dure_private_files::{Entry, FileId, open_owned_file_judged};
-use dure_team::file::{MAX_FILE_BYTES, check_named};
+use dure_team::file::{MAX_FILE_BYTES, MAX_FILE_NAME_BYTES, check_named};
 use dure_team::id::{AttachmentId, ClientId};
-use tokio::sync::Semaphore;
+use dure_team_sqlite::Staged;
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::time::{timeout, timeout_at};
 
 use super::notices::Sender;
 use crate::ServiceState;
+use crate::agent_final_response::cut;
 use crate::team::{Decided, Opened, Turn};
 
-/// How long an answer waits for its files, all of them together.
+/// How long an answer waits at once for its files. One that takes longer is
+/// posted when they are read.
+const AT_ONCE: Duration = Duration::from_millis(100);
+/// How long one answer's files may take, all of them together, and how long
+/// they may wait for other answers' before that.
 const READS_WITHIN: Duration = Duration::from_secs(10);
+/// How many answers' files are read at a time.
+const MOST_READS: usize = 2;
+/// How long after its turn an answer may still come in for the first time.
+const FRESH_MS: i64 = 10 * 60 * 1000;
+/// How long the files read for an answer are remembered, should posting it
+/// fail: longer than [`FRESH_MS`], so none is read again.
+const REMEMBERED: Duration = Duration::from_secs(60 * 60);
 /// How much later than the turn's end a file may say it was written: some
 /// disks keep the time in steps of two seconds.
 const WRITTEN_WITHIN_MS: i64 = 2_000;
-/// One answer's files are read at a time, so the disk stays free for others.
-static READS: Semaphore = Semaphore::const_new(1);
 
 /// When this backend started. An answer from before it was in already, or its
 /// files may have changed since.
@@ -49,11 +68,49 @@ pub(crate) fn started_at_ms() -> i64 {
 }
 
 /// What became of the files a response names.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Sent {
     pub(super) attachments: Vec<AttachmentId>,
     /// One line for each file that was not sent.
     pub(super) not_sent: Vec<String>,
+}
+
+impl Sent {
+    fn nothing(named: &[String], why: NotSent) -> Self {
+        let mut sent = Self::default();
+        for path in named {
+            sent.add(path, Err(why));
+        }
+        sent
+    }
+
+    fn add(&mut self, path: &str, kept: Result<AttachmentId, NotSent>) {
+        match kept {
+            Ok(attachment) => self.attachments.push(attachment),
+            Err(why) => {
+                self.not_sent
+                    .push(format!("File not sent: {} ({}).", shown(path), why.why()));
+            }
+        }
+    }
+}
+
+type Read = watch::Receiver<Option<Arc<Sent>>>;
+
+/// The files being read for answers, and those read for one not posted yet,
+/// by the ID the answer is kept under.
+pub(crate) struct Reads {
+    begun: Mutex<BTreeMap<String, (Instant, Read)>>,
+    at_once: Arc<Semaphore>,
+}
+
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            begun: Mutex::default(),
+            at_once: Arc::new(Semaphore::new(MOST_READS)),
+        }
+    }
 }
 
 /// Why a file was not sent, as the person reads it.
@@ -62,10 +119,13 @@ enum NotSent {
     AnotherComputer,
     Late,
     Outside,
+    Dures,
     Hidden,
+    Shared,
     Missing,
     NotPlain,
     Changed,
+    Named,
     Empty,
     TooLarge,
     Slow,
@@ -78,10 +138,13 @@ impl NotSent {
             Self::AnotherComputer => "it is on another computer",
             Self::Late => "the answer came in late, and the file may have changed since",
             Self::Outside => "it is outside the agent's folder and its temporary folders",
+            Self::Dures => "it is in Dure's own folder",
             Self::Hidden => "a part of its path starts with a dot",
+            Self::Shared => "others can write to the temporary folder it is in",
             Self::Missing => "there is no such file",
             Self::NotPlain => "it is not a plain file of this account, or a link leads to it",
             Self::Changed => "it changed after the answer",
+            Self::Named => "its name can't be sent",
             Self::Empty => "it is empty",
             Self::TooLarge => "it is over 32 MiB",
             Self::Slow => "reading it took too long",
@@ -90,72 +153,106 @@ impl NotSent {
     }
 }
 
-/// Reads the files `named` in the response of `turn`, which ended at
-/// `finished_at_ms`, and keeps each for its message to carry.
-pub(super) async fn send(
+/// The files `named` in the response of `turn`, which ended at
+/// `finished_at_ms`, kept for its message to carry. They are read once,
+/// however often this is asked. None while that goes on: the route is woken
+/// at its end.
+pub(super) async fn sent(
     state: &ServiceState,
     opened: &Opened,
     turn: &Turn,
     sender: Option<&Sender>,
     finished_at_ms: Option<i64>,
     named: &[&str],
-) -> Sent {
-    let mut sent = Sent::default();
+) -> Option<Arc<Sent>> {
     if named.is_empty() {
-        return sent;
+        return Some(Arc::default());
     }
-    let until = Instant::now() + READS_WITHIN;
-    let may = may_read(state, sender, finished_at_ms).await;
-    let reading = tokio::time::timeout_at(until.into(), READS.acquire()).await;
-    for (nth, path) in named.iter().enumerate() {
-        let kept = match (&may, &reading) {
-            (Err(why), _) => Err(*why),
-            (Ok(_), Err(_) | Ok(Err(_))) => Err(NotSent::Slow),
-            (Ok((places, finished)), Ok(Ok(_))) => {
-                keep(opened, turn, places, path, (nth, *finished, until)).await
-            }
-        };
-        match kept {
-            Ok(attachment) => sent.attachments.push(attachment),
-            Err(why) => {
-                sent.not_sent
-                    .push(format!("File not sent: {} ({}).", shown(path), why.why()));
-            }
+    let reads = &state.phone_hub.answer_files;
+    let id = turn.client_id.as_str();
+    let mut read = match reads.begun(id) {
+        Some(read) => read,
+        None => {
+            let may = may_read(state, sender, finished_at_ms).await;
+            let wake = state.phone_hub.personal_route_wake().await.ok();
+            let named = named.iter().map(|path| (*path).to_owned()).collect();
+            let at_once = Arc::clone(&reads.at_once);
+            let reading = read_and_keep(opened.clone(), turn.clone(), may, named, at_once);
+            reads.begin(id, wake, reading)
         }
+    };
+    let sent = timeout(AT_ONCE, read.wait_for(Option::is_some)).await;
+    match sent {
+        Ok(Ok(sent)) => sent.clone(),
+        // Reading ended without a word.
+        Ok(Err(_)) => {
+            let named: Vec<_> = named.iter().map(|path| (*path).to_owned()).collect();
+            Some(Arc::new(Sent::nothing(&named, NotSent::Failed)))
+        }
+        Err(_) => None,
     }
-    sent
 }
 
-/// The places the agent's files may be in, and when its turn ended.
+impl Reads {
+    fn begun(&self, id: &str) -> Option<Read> {
+        let begun = self.begun.lock().unwrap_or_else(PoisonError::into_inner);
+        begun.get(id).map(|(_, read)| read.clone())
+    }
+
+    fn begin(
+        &self,
+        id: &str,
+        wake: Option<Arc<tokio::sync::Notify>>,
+        reading: impl Future<Output = Sent> + Send + 'static,
+    ) -> Read {
+        let mut begun = self.begun.lock().unwrap_or_else(PoisonError::into_inner);
+        begun.retain(|_, (at, _)| at.elapsed() < REMEMBERED);
+        let (_, read) = begun.entry(id.to_owned()).or_insert_with(|| {
+            let (done, read) = watch::channel(None);
+            tokio::spawn(async move {
+                done.send_replace(Some(Arc::new(reading.await)));
+                if let Some(wake) = wake {
+                    wake.notify_one();
+                }
+            });
+            (Instant::now(), read)
+        });
+        read.clone()
+    }
+
+    /// The answer under `id` is posted.
+    pub(super) fn forget(&self, id: &str) {
+        let mut begun = self.begun.lock().unwrap_or_else(PoisonError::into_inner);
+        begun.remove(id);
+    }
+}
+
+/// What a turn's files are judged by.
+struct Allowed {
+    working: Option<PathBuf>,
+    dure_home: PathBuf,
+    finished_at_ms: i64,
+}
+
 async fn may_read(
     state: &ServiceState,
     sender: Option<&Sender>,
     finished_at_ms: Option<i64>,
-) -> Result<(Places, i64), NotSent> {
+) -> Result<Allowed, NotSent> {
     let sender = sender.ok_or(NotSent::Failed)?;
     let in_cloud = state.store.agent_runs_in_cloud(&sender.agent_id).await;
     let in_cloud = in_cloud.map_err(|_| NotSent::Failed)?;
-    let finished = first_read_here(in_cloud, finished_at_ms, started_at_ms())?;
+    let now = crate::now_ms().map_err(|_| NotSent::Failed)?;
+    let finished_at_ms = first_read_here(in_cloud, finished_at_ms, started_at_ms(), now)?;
     let working = match &sender.workspace_id {
         Some(id) => state.store.workspace(id).await.ok().flatten(),
         None => None,
     };
-    let working = working.map(|workspace| PathBuf::from(workspace.root_path));
-    let dure_home = state.home.clone();
-    tokio::task::spawn_blocking(move || {
-        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-        let home = home.filter(|home| !home.is_empty()).map(PathBuf::from);
-        let mut temporary = vec![std::env::temp_dir()];
-        if cfg!(unix) {
-            temporary.push(PathBuf::from("/tmp"));
-        }
-        Places::of(working, temporary, home.as_deref(), &dure_home)
+    Ok(Allowed {
+        working: working.map(|workspace| PathBuf::from(workspace.root_path)),
+        dure_home: state.home.clone(),
+        finished_at_ms,
     })
-    .await
-    .ok()
-    .flatten()
-    .map(|places| (places, finished))
-    .ok_or(NotSent::Failed)
 }
 
 /// When a turn ended whose files are on this computer and not read before.
@@ -163,175 +260,250 @@ fn first_read_here(
     in_cloud: bool,
     finished_at_ms: Option<i64>,
     started_at_ms: i64,
+    now_ms: i64,
 ) -> Result<i64, NotSent> {
     // Its paths mean another computer's files, whatever folder is recorded
     // for its project here.
     if in_cloud {
         return Err(NotSent::AnotherComputer);
     }
-    let finished = finished_at_ms.filter(|at| *at >= started_at_ms);
-    finished.ok_or(NotSent::Late)
+    finished_at_ms
+        .filter(|at| *at >= started_at_ms && now_ms.saturating_sub(*at) <= FRESH_MS)
+        .ok_or(NotSent::Late)
+}
+
+async fn read_and_keep(
+    opened: Opened,
+    turn: Turn,
+    may: Result<Allowed, NotSent>,
+    named: Vec<String>,
+    at_once: Arc<Semaphore>,
+) -> Sent {
+    let allowed = match may {
+        Ok(allowed) => allowed,
+        Err(why) => return Sent::nothing(&named, why),
+    };
+    let Ok(Ok(place)) = timeout(READS_WITHIN, at_once.acquire_owned()).await else {
+        return Sent::nothing(&named, NotSent::Slow);
+    };
+    let until = Instant::now() + READS_WITHIN;
+    let (done, mut read) = mpsc::unbounded_channel();
+    tokio::task::spawn_blocking({
+        let (opened, named) = (opened.clone(), named.clone());
+        move || {
+            // Until this ends, also where a disk does not answer in time.
+            let _place = place;
+            let places = Places::of(&allowed);
+            for path in &named {
+                if Instant::now() >= until {
+                    return;
+                }
+                let staged = match &places {
+                    Some(places) => stage(&opened, places, path, allowed.finished_at_ms, until),
+                    None => Err(NotSent::Failed),
+                };
+                if done.send(staged).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let mut sent = Sent::default();
+    for (nth, path) in named.iter().enumerate() {
+        let staged = timeout_at(until.into(), read.recv()).await;
+        let kept = match staged.ok().flatten().unwrap_or(Err(NotSent::Slow)) {
+            Ok(staged) => keep(&opened, &turn, (nth, path), staged).await,
+            Err(why) => Err(why),
+        };
+        sent.add(path, kept);
+    }
+    sent
+}
+
+fn stage(
+    opened: &Opened,
+    places: &Places,
+    path: &str,
+    finished_at_ms: i64,
+    until: Instant,
+) -> Result<Staged, NotSent> {
+    let file = places.find(path)?.open(places, finished_at_ms)?;
+    let staged = opened.stage(file, until).map_err(|_| NotSent::Failed)?;
+    staged.ok_or(NotSent::Slow)
 }
 
 async fn keep(
     opened: &Opened,
     turn: &Turn,
-    places: &Places,
-    path: &str,
-    (nth, finished_at_ms, until): (usize, i64, Instant),
+    (nth, path): (usize, &str),
+    staged: Staged,
 ) -> Result<AttachmentId, NotSent> {
-    let found = places.find(path)?;
-    let never = places.never.clone();
-    let file = tokio::task::spawn_blocking(move || found.open(&never, finished_at_ms));
-    // A disk that does not answer holds nothing up but its own thread.
-    let file = tokio::time::timeout_at(until.into(), file)
-        .await
-        .map_err(|_| NotSent::Slow)?
-        .map_err(|_| NotSent::Failed)??;
     let client_id = ClientId::new(format!("{}-file-{nth}", turn.client_id.as_str()))
         .map_err(|_| NotSent::Failed)?;
-    let kept = opened
-        .keep_file(turn, shown(path), client_id, file, until)
-        .await
-        .map_err(|_| NotSent::Failed)?;
-    match kept {
-        None => Err(NotSent::Slow),
-        Some(Decided::Done(attachment)) => Ok(attachment),
-        Some(_) => Err(NotSent::Failed),
+    match opened.keep_file(turn, shown(path), client_id, staged).await {
+        Ok(Decided::Done(attachment)) => Ok(attachment),
+        _ => Err(NotSent::Failed),
     }
 }
 
 /// The file's own name, which is all the person is told of its path.
 fn shown(path: &str) -> String {
     let name = Path::new(path).file_name().and_then(|name| name.to_str());
-    name.unwrap_or("a file without a name").to_owned()
+    let name = name.unwrap_or("a file without a name");
+    cut(name, MAX_FILE_NAME_BYTES).0.to_owned()
 }
 
 /// Where an agent's files for its person may be.
 struct Places {
-    places: Vec<Place>,
-    /// Folders nothing is taken from, wherever they are: Dure's home and the
-    /// person's.
-    never: Vec<FileId>,
-}
-
-/// A folder files may be in, by its real path and the one it is known by:
-/// on macOS `/tmp` is a link to `/private/tmp`.
-struct Place {
-    root: PathBuf,
-    known_as: PathBuf,
-    temporary: bool,
+    working: Option<PathBuf>,
+    /// The folders for temporary files. Others can put things in some, such
+    /// as the shared `/tmp`.
+    temporary: Vec<PathBuf>,
+    /// The person's home folder: no place, though one may be in it.
+    home: FileId,
+    /// Nothing in it is sent, wherever it is.
+    dure_home: FileId,
 }
 
 /// A path in one of the places, before the disk is asked about it.
 #[derive(Debug, Eq, PartialEq)]
 struct Found {
-    root: PathBuf,
-    relative: PathBuf,
-    temporary: bool,
+    path: PathBuf,
+    /// How deep its place is below `/`.
+    place: usize,
+    /// The same of the temporary folder it is in.
+    temporary: Option<usize>,
+}
+
+/// `path` by the name that goes through none of the links macOS keeps at `/`.
+fn real(path: &Path) -> PathBuf {
+    let linked =
+        cfg!(target_os = "macos") && (path.starts_with("/tmp") || path.starts_with("/var"));
+    match path.strip_prefix("/") {
+        Ok(below) if linked => Path::new("/private").join(below),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// How many folders below `/` it is.
+fn depth(path: &Path) -> usize {
+    path.components().count().saturating_sub(1)
 }
 
 impl Places {
-    fn of(
-        working: Option<PathBuf>,
-        temporary: Vec<PathBuf>,
-        home: Option<&Path>,
+    /// None where the home folders can't be read: then nothing says what is
+    /// in them.
+    fn of(allowed: &Allowed) -> Option<Self> {
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+        let temporary = [std::env::temp_dir(), PathBuf::from("/tmp")];
+        Self::among(
+            allowed.working.as_deref(),
+            &temporary,
+            Path::new(&home),
+            &allowed.dure_home,
+        )
+    }
+
+    fn among(
+        working: Option<&Path>,
+        temporary: &[PathBuf],
+        home: &Path,
         dure_home: &Path,
     ) -> Option<Self> {
-        // Without knowing where these are, nothing says what is in them.
-        let home = std::fs::canonicalize(home?).ok()?;
-        let dure_home = std::fs::canonicalize(dure_home).ok()?;
-        let never = [&home, &dure_home]
-            .into_iter()
-            .map(|folder| Some(Entry::at(folder).ok()?.id()))
-            .collect::<Option<Vec<_>>>()?;
-        let named = working.into_iter().map(|folder| (folder, false));
-        let named = named.chain(temporary.into_iter().map(|folder| (folder, true)));
-        let places = named
-            .filter_map(|(known_as, temporary)| {
-                let root = std::fs::canonicalize(&known_as).ok()?;
-                // A working folder that holds the home folder is no work's.
-                let all = !temporary && home.starts_with(&root);
-                (!all && !root.starts_with(&dure_home)).then_some(Place {
-                    root,
-                    known_as,
-                    temporary,
-                })
-            })
-            .collect();
-        Some(Self { places, never })
+        let in_full = std::fs::canonicalize(home).ok()?;
+        // A working folder that holds the home folder is no work's.
+        let working = working.map(real).filter(|folder| {
+            folder.is_absolute() && !in_full.starts_with(folder) && !real(home).starts_with(folder)
+        });
+        Some(Self {
+            working,
+            temporary: temporary.iter().map(|folder| real(folder)).collect(),
+            home: Entry::behind(home).ok()?.id(),
+            dure_home: Entry::behind(dure_home).ok()?.id(),
+        })
     }
 
     /// Which place `path` is in, by its words alone.
     fn find(&self, path: &str) -> Result<Found, NotSent> {
         let path = Path::new(path);
-        let path = path.strip_prefix(".").unwrap_or(path);
-        let below = |place: &Place| {
-            if path.is_relative() {
-                return (!place.temporary).then(|| path.to_path_buf());
-            }
-            let known = [&place.known_as, &place.root];
-            let below = known.iter().find_map(|root| path.strip_prefix(root).ok());
-            below.map(Path::to_path_buf)
+        let path = if path.is_absolute() {
+            real(path)
+        } else {
+            let working = self.working.as_ref().ok_or(NotSent::Outside)?;
+            working.join(path)
         };
-        let (place, relative) = self
-            .places
-            .iter()
-            .filter_map(|place| Some((place, below(place)?)))
-            .max_by_key(|(place, _)| place.root.components().count())
-            .ok_or(NotSent::Outside)?;
-        for part in relative.components() {
-            match part {
-                Component::Normal(name) if name.as_encoded_bytes().starts_with(b".") => {
-                    return Err(NotSent::Hidden);
-                }
-                Component::Normal(_) => {}
-                _ => return Err(NotSent::Outside),
-            }
+        let up = |part: Component<'_>| matches!(part, Component::ParentDir);
+        if path.components().any(up) {
+            return Err(NotSent::Outside);
         }
-        if relative.as_os_str().is_empty() {
+        let place = self
+            .working
+            .iter()
+            .chain(&self.temporary)
+            .filter(|place| path.starts_with(place))
+            .max_by_key(|place| depth(place))
+            .ok_or(NotSent::Outside)?;
+        let below = path.strip_prefix(place).map_err(|_| NotSent::Outside)?;
+        let hidden = |part: Component<'_>| part.as_os_str().as_encoded_bytes().starts_with(b".");
+        if below.components().any(hidden) {
+            return Err(NotSent::Hidden);
+        }
+        if below.as_os_str().is_empty() {
             return Err(NotSent::NotPlain);
         }
+        let temporary = self.temporary.iter();
+        let temporary = temporary.filter(|folder| path.starts_with(folder));
         Ok(Found {
-            root: place.root.clone(),
-            relative,
-            temporary: place.temporary,
+            place: depth(place),
+            temporary: temporary.map(|folder| depth(folder)).max(),
+            path,
         })
     }
 }
 
 impl Found {
-    /// Opens it, as every folder on the way stands open.
-    fn open(&self, never: &[FileId], finished_at_ms: i64) -> Result<File, NotSent> {
-        let refused = || io::Error::from(io::ErrorKind::PermissionDenied);
-        // A temporary folder others can put things in, such as the shared
-        // `/tmp`, has one of this account's own first.
-        let own = Cell::new(!self.temporary);
+    /// Opens it, and judges every folder on the way as it stands open.
+    fn open(&self, places: &Places, finished_at_ms: i64) -> Result<File, NotSent> {
+        let why = Cell::new(None);
+        let refuse = |not_sent| {
+            why.set(Some(not_sent));
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        // In a temporary folder others can put things in, one of this
+        // account's own comes first.
+        let own = Cell::new(self.temporary.is_none());
         let judge = |depth: usize, folder: &Entry| {
-            if never.contains(&folder.id()) {
-                return Err(refused());
+            if folder.id() == places.dure_home {
+                return refuse(NotSent::Dures);
             }
-            if !own.get() {
+            if depth >= self.place && folder.id() == places.home {
+                return refuse(NotSent::Outside);
+            }
+            if !own.get() && self.temporary.is_some_and(|temporary| depth >= temporary) {
                 own.set(folder.is_this_accounts() && !folder.others_may_write());
-                if depth > 0 && !own.get() {
-                    return Err(refused());
+                if !own.get() && self.temporary != Some(depth) {
+                    return refuse(NotSent::Shared);
                 }
             }
             Ok(())
         };
-        let file =
-            open_owned_file_judged(&self.root, &self.relative, judge).map_err(
-                |error| match error.kind() {
-                    io::ErrorKind::NotFound => NotSent::Missing,
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput => {
-                        NotSent::NotPlain
-                    }
-                    _ => NotSent::Failed,
-                },
-            )?;
+        let root = Path::new("/");
+        let below = self.path.strip_prefix(root).map_err(|_| NotSent::Outside)?;
+        let file = open_owned_file_judged(root, below, judge);
+        let file = file.map_err(|error| match (why.get(), error.kind()) {
+            (Some(why), _) => why,
+            (None, io::ErrorKind::NotFound) => NotSent::Missing,
+            (None, io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput) => {
+                NotSent::NotPlain
+            }
+            _ => NotSent::Failed,
+        })?;
+        if !own.get() {
+            return Err(NotSent::Shared);
+        }
         let entry = Entry::of(&file).map_err(|_| NotSent::Failed)?;
-        // A second name can be another file's, from where nothing is sent.
-        if !own.get() || entry.links() != 1 {
+        // A second name can be that of a file from where nothing is sent.
+        if entry.links() != 1 {
             return Err(NotSent::NotPlain);
         }
         let written = entry.metadata().modified().ok();
@@ -340,11 +512,18 @@ impl Found {
         if written.is_none_or(|at| at > finished_at_ms.saturating_add(WRITTEN_WITHIN_MS)) {
             return Err(NotSent::Changed);
         }
-        match entry.metadata().len() {
-            0 => Err(NotSent::Empty),
-            bytes if bytes > MAX_FILE_BYTES => Err(NotSent::TooLarge),
-            _ => Ok(file),
+        let bytes = entry.metadata().len();
+        if bytes == 0 {
+            return Err(NotSent::Empty);
         }
+        if bytes > MAX_FILE_BYTES {
+            return Err(NotSent::TooLarge);
+        }
+        let name = self.path.file_name().and_then(|name| name.to_str());
+        if name.is_none_or(|name| check_named(name, bytes).is_err()) {
+            return Err(NotSent::Named);
+        }
+        Ok(file)
     }
 }
 
@@ -357,7 +536,7 @@ mod tests {
     /// A person's home, Dure's home in it, a project and a shared temporary
     /// folder.
     struct Computer {
-        base: tempfile::TempDir,
+        _base: tempfile::TempDir,
         root: PathBuf,
     }
 
@@ -370,7 +549,7 @@ mod tests {
             }
             mode(&root.join("shared"), 0o1777);
             mode(&root.join("shared/mine"), 0o700);
-            Self { base, root }
+            Self { _base: base, root }
         }
 
         fn path(&self, path: &str) -> PathBuf {
@@ -383,13 +562,10 @@ mod tests {
         }
 
         fn places(&self, working: &str) -> Places {
-            Places::of(
-                Some(self.path(working)),
-                vec![self.path("shared")],
-                Some(&self.path("home")),
-                &self.path("home/dure"),
-            )
-            .unwrap()
+            let working = self.path(working);
+            let shared = [self.path("shared")];
+            let (home, dure_home) = (self.path("home"), self.path("home/dure"));
+            Places::among(Some(&working), &shared, &home, &dure_home).unwrap()
         }
 
         fn open(&self, path: &str) -> Result<(), NotSent> {
@@ -402,7 +578,7 @@ mod tests {
     }
 
     fn open(places: &Places, path: &str) -> Result<(), NotSent> {
-        places.find(path)?.open(&places.never, i64::MAX).map(|_| ())
+        places.find(path)?.open(places, i64::MAX).map(|_| ())
     }
 
     #[test]
@@ -415,8 +591,11 @@ mod tests {
         let temporary = computer.write("shared/mine/chart.png");
         assert_eq!(computer.open(&temporary), Ok(()));
         assert_eq!(computer.open("out/none.png"), Err(NotSent::Missing));
+        assert_eq!(computer.open("out"), Err(NotSent::NotPlain));
         fs::write(computer.path("home/project/empty"), "").unwrap();
         assert_eq!(computer.open("empty"), Err(NotSent::Empty));
+        computer.write("home/project/a:b.png");
+        assert_eq!(computer.open("a:b.png"), Err(NotSent::Named));
         let large = File::create(computer.path("home/project/large")).unwrap();
         large.set_len(MAX_FILE_BYTES + 1).unwrap();
         assert_eq!(computer.open("large"), Err(NotSent::TooLarge));
@@ -424,14 +603,14 @@ mod tests {
 
     #[test]
     fn a_cloud_agent_and_an_old_answer_have_no_file_read() {
-        assert_eq!(first_read_here(false, Some(20), 10), Ok(20));
-        assert_eq!(
-            first_read_here(true, Some(20), 10),
-            Err(NotSent::AnotherComputer)
-        );
-        // It ended before this backend started, or nothing says when.
-        assert_eq!(first_read_here(false, Some(9), 10), Err(NotSent::Late));
-        assert_eq!(first_read_here(false, None, 10), Err(NotSent::Late));
+        assert_eq!(first_read_here(false, Some(20), 10, 30), Ok(20));
+        let cloud = first_read_here(true, Some(20), 10, 30);
+        assert_eq!(cloud, Err(NotSent::AnotherComputer));
+        // It ended before this backend started, long ago, or at no known time.
+        for (finished, now) in [(Some(9), 30), (Some(20), 21 + FRESH_MS), (None, 30)] {
+            let old = first_read_here(false, finished, 10, now);
+            assert_eq!(old, Err(NotSent::Late), "{finished:?} {now}");
+        }
     }
 
     #[test]
@@ -446,11 +625,8 @@ mod tests {
             "out/../../notes.txt",
             "/etc/passwd",
         ] {
-            assert_eq!(
-                computer.places("home/project").find(path),
-                Err(NotSent::Outside),
-                "{path}"
-            );
+            let found = computer.places("home/project").find(path);
+            assert_eq!(found, Err(NotSent::Outside), "{path}");
         }
     }
 
@@ -468,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_part_and_dures_home_are_never_sent() {
+    fn a_hidden_part_is_never_sent() {
         let computer = Computer::new();
         fs::create_dir_all(computer.path("home/project/.git")).unwrap();
         computer.write("home/project/.env");
@@ -481,22 +657,23 @@ mod tests {
         computer.write("home/project/.worktrees/chart/chart.png");
         let worktree = computer.places("home/project/.worktrees/chart");
         assert_eq!(open(&worktree, "chart.png"), Ok(()));
-        // As the working folder, and inside it.
+    }
+
+    #[test]
+    fn nothing_in_dures_home_is_sent_from_any_place() {
+        let computer = Computer::new();
+        fs::create_dir_all(computer.path("home/dure/agent")).unwrap();
         computer.write("home/dure/store.db");
-        let dure = computer.places("home/dure");
-        assert_eq!(open(&dure, "store.db"), Err(NotSent::Outside));
-        fs::create_dir_all(computer.path("home/project/state")).unwrap();
-        let kept = computer.write("home/project/state/store.db");
-        let inside = Places::of(
-            Some(computer.path("home/project")),
-            Vec::new(),
-            Some(&computer.path("home")),
-            &computer.path("home/project/state"),
-        )
-        .unwrap();
-        for path in ["state/store.db", &kept] {
-            assert_eq!(open(&inside, path), Err(NotSent::NotPlain));
+        computer.write("home/dure/agent/store.db");
+        for working in ["home/dure", "home/dure/agent"] {
+            let places = computer.places(working);
+            assert_eq!(open(&places, "store.db"), Err(NotSent::Dures), "{working}");
         }
+        let mut around = computer.places("home/project");
+        around.working = Some(computer.path("home"));
+        around.home = Entry::at(&computer.path("shared")).unwrap().id();
+        let below = open(&around, "dure/store.db");
+        assert_eq!(below, Err(NotSent::Dures));
     }
 
     #[test]
@@ -506,8 +683,27 @@ mod tests {
         symlink(&secret, computer.path("home/project/link.txt")).unwrap();
         symlink(computer.path("home"), computer.path("home/project/up")).unwrap();
         fs::hard_link(&secret, computer.path("home/project/second.txt")).unwrap();
-        for path in ["link.txt", "up/notes.txt", "second.txt", "out"] {
+        for path in ["link.txt", "up/notes.txt", "second.txt"] {
             assert_eq!(computer.open(path), Err(NotSent::NotPlain), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_link_put_where_the_working_folder_or_one_above_it_was_is_not_followed() {
+        let computer = Computer::new();
+        fs::create_dir_all(computer.path("home/keys/out")).unwrap();
+        computer.write("home/keys/id");
+        computer.write("home/keys/out/id");
+        for (working, swapped) in [
+            ("home/project", "home/project"),
+            ("home/work/out", "home/work"),
+        ] {
+            fs::create_dir_all(computer.path(working)).unwrap();
+            let places = computer.places(working);
+            fs::rename(computer.path(swapped), computer.path("home/before")).unwrap();
+            symlink(computer.path("home/keys"), computer.path(swapped)).unwrap();
+            assert_eq!(open(&places, "id"), Err(NotSent::NotPlain), "{working}");
+            fs::remove_dir_all(computer.path("home/before")).unwrap();
         }
     }
 
@@ -515,40 +711,42 @@ mod tests {
     fn a_shared_temporary_folder_needs_a_folder_nobody_else_writes_to() {
         let computer = Computer::new();
         let loose = computer.write("shared/chart.png");
-        assert_eq!(computer.open(&loose), Err(NotSent::NotPlain));
+        assert_eq!(computer.open(&loose), Err(NotSent::Shared));
         fs::create_dir_all(computer.path("shared/open/inner")).unwrap();
-        let open_to_all = computer.write("shared/open/inner/chart.png");
+        let inner = computer.write("shared/open/inner/chart.png");
         for (bits, expected) in [
-            (0o777, Err(NotSent::NotPlain)),
-            (0o770, Err(NotSent::NotPlain)),
+            (0o777, Err(NotSent::Shared)),
+            (0o770, Err(NotSent::Shared)),
             (0o755, Ok(())),
         ] {
             mode(&computer.path("shared/open"), bits);
-            assert_eq!(computer.open(&open_to_all), expected, "{bits:o}");
+            assert_eq!(computer.open(&inner), expected, "{bits:o}");
+            // The same for an agent that works there.
+            let places = computer.places("shared/open/inner");
+            assert_eq!(open(&places, "chart.png"), expected, "{bits:o}");
         }
+        let places = computer.places("shared");
+        assert_eq!(open(&places, "chart.png"), Err(NotSent::Shared));
         // This account's own temporary folder, as `$TMPDIR` is on macOS.
         mode(&computer.path("shared"), 0o700);
         assert_eq!(computer.open(&loose), Ok(()));
     }
 
     #[test]
-    fn both_names_of_a_folder_that_is_a_link_itself_are_taken() {
+    fn both_names_of_the_shared_temporary_folder_are_one() {
         let computer = Computer::new();
-        let known_as = computer.path("tmp");
-        symlink(computer.path("shared"), &known_as).unwrap();
-        computer.write("shared/mine/chart.png");
-        let places = Places::of(
-            None,
-            vec![known_as.clone()],
-            Some(&computer.path("home")),
-            &computer.path("home/dure"),
-        )
-        .unwrap();
-        for root in [known_as, computer.path("shared")] {
-            let path = root.join("mine/chart.png");
-            assert_eq!(open(&places, path.to_str().unwrap()), Ok(()), "{path:?}");
-        }
-        assert_eq!(open(&places, "mine/chart.png"), Err(NotSent::Outside));
+        let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        let shared = [PathBuf::from("/tmp")];
+        let places = Places::among(None, &shared, &home, &dure_home).unwrap();
+        let on_macos = cfg!(target_os = "macos");
+        let expected = if on_macos {
+            "/private/tmp/a/b"
+        } else {
+            "/tmp/a/b"
+        };
+        assert_eq!(places.find("/tmp/a/b").unwrap().path, Path::new(expected));
+        assert_eq!(places.find("/private/tmp/a/b").is_ok(), on_macos);
+        assert_eq!(places.find("/tmp"), Err(NotSent::NotPlain));
     }
 
     #[test]
@@ -560,11 +758,29 @@ mod tests {
         let written = i64::try_from(written.unwrap().as_millis()).unwrap();
         let places = computer.places("home/project");
         let found = places.find("chart.png").unwrap();
-        assert!(found.open(&places.never, written).is_ok());
-        assert_eq!(
-            found.open(&places.never, written - 60_000).map(|_| ()),
-            Err(NotSent::Changed)
-        );
-        drop(computer.base);
+        assert!(found.open(&places, written).is_ok());
+        let before = found.open(&places, written - 60_000).map(|_| ());
+        assert_eq!(before, Err(NotSent::Changed));
+    }
+
+    #[tokio::test]
+    async fn an_answers_files_are_read_once_until_it_is_posted() {
+        let reads = Reads::default();
+        let times = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let read = |times: &Arc<std::sync::atomic::AtomicUsize>| {
+            let times = Arc::clone(times);
+            async move {
+                times.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Sent::default()
+            }
+        };
+        for _ in 0..2 {
+            let mut result = reads.begin("answer", None, read(&times));
+            result.wait_for(Option::is_some).await.unwrap();
+        }
+        assert!(reads.begun("answer").is_some());
+        assert_eq!(times.load(std::sync::atomic::Ordering::SeqCst), 1);
+        reads.forget("answer");
+        assert!(reads.begun("answer").is_none());
     }
 }
