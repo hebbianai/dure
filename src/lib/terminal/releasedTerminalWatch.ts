@@ -58,7 +58,6 @@ async function follow(
 		sshHosts: request.sshHosts(),
 		signal,
 		isCurrent: () => !signal.aborted,
-		// Its first frame says which events were there before.
 		requireInitialViewportFrame: true,
 	});
 	let cursor = createTerminalViewportEventCursor();
@@ -68,11 +67,15 @@ async function follow(
 		if (carrier.kind === "terminal") {
 			const { terminalEpoch, body } = carrier.decoded.record;
 			if (body.case === "viewportFrame") {
-				cursor = observeTerminalViewportEventHighWater(
-					cursor,
-					terminalEpoch,
-					body.value.throughEventId,
-				);
+				// The first frame says which events were there before. The one that
+				// comes with the exit can be older than the last event.
+				if (cursor.terminalEpoch === null) {
+					cursor = observeTerminalViewportEventHighWater(
+						cursor,
+						terminalEpoch,
+						body.value.throughEventId,
+					);
+				}
 				if (body.value.title !== undefined) request.onTitle(body.value.title);
 			} else if (body.case === "event") {
 				const next = reduceTerminalViewportEvent(

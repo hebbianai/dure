@@ -11,7 +11,11 @@ import {
 	getHmuxPaneHealth,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS } from "@/lib/terminal/structuredTerminalRecordAdapter";
-import { hmuxManagedBinding, remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import {
+	hmuxManagedBinding,
+	hmuxStandaloneBinding,
+	remoteHmuxStandaloneBinding,
+} from "@/lib/terminal/terminalBinding";
 import { hmuxSessionSummaryFixture, stopFenceFixture } from "@/test/agentFixtures";
 import {
 	invokePaneAction,
@@ -2347,6 +2351,51 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(onExit).toHaveBeenCalledWith(
 			expect.objectContaining({ exitCode: 3, reason: "complete" }),
 		);
+	});
+
+	it("shows once what a free terminal said last when it ended unseen", async () => {
+		const free = hmuxStandaloneBinding("session-ended", "workspace-a");
+		const onExit = vi.fn();
+		const props = {
+			sessionId: "session-ended",
+			binding: free,
+			onHmuxSessionExit: onExit,
+		};
+		const onRecords = installAttachMock();
+		mocks.workspaceActive = false;
+		const hidden = renderTerminalView(props);
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+		await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+		await deliverRecord(
+			onRecords[0],
+			new TextEncoder().encode(
+				JSON.stringify({
+					kind: "control",
+					body: { kind: "exit", payload: { exit_code: 3 } },
+				}),
+			),
+		);
+		await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+		hidden.unmount();
+
+		mocks.workspaceActive = true;
+		const shown = renderTerminalView(props);
+		await waitFor(() =>
+			expect(visibleTerminalText(shown.container)).toContain("disk full"),
+		);
+		expect(mocks.attach).toHaveBeenCalledOnce();
+		expect(onExit).toHaveBeenCalledTimes(2);
+		expect(onExit).toHaveBeenLastCalledWith(
+			expect.objectContaining({ exitCode: 3 }),
+		);
+		expect(shown.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+		expect(mocks.send).not.toHaveBeenCalled();
+		shown.unmount();
+
+		// Seen once, the pane asks its Host again and offers what it offers for
+		// any ended session.
+		renderTerminalView(props);
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
 	});
 
 	it("drops retired attachment callbacks and a pre-resize projection even when canonical state advanced", async () => {

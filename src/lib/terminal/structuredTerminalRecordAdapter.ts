@@ -31,6 +31,10 @@ import {
 	type HmuxPaneBindingV1,
 	isRemoteHmuxPaneBinding,
 } from "@/lib/terminal/terminalBinding";
+import {
+	keepUnseenTerminalEnd,
+	unseenTerminalEnds,
+} from "@/lib/terminal/unseenTerminalEnds";
 import type { SshHostConfig } from "@/types";
 import { terminalInputLatency } from "./interaction/terminalInputLatency";
 import { readTimedTerminalRecord } from "./qa/terminalDeliveryTiming";
@@ -100,9 +104,40 @@ export async function attachStructuredTerminalRecords(
 	request: StructuredTerminalRecordAttachRequest,
 ): Promise<StructuredTerminalRecordAttachment> {
 	requireCurrentAttachment(request);
-	const decoder = createStructuredTerminalCarrierDecoder();
 	let deliveryStarted = false;
 	let receipt: HmuxStructuredTerminalAttachReceipt;
+	const { access, binding } = request;
+	const unseen = access === "hidden" || access === "alerts";
+	const endKey =
+		binding.runtime === "hmux_standalone_v1" && (unseen || access === "writer")
+			? structuredTerminalAttachmentKey(binding)
+			: undefined;
+	const end = endKey && unseenTerminalEnds.get(endKey);
+	if (end) {
+		return {
+			...end.receipt,
+			startDelivery: () => {
+				if (deliveryStarted) return [];
+				requireCurrentAttachment(request);
+				deliveryStarted = true;
+				// Only a writer is on screen. Once seen, the end is over.
+				if (!unseen) unseenTerminalEnds.delete(endKey);
+				return end.records;
+			},
+			readRecord: () =>
+				Promise.reject(new StructuredTerminalAttachRetiredError()),
+		};
+	}
+	const carrier = createStructuredTerminalCarrierDecoder();
+	const keepEnd =
+		endKey && unseen ? keepUnseenTerminalEnd(endKey, () => receipt) : undefined;
+	const decoder = {
+		push(raw: ArrayBuffer) {
+			const record = carrier.push(raw);
+			if (record) keepEnd?.(record);
+			return record;
+		},
+	};
 	if (!isRemoteHmuxPaneBinding(request.binding)) {
 		request.onNativeAttachStarted?.();
 		receipt = await hmux.attachStructuredTerminal({
