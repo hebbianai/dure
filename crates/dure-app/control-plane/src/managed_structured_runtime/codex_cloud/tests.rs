@@ -767,11 +767,12 @@ async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
         .await
         .unwrap();
     let (branch, commit) = (cloud::result_branch(&binding), "a".repeat(40));
-    let answer = AgentTimelineItemBodyV1::Message {
+    // The last answer counts when an earlier one named a commit too.
+    let answers = [&"b".repeat(40), &commit].map(|commit| AgentTimelineItemBodyV1::Message {
         role: AgentTimelineMessageRoleV1::Assistant,
         markdown: format!("Done.\n\nBranch `{branch}` at `{commit}`"),
-    };
-    append(&journal, &turn, [answer]).await.unwrap();
+    });
+    append(&journal, &turn, answers).await.unwrap();
     close_interrupted(&journal, &binding, &turn, None, "Dure restarted.")
         .await
         .unwrap();

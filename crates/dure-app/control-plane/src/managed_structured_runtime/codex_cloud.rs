@@ -494,14 +494,18 @@ pub(super) async fn close_interrupted(
         .rows
         .iter()
         .filter(|row| row.item.turn_id.as_ref() == Some(&turn.turn_id))
-        .find_map(|row| match &row.item.body {
+        .filter_map(|row| match &row.item.body {
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::Assistant,
                 markdown,
-            } => result::named_commit(markdown, &branch),
+            } => Some((
+                row.cursor.sequence,
+                result::named_commit(markdown, &branch)?,
+            )),
             _ => None,
-        });
-    let Some(commit) = pushed else {
+        })
+        .max_by_key(|(sequence, _)| *sequence);
+    let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
         return lost_client(journal, turn, input, cause, resumable).await;
     };
