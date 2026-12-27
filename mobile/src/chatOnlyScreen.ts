@@ -67,6 +67,8 @@ interface ChatOnlyController {
 
 /** What the person did on questions' cards, by conversation, while the app runs. */
 const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
+/** The account Dure chose for a started agent, by conversation, while the app runs. */
+const launches = new Map<string, NonNullable<PersonalTalk["launch"]>>();
 
 function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { source, row } = talk;
@@ -75,6 +77,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { hubId } = placeOf(source.id);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
+  if (talk.launch) launches.set(talk.key, talk.launch);
   const view = createTalkView({
     row,
     computer: source.label,
@@ -95,6 +98,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
       return hub.personalAnswers ? undefined : { why: "talk.question.update" };
     },
     questionDrafts: drafts,
+    launch: launches.get(talk.key),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),

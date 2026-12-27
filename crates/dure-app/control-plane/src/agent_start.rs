@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, ProviderCredentialProfileStore,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -347,7 +348,7 @@ pub(crate) async fn start(
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
-    let planned = crate::agent_spawn_preview::preview_agent_spawn_at(
+    let mut planned = crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
@@ -358,6 +359,9 @@ pub(crate) async fn start(
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
     drop(names);
+    if matches!(source, Source::Phone) {
+        name_account(state, &receipt.plan.request, &mut planned).await;
+    }
     if incoming.prepare_only {
         let mut result = planned;
         result["place"] = place_projection(&receipt, project.root());
@@ -470,6 +474,35 @@ pub(crate) async fn start(
         }
     }
     Ok(result)
+}
+
+/// The phone knows accounts only by the names its offer gave, so the notice of
+/// an account Dure chose carries that name. The start stands without one.
+async fn name_account(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewRequestV1,
+    planned: &mut Value,
+) {
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation,
+    } = &request.execution_profile
+    else {
+        return;
+    };
+    if planned["accountNotice"].is_null() {
+        return;
+    }
+    let names = state
+        .store
+        .provider_account_names(&request.provider_id)
+        .await
+        .unwrap_or_default();
+    let name = names
+        .iter()
+        .find(|name| Some(&name.credential_generation) == credential_generation.as_ref())
+        .map_or(reference_id, |name| &name.name);
+    planned["accountNotice"]["name"] = json!(name);
 }
 
 /// Only an agent on another computer sends a parent client, in any place.

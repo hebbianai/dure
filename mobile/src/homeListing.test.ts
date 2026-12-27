@@ -76,6 +76,7 @@ it.each([
 	const result = {
 		receipt: { state: "prompt_delivery_uncertain", plan: { agentId: "agent-1", request: { agentName: "Build" } } },
 		conversation: { conversation: "cnv-old", seq: 3 },
+		accountNotice: { reason: "planned", name: "Home" },
 	} as unknown as NewResult;
 	try {
 		const started = home.started(id, result);
@@ -84,6 +85,7 @@ it.each([
 				key: recentKey(id, "cnv-old"),
 				source: { id, label: "Laptop" },
 				row: { conversation: "cnv-old", with: [{ agentId: "agent-1", name: "Build" }] },
+				launch: { seq: 3, notice: { reason: "planned", name: "Home" } },
 			});
 		else await expect(started).rejects.toThrow("could not be read yet");
 		expect(command).toHaveBeenCalledExactlyOnceWith(id, { do: "open", agentId: "agent-1" });

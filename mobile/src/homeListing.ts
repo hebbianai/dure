@@ -234,7 +234,9 @@ export function createHomeListing(
 				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
 			if ("problem" in found) throw new Error("The new conversation could not be read yet");
 			first = startedTalk(found.key, state().lastConversation, inbox.sources());
-			return found;
+			const notice = result.accountNotice;
+			const seq = result.conversation?.seq;
+			return seq === undefined || notice?.name === undefined ? found : { ...found, launch: { seq, notice } };
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
