@@ -12,8 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isRecordedVerification, isReleaseTag, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
+import { isRecordedVerification, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
+import { isReleaseTag } from "./release-version.mjs";
 
 // The run that reserved a tag was created before the tag commit, at most as long
 // before it as a workflow run can last. GitHub lists at most 1000 runs for a
