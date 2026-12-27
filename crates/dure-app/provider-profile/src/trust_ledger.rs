@@ -1,10 +1,9 @@
 //! The entries Dure itself added to a provider's trusted folders, so that it
 //! can take back those and never one the person made.
 
-use crate::platform::{ledger_id, new_ledger, private_folders};
+use crate::platform::ledger_id;
 use dure_private_files::Entry;
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -129,17 +128,7 @@ impl TrustLedger {
 
     pub(crate) fn open(dure_home: &Path) -> Result<Self, String> {
         let path = path(dure_home);
-        let failed = |error: std::io::Error| format!("the trust ledger can't be made: {error}");
-        private_folders(path.parent().ok_or("the trust ledger has no folder")?).map_err(failed)?;
-        let _lock = file(&path).lock(LEDGER_WAIT)?;
-        if !path.try_exists().map_err(failed)? {
-            // Under the lock, so a leftover is from a write that was cut off.
-            let new = path.with_extension("new");
-            let mut empty = new_ledger(&new).map_err(failed)?;
-            empty.write_all(b"{\"entries\": []}\n").map_err(failed)?;
-            empty.sync_all().map_err(failed)?;
-            std::fs::rename(&new, &path).map_err(failed)?;
-        }
+        let _lock = file(&path).lock_or_make(LEDGER_WAIT, b"{\"entries\": []}\n")?;
         Ok(Self { path, _lock })
     }
 

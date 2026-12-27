@@ -129,6 +129,7 @@ fn someone_who_waits_is_answered_hello_and_their_reveal_and_nothing_else() {
     let general = || conversation("general");
     let search = |conversation| Query::Search {
         text: "plans".to_string(),
+        kinds: Vec::new(),
         conversation,
         before: None,
         limit: 10,

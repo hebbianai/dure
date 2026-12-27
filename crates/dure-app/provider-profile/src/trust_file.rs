@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use fs2::FileExt;
 use serde_json::Value;
 
+use crate::platform::{new_private_file, private_folders};
+
 use super::{
     FaultInjection, OverlayTransaction, atomic_replace_regular_file, read_settings_file,
     require_owned_real_directory,
@@ -135,6 +137,24 @@ impl TrustFile<'_> {
             .map_err(|error| error.to_string())?;
         lock_until(&lock, Instant::now() + lock_wait)
             .map_err(|error| format!("{name} are in use: {error}"))?;
+        Ok(lock)
+    }
+
+    /// `lock` for a file of Dure's own, which is made with `empty` in it where
+    /// there is none.
+    pub(crate) fn lock_or_make(self, lock_wait: Duration, empty: &[u8]) -> Result<File, String> {
+        let Self { path, name, .. } = self;
+        let failed = |error: std::io::Error| format!("{name} can't be made: {error}");
+        private_folders(path.parent().ok_or(format!("{name} have no folder"))?).map_err(failed)?;
+        let lock = self.lock(lock_wait)?;
+        if !path.try_exists().map_err(failed)? {
+            // Under the lock, so a leftover is from a write that was cut off.
+            let new = path.with_extension("new");
+            let mut file = new_private_file(&new).map_err(failed)?;
+            file.write_all(empty).map_err(failed)?;
+            file.sync_all().map_err(failed)?;
+            std::fs::rename(&new, path).map_err(failed)?;
+        }
         Ok(lock)
     }
 

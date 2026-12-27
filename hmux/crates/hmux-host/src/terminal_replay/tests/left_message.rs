@@ -129,6 +129,25 @@ fn text_that_comes_after_the_message_was_taken_is_left_alone() {
     assert!(!replay.input_reserved_for_person());
 }
 
+/// What the person types at the emptied prompt is theirs: once they erase it,
+/// it holds nobody, even before the program has drawn that.
+#[test]
+fn text_the_person_typed_after_the_message_and_erased_holds_nobody() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, EMPTY);
+    replay.record_controller_key_input();
+    types(&mut replay, "2");
+    shows(&mut replay, &["2"]);
+    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Unsettled)
+        .unwrap();
+    assert!(!replay.message_left_on_line());
+    assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+}
+
 #[test]
 fn an_enter_that_may_answer_something_else_is_not_written() {
     let mut key = left_on_the_line(IDLE);

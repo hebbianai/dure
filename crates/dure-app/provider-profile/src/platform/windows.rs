@@ -216,7 +216,7 @@ pub(crate) fn private_folders(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn new_ledger(new: &Path) -> io::Result<File> {
+pub(crate) fn new_private_file(new: &Path) -> io::Result<File> {
     match create_private_file(new) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             // Never truncate an older file through a link.
