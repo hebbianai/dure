@@ -8,12 +8,12 @@ import { Button } from "@/components/ui/button";
 import type { RecoveryFault, RecoveryFaultCause } from "@/lib/agents/accountRecoveryContract";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
-import { type MessageKey, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
-import { errorMessage } from "@/lib/errorMessage";
+import { errorMessage } from "@/lib/payloadGuards";
 import type { Agent } from "@/types";
 
-const CAUSE: Readonly<Record<RecoveryFaultCause, MessageKey>> = {
+const CAUSE: Readonly<Record<RecoveryFaultCause, string>> = {
 	connection_lost: "agents.recovery.fault.connectionLost",
 	overloaded: "agents.recovery.fault.overloaded",
 	server_error: "agents.recovery.fault.serverError",
@@ -35,26 +35,28 @@ export function AgentContinuesLine({ atMs, fault }: { atMs: number; fault?: Reco
 /** Its backend goes on or stays stopped, and the list read after it says what
  * holds: a press that came too late changes nothing. */
 function FaultChoice({ agent, fault }: { agent: Agent; fault: RecoveryFault }) {
-	const [sent, setSent] = useState(false);
+	const [sending, setSending] = useState(false);
+	// It may still wait until the provider can be reached.
+	const [goesOn, setGoesOn] = useState(false);
 	const [failed, setFailed] = useState<string>();
 	const choose = async (goOn: boolean) => {
 		const profile = agentBackendProfileId(agent);
-		setSent(true);
+		setSending(true);
 		setFailed(undefined);
 		try {
-			await createAccountRecoveryClient(profile).settleFault(fault, goOn);
+			setGoesOn((await createAccountRecoveryClient(profile).settleFault(fault, goOn)) && goOn);
 			refreshAgentRecovery(profile);
 		} catch (error) {
 			setFailed(errorMessage(error));
-			setSent(false);
 		}
+		setSending(false);
 	};
 	return (
 		<>
-			<Button type="button" size="xs" variant="outline" className="shrink-0" disabled={sent} onClick={() => void choose(true)}>
+			<Button type="button" size="xs" variant="outline" className="shrink-0" disabled={sending || goesOn} onClick={() => void choose(true)}>
 				{t("agents.recovery.goOnNow")}
 			</Button>
-			<Button type="button" size="xs" variant="ghost" className="shrink-0" disabled={sent} onClick={() => void choose(false)}>
+			<Button type="button" size="xs" variant="ghost" className="shrink-0" disabled={sending} onClick={() => void choose(false)}>
 				{t("agents.recovery.leaveStopped")}
 			</Button>
 			{failed && (

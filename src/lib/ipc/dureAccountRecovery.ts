@@ -2,6 +2,7 @@ import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
 	parseRecoveryFaults,
+	parseRecoveryFaultsOver,
 	parseRecoveryHeld,
 	parseRecoveryLimitsReached,
 	parseRecoveryMoves,
@@ -28,7 +29,7 @@ import {
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNotices";
-import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
+import { asRecord, nonEmptyString, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -302,6 +303,8 @@ export function createAccountRecoveryClient(
 				response.result.limitsReached,
 			);
 			const faults = parseRecoveryFaults(response.result.faults);
+			const faultsOver = parseRecoveryFaultsOver(response.result.faultsOver);
+			const { faultProviders } = response.result;
 			if (
 				!waits ||
 				!signedOutSwitches ||
@@ -309,7 +312,8 @@ export function createAccountRecoveryClient(
 				pinned === undefined ||
 				kept === undefined ||
 				!limitsReached ||
-				!faults
+				!faults ||
+				!faultsOver
 			)
 				invalid();
 			const offers = response.result.limitMoves;
@@ -330,11 +334,13 @@ export function createAccountRecoveryClient(
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
 				...(faults.length ? { faults } : {}),
+				...(faultsOver.length ? { faultsOver } : {}),
+				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),
 			};
 		},
 		/** What the person chose for an Agent that waits after a passing fault:
 		 * it goes on now, or stays stopped. False when it no longer waits. */
-		async settleFault({ agentId, attemptId }: RecoveryFault, goOn: boolean): Promise<boolean> {
+		async settleFault({ agentId, attemptId }: Pick<RecoveryFault, "agentId" | "attemptId">, goOn: boolean): Promise<boolean> {
 			const { result } = await request(
 				"agent_recovery.fault.settle",
 				{ schemaVersion: 1, agentId, attemptId, goOn },

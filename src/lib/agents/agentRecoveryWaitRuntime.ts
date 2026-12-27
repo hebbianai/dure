@@ -11,6 +11,7 @@
 // read now (`refreshAgentRecovery`) instead of waiting for the backstop.
 import type {
 	RecoveryFault,
+	RecoveryFaultOver,
 	RecoveryHold,
 	SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
@@ -184,6 +185,7 @@ export function mergeRecoveryWaits(
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, number> = {};
 	const faults: Record<string, RecoveryFault> = {};
+	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
 	const restingAfterFailure: Record<string, true> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
@@ -207,6 +209,8 @@ export function mergeRecoveryWaits(
 		const keeps = report.lists.kept ?? report.lists.pinned;
 		// Nothing to keep an Agent from where recovery never moves it.
 		const agent = state.agents.find(({ id }) => id === agentId);
+		if (agent && report.lists.faultProviders?.includes(agent.provider))
+			faultsOver[agentId] = report.lists.faultsOver?.find((entry) => entry.agentId === agentId) ?? null;
 		if (keeps && agent && recoveryMovesAccounts(agent.provider))
 			kept[agentId] = keeps.includes(agentId);
 		const move = report.lists.signedOutSwitches.find(
@@ -232,6 +236,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(kept).length ? { kept } : {}),
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 		...(Object.keys(faults).length ? { faults } : {}),
+		...(Object.keys(faultsOver).length ? { faultsOver } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),
 		...(Object.keys(restingAfterFailure).length ? { restingAfterFailure } : {}),
 	};

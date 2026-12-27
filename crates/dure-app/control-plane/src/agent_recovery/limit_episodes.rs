@@ -41,6 +41,8 @@ pub(crate) enum LimitDecisionV1 {
     /// message of its own (#2662), or its provider error does not pass by
     /// itself (#4529).
     NeverALimit,
+    /// A person left the agent stopped after a passing fault (#4529).
+    LeftStopped,
     /// The model's group ran out and recovery does not continue the agent:
     /// the reading captured at `read_at_ms` says it runs again at
     /// `resets_at_ms`, until a newer one says otherwise.
@@ -54,7 +56,7 @@ impl LimitDecisionV1 {
         match self {
             Self::Undecided { read_at_ms } => Some(read_at_ms),
             Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
-            Self::NeverALimit | Self::Unread { .. } => None,
+            Self::NeverALimit | Self::LeftStopped | Self::Unread { .. } => None,
         }
     }
 }
@@ -69,6 +71,19 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) terminal_epoch: String,
     pub(crate) attention_id: String,
     pub(crate) resets_at_ms: i64,
+}
+
+/// An error episode nothing goes on after by itself, as
+/// `agent_recovery.waits` lists it: a client holds a new error back until
+/// recovery took it up, and one listed here needs no more holding.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentFaultOverV1 {
+    pub(crate) agent_id: AgentIdV1,
+    pub(crate) terminal_epoch: String,
+    pub(crate) attention_id: String,
+    /// A person left it stopped, so it calls nobody.
+    pub(crate) left: bool,
 }
 
 #[derive(Debug)]
@@ -332,6 +347,25 @@ impl LimitEpisodes {
                 decided.attention_id.clone(),
             ))
         });
+    }
+
+    /// The error episodes decided for good, in Agent order.
+    pub(crate) fn over(&self) -> Vec<AgentFaultOverV1> {
+        self.decided()
+            .iter()
+            .filter(|(_, decided)| {
+                matches!(
+                    decided.decision,
+                    LimitDecisionV1::NeverALimit | LimitDecisionV1::LeftStopped
+                )
+            })
+            .map(|(agent_id, decided)| AgentFaultOverV1 {
+                agent_id: agent_id.clone(),
+                terminal_epoch: decided.terminal_epoch.clone(),
+                attention_id: decided.attention_id.clone(),
+                left: decided.decision == LimitDecisionV1::LeftStopped,
+            })
+            .collect()
     }
 
     /// The limits reached whose group has not run again by `now_ms`, in

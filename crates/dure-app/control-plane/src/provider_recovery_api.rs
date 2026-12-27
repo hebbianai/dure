@@ -433,6 +433,8 @@ pub(crate) async fn invoke(
             let mut response = json!({
                 "schemaVersion": 1,
                 "faults": faults,
+                "faultsOver": state.native_limits.over(),
+                "faultProviders": dure_provider_profile::transcript::API_ERROR_WRITERS,
                 "waits": waits,
                 "limitNotices": state.phone_hub.notices.subscribers() > 0,
                 "signedOutSwitches": signed_out_switches,

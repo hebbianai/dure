@@ -169,7 +169,7 @@ pub struct AgentNativeFailureObservationV1<'a> {
     /// (#3611). Attempts don't keep it: it can be read again.
     pub last_turn_finished_at_ms: Option<i64>,
     /// The provider's own records say that this provider error passes by
-    /// itself (`AgentTurnFailureCauseV1::passes`), so the same terminal goes
+    /// itself (`AgentTurnFailureCauseV1::passing`), so the same terminal goes
     /// on after a short wait, whatever the provider's recovery policy.
     pub passes: bool,
 }

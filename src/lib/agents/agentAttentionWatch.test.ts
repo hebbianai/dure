@@ -297,7 +297,7 @@ describe("deriveAttentionResolution", () => {
       new Map(Object.entries(first.displayStates)),
       [signedOut("sign-in-1")],
       {},
-      { nowMs: 20_000, signOutsSeen: first.signOutsSeen },
+      { nowMs: 20_000, episodesSeen: first.episodesSeen },
     );
     expect(during.displayStates.a).toBe("connecting");
     expect(during.recheckAtMs).toBe(1_000 + SIGN_OUT_RECOVERY_GRACE_MS);
@@ -305,7 +305,7 @@ describe("deriveAttentionResolution", () => {
       new Map(Object.entries(during.displayStates)),
       [signedOut("sign-in-1")],
       {},
-      { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, signOutsSeen: during.signOutsSeen },
+      { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, episodesSeen: during.episodesSeen },
     );
     expect(ended.displayStates.a).toBe("signedOut");
     expect(ended.switchingAccount).toEqual({});
@@ -318,10 +318,74 @@ describe("deriveAttentionResolution", () => {
       new Map(Object.entries(ended.displayStates)),
       [signedOut("sign-in-2")],
       {},
-      { nowMs: 100_000, signOutsSeen: ended.signOutsSeen },
+      { nowMs: 100_000, episodesSeen: ended.episodesSeen },
     );
     expect(later.displayStates.a).toBe("connecting");
     expect(later.recheckAtMs).toBe(100_000 + SIGN_OUT_RECOVERY_GRACE_MS);
+  });
+
+  /** #4529: only its backend tells a fault that passes from one that lasts. */
+  describe("a failed turn its backend may go on after", () => {
+    const failed = (tiers: Partial<AgentAttentionSource["tiers"]> = {}, turnFailure = "provider_error") =>
+      src("a", {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          attentionId: "cut-1",
+          turnFailure: turnFailure as "provider_error",
+        },
+        faultOver: null,
+        ...tiers,
+      });
+    const over = { terminalEpoch: "epoch-1", attentionId: "cut-1" };
+    const look = (
+      source: AgentAttentionSource,
+      nowMs = 1_000,
+      before?: ReturnType<typeof deriveAttentionResolution>,
+    ) =>
+      deriveAttentionResolution(
+        before ? new Map(Object.entries(before.displayStates)) : prev({ a: "working" }),
+        [source],
+        {},
+        { nowMs, episodesSeen: before?.episodesSeen },
+      );
+
+    it("calls nobody while it is not said, nor while the backend goes on", () => {
+      const first = look(failed());
+      expect(first).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: true });
+      expect(first.recheckAtMs).toBe(6_000);
+      const waits = look(failed({ continuesAtMs: 60_000 }), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first);
+      expect(waits).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: false });
+      const gaveUp = look(failed(), 300_000, waits);
+      expect(gaveUp.displayStates.a).toBe("error");
+      expect(gaveUp.bumps).toEqual([expect.objectContaining({ agentId: "a", kind: "failure" })]);
+    });
+
+    it("calls the person once the backend says it lasts, or said nothing in its time", () => {
+      const first = look(failed());
+      for (const after of [
+        look(failed({ faultOver: over }), 2_000, first),
+        look(failed(), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first),
+        // An earlier error's end says nothing of this one.
+        look(failed({ faultOver: { ...over, attentionId: "cut-0" } }), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first),
+      ]) {
+        expect(after).toMatchObject({ displayStates: { a: "error" }, faultsHeld: false });
+        expect(after.bumps).toHaveLength(1);
+      }
+      expect(look(failed({ faultOver: { ...over, attentionId: "cut-0" } })).displayStates.a).toBe("waiting");
+    });
+
+    it("shows the error the person left it stopped at, and calls nobody", () => {
+      const left = look(failed({ faultOver: { ...over, left: true } }), 2_000, look(failed()));
+      expect(left).toMatchObject({ displayStates: { a: "error" }, bumps: [] });
+    });
+
+    it("holds back no other error, nor one of a backend that repairs none", () => {
+      expect(look(failed({}, "usage_limit")).displayStates.a).toBe("error");
+      expect(look(failed({ faultOver: undefined })).bumps).toHaveLength(1);
+    });
   });
 
   /** #976 review: not known is not "no move". */

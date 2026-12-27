@@ -9,7 +9,7 @@ import type { AttentionEpisodeKind } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentAttentionSource,
 	deriveAttentionResolution,
-	type SignOutSighting,
+	type EpisodeSighting,
 } from "@/lib/agents/agentAttentionWatch";
 import type {
 	AgentDisplayState,
@@ -65,7 +65,7 @@ interface Due {
 
 interface Step {
 	readonly reading: HostReading;
-	readonly signOutAgeMs?: number;
+	readonly episodeAgeMs?: number;
 	readonly due?: Due | null;
 	readonly shows: Shows;
 }
@@ -161,7 +161,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 	let approvalSignatures = new Map<string, string>();
 	let turnCompletedCounts = new Map<string, string>();
 	let waitingSince = new Map<string, number>();
-	let signOutsSeen = new Map<string, SignOutSighting>();
+	let episodesSeen = new Map<string, EpisodeSighting>();
 	let before: HmuxAgentRuntimeState | undefined;
 	return item.steps.map((step, index) => {
 		const hmux = desktopReading(step.reading);
@@ -184,8 +184,8 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 				approvalSignatures,
 				turnCompletedCounts,
 				waitingSince,
-				signOutsSeen,
-				nowMs: START_MS + (step.signOutAgeMs ?? index),
+				episodesSeen,
+				nowMs: START_MS + (step.episodeAgeMs ?? index),
 			},
 		);
 		// What the screen publishes for the row (`useHubSidebarLayout.ts`).
@@ -217,7 +217,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 		approvalSignatures = resolved.approvalSignatures;
 		turnCompletedCounts = resolved.turnCompletedCounts;
 		waitingSince = resolved.waitingSince;
-		signOutsSeen = resolved.signOutsSeen;
+		episodesSeen = resolved.episodesSeen;
 		before = hmux;
 		return { shows, told };
 	});

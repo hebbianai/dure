@@ -273,6 +273,9 @@ export interface RecoveryWaits {
 	 * a backend that predates the list. */
 	limitsReached?: RecoveryLimitReached[];
 	faults?: RecoveryFault[];
+	faultsOver?: RecoveryFaultOver[];
+	/** The providers whose agents it continues after a passing fault. */
+	faultProviders?: string[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -524,6 +527,40 @@ export function parseRecoveryFaults(value: unknown): RecoveryFault[] | undefined
 				attemptId: fault.attemptId,
 				...(FAULT_CAUSES.has(fault.cause) ? { cause: fault.cause as RecoveryFaultCause } : {}),
 				...(fault.unreached === true ? { unreached: true } : {}),
+			},
+		];
+	});
+}
+
+/** An Agent's error that nothing goes on after by itself. */
+export interface RecoveryFaultOver {
+	readonly agentId: string;
+	readonly terminalEpoch: string;
+	readonly attentionId: string;
+	/** The person left it stopped, so it calls nobody. */
+	readonly left?: true;
+}
+
+/** A backend's `faultsOver`, read as `parseRecoveryLimitsReached` reads its
+ * list. */
+export function parseRecoveryFaultsOver(value: unknown): RecoveryFaultOver[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry): RecoveryFaultOver[] => {
+		const over = asRecord(entry);
+		if (
+			!over ||
+			!isDureDomainIdV1(over.agentId) ||
+			!nonEmptyString(over.terminalEpoch) ||
+			!nonEmptyString(over.attentionId)
+		)
+			return [];
+		return [
+			{
+				agentId: over.agentId,
+				terminalEpoch: over.terminalEpoch,
+				attentionId: over.attentionId,
+				...(over.left === true ? { left: true } : {}),
 			},
 		];
 	});

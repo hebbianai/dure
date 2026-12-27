@@ -6,9 +6,10 @@
 // - agentActivity is presentation-only lifecycle evidence while an exact Host
 //   projection is unavailable; it never invents semantic attention or done.
 
-import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryFaultOver, SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
 import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
+import type { HmuxTurnFailure } from "@/lib/ipc/hmuxContracts";
 import type { AgentActivity } from "@/types";
 
 /** 표시 상태 — 기존 AgentActivity(4종)에 input/blocked/error를 더한 상위
@@ -90,6 +91,8 @@ export interface HmuxStateInput {
   /** When that attention began, on the Host's clock (Unix ms). Older Hosts
    * and backends omit it. */
   attentionSinceUnixMs?: number;
+  /** Why the provider's last turn failed, beside `error`. */
+  turnFailure?: HmuxTurnFailure;
   /** Host-owned observation authority. */
   source?:
     | "provider_event"
@@ -130,9 +133,13 @@ export interface AgentTierInputs {
     SignedOutSwitch,
     "terminalEpoch" | "movingAttentionId" | "stoppedAttentionId"
   >;
-  /** How long this window has watched the Host's current sign-out episode;
-   * absent when it has only just seen it. */
-  signOutAgeMs?: number;
+  /** The error episode its backend last said nothing goes on after by itself;
+   * null when it named none, and absent for an agent whose passing faults its
+   * backend does not repair (#4529). */
+  faultOver?: Omit<RecoveryFaultOver, "agentId"> | null;
+  /** How long this window has watched the Host's current sign-out or failed
+   * turn; absent when it has only just seen it. */
+  episodeAgeMs?: number;
   /** When the agent's backend recovery continues it by itself after its usage
    * limit resets, while it waits for that. */
   continuesAtMs?: number;
@@ -187,7 +194,7 @@ export const SIGN_OUT_RECOVERY_GRACE_MS = 45_000;
 export function signOutRecovery({
   hmux,
   signedOutSwitch: move,
-  signOutAgeMs = 0,
+  episodeAgeMs = 0,
 }: AgentTierInputs): "moving" | "promised" | undefined {
   if (
     hmux?.lifecycle !== "running" ||
@@ -200,7 +207,32 @@ export function signOutRecovery({
     return undefined;
   }
   if (hmux.attentionId === move.movingAttentionId) return "moving";
-  return signOutAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
+  return episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
+}
+
+/** Whether the person left the agent stopped at the error it shows, so that
+ * error calls nobody. */
+export function faultLeft({ hmux, faultOver }: AgentTierInputs): boolean {
+  return hmux?.attention === "error" && faultOver?.left === true && isOver(hmux, faultOver);
+}
+
+function isOver(hmux: HmuxStateInput, over: AgentTierInputs["faultOver"]): boolean {
+  return over != null && over.terminalEpoch === hmux.terminalEpoch && over.attentionId === hmux.attentionId;
+}
+
+/** Whether a failed turn waits for what the backend says of it: a fault that
+ * passes goes on by itself (#4529), and only the provider's own records tell
+ * it from an error that lasts. Until the backend said which, for the time a
+ * sign-out gets too, the agent reads as waiting and nobody is called. */
+export function faultHeld({ hmux, faultOver, episodeAgeMs = 0 }: AgentTierInputs): boolean {
+  return (
+    hmux?.lifecycle === "running" &&
+    hmux.attention === "error" &&
+    hmux.turnFailure === "provider_error" &&
+    faultOver !== undefined &&
+    !isOver(hmux, faultOver) &&
+    episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS
+  );
 }
 
 /** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves
@@ -224,8 +256,9 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
     // Recovery is about to start the conversation again on another account:
     // it reads as starting, and nobody is called for it. Once recovery cannot
     // move it, the sign-out is a wait for a person.
-    return signOutRecovery(input)
-      ? "connecting"
+    if (signOutRecovery(input)) return "connecting";
+    return faultHeld(input)
+      ? "waiting"
       : recoveryAdjustedDisplayState(
           hostActivityDisplayState(hmux),
           input.continuesAtMs,

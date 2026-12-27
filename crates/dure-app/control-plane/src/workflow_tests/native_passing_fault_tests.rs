@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::native_limit_dialog_tests::{CLAUDE, Claude, claude};
 use super::*;
 use crate::agent_recovery::AgentRecoveryHoldV1;
-use crate::agent_recovery::passing_fault::{PROVIDER, is_repaired};
+use crate::agent_recovery::passing_fault::{FaultCallV1, PROVIDER, calls_person, is_repaired};
 use crate::host_pass::tests::resting;
 
 const MINUTE_MS: i64 = 60_000;
@@ -72,7 +72,26 @@ async fn cut_off() -> Claude {
     claude
 }
 
+/// The Agent's error as `agent_recovery.waits` lists one that is over.
+fn over(claude: &Claude, attention: &str, left: bool) -> Value {
+    json!({"agentId": claude.agent_id, "terminalEpoch": "g-terminal",
+        "attentionId": attention, "left": left})
+}
+
 impl Claude {
+    /// Whether the error `attention`, seen for `age_ms`, calls the person's phone.
+    async fn calls(&self, attention: &str, age_ms: u64) -> FaultCallV1 {
+        calls_person(
+            self.state(),
+            &self.agent_id,
+            "g-terminal",
+            attention,
+            age_ms,
+        )
+        .await
+        .unwrap()
+    }
+
     /// The wait of the Agent's open attempts is over.
     async fn wait_is_over(&self) {
         self.wait_was_over(1).await;
@@ -331,6 +350,12 @@ async fn an_error_that_does_not_pass_or_is_old_is_left_to_a_person() {
         assert!(claude.attempts().await.is_empty(), "{record}");
         assert!(claude.is_no_news(0).await);
         assert!(!claude.is_no_news(MINUTE_MS).await, "{record}");
+        // The screens need not hold it back any longer.
+        assert_eq!(
+            claude.waits().await["faultsOver"],
+            json!([over(&claude, "cut-1", false)])
+        );
+        assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Now);
     }
 }
 
@@ -411,6 +436,20 @@ async fn a_person_leaves_it_stopped() {
         assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     }
     assert!(claude.prompts.requests().is_empty());
-    assert_eq!(claude.waits().await["waits"], json!([]));
+    let lists = claude.waits().await;
+    assert_eq!(lists["waits"], json!([]));
+    assert_eq!(lists["faultsOver"], json!([over(&claude, "cut-1", true)]));
+    assert_eq!(claude.calls("cut-1", 0).await, FaultCallV1::Never);
     assert!(!claude.settle(&listed, true).await);
+}
+
+/// No phone is called for an error recovery has yet to take up, or goes on
+/// after; one it never took up calls after the time it had.
+#[tokio::test]
+async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
+    let claude = cut_off().await;
+    assert_eq!(claude.calls("cut-1", 44_000).await, FaultCallV1::NotYet);
+    assert_eq!(claude.calls("cut-1", 45_000).await, FaultCallV1::Now);
+    claude.advance().await.unwrap();
+    assert_eq!(claude.calls("cut-1", 60_000).await, FaultCallV1::NotYet);
 }

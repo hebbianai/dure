@@ -546,3 +546,43 @@ it("moves only an offered group on the exact generation that served it", async (
 	});
 	await expect(client.move(limitMoves![0]!)).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
+
+/** #4529: beside the waits, and what the person chose for one of them. */
+it("lists the waits after a passing fault, and settles one", async () => {
+	const fault = { agentId: "agent-1", attemptId: "attempt-1" };
+	const over = { agentId: "agent-4", terminalEpoch: "terminal-epoch-4", attentionId: "attention-4" };
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				waits: [],
+				signedOutSwitches: [],
+				faults: [
+					{ ...fault, cause: "connection_lost", unreached: false },
+					{ ...fault, agentId: "agent-2", cause: null, unreached: true },
+					// A cause this build doesn't know, and an entry it can't read.
+					{ ...fault, agentId: "agent-3", cause: "maintenance" },
+					{ agentId: "agent-5" },
+				],
+				faultsOver: [{ ...over, left: false }, { ...over, agentId: "agent-6", left: true }, { agentId: "agent-7" }],
+				faultProviders: ["claude"],
+			}),
+		)
+		.mockResolvedValueOnce(envelope({ settled: true }))
+		.mockResolvedValueOnce(envelope({}));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.waits()).resolves.toMatchObject({
+		faults: [
+			{ ...fault, cause: "connection_lost" },
+			{ ...fault, agentId: "agent-2", unreached: true },
+			{ ...fault, agentId: "agent-3" },
+		],
+		faultsOver: [over, { ...over, agentId: "agent-6", left: true }],
+		faultProviders: ["claude"],
+	});
+	await expect(client.settleFault(fault, false)).resolves.toBe(true);
+	expect(JSON.stringify(invoke.mock.calls[1])).toContain('"goOn":false');
+	await expect(client.settleFault(fault, true)).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});

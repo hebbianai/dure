@@ -126,12 +126,10 @@ pub(crate) async fn is_repaired(
     {
         return Ok(false);
     }
-    let attempts = state.store.agent_recovery_attempts(agent_id).await?;
-    let attempt = attempts.iter().rev().find(|attempt| {
-        matches!(attempt, AgentRecoveryAttemptV1::Native(record)
-            if record.native_failure.terminal_epoch == host.terminal_epoch
-                && Some(record.native_failure.attention_id.as_str()) == host.attention_id())
-    });
+    let Some(attention_id) = host.attention_id() else {
+        return Ok(false);
+    };
+    let attempt = attempt_after(state, agent_id, &host.terminal_epoch, attention_id).await?;
     Ok(match attempt {
         Some(attempt) => {
             attempt.stopped().is_none()
@@ -140,6 +138,65 @@ pub(crate) async fn is_repaired(
                     .is_some_and(|at| now_ms.saturating_sub(at.max(since_ms)) < REPAIRS_WITHIN_MS)
         }
         None => now_ms.saturating_sub(since_ms) < DECIDES_WITHIN_MS,
+    })
+}
+
+async fn attempt_after(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    terminal_epoch: &str,
+    attention_id: &str,
+) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
+    let attempts = state.store.agent_recovery_attempts(agent_id).await?;
+    Ok(attempts.into_iter().rev().find(|attempt| {
+        matches!(attempt, AgentRecoveryAttemptV1::Native(record)
+            if record.native_failure.terminal_epoch == terminal_epoch
+                && record.native_failure.attention_id == attention_id)
+    }))
+}
+
+/// Whether an error calls the person.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FaultCallV1 {
+    Now,
+    /// Recovery goes on after it, or has not said yet whether it does.
+    NotYet,
+    /// The person left the agent stopped there.
+    Never,
+}
+
+/// Whether the provider error `attention_id`, seen for `age_ms`, calls the
+/// person, by the rule the desktop holds one back by (`faultHeld`).
+pub(crate) async fn calls_person(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    terminal_epoch: &str,
+    attention_id: &str,
+    age_ms: u64,
+) -> Result<FaultCallV1, DomainStoreErrorV1> {
+    let agent = state.store.agent(agent_id).await?;
+    if !agent.is_some_and(|agent| writes_api_errors(&agent.provider_id)) {
+        return Ok(FaultCallV1::Now);
+    }
+    if let Some(over) = state.native_limits.over().into_iter().find(|over| {
+        over.agent_id == *agent_id
+            && over.terminal_epoch == terminal_epoch
+            && over.attention_id == attention_id
+    }) {
+        return Ok(if over.left {
+            FaultCallV1::Never
+        } else {
+            FaultCallV1::Now
+        });
+    }
+    let waits = match attempt_after(state, agent_id, terminal_epoch, attention_id).await? {
+        Some(attempt) => attempt.stopped().is_none(),
+        None => age_ms < DECIDES_WITHIN_MS.unsigned_abs(),
+    };
+    Ok(if waits {
+        FaultCallV1::NotYet
+    } else {
+        FaultCallV1::Now
     })
 }
 
@@ -164,6 +221,16 @@ pub(crate) async fn settle(
             .store
             .stop_agent_recovery(attempt_id, &AgentRecoveryStopV1::Superseded)
             .await?;
+        if let AgentRecoveryAttemptV1::Native(record) = &left {
+            let failure = &record.native_failure;
+            state.native_limits.decide(
+                agent_id,
+                &failure.terminal_epoch,
+                &failure.attention_id,
+                LimitDecisionV1::LeftStopped,
+                None,
+            );
+        }
         return Ok(left.stopped().is_some());
     }
     let waited = state
