@@ -551,6 +551,33 @@ describe("a failed turn's actions", () => {
 				reason: "",
 			}).trim(),
 		);
+
+		// One Dure couldn't learn of in time is offered again: after its
+		// sentence, which says to check first, and last on the line (#2662).
+		const unsure =
+			"Dure couldn't tell in time whether the switch to “Work” went ahead. Check the account it runs on before choosing again.";
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: false, run },
+				moveFailure: { provider: "codex", reason: unsure, failed: false },
+			}),
+		);
+		const unsureLine = document.querySelector("[data-turn-failure-actions]");
+		expect(unsureLine?.firstElementChild?.textContent).toBe(unsure);
+		const goOnAgain = button(
+			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
+		);
+		expect(
+			button(t("agents.chat.recovery.manageAccounts"))?.nextElementSibling,
+		).toBe(goOnAgain);
+		expect(goOnAgain?.nextElementSibling).toBeNull();
+		expect(unsureLine?.textContent?.split(unsure)).toHaveLength(2);
+		expect(unsureLine?.textContent).not.toContain(
+			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
+		);
+		fireEvent.click(goOnAgain!);
+		expect(run).toHaveBeenCalledTimes(2);
 		cleanup();
 
 		// Once a move answered the failure, it is gone with the rest.
@@ -613,6 +640,27 @@ describe("a failed turn's actions", () => {
 		// The model picker's own update check: Settings > General reports it.
 		fireEvent.click(button(t("settings.general.appUpdates.check"))!);
 		expect(mocks.checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
+	});
+
+	it("say the limit of one model on the latest failure alone, and open the picker for another (#4493)", () => {
+		const launch = agentLaunchSelectionFixture();
+		const recovery = { ...recoveryHandlers(), limitedModel: "Opus" };
+		function PaneSurface({ value }: { value: AgentChatSessionView }) {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
+				launch,
+				busy: false,
+			});
+			return <AgentChatSurface session={value} launchSelection={launchSelection} recovery={recovery} />;
+		}
+		render(
+			<PaneSurface value={failedSession(failedTurns({ reason: "usage_limit" }, { reason: "usage_limit" }))} />,
+		);
+		expect(screen.getAllByText(t("agents.chat.turnFailure.usageLimit"))).toHaveLength(1);
+		expect(screen.getAllByText(t("agents.chat.turnFailure.modelLimit", { model: "Opus" }))).toHaveLength(1);
+		expect(button(t("agents.chat.recovery.switchTo", { name: "work" }))).toBeTruthy();
+		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
+		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
 	});
 
 	it("offer no model where the surface does not own the Agent's launch selection", () => {

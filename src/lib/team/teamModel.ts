@@ -468,6 +468,9 @@ export interface TeamRecentConversation {
 	with: readonly TeamParty[];
 	/** The person took back their queued messages in this conversation. */
 	messagesWithdrawn?: true;
+	/** Its agent has all the person wrote since its last answer, besides what
+	 * they took back. Older backends don't say. */
+	messagesReceived?: true;
 	newest: {
 		seq: number;
 		atMs: number;
@@ -659,6 +662,10 @@ export interface TeamChannelsActions {
 		draft: TeamDraft,
 		threadRoot?: number,
 	): Promise<TeamOutcome>;
+	/** Sends one's own message `seq`, which `agent` never got or may not
+	 * have, again to that agent alone as a message of its own, files
+	 * included. Asked twice, it goes once. */
+	sendAgain?(conversation: ConversationKey, seq: number, agent: PrincipalId): Promise<TeamOutcome>;
 	edit(conversation: ConversationKey, seq: number, body: string): Promise<TeamOutcome>;
 	remove(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	react(

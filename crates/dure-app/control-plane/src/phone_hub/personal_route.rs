@@ -820,8 +820,10 @@ pub(crate) async fn pass(
         };
         if here && busy {
             route.live.insert(agent.clone());
-        } else {
-            route.live.remove(agent);
+        } else if route.live.remove(agent) {
+            // Its turn on what it was given ended, or the agent did. The
+            // Work list reads again whether it has the person's message.
+            state.phone_hub.personal_progress.invalidate();
         }
     }
     for (delivery, agent) in pending {
@@ -988,10 +990,36 @@ impl Typing<'_> {
             .map_err(super::personal_ops::personal_error)
     }
 
+    /// What a later answer about this attempt settles.
+    pub(crate) fn attempt(&self) -> TypingAttempt {
+        TypingAttempt(self.mention.item.delivery.clone())
+    }
+
     /// Clear the notice in the same transaction as Taken. Clearing it
     /// earlier would let a restart replay a confirmed write.
     pub(crate) fn confirmed(self) {
         self.at_home.push(self.mention.typing(false));
+    }
+}
+
+/// An attempt to type a Work message that its agent's Host still holds.
+pub(crate) struct TypingAttempt(DeliveryId);
+
+impl TypingAttempt {
+    /// The agent got it: takes the stored attempt off the message, so that a
+    /// backend started later doesn't take it for one nobody knows the result
+    /// of. The route keeps the delivery right after it handed it on, and only
+    /// then may the attempt go ([`Typing::confirmed`]).
+    pub(crate) async fn arrived(self, state: &ServiceState) {
+        const TRIES: usize = 20;
+        for _ in 0..TRIES {
+            if let Ok((opened, _)) = super::personal_ops::opened(state, None).await
+                && let Ok(true) = opened.typing_arrived(self.0.clone()).await
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 }
 

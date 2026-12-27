@@ -384,12 +384,13 @@ pub use provider_launch_defaults::{
 pub use provider_quota_group::{quota_family_word, quota_group_for_model};
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
-    CLAUDE_HOOK_TIMEOUT_SECONDS_V1, CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1,
-    CODEX_NOTIFY_SCRIPT_FILE_V1, CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
-    PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
-    ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
-    ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_native_launcher_v1, codex_user_notify_wrapper_v1, is_app_channel_name_v1,
+    CLAUDE_HOOK_TIMEOUT_SECONDS_V1, CLAUDE_PRE_COMPACT_SEARCH_MS_V1,
+    CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1, CODEX_NOTIFY_SCRIPT_FILE_V1,
+    CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
+    PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProviderRuntimeIntegrationContractErrorV1,
+    ProviderRuntimeIntegrationV1, ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1,
+    claude_native_hook_shim_v1, codex_native_launcher_v1, codex_user_notify_wrapper_v1,
+    is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{
@@ -402,9 +403,10 @@ pub use runtime_adapter_registry::{
 };
 pub use schedule::{
     SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAgentPromptV1,
-    ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleMutationErrorV1,
-    ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1,
-    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
+    ScheduleAutoPauseV1, ScheduleBlockReasonV1, ScheduleDeleteRequestV1, ScheduleIdV1,
+    ScheduleLaunchStateV1, ScheduleMutationErrorV1, ScheduleOccurrenceRecordV2, ScheduleProgressV1,
+    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1, ScheduleRunTemplateV1,
+    ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 pub use session_checkout::{
     AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,

@@ -12,6 +12,16 @@ const restingTerminal = {
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
 };
 
+const agentUpdate = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["large-update-en", "large-update-ko"],
+};
+
+const markdownSvg = {
+  page: "scripts/qa/markdown-svg.fixture.html",
+  scenes: ["picture", "source", "wide", "tall"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -36,6 +46,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "markdown-svg": {
+    ...markdownSvg,
+    viewport: { width: 960, height: 840 },
+    about: "Markdown file diagrams and their SVG source",
+  },
+  "markdown-svg-narrow": {
+    ...markdownSvg,
+    viewport: { width: 380, height: 840 },
+    about: "Markdown file diagrams and their SVG source in a narrow pane",
   },
   "first-start": {
     page: "scripts/qa/first-start.fixture.html",
@@ -90,7 +110,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup"],
+    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
     about: "Codex Cloud turn failures with Dure's explanation below the reason",
   },
   "chat-cloud-result": {
@@ -99,11 +119,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["cloud_push_private", "cloud_push_private-narrow", "cloud_push_public", "cloud_push_public-narrow", "cloud_push_unknown", "cloud_push_unknown-narrow", "cloud_push_internal", "cloud_result_here", "cloud_result_here-narrow", "cloud_result_not_fetched", "cloud_result_different", "cloud_result_checked_out", "cloud_result_checked_out-narrow", "cloud_result_own_commits", "cloud_result_own_commits-narrow"],
     about: "What Dure asked a cloud agent to do with its changes, and where they are: in the project, not fetched, not what the agent named, and beside a branch of the project's own",
   },
+  "chat-cloud-question": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
+    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
     scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
     about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
+  },
+  "chat-unconfirmed": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["unconfirmed", "unconfirmed-ko", "unconfirmed-narrow", "unconfirmed-narrow-ko", "unconfirmedNext", "unconfirmedAlone"],
+    about: "A message whose delivery Dure could not confirm: the line under it with Retry, in Korean and in a narrow pane, the same once its person sent a newer message, and a page that does not hold the message",
   },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
@@ -125,6 +157,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...restingTerminal,
     viewport: { width: 440, height: 760 },
     about: "The same resting terminal in a narrow Work window",
+  },
+  "agent-update-1100": {
+    ...agentUpdate,
+    viewport: { width: 1100, height: 760 },
+    about: "A working terminal agent's update offer in its large window in English and Korean",
+  },
+  "agent-update-720": {
+    ...agentUpdate,
+    viewport: { width: 720, height: 760 },
+    about: "The same large-window update offer at 720px",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
@@ -210,6 +252,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["offer", "kept", "left", "few", "many", "removed"],
     about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
+  "work-search": {
+    page: "scripts/qa/work-search.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["many", "few", "none", "missed", "opened"],
+    about: "The Work list's search over what was said: many, few and no matches, servers that were not searched, and an old message opened in its conversation",
+  },
   "work-conversation-wait": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
@@ -222,6 +270,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
+  },
+  "work-questions": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 900, height: 960 },
+    scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
+    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+  },
+  "work-not-delivered": {
+    page: "scripts/qa/work-not-delivered.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["person-prompt", "agent-exited", "write-failed", "unconfirmed", "again", "person-prompt-ko"],
+    about: "A first message its agent never got, by why, or may not have received, with Send again, and once it was sent again",
   },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",

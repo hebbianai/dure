@@ -7,6 +7,7 @@ import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
@@ -29,6 +30,7 @@ vi.mock("@/lib/ipc", () => ({
 	})),
 }));
 afterEach(cleanup);
+type HandoffInput = Parameters<typeof useUsageLimitHandoff>[0];
 let sequence = 0;
 function input(
 	performAccountSwitch = vi.fn().mockResolvedValue({
@@ -82,6 +84,31 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("doesn't offer an account that is signed out", async () => {
+	const props = input();
+	const pool = props.pool.map((account) => ({
+		...account,
+		reading: { signedIn: false, usage: null },
+	}));
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool }));
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "refused", code: "no_other_account" },
+		}),
+	);
+});
+
+it("doesn't go on with another provider's login that is signed out", async () => {
+	const props = input();
+	const signedOut = props.pool.map((account) => ({ ...account, reading: { signedIn: false, usage: null } }));
+	const pane = renderHook(() =>
+		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn() } }),
+	);
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	expect(pane.result.current.providerMove).toBeUndefined();
 });
 
 it("leaves the failed turn open when the completed switch doesn't say it continues it", async () => {
@@ -356,7 +383,15 @@ it.each([
 		offeredAgain: true,
 	},
 	{
-		kind: "no answer from the backend",
+		kind: "a busy agent, which another press may get past",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: true,
+		busy: true,
+	},
+	// One no read answered after it comes as one Dure couldn't learn of in
+	// time, below.
+	{
+		kind: "a lost answer after which a read answered",
 		failure: { kind: "transport" } as const,
 		offeredAgain: true,
 	},
@@ -388,11 +423,12 @@ it.each([
 		offeredAgain: false,
 		underWay: true,
 	},
-	// One Dure couldn't learn of in time may have gone ahead.
+	// One Dure couldn't learn of in time may have gone ahead, or not: it is
+	// offered again, since a press reads the agent first (#2662).
 	{
 		kind: "a switch Dure couldn't learn of in time, which may have gone ahead",
 		failure: { kind: "operation", disposition: "retry_same" } as const,
-		offeredAgain: false,
+		offeredAgain: true,
 		unsure: true,
 	},
 ])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
@@ -401,6 +437,7 @@ it.each([
 	worded,
 	underWay,
 	unsure,
+	busy,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -446,7 +483,9 @@ it.each([
 						why,
 						refusal,
 					)
-				: refusal;
+				: busy
+					? new DureAgentRuntimeSourceActiveError(refusal)
+					: refusal;
 	await act(async () => {
 		refuse(said);
 		await pressed?.catch(() => undefined);
@@ -473,6 +512,235 @@ it.each([
 	}
 	// Nothing moved by itself.
 	expect(perform).toHaveBeenCalledOnce();
+});
+
+// A move whose request a backend that was down never answered may not have
+// gone ahead: its sentence says to check, and the move is offered again. A
+// press that then finds the agent there moves nothing, as its backend answers
+// a request for what an agent runs on already, and that answers the failure
+// (#2662).
+it("offers a move Dure couldn't tell of again, and a press that finds the agent there answers the failure", async () => {
+	const lost = new AccountSwitchFailure(
+		"account_switch_unconfirmed",
+		"Dure couldn't tell in time whether the switch to “Next” went ahead. Check the account it runs on before choosing again.",
+		new DureBackendRequestError(
+			"backend_transport_unavailable",
+			"The Dure backend is not running.",
+			{ kind: "transport" },
+		),
+	);
+	const perform = vi
+		.fn()
+		.mockRejectedValueOnce(lost)
+		.mockResolvedValueOnce({
+			kind: "completed",
+			conversationId: "codex-thread",
+			runtime: {},
+		});
+	const props = claudeInput("usage_limit", perform);
+	const hook = renderHook(() => useUsageLimitHandoff(props));
+	const offer = {
+		provider: "codex",
+		targetCredentialId: "account-next",
+		targetName: "Next",
+	};
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toEqual({
+		provider: "codex",
+		error: lost.message,
+		failed: false,
+	});
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+
+	await act(async () => {
+		await hook.result.current.requestProviderMove();
+	});
+	expect(hook.result.current.view.kind).toBe("handled");
+	expect(hook.result.current.providerMove).toBeUndefined();
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+	expect(perform).toHaveBeenCalledTimes(2);
+	expect(perform).toHaveBeenLastCalledWith("account-next");
+});
+
+// A press that may still get there leaves its failure open, and its line,
+// only until the agent runs where it asked: then the move answered it, as its
+// receipt would have said (#2662). So does one that failed, once the person
+// takes the agent there.
+it.each([
+	{ kind: "under way", code: "account_switch_under_way" },
+	{ kind: "not learnt of in time", code: "account_switch_unconfirmed" },
+])("answers the failure once a move $kind gets there by itself", async ({
+	code,
+}) => {
+	const said = new AccountSwitchFailure(code, "It may still go ahead.");
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(said));
+	const initialProps: HandoffInput = props;
+	const hook = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({
+		failed: false,
+	});
+
+	// Another login of that provider isn't where it asked.
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-other",
+	});
+	await act(async () => {});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({
+		failed: false,
+	});
+	expect(hook.result.current.view.kind).not.toBe("handled");
+
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	});
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+	expect(hook.result.current.providerMove).toBeUndefined();
+	expect(props.moveTo.perform).toHaveBeenCalledOnce();
+});
+
+it.each([
+	{
+		kind: "under way gets there by itself",
+		error: new AccountSwitchFailure(
+			"account_switch_under_way",
+			"It finishes by itself.",
+		),
+	},
+	{
+		kind: "that failed is taken there by hand",
+		error: new Error("account unavailable"),
+	},
+])("answers the failure once an account switch $kind", async ({ error }) => {
+	const props = input(vi.fn().mockRejectedValue(error));
+	const hook = renderHook((current) => useUsageLimitHandoff(current), {
+		initialProps: props,
+	});
+	await waitFor(() => expect(hook.result.current.view.kind).toBe("decided"));
+	await act(async () => {
+		await hook.result.current.requestHandoff().catch(() => undefined);
+	});
+	expect(hook.result.current.view).toMatchObject({
+		kind: "failed",
+		error: error.message,
+	});
+	hook.rerender({ ...props, currentCredentialId: "account-next" });
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+});
+
+it("answers the failure when the agent got there before the move's error came back", async () => {
+	let refuse: (error: Error) => void = () => {};
+	const perform = vi.fn().mockImplementation(
+		() =>
+			new Promise((_, reject) => {
+				refuse = reject;
+			}),
+	);
+	const props = claudeInput("usage_limit", perform);
+	const initialProps: HandoffInput = props;
+	const hook = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	let pressed: Promise<void> | undefined;
+	act(() => {
+		pressed = hook.result.current.requestProviderMove();
+	});
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	});
+	await act(async () => {
+		refuse(
+			new AccountSwitchFailure(
+				"account_switch_under_way",
+				"It finishes by itself.",
+			),
+		);
+		await pressed?.catch(() => undefined);
+	});
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+});
+
+it("answers the failure on a surface opened after the press, once the agent got there", async () => {
+	const said = new AccountSwitchFailure(
+		"account_switch_under_way",
+		"It finishes by itself.",
+	);
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(said));
+	const first = renderHook(() => useUsageLimitHandoff(props));
+	await waitFor(() => expect(first.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await first.result.current.requestProviderMove().catch(() => undefined);
+	});
+	first.unmount();
+	const arrived: HandoffInput = {
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	};
+	const next = renderHook(() => useUsageLimitHandoff(arrived));
+	await waitFor(() =>
+		expect(next.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+});
+
+// The limit a failure reports is the login's it was seen on: an agent that
+// then runs on another login, by a switch of any kind, doesn't mark that one
+// as at its limit for the next decision (#2662).
+it("keeps a limit on the login it was seen on once the agent runs on another", async () => {
+	const props = input();
+	const initialProps: HandoffInput = props;
+	const moved = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
+	moved.rerender({ ...props, currentCredentialId: "account-next" });
+	await act(async () => {});
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
 });
 
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {

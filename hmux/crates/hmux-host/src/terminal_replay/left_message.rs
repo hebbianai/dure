@@ -28,7 +28,8 @@
 //! until the person sends or clears it.
 //!
 //! The prompt shows empty until large pictures are read, so the Host goes on
-//! looking until it has been empty for `MESSAGE_TAKEN`.
+//! looking until it has been empty for `MESSAGE_TAKEN`, or until a key: what
+//! then stands there is the person's text, which their draft holds.
 use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
@@ -65,6 +66,9 @@ enum HostEnter {
     /// Claimed, and on its way. One refused at the writer is due again a
     /// while later: once written, it is `Spent`.
     Claimed { at: Instant },
+    /// The working program takes this message into its own queue. Only
+    /// the guarded queue key may follow this Enter.
+    Queued { at: Instant },
     /// Written, or a key left the message to the person.
     Spent,
 }
@@ -82,6 +86,9 @@ impl TerminalReplay {
         let known = self.sent_message.take().and_then(|sent| sent.typed_at);
         let enter = match write {
             SubmitWrite::Admitted | SubmitWrite::Brief => HostEnter::Unwritten,
+            // A working program may still show text it has already queued.
+            // Keep the hold on that line even if the queue key was refused.
+            SubmitWrite::Queueable => HostEnter::Queued { at: Instant::now() },
             SubmitWrite::Resubmit => HostEnter::Spent,
             SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => return,
         };
@@ -94,8 +101,12 @@ impl TerminalReplay {
         });
     }
 
-    /// A key reached the program: the Host writes no Enter for the message.
+    /// A key reached the program: the Host writes no Enter for the message. At
+    /// a prompt that shows empty, the text that follows is the person's, not
+    /// the message, so the Host stops following it.
     pub(super) fn leave_sent_message_to_person(&mut self) {
+        self.sent_message
+            .take_if(|sent| sent.line == Some(MessageLine::Empty));
         if let Some(sent) = &mut self.sent_message {
             sent.enter = HostEnter::Spent;
         }
@@ -143,6 +154,21 @@ impl TerminalReplay {
             .is_some_and(|sent| sent.stands_since.is_some())
     }
 
+    /// A provider may handle the next key before it processes the paste
+    /// and Enter. Require a complete redraw of the empty prompt as well
+    /// as a delay. An intervening key consumes the opportunity.
+    pub(super) fn queued_line_cleared(&self, now: Instant) -> bool {
+        !self.synchronized_update.is_open()
+            && self.sent_message.as_ref().is_some_and(|sent| {
+                let HostEnter::Queued { at } = sent.enter else {
+                    return false;
+                };
+                sent.line == Some(MessageLine::Empty)
+                    && (Duration::from_millis(250)..=Duration::from_secs(2))
+                        .contains(&now.saturating_duration_since(at))
+            })
+    }
+
     /// Claims the Host's own Enter for a message left on the line, if it is
     /// due.
     pub(super) fn claim_left_message(&mut self, now: Instant) -> bool {
@@ -152,7 +178,7 @@ impl TerminalReplay {
                 && match sent.enter {
                     HostEnter::Unwritten => true,
                     HostEnter::Claimed { at } => settled(at),
-                    HostEnter::Spent => false,
+                    HostEnter::Queued { .. } | HostEnter::Spent => false,
                 }
         }) && self.left_message_takes_enter();
         if let Some(sent) = self.sent_message.as_mut().filter(|_| due) {

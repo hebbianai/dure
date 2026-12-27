@@ -31,6 +31,8 @@ type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 export interface AgentChatRefusal {
 	readonly code: string;
 	readonly message: string;
+	/** Resume found that the original working directory no longer exists. */
+	readonly folderGone?: true;
 	/** The session's own login failure a Resume was refused for, one of
 	 * `AGENT_LOGIN_FAILURES` (#2662). */
 	readonly loginFailure?: string;
@@ -67,6 +69,13 @@ export interface AgentChatSessionSnapshot {
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
+	/** The message (`clientMessageId`) whose delivery could not be confirmed
+	 * and that was sent again as a new one. A read from before that send
+	 * still shows it as the newest, and must not invite a second one. */
+	sentAgainMessageId?: string;
+	/** The changes left in the cloud (`openCloudQuestion`) that the person
+	 * answered for: a yes that was sent, or Not now. */
+	answeredCloudQuestion?: string;
 	/** The runtime for which the backend last refused the composer's input, as
 	 * it does for a Chat its person stopped. A Resume starts another one. */
 	inputRefusedFor?: AgentProviderRuntimeFenceV1;
@@ -188,6 +197,14 @@ interface AgentChatSessionActions {
 	/** Sends the latest failed turn's own message again, at most once for
 	 * that failure (`canResendFailedTurn`). */
 	resendFailedTurn(): Promise<void>;
+	/** Sends the message `clientMessageId` again as a new one, after Dure
+	 * could not confirm its delivery: only while it is the one the session
+	 * can send again, and at most once (`unconfirmedToSendAgain`). */
+	sendUnconfirmedAgain(clientMessageId: string): Promise<void>;
+	/** Answers whether to bring a turn's changes from the cloud, while
+	 * `itemId`'s is the open question: `message` asks the agent for them,
+	 * none is Not now. */
+	answerCloudQuestion(itemId: string, message?: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

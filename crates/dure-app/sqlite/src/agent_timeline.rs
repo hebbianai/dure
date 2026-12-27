@@ -426,6 +426,26 @@ pub(crate) async fn tail_marks(
         .collect()
 }
 
+impl crate::SqliteDomainStore {
+    /// The same lifecycle index as the completed-turn read below. A failed
+    /// or canceled turn still has its start, however old that row is.
+    pub async fn latest_agent_turn_started(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT sequence FROM agent_timeline_rows
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND body_type = 'lifecycle'
+            AND lifecycle_state = 'turn_started' ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_agent_latest_turn_started", e))
+    }
+}
+
 // Point-seeks the newest finished turn via agent_timeline_rows_lifecycle
 // without walking or parsing intervening timeline rows (#2083).
 pub(crate) const LATEST_TURN_COMPLETED_SQL: &str = r#"
@@ -3706,17 +3726,40 @@ async fn complete_turn_effect_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    if completion.state == AgentTurnEffectStateV1::Failed
-        && !reserved
-        && !dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
-    {
-        crate::agent_queued_steer::requeue_refused_on(
-            connection,
-            &binding,
-            &receipt,
-            completion.updated_at_ms,
-        )
-        .await?;
+    if completion.state == AgentTurnEffectStateV1::Failed && !reserved {
+        if dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref()) {
+            // Nobody waits for the answer to a drain, and nothing gives the
+            // input again: the conversation says so under a message that
+            // someone sent (#4301). The effect keeps naming the message's
+            // own row.
+            let sent = crate::agent_queued_steer::sent_drain_on(connection, &receipt.intent);
+            if sent.await? {
+                append_admission_rows_on(
+                    connection,
+                    &binding,
+                    &receipt.intent,
+                    vec![AgentTimelineItemBodyV1::Error {
+                        code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+                        message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
+                    }],
+                    completion.updated_at_ms,
+                    false,
+                )
+                .await?;
+            }
+        } else {
+            crate::agent_queued_steer::requeue_refused_on(
+                connection,
+                &binding,
+                &receipt,
+                completion.updated_at_ms,
+            )
+            .await?;
+        }
+    }
+    if !reserved {
+        // A drain kept the mark of what a client sent for the lines above.
+        crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
     }
     turn_effect_on(
         connection,

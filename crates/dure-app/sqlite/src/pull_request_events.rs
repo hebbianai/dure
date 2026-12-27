@@ -598,7 +598,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_v105_store_gains_check_lookups_without_rewriting_events() {
+    async fn a_v106_store_gains_check_lookups_without_rewriting_events() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
@@ -614,14 +614,14 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
         }
-        sqlx::query("UPDATE store_metadata SET schema_version = 105")
+        sqlx::query("UPDATE store_metadata SET schema_version = 106")
             .execute(&store.pool)
             .await
             .unwrap();
         store.close().await;
 
         let migrated = SqliteDomainStore::open(&path).await.unwrap();
-        assert!(migrated.schema_info().schema_version > 105);
+        assert!(migrated.schema_info().schema_version > 106);
         let indexes: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'pull_request_events' \
              AND sql IS NOT NULL ORDER BY name"

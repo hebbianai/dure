@@ -53,7 +53,7 @@ export function UsageBadge() {
 	const reports = { u5, u24, collector, nowSec: Date.now() / 1000 };
 	return (
 		<div className="flex items-center gap-1">
-			{usageProviders(accounts)
+			{usageProviders(accounts, u5)
 				.filter((provider) => !hidden?.includes(provider))
 				.map((provider) => (
 					<ProviderUsagePopover

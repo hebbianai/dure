@@ -11,9 +11,13 @@ import {
 	gitStatus,
 	inspectLocalDirectory,
 } from "@/lib/ipc";
+import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
+import { readServerProjectTrust, trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
+import { asRecord } from "@/lib/payloadGuards";
+import { goesByOtherApp, unpinnedServer } from "@/lib/settings/serverPhones";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
 import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
-import type { Project } from "@/types";
+import type { Project, SshHostConfig } from "@/types";
 
 /** What a repository's `origin` says of it. The address itself goes no
  * further: it can hold a password or token. */
@@ -202,4 +206,73 @@ export async function createLocalProject(path: string): Promise<Project> {
 	const project = await inspectLocalProject(directory);
 	await trustProjectFolder(directory).catch(() => undefined);
 	return project;
+}
+
+/** Why a server didn't take that the person trusts the folder they added. */
+export type ProjectTrustRefusal =
+	| "other_app"
+	| "unconfirmed_server"
+	| "late_answer"
+	| "no_host_key"
+	| "older_server"
+	| "other_window"
+	| "shared_folder"
+	| "home_folder"
+	| "failed";
+
+export interface UntrustedProject {
+	readonly reason: ProjectTrustRefusal;
+	/** The server's Dure backend, where it is known. */
+	readonly profileId?: string;
+}
+
+const TRUST_REFUSALS: Readonly<Record<string, ProjectTrustRefusal>> = {
+	folder_trust_answer_expired: "late_answer",
+	folder_trust_folder_shared: "shared_folder",
+	folder_trust_home_folder: "home_folder",
+	backend_transport_capability_missing: "older_server",
+	backend_transport_host_key_not_pinned: "no_host_key",
+	full_window_required: "other_window",
+};
+
+function trustRefusal(cause: unknown): ProjectTrustRefusal {
+	if (goesByOtherApp(cause)) return "other_app";
+	if (unpinnedServer(cause)) return "unconfirmed_server";
+	const code = asRecord(cause)?.code;
+	return (typeof code === "string" ? TRUST_REFUSALS[code] : undefined) ?? "failed";
+}
+
+/** Whether nothing was left to record: every provider on the server trusts the
+ * folder already. Not where it can't be asked. */
+async function alreadyTrusted(profileId: string, folder: string): Promise<boolean> {
+	try {
+		return (await readServerProjectTrust(profileId, [folder])).trusted.includes(folder);
+	} catch (error) {
+		console.error("[project trust]", profileId, error);
+		return false;
+	}
+}
+
+/**
+ * The person added `project`, on a server: its backend is told that they trust
+ * the folder, as `createLocalProject` does here. A server without a Dure backend
+ * has none to tell. The project stays where it fails: a start there asks first,
+ * and the answer says why, so that the person hears of it now.
+ */
+export async function trustAddedServerProject(
+	project: Project,
+	hosts: readonly SshHostConfig[],
+): Promise<UntrustedProject | null> {
+	if (project.sshHostId === undefined) return null;
+	let profileId: string | undefined;
+	try {
+		const backend = await resolveSshHostDureBackendRouteAuthority(project.sshHostId, hosts);
+		profileId = backend?.profileId;
+		if (profileId) await trustServerProjects(profileId, [project.path]);
+		return null;
+	} catch (error) {
+		console.error("[project trust]", project.sshHostId, error);
+		if (profileId && (await alreadyTrusted(profileId, project.path))) return null;
+		return { reason: trustRefusal(error), profileId };
+	}
 }

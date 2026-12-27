@@ -5,6 +5,7 @@ import { canResumeCloud } from "./contracts/agent-spawn-worktree.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { unfinishedLaunch } from "./run-children.mjs";
 import { ageAgo } from "./phrases.mjs";
+import { askingFirstPrompt, firstPromptLines } from "./run-first-prompt.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 import { folderTrustStanding } from "./run-startup-gate.mjs";
 
@@ -44,13 +45,15 @@ export async function cloudResumeRefusal({ run, backend, requestBackend }, obser
  * What `dure runs show` says about a Run that has not launched, as `launch`:
  * its `state`, the `stage` it is at, and the `error` (`code`, `detail`) that
  * stopped it, if any, with a `message` where the person's answer about its
- * folder decides how it goes on. A receipt that could not be read (`launchError`) costs
- * only the last two. Nothing for a Run that launched. Read it before the
+ * folder decides how it goes on, and the `firstPrompt` its Host held for it: what
+ * became of that since. A receipt that could not be read (`launchError`) costs
+ * all but the first. Nothing for a Run that launched. Read it before the
  * Agent's runtime, or a launch that finishes in between reads as having none.
  */
 export async function collectRunLaunch({ run, backend, requestBackend }) {
   if (run.launchState === "succeeded") return {};
-  const report = await readRunReceipt({ run, backend, requestBackend });
+  const asking = askingFirstPrompt(requestBackend);
+  const report = await readRunReceipt({ run, backend, requestBackend: asking.requestBackend });
   const { receipt } = report;
   if (!receipt) {
     return { launch: { state: run.launchState }, launchError: report.error ?? { code: "run_receipt_unavailable" } };
@@ -59,8 +62,10 @@ export async function collectRunLaunch({ run, backend, requestBackend }) {
   // Only facts: what `dure run` advises names a command that a schedule or a
   // workflow, which start Runs too, never ran.
   const { error } = runReceiptSummary(report);
+  const firstPrompt = asking.answer();
   return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
-    error: error && { code: error.code, detail: error.detail, message: folderTrustStanding(receipt) } } };
+    error: error && { code: error.code, detail: error.detail, message: folderTrustStanding(receipt) },
+    ...(firstPrompt ? { firstPrompt } : {}) } };
 }
 
 /**
@@ -104,17 +109,19 @@ export function formatLastStart(runtime, nowMs) {
   return [`Last started: ${ageAgo(nowMs - atMs)} (${at.toISOString()}), by ${STARTED_BY[cause]}`];
 }
 
-/** The lines `dure runs show` prints for collectRunLaunch's facts, if any. */
-export function formatRunLaunch({ launch, launchError }) {
+/** The lines `dure runs show` prints for collectRunLaunch's facts, if any, of
+ * the Agent `reference` names. */
+export function formatRunLaunch({ launch, launchError }, reference) {
   if (!launch) return [];
   if (launchError) {
     return [`Launch: ${launch.state}; its stage and error could not be read now (${launchError.remoteCode ?? launchError.code})`];
   }
-  const { state, stage, error } = launch;
+  const { state, stage, error, firstPrompt } = launch;
   return [
     `Launch: ${state}${stage ? ` at ${stage}` : ""}`,
     ...(error ? [`Error: ${error.code}`] : []),
     ...(error?.detail ? [`Detail: ${error.detail}`] : []),
     ...(error?.message ? [error.message] : []),
+    ...firstPromptLines(firstPrompt, reference),
   ];
 }

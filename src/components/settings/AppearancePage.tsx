@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { NumberField } from "@/components/settings/NumberField";
 import { Segmented } from "@/components/ui/segmented";
 import { SettingRow, SettingSwitch, SettingsSection } from "@/components/settings/SettingsSection";
+import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ThemeSchemePicker } from "@/components/settings/ThemeSchemePicker";
@@ -210,9 +211,11 @@ export function AppearancePage() {
 
 export function UsageIndicators() {
   const { accounts, ui, setUi } = useAppearancePageState();
+  // Grok Build is listed once its plan was read, also while its ring is hidden.
+  const report = useAccountUsageReport("grok", true);
   return (
     <SettingsSection label={t("settings.appearance.section.statusBar")}>
-      {usageProviders(accounts).map((provider) => {
+      {usageProviders(accounts, report).map((provider) => {
         const name = usageProviderName(provider);
         const title = t("settings.appearance.usage.title", { provider: name });
         const others = ui.hiddenUsageProviders.filter((p) => p !== provider);

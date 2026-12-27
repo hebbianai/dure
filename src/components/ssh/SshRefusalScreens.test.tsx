@@ -26,7 +26,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 	isTauri: () => true,
 }));
 vi.mock("@/components/ssh/useSshHostDialogsState", () => ({
-	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, ensureProjectForPath: mocks.ensure }),
+	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, addServerProject: mocks.ensure }),
 }));
 
 import { FileTree } from "@/components/files/FileTree";
@@ -64,7 +64,7 @@ beforeEach(() => {
 	mocks.host = undefined;
 	mocks.typed.mockReset();
 	useStore.setState({ sshHosts: [HOST] });
-	mocks.ensure.mockReset().mockResolvedValue({ id: "p" });
+	mocks.ensure.mockReset().mockResolvedValue({ project: { id: "p" }, untrusted: null });
 	mocks.invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown>) => {
 		if (command === "app_caps") return { protocolVersion: 1, features: ["ssh.host-refusal-v1"] };
 		if (command === "ssh_host_refusal") {
@@ -129,7 +129,7 @@ it("the folder browser asks again for the folder that was refused", async () => 
 	expect(await screen.findByText(/^in \/srv\/app/)).toBeTruthy();
 	expect(browsed[2]).toBe(browsed[1]);
 	fireEvent.click(screen.getByRole("button", { name: "Open this folder as project" }));
-	await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith(browsed[1], "h"));
+	await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith("h", browsed[1]));
 });
 
 it("the folder browser asks the Host as it is now", async () => {

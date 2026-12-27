@@ -410,7 +410,8 @@ The CLI previews and then applies one durable backend plan, so retries reuse
 the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. On their own computer, their paired phone asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -422,7 +423,7 @@ anything; Dure holds the brief in the session's Host. The receipt ends `prompt_d
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
 `folder_question` (`input_required` on a backend reached over SSH). Only
 the person answers it, in the agent's pane in the app; once the folder is trusted
-Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
+Dure types the held brief, so don't send it again unless `dure runs show` says that the agent never got it. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
 already trusts that folder. On Windows a number key as the person's answer still drops
 the held brief when Dure can't see the question in the terminal, or when the program
@@ -565,7 +566,8 @@ agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. When others wait there too, the receipt says how many messages wait for
 that agent, as you named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
-waiting, was delivered or was not. Put what it needs in your answer too: a child result quotes its first
+waiting, was delivered or was not. One that was not isn't tried again: the answer
+lists the sends to try instead, but not the reason. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
 `dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
 relay the message to the agent with that Agent ID on another of its backends,
@@ -694,7 +696,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-An unregistered account needs preparation through Dure's account settings first.
+In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -991,6 +993,14 @@ To pause a schedule, use `schedule set --disabled`, and resume it with
 `--timezone`, `--name`, `--prompt`, `--model` and `--effort`. Every other field
 is kept, and the schedule keeps its ID and revision history. Read the revision
 from `schedule show`. The backend refuses a stale revision.
+
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
 
 With no `--project` or `--path`, the backend resolves the current directory.
 Schedules use an isolated Git worktree by default. For operational tasks, pass
@@ -1391,11 +1401,12 @@ dure client project add /repo --space <space-id-or-name>
 ```
 
 To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
-session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
-panes no window has mounted; `client pane state` answers only mounted panes and
-returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
-shows no terminal now: it is too small and shows a status card, it is hidden
-behind another tab or window, or its large window has the terminal. That
+session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, without
+opening anything. `client pane state` and `pane act` open the Space of a pane no
+window has opened yet, and `pane create` opens the Space it names; none of them
+brings it to the front. Status `detached` is a pane that shows no terminal
+now: it is too small and shows a status card, it is hidden behind another tab or
+window, its Space is not on screen, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
 need no terminal. `terminal.input` is one of them: without a terminal it takes
 one line at a time and goes through the session's Host. A Space behind another
@@ -1937,6 +1948,14 @@ they chose; they may answer in their own words instead. The receipt names the
 question's message: once it needs no answer any more, withdraw it with
 `dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
 message or a field: a command that needs one gets it with `dure secret run`.
+
+When their message says that your final response returns by itself, the
+response can ask too: end it with one fenced code block marked `dure`, with a
+line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
+more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A block with anything else in it, or with text after it, stays in your answer as
+you wrote it. A question that asks leave, or one with `--otherwise`, goes with
+`dure notify`.
 
 When you can go on without an answer, say with what: `--otherwise TEXT` with
 `--by TIME` (`18:00`, or a date and time with its zone) or `--in DURATION`

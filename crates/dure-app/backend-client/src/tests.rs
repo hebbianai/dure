@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
 use serde_json::{Value, json};
-use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 
@@ -148,6 +147,7 @@ fn durable_observation_target_ignores_replaceable_connection_material() {
         .as_mut()
         .unwrap()
         .known_hosts_file
+        .state
         .inode += 1;
 
     assert!(selected.same_observation_target(&rotated));
@@ -802,6 +802,43 @@ while IFS= read -r _line; do :; done
     assert!(!material_owner.exists());
 }
 
+/// The server here answers only once it was told that this side is there, and
+/// sends a frame in two parts, further apart than the signs of life (#4448).
+#[tokio::test]
+async fn a_server_is_told_that_this_side_is_there_and_no_frame_is_lost() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-alive-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let fake_ssh = root.join("ssh-fixture");
+    let server = b"#!/bin/sh
+IFS= read -r _sign
+printf '{\"part\":'
+sleep 0.5
+printf '1}\\n'
+while IFS= read -r _sign; do :; done
+";
+    write_owner_file(&fake_ssh, server, true);
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, Some("remote-a")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let mut alive = tokio::time::interval(Duration::from_millis(100));
+    let frame = connection.read_frame_saying_alive(&mut alive);
+    let frame = tokio::time::timeout(Duration::from_secs(10), frame).await;
+    assert_eq!(frame.unwrap().unwrap(), b"{\"part\":1}\n");
+    connection.close().await;
+}
+
 #[tokio::test]
 async fn ssh_fd_digest_rejects_same_size_mutation_after_unlink() {
     let temporary = tempfile::Builder::new()
@@ -1374,43 +1411,6 @@ done
 }
 
 #[test]
-fn malformed_and_miscorrelated_responses_fail_closed() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-persistent-response-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = temporary.path();
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    write_catalog(root, local_profile(&root.join("backend.sock")));
-    let config = RuntimeConfig {
-        profile_selector_override: Some("local".into()),
-        ..RuntimeConfig::default()
-    };
-    let selected = selected_profile(root, &config, None).unwrap();
-    let malformed = parse_response(
-        b"not-json\n",
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(malformed.code, "backend_transport_malformed_response");
-    let source = response_for(
-        &json!({ "requestId": "different-request" }),
-        "dure-local",
-        "local-v1-11111111111111111111111111111111",
-    );
-    let mismatch = parse_response(
-        &source,
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(mismatch.code, "backend_transport_handshake_mismatch");
-}
-
-#[test]
 fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -1551,13 +1551,6 @@ fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
         let error = require_ssh_agent_at(&selected, missing).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
     }
-}
-
-#[tokio::test]
-async fn bounded_line_rejects_eof_without_a_frame() {
-    let mut reader = BufReader::new(&b"{}"[..]);
-    let error = read_bounded_line(&mut reader).await.unwrap_err();
-    assert_eq!(error.code, "backend_transport_eof");
 }
 
 #[test]

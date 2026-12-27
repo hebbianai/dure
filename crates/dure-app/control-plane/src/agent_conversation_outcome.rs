@@ -8,13 +8,15 @@
 //! the goal and committed rows. Streamed text belongs to the active turn and is
 //! never evidence on its own.
 use dure_app::{
-    AgentCloudResultV1, AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentPendingRequestKindV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1,
-    AgentTimelineCursorV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
+    AgentClientMessageIdV1, AgentCloudChangesWaitingV1, AgentCloudResultV1, AgentGoalStatusV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
+    AgentPendingRequestKindV1, AgentQueuedTurnStateV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentTimelineRowV1, AgentTimelineStore, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    CodexCloudContactLostV1, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -64,7 +66,10 @@ impl ConversationActivity {
     pub(crate) fn from_page(page: &AgentTimelinePageV1) -> Self {
         // Streamed text belongs to the active turn; a stray fragment after
         // the turn ended does not keep a finished agent awake.
-        let working = page.active_turn.is_some() || !page.queued_inputs.inputs.is_empty();
+        // A lost cloud turn whose answer Dure asks for still works there.
+        let working = page.active_turn.is_some()
+            || !page.queued_inputs.inputs.is_empty()
+            || lost_turn(&page.binding, &page.rows).is_some_and(|lost| lost.awaits_answer);
         let attention = if page
             .pending_requests
             .iter()
@@ -169,8 +174,8 @@ pub(crate) struct CompletedTurn {
     pub(crate) item_id: AgentTimelineItemIdV1,
     /// The turn's last assistant message, when the tail holds it.
     pub(crate) final_response: Option<String>,
-    /// Where the changes of a cloud agent's turn are.
-    pub(crate) cloud_result: Option<AgentCloudResultV1>,
+    /// Where the changes of a cloud agent's turn are, as its parent hears it.
+    pub(crate) cloud_result: Option<String>,
 }
 
 /// One reading of a chat conversation: its activity and the facts that name
@@ -405,11 +410,41 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
 
 /// Codex Cloud's exec session belongs to one turn. Its exit and the
 /// binding's readiness are committed together. Never infer a disconnect
-/// from the words of a message, or carry it past the next input.
+/// from the words of a message, or carry it past the next input. A turn whose
+/// answer Dure asks for has not ended for anyone.
 fn client_exit(
     binding: &AgentInteractionBindingV1,
     rows: &[AgentTimelineRowV1],
 ) -> Option<(AgentTimelineItemIdV1, String)> {
+    lost_turn(binding, rows)
+        .filter(|lost| !lost.awaits_answer)
+        .map(|lost| lost.report())
+}
+
+/// The cloud turn a conversation's newest rows lost contact with.
+pub(crate) struct LostTurn<'a> {
+    pub(crate) exit: &'a AgentTimelineItemDraftV1,
+    cause: String,
+    resumable: bool,
+    /// Dure asks the cloud thread for the answer, or is about to.
+    pub(crate) awaits_answer: bool,
+    /// The input that asks for it, once it is in the conversation.
+    pub(crate) question: Option<&'a AgentClientMessageIdV1>,
+}
+
+impl LostTurn<'_> {
+    /// What is told of it once nobody asks for its answer any more. Its row
+    /// leaves out what to do next.
+    fn report(&self) -> (AgentTimelineItemIdV1, String) {
+        let unasked = CodexCloudContactLostV1::new(&self.cause, self.resumable);
+        (self.exit.item_id.clone(), unasked.reason)
+    }
+}
+
+pub(crate) fn lost_turn<'a>(
+    binding: &AgentInteractionBindingV1,
+    rows: &'a [AgentTimelineRowV1],
+) -> Option<LostTurn<'a>> {
     use AgentTimelineItemBodyV1::Lifecycle;
     if binding.provider_id.as_str() != "codex" {
         return None;
@@ -431,7 +466,29 @@ fn client_exit(
         return None;
     }
     let lost = exit.codex_cloud_client_exit(&binding.provider_id)?;
-    Some((exit.item_id.clone(), lost.reason))
+    let question = rows[last + 1..]
+        .iter()
+        .rev()
+        .filter(|row| {
+            row.item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| id.as_str().starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX))
+        })
+        .find_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::QueuedInput { state } => {
+                Some((state, row.item.client_message_id.as_ref()?))
+            }
+            _ => None,
+        });
+    Some(LostTurn {
+        exit,
+        cause: lost.cause,
+        resumable: lost.resumable,
+        awaits_answer: lost.followed
+            && question.is_none_or(|(state, _)| *state == AgentQueuedTurnStateV1::Queued),
+        question: question.map(|(_, id)| id),
+    })
 }
 
 /// The queue commits its dispatch and TurnStarted together. A lead polling
@@ -463,7 +520,15 @@ pub(crate) fn client_exit_before_queued_turn(
     {
         return None;
     }
-    client_exit(&page.binding, before)
+    // The question for the lost answer is the one turn that brings it.
+    let asks = page.rows[start]
+        .item
+        .client_message_id
+        .as_ref()
+        .is_some_and(|id| id.as_str().starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX));
+    lost_turn(&page.binding, before)
+        .filter(|_| !asks)
+        .map(|lost| lost.report())
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
@@ -495,7 +560,12 @@ fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
     Some(CompletedTurn {
         item_id: completed.item.item_id.clone(),
         final_response,
-        cloud_result: turn().find_map(|row| AgentCloudResultV1::read(&row.item.body)),
+        cloud_result: turn().find_map(|row| {
+            let body = &row.item.body;
+            AgentCloudResultV1::read(body)
+                .map(|result| result.summary())
+                .or_else(|| Some(AgentCloudChangesWaitingV1::read(body)?.summary()))
+        }),
     })
 }
 
