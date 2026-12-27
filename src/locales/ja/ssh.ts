@@ -86,7 +86,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostTools.unreachableStep": "このコンピュータのインターネット接続を確認してから、もう一度試してください。",
 	"ssh.hostTools.wrong": "ダウンロードしたこのホストのツールが正しいものではなかったため、Dureは使いませんでした。",
 	"ssh.hostTools.wrongStep": "もう一度試してください。繰り返す場合はDureを更新してください。",
-	"ssh.hostTools.notKept": "このホスト用のツールをこのコンピュータに保存できませんでした: {reason}",
+	"ssh.hostTools.notKept": "このホスト用のツールをこのコンピュータに保存できませんでした: {reason}。",
 	"ssh.hostTools.notKeptStep": "もう一度試してください。",
 	"ssh.hosts.add": "登録済みホストに追加",
 	"ssh.hosts.addAndOpenTerminal": "追加してターミナルを開く",

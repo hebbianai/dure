@@ -86,7 +86,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostTools.unreachableStep": "이 컴퓨터의 인터넷 연결을 확인한 뒤 다시 시도하세요.",
 	"ssh.hostTools.wrong": "내려받은 이 호스트의 도구가 맞는 파일이 아니어서 Dure가 쓰지 않았습니다.",
 	"ssh.hostTools.wrongStep": "다시 시도하세요. 또 일어나면 Dure를 업데이트하세요.",
-	"ssh.hostTools.notKept": "이 호스트에 쓸 Dure 도구를 이 컴퓨터에 저장하지 못했습니다: {reason}",
+	"ssh.hostTools.notKept": "이 호스트에 쓸 Dure 도구를 이 컴퓨터에 저장하지 못했습니다: {reason}.",
 	"ssh.hostTools.notKeptStep": "다시 시도하세요.",
 	"ssh.hosts.add": "등록된 호스트에 추가",
 	"ssh.hosts.addAndOpenTerminal": "추가하고 터미널 열기",

@@ -86,7 +86,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostTools.unreachableStep": "请检查这台电脑的网络连接，然后重试。",
 	"ssh.hostTools.wrong": "为这台主机下载的工具不是正确的文件，所以 Dure 没有使用。",
 	"ssh.hostTools.wrongStep": "请重试。如果再次发生，请更新 Dure。",
-	"ssh.hostTools.notKept": "Dure 无法把用于这台主机的工具保存到这台电脑上：{reason}",
+	"ssh.hostTools.notKept": "Dure 无法把用于这台主机的工具保存到这台电脑上：{reason}。",
 	"ssh.hostTools.notKeptStep": "请重试。",
 	"ssh.hosts.add": "添加到已注册的主机",
 	"ssh.hosts.addAndOpenTerminal": "添加并打开终端",
