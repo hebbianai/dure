@@ -115,6 +115,10 @@ pub enum FolderAnswerOutcome {
     /// The app couldn't do it, so nothing was trusted and the start still
     /// waits.
     Refused,
+    /// No answer came in time, or the server was lost on the way: the folder may
+    /// be trusted or the start ended. The catalog says whether it still asks. An
+    /// older phone reads it as [`FolderAnswerOutcome::Unknown`], and reads that.
+    Unconfirmed,
     #[serde(other)]
     Unknown,
 }

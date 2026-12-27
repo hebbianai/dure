@@ -6,6 +6,9 @@
 //! (`hub::phone_answers`). It checks that a start waits for exactly this, and
 //! judges the folder itself.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use dure_phone_hub::signed_answers::{
     folder_take_back_bytes, folder_trust_bytes, project_trust_bytes, TrustedFolder,
 };
@@ -23,8 +26,14 @@ use crate::hub::{ask, BackendHubError, HostHubFailure};
 const NO_KEY: &str = "folder_trust_no_key";
 
 /// A server takes no answer signed before the last one it took, so one is sent
-/// after another.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// after another. By backend profile: one that hangs holds up no other's.
+static ONE_AT_A_TIME: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> =
+    Mutex::new(BTreeMap::new());
+
+fn answers_to(profile_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut servers = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(servers.entry(profile_id.to_owned()).or_default())
+}
 
 /// What the person answered about a folder.
 #[derive(Clone)]
@@ -98,7 +107,8 @@ async fn send_signed<R: tauri::Runtime>(
     bytes: impl Fn(&str, u64) -> Vec<u8> + Clone + Send + 'static,
     request: impl Fn(&SignedAnswer) -> Value,
 ) -> Result<(), HostHubFailure> {
-    let _one = ONE_AT_A_TIME.lock().await;
+    let answers = answers_to(profile_id);
+    let _one = answers.lock().await;
     let machine = machine(app, profile_id).await?;
     let send = |signed| {
         let (machine, body) = (&machine, request(&signed));

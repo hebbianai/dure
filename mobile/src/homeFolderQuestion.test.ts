@@ -77,7 +77,7 @@ describe("the folder card", () => {
 		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect, where: t("home.folderAsk.onComputer") }));
 	});
 
-	it("names the server the folder is on, instead of the computer that tells of it", () => {
+	it("names the server the folder is on, and the computer that tells of it", () => {
 		const server = onServer.server!.name;
 		const card = draw([onServer]);
 		for (const said of [
@@ -85,9 +85,10 @@ describe("the folder card", () => {
 			t("home.folderAsk.effectClaude", { where: t("home.folderAsk.onServer", { server }) }),
 		])
 			expect(card.textContent).toContain(said);
-		expect(card.querySelector(".work-approval__where")?.textContent).toBe(server);
-		expect(card.textContent).not.toContain("Mac a");
-		expect(draw([{ ...onServer, account_gone: true }]).textContent).toContain(server);
+		expect(card.querySelector(".work-approval__where")?.textContent).toBe("Mac a");
+		expect(draw([{ ...onServer, account_gone: true }]).textContent).toContain(
+			t("home.folderAsk.goneTitleOnServer", { agent: onServer.agent_name, server }),
+		);
 	});
 
 	it("keeps a server's start apart from the computer's of the same name", () => {
@@ -299,6 +300,7 @@ describe("answering from home", () => {
 	it.each([
 		["refused", "home.folderAsk.notTrusted"],
 		["phone_not_allowed", "answer.phoneNotAllowed"],
+		["unconfirmed", "home.folderAsk.unconfirmed"],
 		["stale", undefined],
 		["unknown", undefined],
 	])("keeps the card while the computer still lists it after %s", async (what, problem) => {

@@ -295,10 +295,11 @@ fn an_older_reading_never_lands_after_a_newer_one() {
     assert_eq!(kept["ssh-box"], (2, newer));
 }
 
-/// The server's backend reads the provider's record for each of these again.
+/// After a Trust on a server, the phones stop asking only about the starts in that
+/// folder. The backend there reads the provider's record for the others.
 #[test]
-fn after_a_trust_the_starts_of_that_provider_and_account_may_go_on() {
-    let mut gone = start("start-4", "/srv", "claude", None);
+fn after_a_trust_there_the_starts_of_that_provider_and_account_may_go_on() {
+    let mut gone = start("start-4", "/srv/cedar", "claude", None);
     gone["accountGone"] = json!(true);
     let held = holding(&[
         start("start-0", "/srv/elsewhere", "claude", None),
@@ -306,7 +307,82 @@ fn after_a_trust_the_starts_of_that_provider_and_account_may_go_on() {
         start("start-2", "/srv/cedar", "claude", Some("claude-work")),
         start("start-3", "/srv/cedar", "codex", None),
         gone,
+        start("start-5", "/srv/cedar", "claude", None),
     ]);
     let waiting = waiting(&held);
-    assert_eq!(may_go_on(&waiting, &waiting[1]), ["start-1", "start-0"]);
+    assert_eq!(
+        go_on_there(&waiting, &waiting[1]),
+        GoOn {
+            trusted: vec!["start-1".into(), "start-5".into()],
+            perhaps: vec!["start-0".into()],
+        }
+    );
+}
+
+/// The phone says that nothing was trusted only where that is so.
+#[test]
+fn what_a_server_did_not_confirm_is_not_called_refused() {
+    for (code, means) in [
+        ("folder_trust_other_app", NotGiven::Refused),
+        ("folder_trust_home_folder", NotGiven::Refused),
+        ("backend_transport_not_wanted", NotGiven::Refused),
+        ("backend_transport_capability_missing", NotGiven::Refused),
+        (NOT_ALLOWED, NotGiven::Refused),
+        ("folder_trust_not_asked", NotGiven::Over),
+        ("folder_trust_folder_changed", NotGiven::Changed),
+        ("backend_transport_eof", NotGiven::Lost),
+        ("backend_transport_timeout", NotGiven::Lost),
+    ] {
+        assert_eq!(not_given(code), means, "{code}");
+    }
+    let waits = json!({
+        "state": "retry_required",
+        "recovery": { "error_code": "agent_spawn_waiting_for_folder_trust" },
+    });
+    assert!(still_waits(&waits));
+    assert!(still_waits(&json!({ "status": "starting" })));
+    for over in [
+        json!({ "state": "succeeded" }),
+        json!({ "state": "failed" }),
+    ] {
+        assert!(!still_waits(&over), "{over}");
+    }
+}
+
+/// A server can list any number of starts, some of them twice.
+#[test]
+fn one_servers_many_questions_hide_none_of_another() {
+    let mut kept = BTreeMap::new();
+    let mut names = Vec::new();
+    let named = |operation: &str, server: &str| {
+        serde_json::from_value::<QuestionNames>(json!({
+            "operationId": operation, "server": { "id": server, "name": server },
+        }))
+        .unwrap()
+    };
+    let mut many = vec![start("many-0", "/srv", "claude", None)];
+    for n in 0..MAX_FOLDER_QUESTIONS + 4 {
+        many.push(start(&format!("many-{n}"), "/srv", "claude", None));
+        names.push(named(&format!("many-{n}"), "a-box"));
+    }
+    names.push(named("one", "z-box"));
+    keep(&mut kept, "a-box", 1, &holding(&many));
+    keep(
+        &mut kept,
+        "z-box",
+        2,
+        &holding(&[start("one", "/srv", "claude", None)]),
+    );
+    keep(
+        &mut kept,
+        HERE,
+        3,
+        &holding(&[start("own", "/work", "claude", None)]),
+    );
+    let asked = asked_now(&kept, &by_start(names), &BTreeSet::new());
+    let asked: Vec<_> = asked.into_iter().map(|asked| asked.operation_id).collect();
+    assert_eq!(asked[..4], ["own", "many-0", "one", "many-1"]);
+    assert_eq!(asked.len(), MAX_FOLDER_QUESTIONS + 2);
+    forget(&mut kept, "z-box", "one");
+    assert_eq!(kept["z-box"].1, holding(&[]));
 }

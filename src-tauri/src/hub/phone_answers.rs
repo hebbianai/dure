@@ -284,7 +284,7 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
             }
         })
     };
-    let put = || put_key(&app_data, &machine, replace);
+    let put = || put_key(&app_data, &machine, replace, &|| Ok(()));
     answer_with_key((replace, NO_KEY), &|| Ok(()), answer, put).await
 }
 
@@ -292,10 +292,14 @@ async fn put_key(
     app_data: &Path,
     machine: &OneMachine,
     replace: bool,
+    may: &impl Fn() -> Result<(), HostHubFailure>,
 ) -> Result<(), HostHubFailure> {
     let app_data = app_data.to_owned();
     let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
-    host_key::put(machine, &key.map_err(unprepared)?, replace).await
+    let key = key.map_err(unprepared)?;
+    // The keychain can hold this up for long.
+    may()?;
+    host_key::put(machine, &key, replace).await
 }
 
 /// Sign the person's answer about a folder for the server `machine` (`bytes`, by its
@@ -327,7 +331,7 @@ where
         may()?;
         send(signed).await
     };
-    let put = || put_key(&app_data, machine, replace);
+    let put = || put_key(&app_data, machine, replace, &may);
     answer_with_key((replace, no_key), &may, answer, put).await
 }
 

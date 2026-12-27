@@ -93,6 +93,11 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 						after: { state: "failed", problem: "answer.phoneNotAllowed" },
 						readAgain: true,
 					};
+				case "unconfirmed":
+					return {
+						after: { state: "failed", problem: "home.folderAsk.unconfirmed" },
+						readAgain: true,
+					};
 				case "refused":
 					return {
 						after: {
@@ -163,7 +168,7 @@ export function renderFolderCard(
 	const head = element("div", "work-approval__head");
 	head.append(
 		element("span", "work-approval__agent", question.schedule ?? agent),
-		element("span", "work-approval__where", question.server?.name ?? card.hubLabel),
+		element("span", "work-approval__where", card.hubLabel),
 	);
 	item.append(
 		head,
@@ -171,7 +176,9 @@ export function renderFolderCard(
 			"p",
 			"needs-you__ask",
 			gone
-				? t("home.folderAsk.goneTitle", { agent })
+				? question.server
+					? t("home.folderAsk.goneTitleOnServer", { agent, server: question.server.name })
+					: t("home.folderAsk.goneTitle", { agent })
 				: question.server
 					? t("home.folderAsk.titleOnServer", { provider, server: question.server.name })
 					: t("home.folderAsk.title", { provider }),

@@ -193,6 +193,7 @@ const folderQuestions = folderScene
 			own: [ownFolder],
 			server: [folder({ folder: "/srv/projects/cedar", provider_id: "claude", provider_name: "Claude Code", account: undefined, account_name: undefined, agent_name: "cedar-fix", server: { id: "ssh-1", name: "build-box" } })],
 			"server-long": [{ ...longFolder, folder: longFolder.folder.replace("/Users/dev", "/srv"), server: { id: "ssh-1", name: "gpu-runner-eu-west-1.corp.example" } }],
+			"server-gone": [folder({ account_gone: true, server: { id: "ssh-1", name: "build-box" } })],
 			gone: [folder({ account_gone: true })],
 			two: [folder(), ownFolder],
 			schedule: [folder({ agent_name: "scheduled-4f2a", asked_by: undefined, schedule: "Nightly review" })],
