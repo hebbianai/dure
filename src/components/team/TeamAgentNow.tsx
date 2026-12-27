@@ -92,9 +92,10 @@ export function FailedTurnBar({
 		<WaitBar slot="team-agent-now" tone="danger" stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
 				<span role="status" className="min-w-0 font-semibold text-status-error">
-					{failure ? t(failure.copy) : failedTurnText(failed)}
+					{failure ? t(failure.copy) : failedTurnText({ limitResetsAtMs: failed.limitResetsAtMs })}
 				</span>
-				{failure && failed.sinceMs !== undefined && (
+				{/* A limit's own time says when it resets; a second would blur it. */}
+				{failed.sinceMs !== undefined && (failure || failed.limitResetsAtMs === undefined) && (
 					<span className="shrink-0 text-muted-foreground tabular-nums">{momentLabel(failed.sinceMs, Date.now())}</span>
 				)}
 				<Quote message={reported} emphasis />
@@ -216,7 +217,8 @@ export function TeamAgentNow({
 	const messages = snapshot.messages.get(listed.key);
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
 	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
-	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	// A move to another account began after the message its work counts from.
+	const worked = useWorkedFor(now?.kind === "responding" && !now.switchingAccount ? now.sinceMs : undefined);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);

@@ -225,8 +225,17 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		act(() => useAgentAttention.setState({ recoveryLimits: {}, waitingSince: { "agent-helper": now } }));
 		shows();
-		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")} · ${momentLabel(now, now)}`);
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
 		act(() => useAgentAttention.setState({ waitingSince: {} }));
+	});
+
+	it("says that it switches account, without the time its message waits (#4550)", () => {
+		said = [["prn-helper", 600], [viewer, 200]];
+		runsHere("connecting");
+		act(() => useAgentAttention.setState({ switchingAccount: { "agent-helper": true } }));
+		shows();
+		expect(line()).toBe(t("agents.row.switchingAccount"));
+		act(() => useAgentAttention.setState({ switchingAccount: {} }));
 	});
 
 	it("says the session ended, and never calls one it can't reach ended", () => {
