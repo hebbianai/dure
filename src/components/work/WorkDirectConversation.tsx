@@ -133,6 +133,19 @@ function FindConversation({ row, agent: listed, name }: {
 	return <ConversationArea row={row} name={name} />;
 }
 
+/** `text` whose `whole` parts, in their order, each stay on one line that has room. */
+function UncutText({ text, whole = [] }: { text: string; whole?: readonly string[] }) {
+	const shown: ReactNode[] = [];
+	let from = 0;
+	for (const part of whole) {
+		const at = part ? text.indexOf(part, from) : -1;
+		if (at < 0) continue;
+		shown.push(text.slice(from, at), <span key={at} className="inline-block max-w-full">{part}</span>);
+		from = at + part.length;
+	}
+	return <>{shown}{text.slice(from)}</>;
+}
+
 /** Mounted per Agent so a continuation noticed after this row opened moves
  * the selection along to it. */
 function WorkConversationFollow({ agent }: { agent: Agent }) {
@@ -845,7 +858,7 @@ function DirectTimeline({
 					{notice && (
 						<div className="mt-1">
 							<span role="status">
-								{notice.text}
+								<UncutText text={notice.text} whole={notice.whole} />
 								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
 							</span>{" "}
 							{notice.suggestion && row.agent?.app && (

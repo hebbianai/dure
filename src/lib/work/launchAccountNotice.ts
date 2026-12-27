@@ -62,6 +62,10 @@ export function launchAccountNote(account: LaunchAccountNotice, replied: boolean
 	if (expired) return { text: t("work.new.accountSwitched", { chosen: chosen ?? t("work.new.defaultAccount") }) };
 	return {
 		text: launchAccountMessage(account),
+		/** The parts a line break must not cut: the account's name and the time. */
+		whole: notice.reason === "first"
+			? [chosen ?? "", ...(notice.resetsAtMs === undefined ? [] : [timeUntil(notice.resetsAtMs)])]
+			: undefined,
 		suggestion,
 		warning: !replied && notice.reason === "limit" && selected === chosen && !suggestion
 			? t("work.new.accountFirstReply")

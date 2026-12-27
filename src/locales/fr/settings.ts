@@ -12,7 +12,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.serverMessages": "Autorisations de messagerie du serveur",
 	"settings.recovery.moveUp": "Monter {account}",
 	"settings.recovery.moveDown": "Descendre {account}",
-	"settings.recovery.orderHint": "Les nouveaux agents et la récupération automatique utilisent d’abord le compte dont l’usage serait perdu le plus tôt. Là où la limite hebdomadaire d’un modèle est épuisée, les agents sur d’autres modèles passent d’abord. Cet ordre départage les égalités et classe les comptes dont l’usage est inconnu. La récupération automatique s’arrête quand aucun compte autorisé n’est disponible.",
+	"settings.recovery.orderHint": "Les nouveaux agents et la récupération automatique utilisent d’abord le compte dont l’usage serait perdu le plus tôt. Un compte dont la limite hebdomadaire d’un modèle est épuisée passe quand même d’abord pour les agents sur d’autres modèles. Cet ordre départage les égalités et classe les comptes dont l’usage est inconnu. La récupération automatique s’arrête quand aucun compte autorisé n’est disponible.",
 	"settings.recovery.title": "Récupération automatique des comptes · Beta",
 	"settings.recovery.description": "Lorsqu’une conversation atteint sa limite d’utilisation, le serveur passe à un compte autorisé et poursuit la même demande, même si Dure est fermé.",
 	"settings.recovery.continueAfterReset": "Reprendre quand la limite est réinitialisée",

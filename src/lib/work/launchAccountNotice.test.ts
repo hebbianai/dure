@@ -117,6 +117,7 @@ describe("the account in New's start confirmation", () => {
 			expect(launchAccountReset(account)).toBe(resetsAtMs);
 			const note = launchAccountNote(account, false, false);
 			expect(note.warning).toBeUndefined();
+			expect(note.whole?.every((part) => note.text?.includes(part))).toBe(true);
 			return note.text;
 		};
 		const inHours = (hours: number) => text(Date.now() + hours * 3_600_000 + 60_000);
