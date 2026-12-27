@@ -20,7 +20,7 @@ export function SwitchNowLeaves({ session }: { session: BackgroundWorkSession })
 	const rows = backgroundWorkRows(list, Date.now()).slice(0, NAMED);
 	const hidden = backgroundWorkHiddenCount(list.counts, rows.length);
 	return (
-		<span className="flex flex-col text-[10px] whitespace-normal wrap-anywhere text-muted-foreground">
+		<span className="flex flex-col gap-1 text-[10px] leading-tight whitespace-normal wrap-anywhere text-muted-foreground">
 			<span>{t("agents.account.switchNowLeaves")}</span>
 			{rows.map(({ id, kind, label }) => (
 				<span key={`${kind}:${id}`}>{label}</span>
