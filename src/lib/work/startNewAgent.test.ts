@@ -261,7 +261,7 @@ describe("New's account preview", () => {
 				// The start here is previewed for its account, then sent.
 				expect(steps).toEqual(["choose_place", "start", "choose_place", "quiet", "discard", "status", "preview", "apply",
 					"unlist", "choose_place", "start here", "start here"]);
-				const body = fixture.request.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+				const body = fixture.request.mock.lastCall?.[1] as Record<string, unknown>;
 				expect(body).toMatchObject({ idempotencyKey: hereKey(sent.requestId), note: sent.body, executionProfile: work });
 				expect(body.worktree).toBeUndefined();
 				expect(started.cloud).toBeUndefined();
