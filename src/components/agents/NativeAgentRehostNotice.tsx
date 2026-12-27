@@ -1,11 +1,7 @@
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
-import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import { Button } from "@/components/ui/button";
-import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
-import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
-import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
-import { agentPaneRowText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
+import type { AgentRehostSurface } from "@/lib/workspace/window/agentSessionWindowRehost";
 
 /** The strip that heads the composer while only a newer Host would open
  * Send: why, and the way there. An agent on an older Dure gets "Update to
@@ -17,35 +13,29 @@ import { t } from "@/lib/i18n";
 export function NativeAgentRehostNotice({
 	id,
 	message,
-	agentId,
-	paneId,
+	surface,
 }: {
 	/** Names the message, so the input it heads is described by it. */
 	id: string;
 	message: string;
-	agentId: string;
-	/** The pane that presents the agent: its Refresh in progress. */
-	paneId: string;
+	surface: AgentRehostSurface;
 }) {
-	const refreshing = usePaneActionPending(paneId, "rehost");
-	const { offer: update, held, refused, stoppedAt } = usePaneAgentUpdate(agentId);
-	const row = held ?? refused;
-	const rowText = row && agentPaneRowText(row, row.state, stoppedAt);
+	const { version, refreshing, rowText, refused } = surface.presentation;
 	return (
 		<ChatAlert
 			tone={refused ? "destructive" : "neutral"}
 			surface="strip"
 			role={refused ? "alert" : "status"}
 			action={
-				update && (
+				version && (
 					<Button
 						type="button"
 						size="xs"
 						variant="attention"
 						disabled={refreshing}
-						onClick={() => addAgentUpdate(update, agentUpdateBackend)}
+						onClick={() => void surface.run("update")}
 					>
-						{t("agents.update.paneAction", { version: update.toVersion })}
+						{t("agents.update.paneAction", { version })}
 					</Button>
 				)
 			}
@@ -55,7 +45,7 @@ export function NativeAgentRehostNotice({
 			</span>
 			<span data-selectable className="block text-muted-foreground">
 				{rowText ??
-					t(update ? "agents.update.betweenTurns" : "agents.update.refreshNow")}
+					t(version ? "agents.update.betweenTurns" : "agents.update.refreshNow")}
 			</span>
 		</ChatAlert>
 	);

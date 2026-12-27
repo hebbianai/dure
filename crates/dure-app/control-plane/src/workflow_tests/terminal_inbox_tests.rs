@@ -351,6 +351,19 @@ async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
         .unwrap();
     assert_eq!(reply["reply"]["reply"], "posted", "{reply}");
     check_views(&state, &dm, &cursor, Value::Null, Value::Null).await;
+    // A search hit doesn't tell the stored attempt either.
+    let search = dure_team::host::Query::Search {
+        text: "edited".into(),
+        kinds: vec![dure_team::conversation::ConversationKind::Dm],
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let found = query(&state, None, &search).await.unwrap();
+    let hits = found["answer"]["with"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{found}");
+    assert_eq!(hits[0]["body"], "edited");
+    assert!(hits[0].get("notDelivered").is_none(), "{found}");
 }
 
 /// A later message in a turn can hold up settlement. The Host's answer

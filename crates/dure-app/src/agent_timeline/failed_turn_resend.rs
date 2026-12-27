@@ -16,10 +16,11 @@
 use std::collections::BTreeSet;
 
 use super::{
-    AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1,
-    AgentPromptStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
-    AgentTimelineRowV1, InputShownOnce, prompt_take_up::prompt_state,
+    AGENT_INPUT_UNCONFIRMED_ERROR_CODE, AGENT_PROMPT_STATE_EVIDENCE_KIND_V1,
+    AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1, AgentPromptStateV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1, InputShownOnce,
+    prompt_take_up::prompt_state,
 };
 use crate::AgentClientMessageIdV1;
 
@@ -109,6 +110,17 @@ fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) ->
     }
 }
 
+/// Whether `row` is Dure's word that the delivery of a message that joined
+/// the turn `prompt` began could not be confirmed (#4301): none of that
+/// turn's work. Under `prompt` itself it stays what it was: that turn may
+/// have run where Dure could not read it.
+fn unconfirmed_steer(row: &AgentTimelineRowV1, prompt: &AgentClientMessageIdV1) -> bool {
+    let of = row.item.client_message_id.as_ref();
+    matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+        if code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        && of.is_some_and(|of| of != prompt)
+}
+
 /// What the turn its runtime's replacement cut at a failure row held, where
 /// its rows show all of it and nothing but its messages.
 struct CutTurnMessages<'a> {
@@ -176,7 +188,7 @@ impl<'a> CutTurnMessages<'a> {
                         turn.dropped.remove(of);
                     }
                 }
-                _ if no_work(row, Some(prompt)) => {}
+                _ if unconfirmed_steer(row, prompt) || no_work(row, Some(prompt)) => {}
                 _ => return None,
             }
         }
@@ -567,6 +579,29 @@ mod tests {
         assert_eq!(unread(&rows), ["message-1"]);
         // It dropped the message that began the turn.
         let rows = said(&[("message-1", "waiting"), ("message-1", "canceled")]);
+        assert!(unread(&rows).is_empty());
+    }
+
+    #[test]
+    fn dures_word_that_a_steered_message_is_unconfirmed_is_no_work() {
+        // A follow-up joined the turn and its steer got no answer (#4301):
+        // Dure wrote under it that its delivery could not be confirmed.
+        let unconfirmed = || AgentTimelineItemBodyV1::Error {
+            code: crate::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+            message: "Message delivery could not be confirmed.".into(),
+        };
+        let rows = cut_turn(vec![
+            person("also run clippy"),
+            unconfirmed(),
+            provider_ended(),
+        ]);
+        let rows = steered(steered(rows, 2, "message-2"), 3, "message-2");
+        // Which of them waits again is the store's to say: one whose
+        // provider never acknowledged it does not.
+        assert_eq!(unread(&rows), ["message-1", "message-2"]);
+        // Under the message that began the turn it stays what it was: the
+        // turn may have run where Dure could not read it.
+        let rows = cut_turn(vec![unconfirmed(), provider_ended()]);
         assert!(unread(&rows).is_empty());
     }
 

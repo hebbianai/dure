@@ -1585,8 +1585,7 @@ fn chat_outcome(
             .turn_completed
             .as_ref()
             .filter(|_| outcome == ChildOutcomeV1::TurnCompleted)
-            .and_then(|turn| turn.cloud_result.as_ref())
-            .map(dure_app::AgentCloudResultV1::summary),
+            .and_then(|turn| turn.cloud_result.clone()),
         wait: wait.filter(|_| exit.is_none()).cloned(),
     })
 }
@@ -2651,11 +2650,7 @@ mod tests {
             turn_completed: Some(CompletedTurn {
                 item_id: AgentTimelineItemIdV1::new("completed-3").unwrap(),
                 final_response: Some("Done.".into()),
-                cloud_result: Some(dure_app::AgentCloudResultV1 {
-                    branch: "codex/dure-1".into(),
-                    commit: "a".repeat(40),
-                    state: dure_app::AgentCloudResultStateV1::Here,
-                }),
+                cloud_result: Some("Its changes are in this project.".into()),
             }),
             latest_failure: Some(AgentTimelineItemIdV1::new("failed-4").unwrap()),
             provider_exit: None,
@@ -2663,7 +2658,7 @@ mod tests {
             left_ended: false,
         };
         let told = chat_outcome(&session, &reading).unwrap().cloud_result;
-        assert!(told.unwrap().contains("in branch `codex/dure-1`"));
+        assert_eq!(told.unwrap(), "Its changes are in this project.");
         reading.activity.attention = ConversationAttention::Error;
         assert_eq!(chat_outcome(&session, &reading).unwrap().cloud_result, None);
     }

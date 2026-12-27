@@ -30,3 +30,23 @@ describe("a Work conversation asked for by place (#3105)", () => {
 		expect(useWorkConversationStore.getState().opening?.fresh).toBe(true);
 	});
 });
+
+describe("a found message the person opened (#3270)", () => {
+	const match = { row: "local\na", conversation: "local dm-a", seq: 3 };
+	const store = () => useWorkConversationStore.getState();
+
+	it("shows as picked while its row is the selected one, and not again after another was", () => {
+		store().selectMatch(match);
+		expect(store()).toMatchObject({ selected: match.row, match });
+		store().select(match.row);
+		expect(store().match).toEqual(match);
+		store().select("local\nb");
+		store().select(match.row);
+		expect(store().match).toBeNull();
+		// Another conversation taken from this one's history, and back.
+		store().selectMatch(match);
+		store().replace(match.row, "local\nb");
+		store().replace("local\nb", match.row);
+		expect(store()).toMatchObject({ selected: match.row, match: null });
+	});
+});
