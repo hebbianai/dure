@@ -23,7 +23,7 @@ use dure_team::host::{
 use dure_team::id::{AttachmentId, ClientId, HomeId, ResourceId};
 use dure_team_sqlite::{Incoming, Staged, StoreError, TeamStore};
 
-use super::{Decided, Opened, PersonalError, Turn, Who};
+use super::{Decided, EndedTurn, Opened, PersonalError, Who};
 
 /// The folder beside the store where an agent finds the files its person
 /// sent it.
@@ -244,7 +244,7 @@ impl Opened {
     /// Keeps a file the agent of `turn` named in its response.
     pub(crate) async fn keep_file(
         &self,
-        turn: &Turn,
+        turn: &EndedTurn,
         name: String,
         client_id: ClientId,
         staged: Staged,

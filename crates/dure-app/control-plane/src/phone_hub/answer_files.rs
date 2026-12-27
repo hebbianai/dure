@@ -41,7 +41,7 @@ use tokio::time::{timeout, timeout_at};
 use super::notices::Sender;
 use crate::ServiceState;
 use crate::agent_final_response::cut;
-use crate::team::{Decided, Opened, Turn};
+use crate::team::{Decided, EndedTurn, Opened};
 
 /// How long an answer waits at once for its files. One that takes longer is
 /// posted when they are read.
@@ -160,7 +160,7 @@ impl NotSent {
 pub(super) async fn sent(
     state: &ServiceState,
     opened: &Opened,
-    turn: &Turn,
+    turn: &EndedTurn,
     sender: Option<&Sender>,
     finished_at_ms: Option<i64>,
     named: &[&str],
@@ -274,7 +274,7 @@ fn first_read_here(
 
 async fn read_and_keep(
     opened: Opened,
-    turn: Turn,
+    turn: EndedTurn,
     may: Result<Allowed, NotSent>,
     named: Vec<String>,
     at_once: Arc<Semaphore>,
@@ -334,7 +334,7 @@ fn stage(
 
 async fn keep(
     opened: &Opened,
-    turn: &Turn,
+    turn: &EndedTurn,
     (nth, path): (usize, &str),
     staged: Staged,
 ) -> Result<AttachmentId, NotSent> {

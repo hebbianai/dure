@@ -193,7 +193,7 @@ impl Opened {
 
     /// Whether [`Self::answer_turn`] would keep an answer now: read before
     /// its files are, so that one already answered reads none again.
-    pub(crate) async fn turn_waits(&self, turn: Turn) -> Result<bool, PersonalError> {
+    pub(crate) async fn turn_waits(&self, turn: EndedTurn) -> Result<bool, PersonalError> {
         let person = self.person.clone();
         self.look(move |facts| turn.waits(facts, &person)).await
     }
@@ -204,7 +204,7 @@ impl Opened {
     /// alert.
     pub(crate) async fn answer_turn(
         &self,
-        turn: Turn,
+        turn: EndedTurn,
         said: TurnSaid,
     ) -> Result<Decided<Option<u64>>, PersonalError> {
         let post = Command::Post {
@@ -263,7 +263,7 @@ pub(crate) struct TurnSaid {
 
 /// A completed turn, and the person's message it took in last.
 #[derive(Clone)]
-pub(crate) struct Turn {
+pub(crate) struct EndedTurn {
     pub(crate) home: HomeId,
     pub(crate) agent: AgentRef,
     pub(crate) conversation: ResourceId,
@@ -273,7 +273,7 @@ pub(crate) struct Turn {
     pub(crate) next_start: Option<i64>,
 }
 
-impl Turn {
+impl EndedTurn {
     /// Whether the message it received still waits for its answer.
     fn waits(&self, facts: &dyn HostFacts, person: &PrincipalId) -> bool {
         let Some(principal) = facts.agent_principal(&self.home, &self.agent) else {

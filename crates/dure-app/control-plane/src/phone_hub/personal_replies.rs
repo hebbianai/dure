@@ -12,7 +12,7 @@ use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
-use crate::team::{Decided, Opened, PersonalError, Turn, TurnSaid, Who};
+use crate::team::{Decided, EndedTurn, Opened, PersonalError, TurnSaid, Who};
 use crate::{ServiceState, agent_start, caller_agent_claim::CallerAgentClaimV1};
 
 use super::personal_direct::KeptAt;
@@ -620,7 +620,7 @@ pub(crate) async fn conclude(
     else {
         return Ok(TurnAnswer::NoText);
     };
-    let kept = Turn {
+    let kept = EndedTurn {
         home: home.clone(),
         agent: agent_ref,
         conversation: conversation.clone(),
