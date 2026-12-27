@@ -228,11 +228,15 @@ function useAccountLoginParts(
 	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
+	// A row that always has this line keeps it blank until its login is read.
+	const reserve = identity === undefined && fallback
+		? true
+		: !detail && actions.pending && !actions.signInNote;
 	if (!signedOut)
 		// On first open, hold the address slot until both reads finish.
 		// A returning warning already reserves its own space.
 		return {
-			desc: detail || (actions.pending && !actions.signInNote ? "\u00a0" : undefined),
+			desc: reserve ? "\u00a0" : detail,
 			trailing: usage,
 			usageNote,
 			...actions,

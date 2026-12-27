@@ -936,6 +936,34 @@ describe("AccountsPage sign-in state", () => {
 	});
 
 	// #2658: the provider refused a login whose file is still there.
+	it("drops an open sign-in question for good once the account is signed out", async () => {
+		const dir = "/accounts/codex-dropped";
+		useStore.setState({ accounts: [{ id: "dropped", provider: "codex", name: "Dropped", dir }] });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "keyring" : null);
+		const observed = (signedIn: boolean) => useBackendLoginRegistriesMock.mockReturnValue(new Map([["codex", {
+			policy: null,
+			profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "dropped", credentialGeneration: "generation-dropped" }],
+			logins: new Map([["generation-dropped", { signedIn, usage: null }]]),
+		}]]));
+		observed(true);
+		try {
+			const page = render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Dropped/ }));
+			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
+			fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: t("agents.signIn.again") }));
+			expect(await screen.findByRole("alertdialog")).toBeTruthy();
+			observed(false);
+			page.rerender(<AccountsPage />);
+			await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+			observed(true);
+			page.rerender(<AccountsPage />);
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
 	it("reads a login its backend found signed out as signed out, though its file is there", async () => {
 		const refused: AccountProfile = {
 			id: "acc-refused",

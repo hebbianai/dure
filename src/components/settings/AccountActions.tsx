@@ -118,6 +118,8 @@ export function useAccountActions(
 	const pending = identity === undefined || mode === undefined;
 	const previous = pending ? last : undefined;
 	const warning = !pending && mode && warningText(mode);
+	// Else the question would come back by itself after the next sign-in.
+	if (confirming && !(warning && onSignIn)) setConfirming(false);
 	const signInNote = (warning || previous) && (
 		<p
 			className="w-full text-meta font-normal tracking-tight whitespace-normal text-muted-foreground data-[reserve]:before:invisible data-[reserve]:before:content-[attr(data-reserve)]"
