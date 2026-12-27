@@ -116,8 +116,8 @@ async fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    OwnedProcessGroup::lead(&mut command);
     crate::provider_executable::apply_provider_environment(&mut command, environment);
     apply_account_invocation(&mut command, provider_id.as_str(), environment);
     command.args(arguments);
