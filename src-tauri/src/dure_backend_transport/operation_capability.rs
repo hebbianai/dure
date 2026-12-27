@@ -1224,6 +1224,14 @@ mod tests {
             ),
             Some("account_recovery.boundary.v1")
         );
+        // Going on with another provider is newer than both.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
+            ),
+            Some("account_recovery.go_on_with.v1")
+        );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
             assert_eq!(

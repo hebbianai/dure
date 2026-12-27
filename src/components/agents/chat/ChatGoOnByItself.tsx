@@ -85,7 +85,9 @@ export function ChatGoOnByItself({
 				{t("agents.chat.notice.byItself.allow")}
 			</Button>
 			{press === "failed" && (
-				<ErrorText>{t("agents.chat.notice.byItself.failed")}</ErrorText>
+				<ErrorText className="text-[1em]">
+					{t("agents.chat.notice.byItself.failed")}
+				</ErrorText>
 			)}
 		</div>
 	);

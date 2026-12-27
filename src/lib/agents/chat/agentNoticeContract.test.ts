@@ -166,7 +166,7 @@ describe("Dure's notice in a v10 read", () => {
 			summary: PROVIDER_MOVE.summary,
 		});
 		// The fixture is main's reading: a plain account move still reads as one.
-		const { provider: _provider, ...accountMove } = PROVIDER_MOVE;
+		const { provider: _provider, fromProvider: _from, ...accountMove } = PROVIDER_MOVE;
 		expect(releasedParseAgentNoticeV1(accountMove)).toEqual({
 			kind: "account_move",
 			revision: "account-move",
