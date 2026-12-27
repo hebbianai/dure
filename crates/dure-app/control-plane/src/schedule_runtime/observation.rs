@@ -1,23 +1,40 @@
 //! Read-only projection of the current runtime authority. Launch acceptance,
 //! Host attention and the retained Dispatch report remain separate facts.
 use super::*;
+use crate::agent_conversation_outcome::ConversationAttention;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
+use crate::agent_runtime_transition_apply::{
+    native::login_reading_keeps_waiting, native_source_conversation,
+};
+use crate::hmux_session_inspection::AgentRuntimeAttention;
 use dure_app::{
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionStateV1, AgentSpawnJournalStore,
-    ScheduleLaunchStateV1,
+    AccountRecoveryCauseV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionStateV1,
+    AgentSpawnJournalStore, ScheduleBlockReasonV1 as Reason, ScheduleLaunchStateV1,
+    ScheduleProgressV1 as Progress,
 };
 use futures_util::{StreamExt, stream};
 
 pub(super) async fn occurrences(
     state: &ServiceState,
     occurrences: &[ScheduleOccurrenceRecordV2],
+    include_runtime: bool,
+    progress: bool,
 ) -> Value {
     // One shared budget bounds the whole history read, including stale Hosts.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
+            if progress
+                && !occurrence.run.as_ref().is_some_and(|run| run.completed)
+                && let Some(Progress::Blocked { reason, .. }) = occurrence.progress
+            {
+                value["blockedReason"] = json!(reason);
+            }
+            if !include_runtime {
+                return value;
+            }
             if let Some(folder) = waits_about(state, &occurrence).await {
                 value["runtime"] = json!({
                     "state": "unavailable",
@@ -42,8 +59,15 @@ pub(super) async fn occurrences(
             let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))
                 .await
                 .unwrap_or(Err("schedule_runtime_observation_timeout"));
-            let mut runtime =
-                observed.unwrap_or_else(|code| json!({"state": "unavailable", "errorCode": code}));
+            let (mut runtime, turn) = observed
+                .unwrap_or_else(|code| (json!({"state": "unavailable", "errorCode": code}), None));
+            // Paused schedules are no longer polled. A requested live read
+            // can still show that a previously blocked Run went on to work.
+            if value.get("blockedReason").is_some()
+                && turn.is_some_and(|t| t.decision(occurrence.progress) == Progress::Progressed)
+            {
+                value = json!(occurrence);
+            }
             runtime["observedAtMs"] = json!(now_ms().unwrap_or(0));
             value["runtime"] = runtime;
             value
@@ -56,7 +80,7 @@ pub(super) async fn occurrences(
 
 /// The folder a run has not started in because the person has yet to answer
 /// whether to trust it.
-async fn waits_about(
+pub(super) async fn waits_about(
     state: &ServiceState,
     occurrence: &ScheduleOccurrenceRecordV2,
 ) -> Option<String> {
@@ -75,10 +99,19 @@ async fn waits_about(
 async fn runtime(
     state: &ServiceState,
     occurrence: &ScheduleOccurrenceRecordV2,
-) -> Result<Value, &'static str> {
+) -> Result<(Value, Option<Turn>), &'static str> {
     if let Some(agent) = &occurrence.agent_id {
-        return prompted_agent_runtime(state, agent).await;
+        return Ok((prompted_agent_runtime(state, agent).await?, None));
     }
+    let agent = spawned_agent(state, occurrence).await?;
+    let _guard = state.agent_operations.acquire(&agent).await;
+    stands(state, read(state, &agent).await?).await
+}
+
+async fn spawned_agent(
+    state: &ServiceState,
+    occurrence: &ScheduleOccurrenceRecordV2,
+) -> Result<dure_app::AgentIdV1, &'static str> {
     let operation = OperationIdV1::new(
         occurrence
             .operation_id
@@ -92,7 +125,69 @@ async fn runtime(
         .await
         .map_err(|_| "schedule_runtime_unavailable")?
         .ok_or("schedule_runtime_unbound")?;
-    agent_runtime(state, &spawn.plan.agent_id).await
+    Ok(spawn.plan.agent_id)
+}
+
+/// The turn behind the display state. A queued Chat input can look busy
+/// before any turn runs. A terminal can look idle after many finished turns.
+#[derive(Default)]
+pub(crate) struct Turn {
+    sequence: u64,
+    working: bool,
+    gate: Option<Reason>,
+}
+
+impl Turn {
+    pub(super) fn decision(&self, previous: Option<Progress>) -> Progress {
+        let baseline = match previous {
+            Some(Progress::Blocked {
+                turn,
+                reason: Reason::SignIn | Reason::UsageLimit,
+            }) => turn,
+            _ => 0,
+        };
+        if !matches!(self.gate, Some(Reason::SignIn | Reason::UsageLimit))
+            && (self.working || self.sequence > baseline)
+        {
+            return Progress::Progressed;
+        }
+        if let Some(blocked @ Progress::Blocked { .. }) = previous {
+            return blocked;
+        }
+        Progress::Blocked {
+            reason: self.gate.unwrap_or(Reason::NoTurn),
+            turn: self.sequence,
+        }
+    }
+}
+
+pub(super) async fn turn(
+    state: &ServiceState,
+    occurrence: &ScheduleOccurrenceRecordV2,
+) -> Option<Turn> {
+    let agent = spawned_agent(state, occurrence).await.ok()?;
+    let _guard = state.agent_operations.try_acquire(&agent)?;
+    let observed = read(state, &agent).await.ok()?;
+    if let AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = &observed
+        && matches!(
+            **authority,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
+        && !has_turn_hooks(selection.provider_id.as_str())
+    {
+        return None;
+    }
+    stands(state, observed).await.ok()?.1
+}
+
+fn account_gate(reason: dure_app::AgentTurnFailureReasonV1) -> Option<Reason> {
+    match reason.account_recovery_cause()? {
+        AccountRecoveryCauseV1::Limit => Some(Reason::UsageLimit),
+        AccountRecoveryCauseV1::SignedOut => Some(Reason::SignIn),
+    }
 }
 
 /// A runtime that hibernated: its agent sleeps until something wakes it.
@@ -100,12 +195,13 @@ const SLEEPING: &str = "schedule_runtime_sleeping";
 
 /// The runtime state of one agent a schedule started, whichever interface it
 /// runs on.
+#[cfg(test)]
 pub(crate) async fn agent_runtime(
     state: &ServiceState,
     agent: &dure_app::AgentIdV1,
 ) -> Result<Value, &'static str> {
     let _guard = state.agent_operations.acquire(agent).await;
-    stands(state, read(state, agent).await?).await
+    Ok(stands(state, read(state, agent).await?).await?.0)
 }
 
 /// The runtime state of the agent a schedule's prompt waits for. Asleep in a
@@ -127,7 +223,7 @@ async fn prompted_agent_runtime(
             "limitResetsAtMs": resets_at_ms,
         }));
     }
-    stands(state, observed).await
+    Ok(stands(state, observed).await?.0)
 }
 
 /// What a runtime whose start failed says of itself while it waits for its
@@ -163,7 +259,7 @@ async fn read(
 async fn stands(
     state: &ServiceState,
     observed: AgentRuntimeObservedV1,
-) -> Result<Value, &'static str> {
+) -> Result<(Value, Option<Turn>), &'static str> {
     let (selection, authority) = match observed {
         AgentRuntimeObservedV1::Stable {
             selection,
@@ -176,12 +272,23 @@ async fn stands(
             return Err(SLEEPING);
         }
         // So is a start that failed and waits for its repair (#4001). The
-        // journal keeps that failure, so it is read here each time and
-        // nothing remembers it for the schedule.
+        // journal keeps that failure, so it is read here each time.
         AgentRuntimeObservedV1::Transitioning { transition, .. }
             if transition.state == AgentRuntimeTransitionStateV1::RepairRequired =>
         {
-            return Ok(waits_for_repair(&transition));
+            let value = waits_for_repair(&transition);
+            let gate = if value["signedOut"] == true {
+                Reason::SignIn
+            } else {
+                Reason::StartFailed
+            };
+            return Ok((
+                value,
+                Some(Turn {
+                    gate: Some(gate),
+                    ..Turn::default()
+                }),
+            ));
         }
         stopped if stopped.is_stopped() => return Err("schedule_runtime_stopped"),
         _ => return Err("schedule_runtime_not_stable"),
@@ -200,11 +307,35 @@ async fn stands(
                 &state.agent_conversation_runtimes,
             )
             .activity;
-            return Ok(json!({
+            let display = json!({
                 "state": "unavailable",
                 "errorCode": "schedule_runtime_not_native",
                 "conversation": conversation.schedule_observation(),
-            }));
+            });
+            let gate = match conversation.attention {
+                ConversationAttention::Error
+                    if display["conversation"]["reasonCode"].is_string() =>
+                {
+                    Some(Reason::SignIn)
+                }
+                ConversationAttention::Error => page
+                    .latest_failure
+                    .as_ref()
+                    .and_then(|failure| account_gate(failure.reason)),
+                _ => None,
+            };
+            let turn = state
+                .store
+                .latest_agent_turn_started(&binding)
+                .await
+                .ok()
+                .map(|sequence| Turn {
+                    sequence: sequence.unwrap_or_default() as u64,
+                    // A Chat question or approval comes from a turn.
+                    working: page.active_turn.is_some() || !page.pending_requests.is_empty(),
+                    gate,
+                });
+            return Ok((display, turn));
         }
     };
     let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
@@ -222,16 +353,18 @@ async fn stands(
         Ok(observed) if observed.provider_id == session.provider_id.as_str() => observed,
         Ok(_) => return Err("hmux_descriptor_mismatch"),
         Err(error) => {
-            return Ok(
+            return Ok((
                 json!({"state": "unavailable", "session": session, "errorCode": error.code()}),
-            );
+                None,
+            ));
         }
     };
     let signed_out = observed.is_signed_out();
-    let Some(runtime) = observed.agent_runtime_state else {
-        return Ok(
+    let Some(runtime) = &observed.agent_runtime_state else {
+        return Ok((
             json!({"state": "unavailable", "session": session, "errorCode": "hmux_agent_runtime_state_unavailable"}),
-        );
+            None,
+        ));
     };
     let mut value = json!({"state": "observed", "session": session,
         "lifecycle": runtime.lifecycle, "activity": runtime.activity, "attention": runtime.attention});
@@ -240,5 +373,58 @@ async fn stands(
     if signed_out {
         value["signedOut"] = json!(true);
     }
-    Ok(value)
+    let mut turn = terminal_turn(&observed);
+    // Claude's limit dialog has no failure hook. Only the login's existing
+    // reading can distinguish it from an ordinary terminal question.
+    if let Some(turn) = &mut turn
+        && turn.gate == Some(Reason::Question)
+        && observed.terminal_dialog().is_some()
+        && login_reading_keeps_waiting(
+            state,
+            &selection,
+            native_source_conversation(&authority, &observed).as_deref(),
+        )
+        .await
+    {
+        turn.gate = Some(Reason::UsageLimit);
+    }
+    Ok((value, turn))
+}
+
+fn has_turn_hooks(provider: &str) -> bool {
+    matches!(provider, "codex" | "claude")
+        || dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider)
+}
+
+pub(crate) fn terminal_turn(observed: &crate::HmuxSessionInspection) -> Option<Turn> {
+    // The bundled providers always launch with their integration, even
+    // before someone reviews Codex's hooks. An optional reporter may be
+    // absent, so wait for the provider's own event in that case.
+    let provider = observed.provider_id.as_str();
+    if !has_turn_hooks(provider)
+        || (dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider)
+            && !dure_app::managed_hook_integration_required_v1(provider)
+            && !observed.provider_reported())
+    {
+        return None;
+    }
+    let runtime = observed.agent_runtime_state.as_ref()?;
+    let signed_out = observed.is_signed_out();
+    let gate = match runtime.attention {
+        AgentRuntimeAttention::InputRequired if signed_out => Some(Reason::SignIn),
+        AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => {
+            Some(Reason::Question)
+        }
+        AgentRuntimeAttention::Error => runtime.turn_failure().and_then(account_gate),
+        AgentRuntimeAttention::None => None,
+    };
+    let sequence = observed.turn_completed_count()?;
+    Some(Turn {
+        sequence,
+        working: runtime.is_turn_running()
+            || observed.has_background_work()
+            || observed.last_turn_failure().is_some()
+            || (sequence == 0 && observed.provider_conversation_identity.is_some()),
+        gate,
+    })
 }
