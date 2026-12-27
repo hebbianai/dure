@@ -719,7 +719,7 @@ export const settingsEnglishTranslations = {
 	"settings.privacy.kept.forget": "Forget",
 	"settings.privacy.kept.forgetConfirm": "Forget “{label}”? Agents that still have it lose it too.",
 	"settings.privacy.kept.forgotten": "Forgotten in Dure. To stop the key itself, revoke it where it was made.",
-	"settings.privacy.kept.notRemoved": "Couldn't be removed",
+	"settings.privacy.kept.notRemoved": "couldn't be removed",
 	"settings.privacy.kept.project": "Project",
 	"settings.stats.updatedAt": "Updated {when}",
 	"settings.agentTooling.cli.updateAvailableDesc": "A newer verified Dure CLI build is available. Update to keep integration tooling current.",

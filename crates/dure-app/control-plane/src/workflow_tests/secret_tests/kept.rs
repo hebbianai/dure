@@ -167,6 +167,21 @@ async fn an_entry_ended_during_a_give_or_a_release_delivers_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_gives_at_once_are_one_release() {
+    let (_root, state, project) = in_a_project().await;
+    let card = asked(&state).await;
+    let press = || app(&state, from(give(&card, MARKER), &project, ENTRY));
+    let (first, second) = tokio::join!(press(), press());
+    let given = [first, second]
+        .into_iter()
+        .flatten()
+        .filter(|answer| answer["given"].is_object());
+    assert_eq!(given.count(), 1);
+    assert!(gets(&state, "npm publish").await);
+    assert!(!gets(&state, "npm publish").await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_moved_to_another_project_is_given_nothing() {
     let (root, state, project) = in_a_project().await;
     let card = asked(&state).await;

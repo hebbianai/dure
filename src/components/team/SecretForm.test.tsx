@@ -8,7 +8,7 @@ import type { GivenSecret, KeptChoices, KeptValue, TeamOutcome } from "@/lib/tea
 afterEach(cleanup);
 
 const MARKER = "mk-4625-a1b2c3d4e5";
-const token: KeptValue = { id: "a".repeat(32), label: "Release token", project: "/work/site/.git", lastGiven: { atMs: Date.now() - 7_200_000, agent: "release-fix" } };
+const token: KeptValue = { id: "a".repeat(32), label: "NPM token ", project: "/work/site/.git", lastGiven: { atMs: Date.now() - 7_200_000, agent: "release-fix" } };
 const other: KeptValue = { id: "b".repeat(32), label: "Test token", project: "/work/site/.git" };
 const kept = (...values: KeptValue[]): KeptChoices => ({ taken: true, project: "/work/site/.git", values });
 
@@ -31,11 +31,20 @@ const type = (value: string) => {
 describe("the field a password or key is given in (#4625)", () => {
 	it("stands the project's only kept value in the field, by label, and gives it with one press", async () => {
 		const { give } = shows(kept(token));
-		expect(screen.getByRole("combobox").textContent).toContain("Release token");
+		expect(screen.getByRole("combobox").textContent).toContain("NPM token");
 		expect(screen.getByText(/release-fix/)).toBeTruthy();
 		expect(box()).toBeNull();
 		fireEvent.click(giveButton());
 		await waitFor(() => expect(give).toHaveBeenCalledWith({ project: token.project, entry: token.id }));
+	});
+
+	it("doesn't choose the only kept value for a request with another name", async () => {
+		const { give } = shows(kept(other));
+		expect(screen.getByRole("combobox").textContent).toContain(t("team.secret.chooseOrType"));
+		expect(box()).toBeNull();
+		expect(giveButton()).toHaveProperty("disabled", true);
+		fireEvent.submit(giveButton());
+		expect(give).not.toHaveBeenCalled();
 	});
 
 	it("chooses none of several", () => {
@@ -55,8 +64,9 @@ describe("the field a password or key is given in (#4625)", () => {
 		expect(give).toHaveBeenLastCalledWith("482913");
 		type(MARKER);
 		fireEvent.click(keep);
-		const label = screen.getByLabelText(t("team.secret.keepLabel"));
+		const label = screen.getByLabelText(t("common.name"));
 		expect(label).toHaveProperty("value", "npm token");
+		expect(screen.getByText(t("team.secret.nameShown"))).toBeTruthy();
 		fireEvent.change(label, { target: { value: "Release token" } });
 		fireEvent.click(giveButton());
 		expect(give).toHaveBeenLastCalledWith({ project: "/work/site/.git", value: MARKER, keep: "Release token" });
@@ -67,7 +77,7 @@ describe("the field a password or key is given in (#4625)", () => {
 		const { give } = shows(kept());
 		type(MARKER);
 		fireEvent.click(screen.getByRole("checkbox"));
-		fireEvent.change(screen.getByLabelText(t("team.secret.keepLabel")), { target: { value: MARKER } });
+		fireEvent.change(screen.getByLabelText(t("common.name")), { target: { value: MARKER } });
 		fireEvent.click(giveButton());
 		expect(give).not.toHaveBeenCalled();
 		expect(screen.getByText(t("team.secret.keptInvalid"))).toBeTruthy();
@@ -77,6 +87,9 @@ describe("the field a password or key is given in (#4625)", () => {
 		const { give } = shows(kept(token), { taken: false, notice: { reason: "hosting.kept_store" } });
 		fireEvent.click(giveButton());
 		expect(await screen.findByText(t("team.secret.keptUnreadable"))).toBeTruthy();
+		// Nothing to choose from, nor to keep in: the line and the box alone.
+		expect(screen.queryByRole("combobox")).toBeNull();
+		expect(screen.queryByRole("checkbox")).toBeNull();
 		type(MARKER);
 		fireEvent.click(giveButton());
 		expect(give).toHaveBeenLastCalledWith(MARKER);

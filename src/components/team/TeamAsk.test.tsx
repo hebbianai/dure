@@ -459,14 +459,22 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 
 	it("puts who asks and the whole command apart from the kept value, and gives it with one press", async () => {
 		const project = "/work/app/.git";
-		const kept = vi.fn(async () => ({ taken: true as const, project, values: [{ id: "a", label: "My key", project }] }));
+		const kept = vi.fn(async () => ({ taken: true as const, project, values: [{ id: "a", label: "npm token", project }] }));
 		const { secrets } = showsSecret(asked(), [], () => [], undefined, "once", { kept });
 		expect(await screen.findByText(`agent · app · ${t("common.backend.thisComputer")}`)).toBeTruthy();
 		expect(kept).toHaveBeenCalledExactlyOnceWith(key, { seq: 3 });
-		expect(screen.getByText("npm publish --tag next").textContent).not.toContain("My key");
+		expect(screen.getByText("npm publish --tag next").textContent).not.toContain("npm token");
 		expect(screen.getByText(t("team.secret.canCopy"))).toBeTruthy();
 		fireEvent.click(button(t("team.secret.give")));
 		await waitFor(() => expect(secrets?.give).toHaveBeenCalledExactlyOnceWith(key, 3, { project, entry: "a" }));
+	});
+
+	it("chooses no kept value ahead whose name isn't the request's", async () => {
+		const project = "/work/app/.git";
+		const kept = vi.fn(async () => ({ taken: true as const, project, values: [{ id: "a", label: "Another key", project }] }));
+		showsSecret(asked(), [], () => [], undefined, "once", { kept });
+		expect((await screen.findByRole("combobox")).textContent).toContain(t("team.secret.chooseOrType"));
+		expect(button(t("team.secret.give"))).toHaveProperty("disabled", true);
 	});
 
 	it("asks for nothing kept and says no more on an older backend", () => {

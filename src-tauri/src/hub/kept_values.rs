@@ -116,8 +116,10 @@ impl KeptValues {
         }
     }
 
-    /// Changes the list on the disk as a whole.
+    /// Changes the list on the disk as a whole, one app at a time: two can share
+    /// this folder. The lock is never held while a store or a backend is asked.
     fn change<T>(&self, change: impl FnOnce(&mut Vec<Entry>) -> T) -> Result<T, Trouble> {
+        let _lock = self.lock().map_err(|_| Trouble::Store)?;
         let mut entries = self.list()?;
         let changed = change(&mut entries);
         let partial = self.root.join(format!("{LIST}.partial"));
@@ -133,6 +135,18 @@ impl KeptValues {
         };
         write().map_err(|_| Trouble::Store)?;
         Ok(changed)
+    }
+
+    /// Let go when the file is closed.
+    fn lock(&self) -> std::io::Result<std::fs::File> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.root.join(format!("{LIST}.lock")))?;
+        fs2::FileExt::lock_exclusive(&file)?;
+        Ok(file)
     }
 
     /// Keeps `value`. Its entry is on the list before the store has it, so a
@@ -169,9 +183,23 @@ impl KeptValues {
     }
 
     /// Offers the stored `new` from now on and `old` no more, in one write, so
-    /// that there are never two of them nor none.
+    /// that there are never two of them nor none. What another app changed
+    /// since is looked at in that write.
     fn offer(&self, new: &str, old: Option<&str>) -> Result<(), Trouble> {
         let offered = self.change(|entries| {
+            let is_old = |it: &Entry| Some(it.id.as_str()) == old && !it.removing;
+            if old.is_some() && !entries.iter().any(is_old) {
+                return Err(Trouble::Gone);
+            }
+            let added = entries.iter().find(|it| it.id == new);
+            let added = added.ok_or(Trouble::Gone)?;
+            let same = |it: &Entry| it.project == added.project && it.label == added.label;
+            if entries
+                .iter()
+                .any(|it| same(it) && !it.removing && !is_old(it))
+            {
+                return Err(Trouble::Taken);
+            }
             for entry in entries.iter_mut() {
                 if entry.id == new {
                     entry.removing = false;
@@ -179,7 +207,9 @@ impl KeptValues {
                     entry.removing = true;
                 }
             }
+            Ok(())
         });
+        let offered = offered.and_then(|offered| offered);
         if offered.is_err() {
             let _ = self.drop_value(new);
         }
@@ -266,29 +296,43 @@ fn now_ms() -> u64 {
     })
 }
 
+/// Where values are kept, and the backend they are given through.
+trait Desk: Clone + Send + 'static {
+    fn store(&self) -> Result<KeptValues, Trouble>;
+    /// Asks this computer's backend, as the windows' own requests do.
+    async fn ask(&self, body: Wiped) -> Result<Value, TeamError>;
+}
+
+impl Desk for AppHandle {
+    fn store(&self) -> Result<KeptValues, Trouble> {
+        KeptValues::open()
+    }
+
+    async fn ask(&self, mut body: Wiped) -> Result<Value, TeamError> {
+        let failure = Failure::for_request(SECRET, &body.0);
+        let hub = BackendHub::local(self).map_err(|_| TeamError::unreachable())?;
+        hub.team(SECRET.name(), body.take())
+            .await
+            .map_err(|error| failure.of(error.wire_code()))
+    }
+}
+
 /// The store can wait for the person, so nothing else waits for it.
 async fn on_disk<T: Send + 'static>(
+    desk: &impl Desk,
     act: impl FnOnce(&KeptValues) -> Result<T, Trouble> + Send + 'static,
 ) -> Result<T, Trouble> {
-    tauri::async_runtime::spawn_blocking(move || act(&KeptValues::open()?))
+    let desk = desk.clone();
+    tauri::async_runtime::spawn_blocking(move || act(&desk.store()?))
         .await
         .map_err(|_| Trouble::Store)?
 }
 
-/// Asks this computer's backend, as the windows' own requests do.
-async fn ask(app: &AppHandle, mut body: Wiped) -> Result<Value, TeamError> {
-    let failure = Failure::for_request(SECRET, &body.0);
-    let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
-    hub.team(SECRET.name(), body.take())
-        .await
-        .map_err(|error| failure.of(error.wire_code()))
-}
-
 /// What the backend says of the agent behind `target`: its project and name,
 /// or its refusal as it gave it.
-async fn agent_of(app: &AppHandle, target: &Value) -> Result<Result<Agent, Value>, TeamError> {
+async fn agent_of(desk: &impl Desk, target: &Value) -> Result<Result<Agent, Value>, TeamError> {
     let body = json!({ "schemaVersion": 1, "preview": target, "kept": {} });
-    let ready = ask(app, Wiped::new(body)).await?;
+    let ready = desk.ask(Wiped::new(body)).await?;
     if ready["ready"] != true {
         return Ok(Err(ready));
     }
@@ -304,14 +348,14 @@ struct Agent {
 
 /// Ends the open grants of `id` and takes its value out of the store. Each is
 /// tried whatever became of the other, and the entry goes once both are done.
-async fn remove(app: &AppHandle, id: String) -> bool {
+async fn remove(desk: &impl Desk, id: String) -> bool {
     let end = json!({ "schemaVersion": 1, "endKept": &id });
-    let ended = match ask(app, Wiped::new(end)).await {
+    let ended = match desk.ask(Wiped::new(end)).await {
         Ok(answer) => answer["ended"] == true,
         // A backend from before kept values was never given one.
         Err(error) => error.because == Some("update"),
     };
-    on_disk(move |kept| {
+    on_disk(desk, move |kept| {
         kept.keystore.remove(Item::Kept(&id))?;
         if ended {
             kept.drop_entry(&id)?;
@@ -361,12 +405,8 @@ pub enum KeptRequest {
     Forget {
         id: String,
     },
-    /// How many go with a project of the app; `others` are the folders of the
+    /// What goes with a project of the app; `others` are the folders of the
     /// projects that stay.
-    CountProject {
-        folder: String,
-        others: Vec<String>,
-    },
     ForgetProject {
         folder: String,
         others: Vec<String>,
@@ -381,10 +421,14 @@ pub async fn kept_values(
     request: KeptRequest,
 ) -> Result<Value, TeamError> {
     caller(&webview)?;
+    manage(&app, request).await
+}
+
+async fn manage(desk: &impl Desk, request: KeptRequest) -> Result<Value, TeamError> {
     let project = match &request {
         KeptRequest::List {
             target: Some(target),
-        } => match agent_of(&app, target).await? {
+        } => match agent_of(desk, target).await? {
             Ok(Agent {
                 project: Some(project),
                 ..
@@ -396,37 +440,38 @@ pub async fn kept_values(
     // The list is replaced whole, so reading it waits for no change.
     let request = match request {
         KeptRequest::List { .. } => {
-            let mut entries = on_disk(|kept| kept.list()).await?;
+            let mut entries = on_disk(desk, |kept| kept.list()).await?;
             if let Some(project) = &project {
                 entries.retain(|it| it.project == *project && !it.removing);
             }
             return Ok(json!({ "values": entries, "project": project }));
         }
-        KeptRequest::CountProject { folder, others } => {
-            let of = on_disk(move |kept| kept.of_project(&folder, &others)).await?;
-            return Ok(json!({ "count": of.len() }));
-        }
         change => change,
     };
     let _turn = TURN.lock().await;
     let removed = match request {
-        KeptRequest::List { .. } | KeptRequest::CountProject { .. } => Vec::new(),
+        KeptRequest::List { .. } => Vec::new(),
         KeptRequest::Add {
             folder,
             label,
             value,
         } => {
             let value = Zeroizing::new(value);
-            on_disk(move |kept| kept.keep(&project_of(&folder), &label, &value)).await?;
+            on_disk(desk, move |kept| {
+                kept.keep(&project_of(&folder), &label, &value)
+            })
+            .await?;
             Vec::new()
         }
         KeptRequest::Replace { id, value } => {
             let value = Zeroizing::new(value);
-            on_disk(move |kept| kept.replace(&id, &value)).await?
+            on_disk(desk, move |kept| kept.replace(&id, &value)).await?
         }
-        KeptRequest::Forget { id } => on_disk(move |kept| kept.retire(|it| it.id == id)).await?,
+        KeptRequest::Forget { id } => {
+            on_disk(desk, move |kept| kept.retire(|it| it.id == id)).await?
+        }
         KeptRequest::ForgetProject { folder, others } => {
-            on_disk(move |kept| {
+            on_disk(desk, move |kept| {
                 let of = kept.of_project(&folder, &others)?;
                 if of.is_empty() {
                     return Ok(of);
@@ -438,7 +483,7 @@ pub async fn kept_values(
     };
     let mut left = 0;
     for id in &removed {
-        left += usize::from(!remove(&app, id.clone()).await);
+        left += usize::from(!remove(desk, id.clone()).await);
     }
     Ok(json!({ "removed": removed.len() - left, "left": left }))
 }
@@ -499,6 +544,10 @@ pub async fn kept_value_give(
 ) -> Result<Value, TeamError> {
     let body = Wiped::new(body);
     caller(&webview)?;
+    hand_over(&app, body, Choice { shown, entry, keep }).await
+}
+
+async fn hand_over(desk: &impl Desk, body: Wiped, choice: Choice) -> Result<Value, TeamError> {
     let action: &'static str = if body.0.get("give").is_some() {
         "give"
     } else {
@@ -510,40 +559,43 @@ pub async fn kept_value_give(
         }),
         _ => body.0["sendFirst"]["target"].clone(),
     };
-    if !body.0[action].is_object() || entry.is_some() == keep.is_some() {
+    if !body.0[action].is_object() || choice.entry.is_some() == choice.keep.is_some() {
         return Err(TeamError::not_allowed());
     }
     let _turn = TURN.lock().await;
-    let (agent, project) = match agent_of(&app, &target).await? {
+    let (agent, project) = match agent_of(desk, &target).await? {
         Ok(Agent { agent, project }) => (agent, project.ok_or(Trouble::Moved)?),
         Err(refusal) => return Ok(refusal),
     };
-    let typed = keep.is_some();
+    let typed = choice.keep.is_some();
+    let store = desk.clone();
     let filled = tauri::async_runtime::spawn_blocking(move || {
-        let choice = Choice { shown, entry, keep };
-        fill(KeptValues::open(), body, action, &project, choice)
+        fill(store.store(), body, action, &project, choice)
     });
     let (body, id, not_kept) = filled.await.map_err(|_| Trouble::Store)??;
-    let mut answer = ask(&app, body).await?;
+    let answer = desk.ask(body).await;
+    let took = |answer: &Value| !answer["given"].is_null() || !answer["accepted"].is_null();
+    // Refused, or nobody knows: what was typed for it is not kept, and any hold
+    // of it ends. The person gives it again.
+    if let Some(id) = id
+        .clone()
+        .filter(|_| typed && !answer.as_ref().is_ok_and(took))
+    {
+        let retired = id.clone();
+        let _ = on_disk(desk, move |kept| kept.retire(|it| it.id == retired)).await;
+        remove(desk, id).await;
+    }
+    let mut answer = answer?;
     if let Some(reason) = not_kept {
         answer["notKept"] = json!(reason);
     }
-    // A value that was refused is not kept either: the person gives it again.
-    if let Some(id) = id.clone().filter(|_| typed && !answer["refused"].is_null()) {
-        let retired = id.clone();
-        if on_disk(move |kept| kept.retire(|it| it.id == retired))
-            .await
-            .is_ok()
-        {
-            remove(&app, id).await;
-        }
-    }
-    if let Some(id) = id.filter(|_| !answer["given"].is_null() || !answer["accepted"].is_null()) {
+    if let Some(id) = id.filter(|_| took(&answer)) {
         let at_ms = now_ms();
         // The value is given whether or not that can be written down.
-        let _ =
-            on_disk(move |kept| kept.edit(&id, |it| it.last_given = Some(Given { at_ms, agent })))
-                .await;
+        let _ = on_disk(desk, move |kept| {
+            kept.edit(&id, |it| it.last_given = Some(Given { at_ms, agent }))
+        })
+        .await;
     }
     Ok(answer)
 }

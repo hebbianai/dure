@@ -730,6 +730,32 @@ mod platform {
         keyring_core::Entry::new_with_modifiers(SERVICE, name, &here).map_err(refusal)
     }
 
+    /// Once by hand on a throwaway computer: the store there is the account's.
+    #[cfg(all(test, windows))]
+    #[test]
+    #[ignore = "writes to the account's credential store"]
+    fn a_credential_from_before_is_read_and_a_new_one_stays_on_this_computer() {
+        let store = Store;
+        let name = |of: &str| format!("test.{}.{of}", std::process::id());
+        let (before, new) = (name("before"), name("new"));
+        // As versions before this one kept a team's key.
+        let old = keyring::Entry::new(SERVICE, &before).unwrap();
+        old.set_secret(b"first").unwrap();
+        assert_eq!(store.read(&before).unwrap(), b"first");
+        assert_eq!(store.add(&before, b"second"), Err(KeystoreError::Exists));
+        store.delete(&before).unwrap();
+        assert_eq!(store.read(&before), Err(KeystoreError::Missing));
+
+        store.add(&new, b"mk-4625").unwrap();
+        assert_eq!(store.read(&new).unwrap(), b"mk-4625");
+        let kept = entry(&new).unwrap().get_attributes().unwrap();
+        assert_eq!(kept.get("persistence").map(String::as_str), Some("Local"));
+        store.delete(&new).unwrap();
+        assert_eq!(store.read(&new), Err(KeystoreError::Missing));
+        let long = store.add(&new, &[b'x'; 4096]);
+        assert_eq!(long, Err(KeystoreError::TooLong));
+    }
+
     fn refusal(error: keyring::Error) -> KeystoreError {
         match error {
             keyring::Error::NoEntry => KeystoreError::Missing,

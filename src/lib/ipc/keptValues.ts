@@ -11,7 +11,7 @@ type KeptRequest =
 	| { do: "add"; folder: string; label: string; value: string }
 	| { do: "replace"; id: string; value: string }
 	| { do: "forget"; id: string }
-	| { do: "countProject" | "forgetProject"; folder: string; others: readonly string[] };
+	| { do: "forgetProject"; folder: string; others: readonly string[] };
 
 const ask = async (request: KeptRequest) => record(await invoke<unknown>("kept_values", { request }));
 
@@ -58,11 +58,6 @@ export const replaceKept = (id: string, value: string) => removal({ do: "replace
 export const forgetKept = (id: string) => removal({ do: "forget", id });
 export const forgetKeptOfProject = (folder: string, others: readonly string[]) =>
 	removal({ do: "forgetProject", folder, others });
-
-export async function countKeptOfProject(folder: string, others: readonly string[]): Promise<number> {
-	const counted = await ask({ do: "countProject", folder, others }).catch(() => undefined);
-	return count(counted?.count) ? counted.count : 0;
-}
 
 /** Gives a kept value, or the typed one in `body` while keeping it. */
 export const giveKept = (body: Record<string, unknown>, how: KeptGive) =>

@@ -8,7 +8,7 @@
 // which names that computer; `unnamed` is it where no name is known, as on
 // this computer's backend from before the card; `declined` is the card the
 // person declined. `kept` has the project's only kept value chosen (#4625),
-// `kept-two` two that fit, `kept-type` a value typed to be kept, `kept-locked`
+// `kept-other` one with another name than the request's, `kept-two` two that fit, `kept-type` a value typed to be kept, `kept-locked`
 // a store that can't be read, and `kept-ahead` the composer's dialog. `-ko`
 // shows a scene in Korean, and `?lang=` chooses a desktop language (English by default).
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -166,7 +166,7 @@ const HELD: TeamHeldSecret[] =
 			? [{ seq: 2, givenAtMs: NOW - 4 * MINUTE, untilMs: NOW - 4 * MINUTE + HOUR, state: "used", endedAtMs: NOW - 3 * MINUTE }]
 			: [];
 const KEPT: KeptValue[] = [
-	{ id: "a", label: "Registry, publish only", project: "/Users/dev/atlas/.git", lastGiven: { atMs: NOW - 2 * HOUR, agent: "release-fix" } },
+	{ id: "a", label: scene === "kept-two" || scene === "kept-other" ? "Registry, publish only" : LABEL, project: "/Users/dev/atlas/.git", lastGiven: { atMs: NOW - 2 * HOUR, agent: "release-fix" } },
 	{ id: "b", label: "Registry, read only", project: "/Users/dev/atlas/.git" },
 ];
 const secrets: TeamSecretActions = {

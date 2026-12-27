@@ -716,7 +716,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.forget": "지우기",
 	"settings.privacy.kept.forgetConfirm": "“{label}” 값을 지울까요? 아직 갖고 있는 에이전트도 더는 쓸 수 없습니다.",
 	"settings.privacy.kept.forgotten": "Dure에서 지웠습니다. 키 자체를 막으려면 키를 만든 곳에서 폐기하세요.",
-	"settings.privacy.kept.notRemoved": "지우지 못했습니다",
+	"settings.privacy.kept.notRemoved": "지우지 못함",
 	"settings.privacy.kept.project": "프로젝트",
 	"settings.stats.updatedAt": "갱신: {when}",
 	"settings.agentTooling.cli.updateAvailableDesc": "검증된 최신 Dure CLI 빌드를 사용할 수 있습니다. 업데이트하면 연동 도구를 최신 상태로 유지합니다.",

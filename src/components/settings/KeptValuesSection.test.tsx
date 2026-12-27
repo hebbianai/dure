@@ -67,7 +67,7 @@ describe("Settings › Kept passwords and keys (#4625)", () => {
 		await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith(token.id, MARKER));
 		await waitFor(() => expect(screen.queryByLabelText(t("team.secret.value"))).toBeNull());
 		press("common.add");
-		fireEvent.change(screen.getByLabelText(t("team.secret.keepLabel")), { target: { value: "Test token" } });
+		fireEvent.change(screen.getByLabelText(t("common.name")), { target: { value: "Test token" } });
 		fireEvent.change(screen.getByLabelText(t("team.secret.value")), { target: { value: MARKER } });
 		press("settings.privacy.kept.save");
 		await waitFor(() => expect(mocks.add).toHaveBeenCalledWith("/work/site", "Test token", MARKER));

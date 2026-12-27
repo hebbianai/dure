@@ -48,6 +48,8 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 }));
 
 import { LocationManagerDialog } from "@/components/spaces/LocationManagerDialog";
+import { BriefToasts } from "@/components/Toaster";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { useStore } from "@/store";
 
 const projects: Project[] = [
@@ -99,6 +101,7 @@ describe("LocationManagerDialog", () => {
 		vi.clearAllMocks();
 		mocks.invoke.mockReset();
 		mocks.confirm.mockResolvedValue(false);
+		mocks.executeRemoval.mockResolvedValue({ keptLeft: false });
 		mocks.listProviderConversations.mockResolvedValue([]);
 		useStore.setState({
 			projects,
@@ -142,15 +145,39 @@ describe("LocationManagerDialog", () => {
 		));
 	});
 
-	it("says that what is kept for a project goes with it", async () => {
-		mocks.invoke.mockImplementation(async (command: string) => (command === "kept_values" ? { count: 1 } : undefined));
+	it("says before an immediate confirm that kept passwords and keys may go, for a local project alone", () => {
 		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const remove = (id: string) => {
+			const location = within(document.querySelector<HTMLElement>(`[data-location-id="${id}"]`)!);
+			fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
+			return within(location.getByRole("alertdialog"));
+		};
+		// Nothing is awaited: the words are there as soon as the button is.
+		const local = remove("project-local");
+		expect(local.getByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeTruthy();
+		fireEvent.click(local.getByRole("button", { name: t("spaces.locations.remove") }));
+		expect(mocks.executeRemoval).toHaveBeenCalledOnce();
+		expect(mocks.invoke).not.toHaveBeenCalledWith("kept_values", expect.anything());
+		cleanup();
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		expect(remove("project-remote").queryByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeNull();
+	});
+
+	it("says what may be left once the project is removed, with a way to it, and no failed removal", async () => {
+		mocks.executeRemoval.mockResolvedValue({ keptLeft: true });
+		const asked = vi.fn();
+		const stop = onOpenSettings(asked);
+		const close = vi.fn();
+		render(<><LocationManagerDialog open onOpenChange={close} /><BriefToasts className="" /></>);
 		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-local"]')!);
 		fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
-		expect(await location.findByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeTruthy();
-		expect(mocks.invoke).toHaveBeenCalledWith("kept_values", {
-			request: { do: "countProject", folder: "/work/hebbian", others: [] },
-		});
+		fireEvent.click(within(location.getByRole("alertdialog")).getByRole("button", { name: t("spaces.locations.remove") }));
+		expect(await screen.findByText(t("spaces.locations.removeKeptLeft"))).toBeTruthy();
+		expect(mocks.message).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByText(t("common.openSettings")));
+		expect(close).toHaveBeenCalledWith(false);
+		expect(asked.mock.calls[0][0]).toBe("privacy");
+		stop();
 	});
 
 	it("never offers a local launch for a folder on a missing server", () => {

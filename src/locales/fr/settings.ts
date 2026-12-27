@@ -714,7 +714,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.forget": "Oublier",
 	"settings.privacy.kept.forgetConfirm": "Oublier « {label} » ? Les agents qui l’ont encore la perdront aussi.",
 	"settings.privacy.kept.forgotten": "Oublié dans Dure. Pour désactiver la clé elle-même, révoquez-la là où elle a été créée.",
-	"settings.privacy.kept.notRemoved": "Suppression impossible",
+	"settings.privacy.kept.notRemoved": "suppression impossible",
 	"settings.privacy.kept.project": "Projet",
 	"settings.stats.updatedAt": "Mis à jour : {when}",
 	"settings.agentTooling.cli.updateAvailableDesc": "Une version vérifiée plus récente de Dure CLI est disponible. Mettez à jour pour garder les outils d’intégration à jour.",

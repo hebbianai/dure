@@ -312,7 +312,8 @@ struct Held {
     /// Whether [`time_up`] runs: set and cleared only under `kept`'s lock.
     timer: AtomicBool,
     earlier: tokio::sync::Notify,
-    /// Entries forgotten or replaced: read and written only under `kept`'s lock.
+    /// Entries forgotten or replaced. Written under `kept`'s lock, and read there
+    /// when a value goes in; the check before a release needs only its own.
     ended_entries: Mutex<std::collections::VecDeque<EntryId>>,
     #[cfg(test)]
     test: Mutex<TestComputer>,

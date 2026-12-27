@@ -1,3 +1,7 @@
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::Barrier;
+
 use super::*;
 use crate::keystore::test_file_store;
 
@@ -207,6 +211,272 @@ fn a_typed_value_the_store_refuses_is_given_for_the_same_project_alone() {
     assert!(body.0["sendFirst"]["value"] == VALUE);
     assert!(body.0["kept"] == json!({ "project": SITE }));
     assert_eq!((id, not_kept), (None, Some("kept_store")));
+}
+
+/// Stands in for this computer's backend: it answers a card once, and can hold
+/// one kind of request until a test lets it go.
+#[derive(Clone)]
+struct Backend {
+    kept: KeptValues,
+    seen: Arc<Mutex<Vec<(&'static str, String)>>>,
+    hold: Arc<Mutex<Option<(&'static str, Arc<Barrier>)>>>,
+    refuses: bool,
+    /// The connection ends after the request went out.
+    fails: bool,
+    ends: bool,
+}
+
+impl Backend {
+    fn new(kept: &KeptValues) -> Self {
+        Self {
+            kept: kept.clone(),
+            seen: Arc::default(),
+            hold: Arc::default(),
+            refuses: false,
+            fails: false,
+            ends: true,
+        }
+    }
+
+    fn hold(&self, kind: &'static str) -> Arc<Barrier> {
+        let barrier = Arc::new(Barrier::new(2));
+        *self.hold.lock().unwrap() = Some((kind, barrier.clone()));
+        barrier
+    }
+
+    fn seen(&self, kind: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|(each, _)| *each == kind).count()
+    }
+}
+
+impl Desk for Backend {
+    fn store(&self) -> Result<KeptValues, Trouble> {
+        Ok(self.kept.clone())
+    }
+
+    async fn ask(&self, body: Wiped) -> Result<Value, TeamError> {
+        let kinds = ["preview", "give", "endKept"];
+        let kind = kinds.into_iter().find(|it| body.0.get(it).is_some());
+        let kind = kind.unwrap();
+        let earlier = self.seen(kind);
+        self.seen.lock().unwrap().push((kind, body.0.to_string()));
+        let held = self.hold.lock().unwrap().take_if(|(held, _)| *held == kind);
+        if let Some((_, barrier)) = held {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+        Ok(match kind {
+            "preview" => json!({ "ready": true, "agentName": "release-fix", "project": SITE }),
+            "endKept" => json!({ "ended": self.ends }),
+            _ if self.fails => return Err(TeamError::unreachable()),
+            _ if self.refuses || earlier > 0 => json!({ "refused": { "refused": "settled" } }),
+            _ => json!({ "given": { "state": "held" } }),
+        })
+    }
+}
+
+/// The person's press on the card of request 3.
+async fn press(desk: &Backend, value: Option<&str>, choice: Choice) -> Result<Value, TeamError> {
+    let mut body = json!({ "give": { "conversation": "c", "seq": 3 } });
+    if let Some(value) = value {
+        body["give"]["value"] = json!(value);
+    }
+    hand_over(desk, Wiped::new(body), choice).await
+}
+
+/// Long enough for a request that nothing holds back to go through.
+async fn a_while() {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn two_presses_at_once_give_and_keep_one_value() {
+    let (_root, kept) = kept();
+    let desk = Backend::new(&kept);
+    let typed = || press(&desk, Some(VALUE), choice(SITE, None, Some("npm token")));
+    let (first, second) = tokio::join!(typed(), typed());
+    let answers = [first.ok().unwrap(), second.ok().unwrap()];
+    assert_eq!(
+        answers.iter().filter(|it| it["given"].is_object()).count(),
+        1
+    );
+    // The one that was refused leaves the value of the other alone.
+    let entries = kept.list().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].last_given.is_some() && kept.value(&entries[0].id, SITE).is_ok());
+    // The person's name for it stays on this computer.
+    let seen = desk.seen.lock().unwrap();
+    assert!(seen.iter().all(|(_, body)| !body.contains("npm token")));
+    drop(seen);
+
+    let desk = Backend::new(&kept);
+    let again = || press(&desk, None, choice(SITE, Some(&entries[0].id), None));
+    let (first, second) = tokio::join!(again(), again());
+    let answers = [first.ok().unwrap(), second.ok().unwrap()];
+    assert_eq!(
+        answers.iter().filter(|it| it["given"].is_object()).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_change_during_a_give_waits_and_then_ends_it() {
+    for replaces in [false, true] {
+        let (_root, kept) = kept();
+        let id = kept.keep(SITE, "npm token", VALUE).unwrap();
+        let desk = Backend::new(&kept);
+        let held = desk.hold("give");
+        let change = async {
+            held.wait().await;
+            let id = id.clone();
+            let request = if replaces {
+                let value = "newer-value".into();
+                KeptRequest::Replace { id, value }
+            } else {
+                KeptRequest::Forget { id }
+            };
+            let lets_go = async {
+                a_while().await;
+                assert_eq!(desk.seen("endKept"), 0);
+                assert!(kept.value(&id, SITE).is_ok());
+                held.wait().await;
+            };
+            tokio::join!(manage(&desk, request), lets_go).0
+        };
+        let give = press(&desk, None, choice(SITE, Some(&id), None));
+        let (given, changed) = tokio::join!(give, change);
+        assert!(given.ok().unwrap()["given"].is_object());
+        assert_eq!(changed.ok().unwrap()["left"], 0);
+        let order: Vec<_> = desk.seen.lock().unwrap().iter().map(|it| it.0).collect();
+        assert_eq!(order, ["preview", "give", "endKept"]);
+        assert_eq!(kept.value(&id, SITE).err(), Some(Trouble::Gone));
+        assert_eq!(kept.list().unwrap().len(), usize::from(replaces));
+    }
+}
+
+#[tokio::test]
+async fn a_give_during_a_change_gives_nothing() {
+    for replaces in [false, true] {
+        let (_root, kept) = kept();
+        let id = kept.keep(SITE, "npm token", VALUE).unwrap();
+        let desk = Backend::new(&kept);
+        let held = desk.hold("endKept");
+        let request = if replaces {
+            let value = "newer-value".into();
+            KeptRequest::Replace {
+                id: id.clone(),
+                value,
+            }
+        } else {
+            KeptRequest::Forget { id: id.clone() }
+        };
+        let give = async {
+            held.wait().await;
+            let lets_go = async {
+                a_while().await;
+                assert_eq!(desk.seen("preview"), 0);
+                held.wait().await;
+            };
+            let late = press(&desk, None, choice(SITE, Some(&id), None));
+            tokio::join!(late, lets_go).0
+        };
+        let (changed, given) = tokio::join!(manage(&desk, request), give);
+        assert!(changed.is_ok());
+        assert_eq!(given.err().unwrap().because, Some("kept_gone"));
+        assert_eq!(desk.seen("give"), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_typed_value_is_not_kept_when_refused_or_when_nobody_knows() {
+    let (_root, kept) = kept();
+    let typed = || choice(SITE, None, Some("npm token"));
+    let mut desk = Backend::new(&kept);
+    desk.refuses = true;
+    let answer = press(&desk, Some(VALUE), typed()).await;
+    assert!(answer.ok().unwrap()["refused"].is_object());
+    assert!(kept.list().unwrap().is_empty());
+    assert_eq!(desk.seen("endKept"), 1);
+
+    let mut desk = Backend::new(&kept);
+    desk.fails = true;
+    assert!(press(&desk, Some(VALUE), typed()).await.is_err());
+    assert!(kept.list().unwrap().is_empty());
+    assert_eq!(desk.seen("endKept"), 1);
+    // With the backend still away, Settings has it to try again.
+    desk.ends = false;
+    assert!(press(&desk, Some(VALUE), typed()).await.is_err());
+    let left = kept.list().unwrap();
+    assert!(left.len() == 1 && left[0].removing);
+    assert_eq!(
+        kept.keystore.read(Item::Kept(&left[0].id)).err(),
+        Some(KeystoreError::Missing)
+    );
+    // One kept before stays.
+    let id = kept.keep(SITE, "other", VALUE).unwrap();
+    let earlier = press(&desk, None, choice(SITE, Some(&id), None)).await;
+    assert!(earlier.is_err() && kept.value(&id, SITE).is_ok());
+}
+
+/// Two apps can share this folder; each opens it for itself.
+#[test]
+fn two_writers_lose_nothing_and_never_offer_one_name_twice() {
+    let (_root, kept) = kept();
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let writers: Vec<_> = (0..2)
+        .map(|writer| {
+            let kept = kept_in(&kept.root, kept.keystore.clone());
+            let start = start.clone();
+            std::thread::spawn(move || {
+                let mut same = 0;
+                for each in 0..15 {
+                    start.wait();
+                    kept.keep(SITE, &format!("{writer}-{each}"), VALUE).unwrap();
+                    start.wait();
+                    match kept.keep(SHOP, &format!("same-{each}"), VALUE) {
+                        Ok(_) => same += 1,
+                        Err(trouble) => assert_eq!(trouble, Trouble::Taken),
+                    }
+                }
+                same
+            })
+        })
+        .collect();
+    let same: usize = writers.into_iter().map(|it| it.join().unwrap()).sum();
+    assert_eq!(same, 15);
+    let entries = kept.list().unwrap();
+    assert_eq!(entries.len(), 45);
+    for entry in &entries {
+        assert!(!entry.removing && kept.value(&entry.id, &entry.project).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn a_removed_project_tells_what_is_left() {
+    let (root, kept) = kept();
+    let folder = root.path().join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.to_str().unwrap().to_owned();
+    let id = kept.keep(&project_of(&folder), "npm token", VALUE).unwrap();
+    let removes = |others: Vec<String>| {
+        let folder = folder.clone();
+        KeptRequest::ForgetProject { folder, others }
+    };
+    let mut desk = Backend::new(&kept);
+    // Another project of the app shares it.
+    let shared = manage(&desk, removes(vec![folder.clone()])).await;
+    assert_eq!(shared.ok().unwrap(), json!({ "removed": 0, "left": 0 }));
+    assert!(!kept.list().unwrap()[0].removing);
+    desk.ends = false;
+    let left = manage(&desk, removes(Vec::new())).await;
+    assert_eq!(left.ok().unwrap(), json!({ "removed": 0, "left": 1 }));
+    let entry = &kept.list().unwrap()[0];
+    assert!(entry.id == id && entry.removing);
+    // None could even be marked.
+    std::fs::write(kept.root.join(LIST), b"[{").unwrap();
+    let unmarked = manage(&desk, removes(Vec::new())).await;
+    assert_eq!(unmarked.err().unwrap().because, Some("kept_store"));
 }
 
 /// A list that can't be read is not written over: it is all that names what

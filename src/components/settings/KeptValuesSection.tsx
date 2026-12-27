@@ -132,7 +132,7 @@ function AddKept({ busy, add, cancel }: {
 					{projects.map(({ id, name, path }) => <SelectOption key={id} value={path}>{name}</SelectOption>)}
 				</SelectField>
 			</FormField>
-			<FormField label={t("team.secret.keepLabel")}>
+			<FormField label={t("common.name")} description={t("team.secret.nameShown")}>
 				<Input ref={label} disabled={busy} autoComplete="off" onChange={(event) => setNamed(event.target.value.trim() !== "")} />
 			</FormField>
 			<SecretForm

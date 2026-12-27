@@ -16,6 +16,8 @@ const VALUE_PROBLEM = {
 	long: "team.secret.valueLong",
 } as const;
 
+const sameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
+
 export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, give, giveText, cancel, cancelText }: {
 	label: string;
 	off: boolean;
@@ -48,13 +50,19 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 	});
 	const { problem } = typed;
 	// Nothing until the person chooses: the only value of the project stands
-	// in the field from the start, one of several never does.
+	// in the field from the start, one of several never does. For a request it
+	// also has the request's name, so that one press never gives another key.
 	const [choice, choose] = useState<{ id?: string }>();
 	const [keep, setKeep] = useState(false);
 	const [keptNotice, setKeptNotice] = useState<TeamNotice>();
 	const keepLabel = useRef<HTMLInputElement>(null);
-	const values = kept?.taken ? kept.values : [];
-	const chosen = values.find(({ id }) => id === (choice ? choice.id : values.length === 1 ? values[0].id : undefined));
+	// Once the store refuses to be read there is nothing to choose or keep.
+	const [unread, setUnread] = useState(false);
+	const usable = kept?.taken && !unread ? kept : undefined;
+	const values = usable?.values ?? [];
+	const trouble = keptNotice ?? (kept && !kept.taken ? kept.notice : undefined);
+	const only = values.length === 1 && (typeof keepAs !== "string" || sameName(keepAs, values[0].label)) ? values[0].id : undefined;
+	const chosen = values.find(({ id }) => id === (choice ? choice.id : only));
 	const typing = chosen === undefined && (choice !== undefined || values.length === 0);
 	const chosenLabel = chosen?.label;
 	useEffect(() => onChosen?.(chosenLabel), [onChosen, chosenLabel]);
@@ -64,6 +72,7 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 			if (!outcome || outcome.taken || !keptFailed(outcome)) return;
 			// The field is open for typing whatever became of the kept one.
 			setKeptNotice(outcome.notice);
+			if (outcome.notice.reason === "hosting.kept_store") setUnread(true);
 			choose({});
 		});
 	};
@@ -80,14 +89,14 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 				const value = box.current?.value ?? "";
 				if (off || !ready || value === "" || secretValueProblem(value) !== undefined) return;
 				const name = typeof keepAs === "function" ? keepAs() : keepLabel.current?.value ?? "";
-				if (keep && (secretLabelProblem(name) || name.trim() === value)) {
+				if (keep && usable && (secretLabelProblem(name) || name.trim() === value)) {
 					setKeptNotice({ reason: "hosting.kept_label" });
 					return;
 				}
 				// Clear the box before handing the value to the submitter.
 				if (box.current) box.current.value = "";
 				setTyped({ filled: false });
-				send(keep && kept?.taken ? { project: kept.project, value, keep: name.trim() } : value);
+				send(keep && usable ? { project: usable.project, value, keep: name.trim() } : value);
 			}}
 		>
 			{values.length > 0 && (
@@ -100,8 +109,7 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 					}} />
 				</FormField>
 			)}
-			{kept && !kept.taken && <p className="m-0">{noticeText(kept.notice, undefined)}</p>}
-			{keptNotice && <p className="m-0" role="status">{noticeText(keptNotice, undefined)}</p>}
+			{trouble && <p className="m-0" role="status">{noticeText(trouble, undefined)}</p>}
 			{typing && <><FormField label={values.length > 0 ? t("team.secret.value") : label}>
 				<Input
 					type="password"
@@ -129,14 +137,14 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 			{problem !== undefined && (
 				<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[problem])}</p>
 			)}
-			{kept?.taken && keepAs !== undefined && (
+			{usable && keepAs !== undefined && (
 				<label className="flex items-start gap-2">
 					<input type="checkbox" className="mt-0.5 shrink-0" checked={keep} disabled={off} onChange={(event) => setKeep(event.target.checked)} />
 					{t("team.secret.keep")}
 				</label>
 			)}
-			{keep && typeof keepAs === "string" && (
-				<FormField label={t("team.secret.keepLabel")}>
+			{usable && keep && typeof keepAs === "string" && (
+				<FormField label={t("common.name")} description={t("team.secret.nameShown")}>
 					<Input ref={keepLabel} defaultValue={keepAs} disabled={off} autoComplete="off" />
 				</FormField>
 			)}</>}
