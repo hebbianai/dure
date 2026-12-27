@@ -1,9 +1,8 @@
 use super::*;
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
-    CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
-    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
-    UsageSourceV1, UsageWindowV1,
+    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK, CODEX_USAGE_CHECK,
+    GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1, OtherUsageWindowV1, ResetUsageWindowV1,
+    ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1, UsageSourceV1, UsageWindowV1,
 };
 use serde_json::json;
 
@@ -791,7 +790,8 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let out = application_home.join("accounts/codex-out");
     let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
-    // An older check could also have found no file for a keyring login.
+    // A missing file cannot confirm an older sign-out or expiration when
+    // the login may now be in the keyring.
     let system = out.join("etc/codex");
     fs::create_dir_all(&system).unwrap();
     for store in ["keyring", "auto", "other"] {
@@ -800,10 +800,12 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
             format!("cli_auth_credentials_store = '{store}'"),
         )
         .unwrap();
-        let unknown = observe_at(Some(&out), &["acc-out"]);
-        assert_eq!(unknown.signed_in, None);
-        assert_eq!(unknown.usage.last_check, None);
-        assert_eq!(unknown.usage.weekly, signed_out.usage.weekly);
+        for id in ["acc-out", "acc-expired"] {
+            let unknown = observe_at(Some(&out), &[id]);
+            assert_eq!(unknown.signed_in, None, "{store} {id}");
+            assert_eq!(unknown.usage.last_check, None);
+            assert_eq!(unknown.usage.weekly, signed_out.usage.weekly);
+        }
     }
     fs::remove_file(system.join("config.toml")).unwrap();
     // The check found no credential, so one stored now is a sign-in since,

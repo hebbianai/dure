@@ -13,17 +13,27 @@ import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 type CodexWarning = Awaited<ReturnType<typeof codexSignInWarning>>;
 
+// Remember only which homes needed the space. Always read the current
+// setting before showing any warning text. Null is the default login.
+const homesWithWarning = new Set<string | null>();
+
 function useCodexSignInWarning(home: string | null | undefined) {
 	const [read, setRead] = useState<{ home: string | null; mode: CodexWarning }>();
 	useEffect(() => {
 		if (home === undefined) return;
 		let current = true;
 		void codexSignInWarning(home).catch(() => null).then((mode) => {
-			if (current) setRead({ home, mode });
+			if (!current) return;
+			if (mode) homesWithWarning.add(home);
+			else homesWithWarning.delete(home);
+			setRead({ home, mode });
 		});
 		return () => { current = false; };
 	}, [home]);
-	return read?.home === home ? read?.mode : undefined;
+	if (home === undefined) return null;
+	if (read?.home === home) return read.mode;
+	// Only a previously visible warning gets a placeholder during the read.
+	return homesWithWarning.has(home) ? undefined : null;
 }
 
 /** Reserve the wrapped line while the local read is in flight, including
@@ -57,7 +67,7 @@ export function useAccountActions(
 	items?: ReactNode,
 ) {
 	const mode = useCodexSignInWarning(home);
-	const signInNote = home !== undefined && mode !== null && <CodexSignInNote mode={mode} />;
+	const signInNote = mode !== null && <CodexSignInNote mode={mode} />;
 	const signIn = onSignIn && home !== undefined && (mode || unknown);
 	const menu = (items || signIn) && (
 		<DropdownMenu>

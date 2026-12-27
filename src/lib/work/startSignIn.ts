@@ -81,9 +81,8 @@ export async function childNeedsSignIn(
 	}
 	const account = referenceId ? loginAccount(provider, referenceId, accounts, false) : undefined;
 	const identity = await accountLoginIdentity(provider, account?.dir).catch(() => undefined);
-	// An unavailable reader leaves the failed Run alone. An explicit
-	// unknown (e.g. a keyring login) is no reason to prompt for sign-in.
-	return !identity || identity.status === "unauthenticated";
+	// An unknown local identity cannot confirm that the sign-in worked.
+	return identity?.status !== "authenticated";
 }
 
 const END_ATTEMPTS = 6;

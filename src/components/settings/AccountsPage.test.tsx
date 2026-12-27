@@ -681,6 +681,49 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
+	it.each(["keyring", "auto"] as const)("reserves space only for a home that last reported %s", async (mode) => {
+		const dir = `/accounts/codex-reserve-${mode}`;
+		setDesktopPlatform("linux");
+		useStore.setState({ accounts: [
+			{ id: "stored", provider: "codex", name: "Stored", dir },
+			{ id: "file", provider: "codex", name: "File", dir: "/accounts/codex-file" },
+		] });
+		const warning = vi.mocked(codexSignInWarning);
+		warning.mockImplementation(async (home) => home === dir ? mode : null);
+		const space = (name: RegExp) => screen.getByRole("radio", { name }).querySelector("[data-reserve]");
+		const store = t("agents.signIn.systemKeyring");
+		const text = t(mode === "keyring" ? "agents.signIn.codexKeyring" : "agents.signIn.codexAuto", { store });
+		try {
+			const first = render(<AccountsPage />);
+			expect(space(/Stored/)).toBeNull();
+			expect(space(/File/)).toBeNull();
+			expect(await screen.findByText(text)).toBeTruthy();
+			expect(space(/File/)).toBeNull();
+			first.unmount();
+
+			const next = render(<AccountsPage />);
+			expect(space(/File/)).toBeNull();
+			const reserved = space(/Stored/);
+			expect(reserved?.getAttribute("data-reserve")).toBe(t("agents.signIn.codexAuto", { store }));
+			expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+			expect(screen.queryByText(text)).toBeNull();
+			expect((await screen.findByText(text)).parentElement).toBe(reserved);
+			expect(reserved?.getAttribute("aria-hidden")).toBe("false");
+			expect(space(/File/)).toBeNull();
+			next.unmount();
+
+			warning.mockResolvedValue(null);
+			const changed = render(<AccountsPage />);
+			expect(space(/Stored/)).toBeTruthy();
+			await waitFor(() => expect(space(/Stored/)).toBeNull());
+			changed.unmount();
+			render(<AccountsPage />);
+			expect(space(/Stored/)).toBeNull();
+		} finally {
+			warning.mockResolvedValue(null);
+		}
+	});
+
 	it.each(["unknown", "authenticated"] as const)("shows the keyring note without prompting an %s login", async (status) => {
 		const dir = "/accounts/codex-kept";
 		setDesktopPlatform("linux");
@@ -692,12 +735,8 @@ describe("AccountsPage sign-in state", () => {
 			const account = screen.getByRole("radio", { name: /Kept/ });
 			const row = within(account);
 			const store = t("agents.signIn.systemKeyring");
-			const reserved = account.querySelector("[data-reserve]");
-			expect(reserved?.getAttribute("data-reserve")).toBe(t("agents.signIn.codexAuto", { store }));
-			expect(reserved?.getAttribute("aria-hidden")).toBe("true");
 			const line = await row.findByText(t("agents.signIn.codexKeyring", { store }));
-			expect(line.parentElement).toBe(reserved);
-			expect(reserved?.getAttribute("aria-hidden")).toBe("false");
+			expect(line.parentElement?.getAttribute("aria-hidden")).toBe("false");
 			expect(row.queryByText(t("agents.status.signedOut"))).toBeNull();
 			expect(row.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
 			expect(row.queryByRole("button", { name: signInTitle("codex", "Kept") })).toBeNull();

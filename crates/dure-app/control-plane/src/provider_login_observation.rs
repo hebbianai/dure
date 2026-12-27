@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, UsageWindowV1, read_json,
-    read_login_usage, shown_identifier,
+    ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
+    UsageWindowV1, read_json, read_login_usage, shown_identifier,
 };
 pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
 use serde::Serialize;
@@ -443,14 +443,15 @@ pub(crate) fn observe(
             let home = location.profile_directory.unwrap_or(&default);
             let auth = home.join(CODEX_CREDENTIAL_FILE);
             let mut usage = reading.usage;
-            // Older checks called every missing file a sign-out. Do not
-            // repeat that verdict in recovery or in the CLI's check details.
-            if usage
-                .last_check
-                .as_ref()
-                .and_then(|check| check.error.as_deref())
-                == Some(CODEX_NOT_SIGNED_IN)
-                && !auth.is_file()
+            // An older check of a missing or expired file says nothing
+            // about a login that Codex may now keep in the keyring.
+            if matches!(
+                usage
+                    .last_check
+                    .as_ref()
+                    .and_then(|check| check.error.as_deref()),
+                Some(CODEX_NOT_SIGNED_IN | CODEX_LOGIN_EXPIRED)
+            ) && !auth.is_file()
             {
                 #[cfg(test)]
                 let system = home.join("etc/codex");
