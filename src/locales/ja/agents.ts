@@ -541,6 +541,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingHere": "このコンピューターに {provider} がインストールされていないか、PATH にありません。インストールしてから、もう一度送信してください。",
 	"agents.install.missingOn": "{server} に {provider} がインストールされていないか、PATH にありません。インストールしてから、もう一度送信してください。",
 	"agents.signIn.addTitle": "{server} に新しい {provider} アカウントを追加",
+	"agents.signIn.again": "再度サインイン",
 	"agents.signIn.againTitle": "{server} の「{account}」({provider}) に再度サインイン",
 	"agents.signIn.keychain": "キーチェーン",
 	"agents.signIn.credentialManager": "Windows 資格情報マネージャー",

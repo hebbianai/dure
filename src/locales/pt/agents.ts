@@ -540,6 +540,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingHere": "{provider} não está instalado neste computador ou não está no PATH dele. Instale e envie de novo.",
 	"agents.install.missingOn": "{provider} não está instalado em {server} ou não está no PATH dele. Instale e envie de novo.",
 	"agents.signIn.addTitle": "Adicionar uma nova conta do {provider} em {server}",
+	"agents.signIn.again": "Entrar novamente",
 	"agents.signIn.againTitle": "Entrar novamente em “{account}” ({provider}) em {server}",
 	"agents.signIn.keychain": "nas Chaves",
 	"agents.signIn.credentialManager": "no Gerenciador de Credenciais do Windows",

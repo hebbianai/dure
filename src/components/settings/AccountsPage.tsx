@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { useAccountActions } from "@/components/settings/AccountActions";
+import { type AccountMenuItems, useAccountActions } from "@/components/settings/AccountActions";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
@@ -214,7 +214,7 @@ function useAccountLoginParts(
 		first,
 	}: AccountLogin,
 	active: boolean,
-	items?: ReactNode,
+	items?: AccountMenuItems,
 ): {
 	desc: ReactNode;
 	trailing: ReactNode;
@@ -229,9 +229,10 @@ function useAccountLoginParts(
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
 	if (!signedOut)
-		// Hold the line while the identity loads, so the row does not grow.
+		// Keep the address slot while loading unless it would leave a gap
+		// between the name and a warning, even after a failed identity read.
 		return {
-			desc: identity ? detail : "\u00a0",
+			desc: identity || actions.signInNote ? detail : "\u00a0",
 			trailing: usage,
 			usageNote,
 			...actions,
@@ -297,7 +298,7 @@ function AccountCard({
 }) {
 	const { desc, trailing, usageNote, signInNote, menu } = useAccountLoginParts(login, active);
 	return (
-		<Card className="flex w-full flex-row items-center gap-3 rounded-[11px]">
+		<Card className="flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[11px]">
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
 				<div className="flex items-center gap-2">
 					<span className="text-sm font-medium text-foreground">
@@ -312,17 +313,17 @@ function AccountCard({
 				{desc && (
 					<div className="truncate text-xs text-muted-foreground">{desc}</div>
 				)}
-				{signInNote}
-				{usageNote && (
-					<AccountNote
-						slot="account-usage-note"
-						text={usageNote.label}
-						hint={usageNote.hint}
-					/>
-				)}
 			</div>
 			{trailing}
 			{menu}
+			{signInNote}
+			{usageNote && (
+				<AccountNote
+					slot="account-usage-note"
+					text={usageNote.label}
+					hint={usageNote.hint}
+				/>
+			)}
 		</Card>
 	);
 }
@@ -339,7 +340,7 @@ function AccountRow({
 	active: boolean;
 	login: AccountLogin;
 	onSelect: () => void;
-	items?: ReactNode;
+	items?: AccountMenuItems;
 	/** A fact about the account under its description. */
 	note?: string;
 	/** 이름 변경 중이면 제목 자리에 대신 렌더된다 */
@@ -349,7 +350,7 @@ function AccountRow({
 	return (
 		<div
 			onClick={onSelect}
-			className="flex w-full cursor-pointer items-start gap-3"
+			className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_auto] items-start gap-x-3 gap-y-1.5"
 			role="radio"
 			aria-checked={active}
 		>
@@ -364,7 +365,7 @@ function AccountRow({
 					{active && <span className="size-2 rounded-full bg-primary" />}
 				</span>
 			</span>
-			<div className="flex min-w-px flex-1 flex-col justify-center gap-1.5">
+			<div className="flex min-w-0 flex-col gap-1.5">
 				{/* 제목 줄 높이를 20px(text-sm leading-normal)로 고정한다.
 				    이름 변경 인풋이 들어와도 행 높이가 변하지 않게 하기 위함. */}
 				<div className="flex h-5 w-full items-center gap-2">
@@ -386,25 +387,29 @@ function AccountRow({
 						{desc}
 					</div>
 				)}
-				{signInNote}
-				{usageNote && (
-					<AccountNote
-						slot="account-usage-note"
-						text={usageNote.label}
-						hint={usageNote.hint}
-					/>
-				)}
-				{note && <AccountNote slot="account-note" text={note} />}
 			</div>
 			{trailing}
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
 			<span
 				aria-hidden={menu ? undefined : true}
-				className="flex h-5 w-6 shrink-0 items-center justify-center"
+				className="col-start-4 flex h-5 w-6 items-center justify-center"
 				onClick={menu ? (e) => e.stopPropagation() : undefined}
 			>
 				{menu}
 			</span>
+			{(signInNote || usageNote || note) && (
+				<div className="col-start-2 col-end-5 flex min-w-0 flex-col gap-1.5">
+					{signInNote}
+					{usageNote && (
+						<AccountNote
+							slot="account-usage-note"
+							text={usageNote.label}
+							hint={usageNote.hint}
+						/>
+					)}
+					{note && <AccountNote slot="account-note" text={note} />}
+				</div>
+			)}
 		</div>
 	);
 }
@@ -802,7 +807,7 @@ export function AccountsPage({
 															/>
 														) : undefined
 													}
-													items={
+													items={(signIn) => (
 														<>
 															{/* The profile folder: a value to check or open,
 															    not a line every row needs. */}
@@ -840,6 +845,7 @@ export function AccountsPage({
 																	{t("settings.accounts.openAccountPage")}
 																</DropdownMenuItem>
 															)}
+															{signIn}
 															{/* A login the backend still lists for the CLI
 															    would come back on the next sync, unless
 															    removing it also removes it there. */}
@@ -861,7 +867,7 @@ export function AccountsPage({
 																</>
 															)}
 														</>
-													}
+													)}
 												/>
 												)}
 												<AccountServersRow

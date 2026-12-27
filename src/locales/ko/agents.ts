@@ -540,6 +540,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingHere": "이 컴퓨터의 PATH에서 {provider} 설치를 찾을 수 없습니다. 설치한 뒤 다시 보내세요.",
 	"agents.install.missingOn": "{server}의 PATH에서 {provider} 설치를 찾을 수 없습니다. 설치한 뒤 다시 보내세요.",
 	"agents.signIn.addTitle": "{server}에 새 {provider} 계정 추가",
+	"agents.signIn.again": "다시 로그인",
 	"agents.signIn.againTitle": "{server}의 ‘{account}’({provider})에 다시 로그인",
 	"agents.signIn.keychain": "키체인",
 	"agents.signIn.credentialManager": "Windows 자격 증명 관리자",

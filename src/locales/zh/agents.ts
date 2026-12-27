@@ -541,6 +541,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingHere": "这台电脑上未安装 {provider}，或它不在 PATH 中。请安装后重新发送。",
 	"agents.install.missingOn": "{server} 上未安装 {provider}，或它不在 PATH 中。请安装后重新发送。",
 	"agents.signIn.addTitle": "在 {server} 上添加新的 {provider} 账户",
+	"agents.signIn.again": "重新登录",
 	"agents.signIn.againTitle": "在 {server} 上重新登录“{account}”（{provider}）",
 	"agents.signIn.keychain": "钥匙串",
 	"agents.signIn.credentialManager": "Windows 凭据管理器",

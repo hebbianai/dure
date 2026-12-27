@@ -666,7 +666,8 @@ describe("AccountsPage sign-in state", () => {
 			signOut(`codex|${dir}`);
 			vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? store : null);
 			render(<AccountsPage />);
-			await screen.findByRole("button", { name: signInTitle("codex", "Work") });
+			const button = await screen.findByRole("button", { name: signInTitle("codex", "Work") });
+			expect(button.textContent).toBe("Sign in");
 			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
 			if (store) {
 				const text = store === "auto"
@@ -698,17 +699,19 @@ describe("AccountsPage sign-in state", () => {
 			expect(space(/Stored/)).toBeNull();
 			expect(space(/File/)).toBeNull();
 			expect(await screen.findByText(text)).toBeTruthy();
+			expect(space(/Stored/)).toBeNull();
 			expect(space(/File/)).toBeNull();
 			first.unmount();
 
 			const next = render(<AccountsPage />);
 			expect(space(/File/)).toBeNull();
 			const reserved = space(/Stored/);
-			expect(reserved?.getAttribute("data-reserve")).toBe(t("agents.signIn.codexAuto", { store }));
+			expect(reserved?.getAttribute("data-reserve")).toBe(text);
 			expect(reserved?.getAttribute("aria-hidden")).toBe("true");
 			expect(screen.queryByText(text)).toBeNull();
 			expect((await screen.findByText(text)).parentElement).toBe(reserved);
 			expect(reserved?.getAttribute("aria-hidden")).toBe("false");
+			expect(space(/Stored/)).toBeNull();
 			expect(space(/File/)).toBeNull();
 			next.unmount();
 
@@ -724,6 +727,22 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
+	it("leaves no address placeholder above a warning when the identity lookup fails", async () => {
+		const dir = "/accounts/codex-no-address";
+		useStore.setState({ accounts: [{ id: "studio", provider: "codex", name: "Studio", dir }] });
+		accountLoginIdentityMock.mockRejectedValue(new Error("Identity unavailable"));
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "keyring" : null);
+		setDesktopPlatform("linux");
+		try {
+			render(<AccountsPage />);
+			const row = screen.getByRole("radio", { name: /Studio/ });
+			await within(row).findByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }));
+			expect(row.textContent).not.toContain("\u00a0");
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
 	it.each(["unknown", "authenticated"] as const)("shows the keyring note without prompting an %s login", async (status) => {
 		const dir = "/accounts/codex-kept";
 		setDesktopPlatform("linux");
@@ -735,15 +754,37 @@ describe("AccountsPage sign-in state", () => {
 			const account = screen.getByRole("radio", { name: /Kept/ });
 			const row = within(account);
 			const store = t("agents.signIn.systemKeyring");
-			const line = await row.findByText(t("agents.signIn.codexKeyring", { store }));
+			const text = t("agents.signIn.codexKeyring", { store });
+			const line = await row.findByText(text);
 			expect(line.parentElement?.getAttribute("aria-hidden")).toBe("false");
 			expect(row.queryByText(t("agents.status.signedOut"))).toBeNull();
 			expect(row.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
 			expect(row.queryByRole("button", { name: signInTitle("codex", "Kept") })).toBeNull();
 			expect(openStartSignIn).not.toHaveBeenCalled();
-			fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
-			fireEvent.click(await screen.findByRole("menuitem", { name: t("common.login") }));
-			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledWith({
+			const chooseAgain = async () => {
+				fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+				const items = within(await screen.findByRole("menu")).getAllByRole("menuitem");
+				expect(items.map((item) => item.textContent)).toEqual([
+					t("settings.storage.revealInFolder"),
+					t("settings.accounts.rename"),
+					t("settings.accounts.openAccountPage"),
+					"다시 로그인",
+					t("settings.accounts.removeFromApp"),
+				]);
+				expect(items[3].querySelector("svg")).toBeTruthy();
+				fireEvent.click(items[3]);
+				return within(await screen.findByRole("alertdialog"));
+			};
+			const question = await chooseAgain();
+			expect(question.getByText(text)).toBeTruthy();
+			const cancel = question.getByRole("button", { name: t("common.cancel") });
+			expect(document.activeElement).toBe(cancel);
+			fireEvent.click(cancel);
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			expect(openStartSignIn).not.toHaveBeenCalled();
+			const retry = await chooseAgain();
+			fireEvent.click(retry.getByRole("button", { name: "다시 로그인" }));
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
 				kind: "command", command: expect.stringContaining(dir),
 			}));
 		} finally {
@@ -757,14 +798,46 @@ describe("AccountsPage sign-in state", () => {
 		setDesktopPlatform("linux");
 		try {
 			render(<AccountsPage />);
-			expect(await screen.findByText(t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") }))).toBeTruthy();
+			const text = t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") });
+			expect(await screen.findByText(text)).toBeTruthy();
 			expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
 			fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
-			fireEvent.click(await screen.findByRole("menuitem", { name: t("common.login") }));
-			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledWith({
+			fireEvent.click(await screen.findByRole("menuitem", { name: "다시 로그인" }));
+			const question = within(await screen.findByRole("alertdialog"));
+			expect(question.getByText(text)).toBeTruthy();
+			expect(document.activeElement).toBe(question.getByRole("button", { name: t("common.cancel") }));
+			expect(openStartSignIn).not.toHaveBeenCalled();
+			fireEvent.click(question.getByRole("button", { name: "다시 로그인" }));
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
 				kind: "command", command: providerLoginCmd("codex"),
 			}));
 		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it("starts an unknown file login directly once its setting is known", async () => {
+		const dir = "/accounts/codex-file-only";
+		useStore.setState({ accounts: [{ id: "local", provider: "codex", name: "Local", dir }] });
+		accountLoginIdentityMock.mockResolvedValue(login("unknown"));
+		let finish!: (mode: null) => void;
+		const read = new Promise<null>((resolve) => { finish = resolve; });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? read : null);
+		setLang("en");
+		try {
+			render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Local/ }));
+			fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			await screen.findByRole("menu");
+			expect(screen.queryByRole("menuitem", { name: "Sign in again" })).toBeNull();
+			finish(null);
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+				kind: "command", command: expect.stringContaining(dir),
+			}));
+		} finally {
+			setLang("ko");
 			vi.mocked(codexSignInWarning).mockResolvedValue(null);
 		}
 	});
