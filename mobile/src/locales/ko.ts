@@ -7,6 +7,7 @@ export const ko: Record<string, string> = {
   "new.errorDetails": "오류 상세",
   "agents.quickDispatch.claudeChanged": "{host}의 Claude 프로그램이 Dure가 설치한 뒤에 바뀌어서 실행하지 않습니다. 다시 내려받으려면 그 컴퓨터에서 이 폴더를 지우고 다시 시도하세요:\n{folder}",
   "agents.quickDispatch.claudeRoom": "Claude 채팅 런타임에는 {host}의 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
+  "agents.startFailure.folderNotTrusted": "폴더를 신뢰하지 않아 에이전트를 시작하지 않았습니다.",
   "agents.startFailure.general": "에이전트를 시작하지 못했습니다.",
   "agents.startFailure.worktree": "워크트리를 만들지 못했습니다.",
   "agents.startFailure.branchOpen": "워크트리를 만들지 못했습니다. {branch} 브랜치가 이미 다른 워크트리에 열려 있습니다.",

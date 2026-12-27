@@ -58,6 +58,7 @@ pub struct FailedStart {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StartStage {
+    FolderNotTrusted,
     Interrupted,
     Worktree,
     RuntimeLaunch,
@@ -495,6 +496,13 @@ mod tests {
     use crate::frame::MAX_HELLO_BYTES;
     use crate::hello::{HubRequest, encode_hello_for, read_hello};
     use serde_json::json;
+
+    #[test]
+    fn a_declined_folder_has_its_own_stage_and_no_reason() {
+        let wire = json!({"stage":"folder_not_trusted","startFailedAtMs":123});
+        let start: FailedStart = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(start).unwrap(), wire);
+    }
 
     #[test]
     fn failed_start_is_optional_on_one_recent_item_and_never_contains_evidence() {
