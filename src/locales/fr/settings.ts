@@ -917,6 +917,7 @@ export const settings: Record<string, string> = {
 	"settings.accounts.removeFromApp": "Retirer de l'application",
 	"settings.accounts.removeAccount": "Retirer le compte",
 	"settings.accounts.activeSignedOut": "Déconnecté. Les nouveaux agents utilisent ce compte : reconnectez-vous ou choisissez-en un autre.",
+	"settings.accounts.activeSignedOutDetail": "{status} Les nouveaux agents utilisent ce compte : reconnectez-vous ou choisissez-en un autre.",
 	"settings.storage.appState.name": "État de l'app",
 	"settings.storage.appHome.name": "Dossier de l'app",
 	"settings.privacy.diagnostics.desc": "Quand l'application rencontre une erreur, elle rassemble les détails dans un fichier que vous pouvez relire. Vous le lisez vous-même, puis vous choisissez : le copier, l'enregistrer ou l'envoyer à l'équipe Dure. L'envoi transmet aussi vos notes, les valeurs d'environnement listées dans cette boîte de dialogue et un jeton aléatoire propre à cette installation servant à limiter la fréquence. Rien ne quitte cette machine tant que vous n'avez pas choisi.",

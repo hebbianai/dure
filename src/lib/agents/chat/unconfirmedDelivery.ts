@@ -1,4 +1,5 @@
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { firstId } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 
 /** What the join reads of a projected row (`AgentChatProjectedRow`). */
 interface Row {
@@ -27,6 +28,184 @@ export function isDeliveryUnconfirmedRow({
 		item.body.code === DELIVERY_UNCONFIRMED_CODE &&
 		item.clientMessageId !== null
 	);
+}
+
+/** Whether `row` is Dure's record that the provider's own event stream later
+ * confirmed delivery of `clientMessageId` (#4301). */
+export function isDeliveryConfirmedRow({
+	item,
+}: {
+	readonly item: Pick<AgentTimelineRowV1["item"], "body" | "clientMessageId">;
+}): boolean {
+	return (
+		item.body.type === "provider_evidence" &&
+		item.body.namespace === "dure.delivery" &&
+		item.body.kind === "confirmed" &&
+		item.clientMessageId !== null
+	);
+}
+
+function tookBackFallback(row: AgentTimelineRowV1): boolean {
+	const { body } = row.item;
+	return (
+		body.type === "provider_evidence" &&
+		typeof body.value === "object" &&
+		body.value !== null &&
+		!Array.isArray(body.value) &&
+		(body.value as Record<string, unknown>).tookBackFallback === true
+	);
+}
+
+function confirmedSets(deltaRows: readonly AgentTimelineRowV1[]): {
+	confirmed: Map<string, number>;
+	tookBack: Map<string, number>;
+} | null {
+	let confirmed: Map<string, number> | undefined;
+	let tookBack: Map<string, number> | undefined;
+	for (const row of deltaRows) {
+		if (!isDeliveryConfirmedRow(row) || row.item.clientMessageId === null)
+			continue;
+		const id = row.item.clientMessageId;
+		const seq = row.cursor.sequence;
+		confirmed ??= new Map();
+		const prev = confirmed.get(id);
+		if (prev === undefined || seq > prev) confirmed.set(id, seq);
+		if (tookBackFallback(row)) {
+			tookBack ??= new Map();
+			const prevTook = tookBack.get(id);
+			if (prevTook === undefined || seq > prevTook) tookBack.set(id, seq);
+		}
+	}
+	return confirmed
+		? { confirmed, tookBack: tookBack ?? new Map() }
+		: null;
+}
+
+function confirmedRowBody(row: AgentTimelineRowV1): AgentTimelineRowV1["item"]["body"] | undefined {
+	const id = row.item.clientMessageId;
+	if (id === null) return undefined;
+	if (isDeliveryUnconfirmedRow(row)) {
+		return {
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "confirmed",
+			value: { clientMessageId: id },
+		};
+	}
+	if (row.item.body.type === "queued_input" && firstId(id) !== undefined) {
+		return {
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "confirmed",
+			value: { queuedClientMessageId: id },
+		};
+	}
+	return undefined;
+}
+
+/** Whether a live `after` delta took back a fallback whose original notice was
+ * already projected away as `dure.delivery` / `refused_steer` on an earlier
+ * read: only a fresh `Tail` read can restore that notice's markdown. */
+export function needsResetForConfirmedRefusedSteer(
+	rows: readonly AgentTimelineRowV1[],
+	deltaRows: readonly AgentTimelineRowV1[],
+): boolean {
+	const sets = confirmedSets(deltaRows);
+	if (!sets || sets.tookBack.size === 0) return false;
+	return rows.some(({ cursor, item }) => {
+		const id = item.clientMessageId;
+		if (id === null) return false;
+		const confirmedSeq = sets.tookBack.get(id);
+		return (
+			confirmedSeq !== undefined &&
+			cursor.sequence < confirmedSeq &&
+			item.body.type === "provider_evidence" &&
+			item.body.namespace === "dure.delivery" &&
+			item.body.kind === "refused_steer"
+		);
+	});
+}
+
+/** Reconciles two reads of the same sequence when one holds an unsettled
+ * unconfirmed/fallback row and the other holds its `dure.delivery` /
+ * `confirmed` projection: keeps the settled row (#4301). */
+export function reconcileSettledDeliveryRow(
+	left: AgentTimelineRowV1,
+	right: AgentTimelineRowV1,
+	equal: (a: unknown, b: unknown) => boolean,
+): AgentTimelineRowV1 | undefined {
+	for (const [unsettled, settled] of [
+		[left, right],
+		[right, left],
+	] as const) {
+		const body = confirmedRowBody(unsettled);
+		if (!body) continue;
+		const projected: AgentTimelineRowV1 = {
+			...unsettled,
+			item: { ...unsettled.item, body },
+		};
+		if (equal(projected, settled)) return settled;
+	}
+	return undefined;
+}
+
+/** Rewrites retained rows that a later `dure.delivery` / `confirmed` evidence
+ * row in `deltaRows` settled, matching the store's `Tail` projection while
+ * preserving every cursor and item ID. Only rows strictly before the
+ * confirmation's sequence are rewritten, and fallback `queued_input` rows are
+ * only rewritten when the confirmation recorded `tookBackFallback: true`. */
+export function settleConfirmedDeliveries(
+	rows: AgentTimelineRowV1[],
+	deltaRows: readonly AgentTimelineRowV1[],
+): AgentTimelineRowV1[] {
+	const sets = confirmedSets(deltaRows);
+	if (!sets) return rows;
+	let changed = false;
+	const settled = rows.map((row) => {
+		const id = row.item.clientMessageId;
+		if (id === null) return row;
+		const confirmedSeq = sets.confirmed.get(id);
+		if (
+			confirmedSeq !== undefined &&
+			row.cursor.sequence < confirmedSeq &&
+			isDeliveryUnconfirmedRow(row)
+		) {
+			changed = true;
+			return {
+				...row,
+				item: {
+					...row.item,
+					body: {
+						type: "provider_evidence" as const,
+						namespace: "dure.delivery",
+						kind: "confirmed",
+						value: { clientMessageId: id },
+					},
+				},
+			};
+		}
+		const original =
+			row.item.body.type === "queued_input" ? firstId(id) : undefined;
+		const tookBackSeq =
+			original !== undefined ? sets.tookBack.get(original) : undefined;
+		if (tookBackSeq !== undefined && row.cursor.sequence < tookBackSeq) {
+			changed = true;
+			return {
+				...row,
+				item: {
+					...row.item,
+					body: {
+						type: "provider_evidence" as const,
+						namespace: "dure.delivery",
+						kind: "confirmed",
+						value: { queuedClientMessageId: id },
+					},
+				},
+			};
+		}
+		return row;
+	});
+	return changed ? settled : rows;
 }
 
 /** Whether `row` is a message a person's bubble shows. */
