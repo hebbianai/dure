@@ -49,7 +49,7 @@ describe("presentTurnFailure", () => {
 			copy: "agents.chat.turnFailure.authenticationFailed",
 			detail: { key: "work.cloud.signIn" },
 			asks: "agents.chat.cloudStep.signIn",
-			recoveries: ["sign_in", "retry"],
+			recoveries: ["sign_in", "switch_account", "retry"],
 		});
 		expect(step("cloud_environment_unavailable", "provider_error")).toMatchObject({
 			detail: { key: "work.cloud.publish" },

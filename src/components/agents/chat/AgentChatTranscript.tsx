@@ -262,7 +262,7 @@ export function AgentChatTranscript({
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
-						<ChatCloudStepOwner.Provider value={cloudStepOwner}>
+						<ChatCloudStepOwner.Provider value={conversationRef ? null : cloudStepOwner}>
 						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
 							<LiveTranscript
 								visible={visible}

@@ -501,7 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudQuestion.message": "変更を `{branch}` にプッシュしてください。",
 	"agents.chat.cloudQuestion.messageAlways": "変更を `{branch}` にプッシュしてください。この会話では今後、確認せずにすべての変更をそこへプッシュしてください。",
 	"agents.chat.cloudQuestion.failed": "選択を保存できなかったため、何も送信しませんでした。{error}",
-	"agents.chat.cloudStep.environment": "Codex Cloud ではまだこの作業を開始できません。このプロジェクトには公開された環境がありません。環境を設定するとコードが OpenAI に送信され、作業にはこのアカウントの使用量が使われます。",
+	"agents.chat.cloudStep.environment": "Codex Cloud ではまだこの作業を開始できません。環境が公開されていないか、このアカウントでは利用できません。環境を設定するとコードが OpenAI に送信され、作業にはこのアカウントの使用量が使われます。",
 	"agents.chat.cloudStep.signIn": "Codex Cloud ではまだこの作業を開始できません。Codex Cloud を利用できる ChatGPT アカウントが必要です。サインインするとコードが OpenAI に送信され、作業にはそのアカウントの使用量が使われます。",
 	"agents.chat.cloudStep.setUp": "環境を設定",
 	"agents.chat.cloudResult.here": "変更はこのプロジェクトのブランチ {branch} にあります。",

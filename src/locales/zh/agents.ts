@@ -501,7 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudQuestion.message": "请将你的更改推送到 `{branch}`。",
 	"agents.chat.cloudQuestion.messageAlways": "请将你的更改推送到 `{branch}`。今后在此对话中，无需询问我，请将每次更改都推送到那里。",
 	"agents.chat.cloudQuestion.failed": "Dure 无法保存你的选择，因此未发送任何内容。{error}",
-	"agents.chat.cloudStep.environment": "Codex Cloud 还无法开始此任务：此项目没有已发布的环境。设置环境后，你的代码会发送到 OpenAI，任务会使用此账户的用量。",
+	"agents.chat.cloudStep.environment": "Codex Cloud 还无法开始此任务：环境尚未发布，或此账户无法使用它。设置环境后，你的代码会发送到 OpenAI，任务会使用此账户的用量。",
 	"agents.chat.cloudStep.signIn": "Codex Cloud 还无法开始此任务：需要一个可以使用它的 ChatGPT 账户。登录后，你的代码会发送到 OpenAI，任务会使用该账户的用量。",
 	"agents.chat.cloudStep.setUp": "设置环境",
 	"agents.chat.cloudResult.here": "更改已在此项目的分支 {branch} 中。",

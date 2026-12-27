@@ -342,6 +342,7 @@ const base = qaChatSessionView({
 if ((cloud || cloudResult || cloudPush || cloudQuestion) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
+	if (cloud && !followup) base.page.binding.providerConversationRef = null;
 }
 
 function EndedChat() {

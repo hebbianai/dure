@@ -452,7 +452,8 @@ const TRANSCRIPT_GAP = {
 } as const;
 
 /** Whose missing cloud step the conversation asks for (`useCloudStepOwner`). None
- * on a surface that can't ask. */
+ * on a surface that can't ask, or once the cloud has the task: a later failure
+ * isn't about its start. */
 export const ChatCloudStepOwner = createContext<string | null>(null);
 
 // A completed turn is the norm and stays quiet: the footer shows a real
@@ -494,6 +495,8 @@ function TurnFooter({
 	if (!facts && !turn.assistantMarkdown) return null;
 	const failure = turn.state === "failed" ? turn.failure : undefined;
 	if (step && failure?.asks) {
+		// An agent the cloud never started can't move to another account.
+		const recoveries = failure.recoveries.filter((kind) => kind !== "switch_account");
 		return (
 			<div
 				data-agent-turn-footer
@@ -504,7 +507,7 @@ function TurnFooter({
 					<p data-selectable className="break-words text-pretty">
 						{t(failure.asks)}
 					</p>
-					<ChatTurnFailureActions failure={failure}>
+					<ChatTurnFailureActions failure={{ ...failure, recoveries }}>
 						<Button
 							type="button"
 							size="xs"

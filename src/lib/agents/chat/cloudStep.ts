@@ -33,7 +33,8 @@ export function useCloudStep(owner: string | null, asks: string | undefined) {
 	const key = owner !== null && asks ? JSON.stringify(["cloud-step-not-now", asks, owner]) : null;
 	const said = useNotNow((state) => (key === null ? undefined : state[key]));
 	if (key === null) return undefined;
-	const at = said ?? Number(readPresentationItem(browserLocalStorage(), key) ?? 0);
+	// Another window may have said it since.
+	const at = Math.max(said ?? 0, Number(readPresentationItem(browserLocalStorage(), key) ?? 0));
 	const since = Date.now() - at;
 	if (since >= 0 && since < DAY_MS) return undefined;
 	return {

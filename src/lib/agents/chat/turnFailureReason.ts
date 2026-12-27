@@ -86,7 +86,7 @@ type FailureCopy = Omit<TurnFailurePresentation, "detail">;
 const CLOUD_STEPS: Readonly<Record<string, Pick<TurnFailurePresentation, "asks" | "recoveries">>> = {
 	"work.cloud.signIn": {
 		asks: "agents.chat.cloudStep.signIn",
-		recoveries: ["sign_in", "retry"],
+		recoveries: ["sign_in", "switch_account", "retry"],
 	},
 	"work.cloud.publish": {
 		asks: "agents.chat.cloudStep.environment",

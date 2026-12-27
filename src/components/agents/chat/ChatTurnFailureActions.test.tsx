@@ -627,7 +627,9 @@ describe("a failed turn's actions", () => {
 			const rows = failedTurns({ reason, words: message });
 			const error = rows[rows.length - 2]!.item;
 			error.body = { type: "error", code, message };
-			return failedSession(rows);
+			const value = failedSession(rows);
+			value.page!.binding = { ...value.page!.binding, providerConversationRef: null };
+			return value;
 		};
 		const environment = () =>
 			cloudSession("cloud_environment_unavailable", "provider_error", "Fallback");
@@ -674,6 +676,39 @@ describe("a failed turn's actions", () => {
 				t("common.retry"),
 				t("agents.chat.cloudQuestion.notNow"),
 			]);
+		});
+
+		it("say only what failed once the cloud has the task", () => {
+			const value = cloudSession("cloud_sign_in", "authentication_failed", "Fallback");
+			value.page!.binding.providerConversationRef = "thread-1";
+			const recovery = recoveryHandlers();
+			render(<AgentChatSurface session={value} recovery={recovery} />);
+			expect(screen.queryByText(t("agents.chat.cloudStep.signIn"))).toBeNull();
+			expect(screen.getByText(t("agents.chat.turnFailure.authenticationFailed"))).toBeTruthy();
+			expect(offered()).toEqual([
+				recovery.signIn!.label,
+				t("agents.chat.recovery.switchTo", { name: "work" }),
+				t("common.retry"),
+			]);
+		});
+
+		it("follow a Not now said later in another window", () => {
+			vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
+			try {
+				const asks = () => screen.queryByText(t("agents.chat.cloudStep.environment")) !== null;
+				render(<AgentChatSurface session={environment()} />);
+				fireEvent.click(button(t("agents.chat.cloudQuestion.notNow"))!);
+				vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+				const key = localStorage.key(
+					Object.keys(localStorage).findIndex((name) => name.includes("cloud-step-not-now")),
+				)!;
+				localStorage.setItem(key, String(Date.now()));
+				cleanup();
+				render(<AgentChatSurface session={environment()} />);
+				expect(asks()).toBe(false);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("leave the plain line and its buttons for a day after Not now, for that account and project", () => {
