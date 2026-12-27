@@ -28,6 +28,7 @@ use crate::layout::RemoteHost;
 use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::trouble::{HubTrouble, report};
+use dure_hub_protocol::attach::Failure;
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
     AcceptedKeys, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
@@ -107,32 +108,16 @@ impl Unreached {
         }
     }
 
-    /// Its code in a log.
+    /// Keep the transport's precise code in the hub's own log.
     fn code(self) -> &'static str {
         match self {
-            Self::NotTold => "not_told",
-            Self::Password => "password",
-            Self::RsaHostKey => "rsa_host_key",
-            Self::RsaLogin => "rsa_login",
-            Self::NoKeyFile => "no_key_file",
-            Self::KeyLocked => "key_locked",
-            Self::KeyUnusable => "key_unusable",
-            Self::Untrusted => "untrusted",
-            Self::Revoked => "revoked",
-            Self::Route => "route",
-            Self::OtherHostKey => "other_host_key",
-            // Not a refusal: login_refused
-            Self::LoginRefused => "login_refused",
-            Self::Unreachable => "unreachable",
             Self::Failed(code) => code,
+            _ => self.failure().code(),
         }
     }
-}
 
-impl From<Unreached> for crate::host::GatewayError {
-    fn from(why: Unreached) -> Self {
-        use dure_hub_protocol::attach::Failure;
-        let failure = match why {
+    fn failure(self) -> Failure {
+        match self {
             Unreached::NotTold => Failure::NotTold,
             Unreached::Password => Failure::Password,
             Unreached::RsaHostKey => Failure::RsaHostKey,
@@ -146,12 +131,19 @@ impl From<Unreached> for crate::host::GatewayError {
             Unreached::OtherHostKey => Failure::OtherHostKey,
             Unreached::LoginRefused => Failure::LoginRefused,
             Unreached::Unreachable => Failure::Unreachable,
-            Unreached::Failed("hmux_ssh_not_wanted") => return why.to_string().into(),
             Unreached::Failed(_) => Failure::OtherHost,
-        };
+        }
+    }
+}
+
+impl From<Unreached> for crate::host::GatewayError {
+    fn from(why: Unreached) -> Self {
         Self {
             detail: why.to_string(),
-            failure: Some(failure),
+            failure: match why {
+                Unreached::Failed("hmux_ssh_not_wanted") => None,
+                _ => Some(why.failure()),
+            },
         }
     }
 }

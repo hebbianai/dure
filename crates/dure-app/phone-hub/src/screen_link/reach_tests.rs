@@ -206,6 +206,9 @@ fn remote_attach_classifies_the_failed_ssh_step_before_sending_any_bytes() {
     };
     let target = || "private.test:22".to_string();
     let detail = || "private details".to_string();
+    let automatic = |keys| Auth::Automatic { agent: false, keys };
+    let locked = || "-----BEGIN ENCRYPTED PRIVATE KEY-----".to_string();
+    let damaged = || "damaged".to_string();
     for (auth, error, code) in [
         (
             password(),
@@ -241,11 +244,31 @@ fn remote_attach_classifies_the_failed_ssh_step_before_sending_any_bytes() {
         ),
         (
             Auth::PrivateKey {
-                openssh_pem: "-----BEGIN ENCRYPTED PRIVATE KEY-----".into(),
+                openssh_pem: locked(),
                 passphrase: None,
             },
             Error::PrivateKey { detail: detail() },
             "key_locked",
+        ),
+        (
+            automatic(vec![damaged()]),
+            Error::PrivateKey { detail: detail() },
+            "key_unusable",
+        ),
+        (
+            automatic(vec![locked()]),
+            Error::PrivateKey { detail: detail() },
+            "key_locked",
+        ),
+        (
+            automatic(vec![damaged(), locked()]),
+            Error::PrivateKey { detail: detail() },
+            "key_locked",
+        ),
+        (
+            automatic(vec![locked(), "usable".into()]),
+            login(),
+            "login_refused",
         ),
         (
             key(),
@@ -271,6 +294,39 @@ fn remote_attach_classifies_the_failed_ssh_step_before_sending_any_bytes() {
             RemoteGateway::open_ssh(config, |_| Err(error)).map_err(Into::into)
         });
         failed(phone, code);
+    }
+}
+
+#[test]
+fn remote_attach_reports_only_the_screens_known_code_in_the_backend_log() {
+    use crate::trouble::{HubTrouble, TerminalStep, take_reported};
+
+    let hub = Hub::hosting();
+    let (send, questions) = channel();
+    let (_screen, _) = hub.attach(Arc::new(Requests(send)));
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+    let host = sessions(&hub).layout.remote_host(REMOTE_BOX).unwrap();
+    for (suffix, reason) in [
+        ("", None),
+        (r#","code":"future""#, None),
+        (r#","code":"key_locked""#, Some("key_locked")),
+    ] {
+        let reply = format!(r#"{{"type":"refused","detail":"private"{suffix}}}"#);
+        std::thread::scope(|scope| {
+            let refusal = scope.spawn(|| {
+                assert!(
+                    boxes
+                        .gateway(&host, true, &PhonePermission::always())
+                        .is_err()
+                );
+                take_reported()
+            });
+            question(&questions)
+                .write_all(&framed(reply.as_bytes()))
+                .unwrap();
+            let expected = HubTrouble::Terminal(TerminalStep::OtherHost(reason));
+            assert_eq!(refusal.join().unwrap(), [(expected, None)]);
+        });
     }
 }
 
@@ -619,7 +675,7 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
     assert_eq!(refusal(REMOTE_BOX), NO_SCREEN);
     let (desktop, _reached) = desktop();
     let (_screen, _) = hub.attach(desktop);
-    assert_eq!(refusal(SILENT_BOX), "", "the app keeps its diagnostic");
+    assert_eq!(refusal(SILENT_BOX), "", "the app sends no diagnostic");
 }
 
 /// A backend that keeps what it was asked.

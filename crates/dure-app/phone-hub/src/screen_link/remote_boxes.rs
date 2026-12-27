@@ -18,6 +18,7 @@ use crate::permission::{Asks, PhonePermission};
 use crate::remote_rows::RemoteRows;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
+use dure_hub_protocol::attach::Failure;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::prompt_image::{self, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader};
 use dure_hub_protocol::session_file::{self, SessionFileResult};
@@ -172,8 +173,9 @@ impl RemoteBoxes for ScreenBoxes {
         writable: bool,
         permission: &PhonePermission,
     ) -> Result<RemoteGateway, GatewayError> {
-        self.open(host, writable, permission)
-            .inspect_err(|why| other_host_not_opened(permission, None, &why.detail))
+        self.open(host, writable, permission).inspect_err(|why| {
+            other_host_not_opened(permission, why.failure.map(Failure::code), &why.detail);
+        })
     }
 }
 

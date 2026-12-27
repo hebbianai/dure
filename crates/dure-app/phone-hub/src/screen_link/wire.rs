@@ -268,8 +268,8 @@ pub struct RemotePasteRequest {
 pub enum RemoteAttachAnswer {
     Opened,
     Refused {
-        /// Required by older hubs. New screens leave this empty, keeping
-        /// diagnostics, including any SSH address or key path, in the app.
+        /// Required by older hubs. New screens discard the diagnostic and
+        /// leave this empty so no SSH address or key path crosses the link.
         detail: String,
         /// Older screens send none. Ignore a later code without losing the refusal.
         #[serde(

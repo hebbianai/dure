@@ -82,7 +82,7 @@ impl RemoteBoxes for ThisDesktop {
     ) -> Result<RemoteGateway, GatewayError> {
         let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
         let config = wanted_while(config, asked);
-        RemoteGateway::open_ssh(config, SshExecDialer::open_halves).map_err(Into::into)
+        RemoteGateway::open_ssh(config, SshExecDialer::open_halves).map_err(desktop_refusal)
     }
 
     fn takes_pastes(&self) -> bool {
@@ -250,7 +250,15 @@ pub(super) fn gateway_within(
     RemoteGateway::open_ssh(config, |config| {
         SshExecDialer::open_halves_before(config, until)
     })
-    .map_err(Into::into)
+    .map_err(desktop_refusal)
+}
+
+/// Only the standalone hub can suggest opening the app to use a key.
+fn desktop_refusal(why: Unreached) -> GatewayError {
+    match why {
+        Unreached::KeyUnusable => Unreached::NoKeyFile.into(),
+        _ => why.into(),
+    }
 }
 
 /// `config`, given up once `permission` ended: before it signs in, and before its

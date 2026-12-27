@@ -8,6 +8,34 @@ use dure_hub_protocol::catalog::SessionFailureSummary;
 use hmux_ssh_transport::RemoteCatalogSession;
 use hmux_session_protocol::ErrorCode;
 
+#[test]
+fn the_open_app_reports_an_unreadable_key_without_asking_to_open_the_app() {
+    use dure_hub_protocol::frame;
+    use dure_phone_hub::screen_link::{remote_boxes, wire};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    for (why, code) in [
+        (Unreached::KeyUnusable, "no_key_file"),
+        (Unreached::KeyLocked, "key_locked"),
+        (Unreached::LoginRefused, "login_refused"),
+    ] {
+        let (mut hub, app) = UnixStream::pair().unwrap();
+        let request = wire::RemoteAttachRequest {
+            host_id: "gate".into(),
+            writable: true,
+            within_ms: 1000,
+        };
+        hub.write_all(&frame::encode(&request, wire::MAX_REQUEST_BYTES).unwrap())
+            .unwrap();
+        remote_boxes::answer_attach(app, |_, _, _, _| Err(desktop_refusal(why)));
+        assert_eq!(
+            frame::read_bytes(&mut hub, wire::MAX_REQUEST_BYTES).unwrap(),
+            format!(r#"{{"type":"refused","detail":"","code":"{code}"}}"#).as_bytes()
+        );
+    }
+}
+
 pub(in crate::hub) fn stopped_at_jump_host(
 ) -> crate::dure_backend_transport::DureBackendTransportError {
     crate::dure_backend_transport::DureBackendTransportError::with_details(
