@@ -1,5 +1,8 @@
 [
   "common.backend.updatingData",
+  "settings.backends.commandMessages.direct.one",
+  "settings.backends.commandMessages.direct.other",
+  "settings.backends.commandMessages.onTogether",
   "team.notDelivered.agentApproval",
   "team.notDelivered.agentQuestion",
   "team.notDelivered.agentStep",

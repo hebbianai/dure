@@ -4,8 +4,7 @@ fn retry_exited_replacement(change_policy: bool, completed_operation: bool) {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let hold_open = state.path().join("hold-open");
-    fs::write(&hold_open, b"1").unwrap();
+    let programs = HeldPrograms::new(state.path());
     let request = ManagedCreateRequest::new(
         "resume-exited-create",
         "resume-exited-session",
@@ -43,13 +42,13 @@ fn retry_exited_replacement(change_policy: bool, completed_operation: bool) {
     else {
         panic!("first Resume did not return Advanced")
     };
-    fs::remove_file(&hold_open).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         first.receipt().session_id(),
     );
-    fs::write(&hold_open, b"1").unwrap();
+    programs.hold();
 
     let request = if change_policy {
         let mut changed = serde_json::to_value(&request).unwrap();
@@ -107,7 +106,7 @@ fn retry_exited_replacement(change_policy: bool, completed_operation: bool) {
         replayed.receipt().generation_fence(),
         retried.receipt().generation_fence()
     );
-    fs::remove_file(&hold_open).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
