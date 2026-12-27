@@ -4,7 +4,7 @@
 // by the core's open names, so a new reason is a row, and a reason this
 // build does not know still says something true.
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
@@ -32,7 +32,11 @@ const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["delivery.refused", "team.notDelivered.refused"],
 	["delivery.expired", "team.notDelivered.expired"],
 	[DELIVERY_WAITING, "team.notDelivered.waiting"],
-	["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
+	[DELIVERY_UNCONFIRMED, "team.notDelivered.unconfirmed"],
+	// A first prompt its agent never got, by what the agent's Host says (#4363).
+	["delivery.person_prompt", "team.notDelivered.personPrompt"],
+	["delivery.agent_exited", "team.notDelivered.agentExited"],
+	["delivery.write_failed", "team.notDelivered.writeFailed"],
 ]);
 
 export function notDeliveredKey(reason: string): string {

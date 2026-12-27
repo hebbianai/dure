@@ -89,6 +89,19 @@ function startupGate(value) {
   return value.input_reason === "first_run_prompt" ? "code_mode" : null;
 }
 
+// What became of the first prompt a Host was given before its agent could take
+// one. A state or a reason this client does not know says nothing: the agent
+// is never called unprompted on a guess.
+const LET_GO_REASONS = new Set(["person_prompt", "agent_exited", "write_failed"]);
+
+/** `{ state }` of a first prompt its Host held (`held`, `written`, `let_go`),
+ * with the `reason` of one it let go, or null where the Host says none that
+ * this client knows. */
+export function freshPrompt(value) {
+  if (value?.state === "held" || value?.state === "written") return { state: value.state };
+  return value?.state === "let_go" && LET_GO_REASONS.has(value.reason) ? { state: "let_go", reason: value.reason } : null;
+}
+
 /** Whether the provider is stopped at its sign-in, missing or expired, as
  * its Host reports it. It runs nothing and holds prompts until a person signs
  * in or account recovery moves the conversation to another account. */
@@ -180,6 +193,7 @@ function agentRuntimeState(value, generation, outputSequence) {
       : {}),
     ...(turnFailure(value) ? { turnFailure: turnFailure(value) } : {}),
     ...(startupGate(value) ? { startupGate: startupGate(value) } : {}),
+    ...(freshPrompt(value.fresh_prompt) ? { freshPrompt: freshPrompt(value.fresh_prompt) } : {}),
   };
 }
 

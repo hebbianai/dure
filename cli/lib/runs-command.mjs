@@ -788,7 +788,7 @@ function formatRun(report, reference, nowMs) {
       `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
-    ...formatRunLaunch(report),
+    ...formatRunLaunch(report, reference),
     ...formatLastStart(runtime, nowMs),
     ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),

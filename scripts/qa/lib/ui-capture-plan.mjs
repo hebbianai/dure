@@ -211,6 +211,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder",
   },
+  "work-not-delivered": {
+    page: "scripts/qa/work-not-delivered.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["person-prompt", "agent-exited", "write-failed", "unconfirmed", "again", "person-prompt-ko"],
+    about: "A first message its agent never got, by why, or may not have received, with Send again, and once it was sent again",
+  },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },

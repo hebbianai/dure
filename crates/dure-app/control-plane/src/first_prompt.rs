@@ -1,0 +1,261 @@
+//! What became of a first prompt a Host was given before its agent could take
+//! one, and what its sender does about one the agent never got (#4363).
+//!
+//! The Host keeps such a prompt and types it once the agent can take it. The
+//! one who sent it had long been told that it is held by the time the Host
+//! types it or lets it go. The Host says which on the agent's state
+//! (`fresh_prompt`), for as long as it answers; it stops soon after its agent
+//! exits. So this backend watches each Host that holds a prompt it sent, and
+//! remembers the answer while it runs. Nothing is stored: a backend that
+//! started since asks the Host, and where that has stopped too, nobody knows
+//! whether the agent got the prompt ([`FirstPrompt::Unknown`]).
+//!
+//! An answer counts only for the start whose terminal it names. After a move
+//! to another account or a restart, what became of the old one's prompt says
+//! nothing of the new one's.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use dure_app::WorkflowSessionGenerationV1;
+use hmux_session_protocol::{FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+
+use crate::ServiceState;
+use crate::agent_inbox::{HeldMessage, HeldNote};
+use crate::agent_runtime_transition_apply::HeldNotice;
+use crate::hmux_session_inspection::HmuxSessionInspection;
+
+/// What is known of the first prompt one start of an agent was given.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FirstPrompt {
+    /// The Host doesn't say, as one that predates the answer, or says
+    /// something this backend doesn't know. Everybody is told what they were
+    /// told before Hosts could say.
+    NotSaid,
+    /// The Host still keeps it.
+    Held,
+    /// It reached the terminal, whole or in part.
+    Written,
+    /// The Host let it go, and wrote nothing of it.
+    LetGo(FreshPromptLetGoReason),
+    /// The Host stopped, and nobody heard what became of it.
+    Unknown,
+}
+
+impl FirstPrompt {
+    pub(crate) fn of(said: Option<&FreshPromptProjection>) -> Self {
+        let Some(said) = said else {
+            return Self::NotSaid;
+        };
+        match said.state {
+            FreshPromptState::Held => Self::Held,
+            FreshPromptState::Written => Self::Written,
+            _ => said.let_go_reason().map_or(Self::NotSaid, Self::LetGo),
+        }
+    }
+
+    /// The answer as clients read it, or `None` where there is none to give.
+    pub(crate) fn wire(self) -> Option<Value> {
+        match self {
+            Self::NotSaid => None,
+            Self::Held => Some(json!({ "state": "held" })),
+            Self::Written => Some(json!({ "state": "written" })),
+            Self::LetGo(reason) => Some(json!({ "state": "let_go", "reason": reason })),
+            Self::Unknown => Some(json!({ "state": "unknown" })),
+        }
+    }
+}
+
+/// Whose prompt a Host holds, and with it what is done once the Host answers.
+pub(crate) enum HeldFor {
+    /// A new agent's own first prompt. Its Run and its first note in Work are
+    /// read with the answer; sending it again is up to whoever started it.
+    Start,
+    /// A message in Work, whose line there says what became of it.
+    Note(HeldNote),
+    /// A Message nobody has a line for.
+    Message(Box<HeldMessage>),
+    /// What an agent's new session is told of the change that started it.
+    Notice(Box<HeldNotice>),
+}
+
+struct HeldPrompt {
+    session: WorkflowSessionGenerationV1,
+    sender: HeldFor,
+}
+
+/// The most answers remembered, the newest.
+const ANSWERS_KEPT: usize = 4096;
+
+/// The prompts Hosts hold for this backend, and what became of the others.
+#[derive(Default)]
+pub(crate) struct FirstPrompts {
+    known: Mutex<Known>,
+    added: Notify,
+}
+
+#[derive(Default)]
+struct Known {
+    queue: VecDeque<HeldPrompt>,
+    /// By the terminal of the start it was sent to, the oldest first.
+    answers: VecDeque<(String, FirstPrompt)>,
+}
+
+impl FirstPrompts {
+    /// Watches what becomes of the prompt `session`'s Host holds.
+    pub(crate) fn follow(&self, session: WorkflowSessionGenerationV1, sender: HeldFor) {
+        self.known().queue.push_back(HeldPrompt { session, sender });
+        self.added.notify_one();
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn next(&self) -> HeldPrompt {
+        loop {
+            if let Some(held) = self.known().queue.pop_front() {
+                return held;
+            }
+            self.added.notified().await;
+        }
+    }
+
+    fn answered(&self, terminal_epoch: &str, answer: FirstPrompt) {
+        let mut known = self.known();
+        known.answers.retain(|(epoch, _)| epoch != terminal_epoch);
+        if known.answers.len() == ANSWERS_KEPT {
+            known.answers.pop_front();
+        }
+        known.answers.push_back((terminal_epoch.into(), answer));
+    }
+
+    fn answer(&self, terminal_epoch: &str) -> Option<FirstPrompt> {
+        self.known()
+            .answers
+            .iter()
+            .find(|(epoch, _)| epoch == terminal_epoch)
+            .map(|(_, answer)| *answer)
+    }
+
+    /// [`Self::standing`] of a start whose agent runs in another terminal by
+    /// now, as after a move to another account or a restart. Why the first one
+    /// let the prompt go says nothing of the agent there: it may be gone, or
+    /// have the prompt from its conversation.
+    pub(crate) fn standing_of_replaced(&self, terminal_epoch: &str) -> FirstPrompt {
+        match self.answer(terminal_epoch) {
+            Some(FirstPrompt::Written) => FirstPrompt::Written,
+            _ => FirstPrompt::Unknown,
+        }
+    }
+
+    /// What is known of the first prompt of the start that ran in
+    /// `terminal_epoch`: what its Host says now, or said before it stopped.
+    pub(crate) fn standing(
+        &self,
+        terminal_epoch: &str,
+        host: Option<&HmuxSessionInspection>,
+    ) -> FirstPrompt {
+        let said = host.map_or(FirstPrompt::NotSaid, |host| {
+            host.first_prompt(terminal_epoch)
+        });
+        match said {
+            FirstPrompt::NotSaid | FirstPrompt::Unknown => {
+                self.answer(terminal_epoch).unwrap_or(said)
+            }
+            said => said,
+        }
+    }
+}
+
+/// Follows each prompt a Host holds until the Host says what became of it.
+pub(crate) async fn run_loop(state: Arc<ServiceState>) {
+    let mut following = JoinSet::new();
+    loop {
+        tokio::select! {
+            held = state.first_prompts.next() => {
+                following.spawn(follow(Arc::clone(&state), held));
+            }
+            Some(_) = following.join_next() => {}
+        }
+    }
+}
+
+async fn follow(state: Arc<ServiceState>, held: HeldPrompt) {
+    let answer = state
+        .credential_aware_workflow_launcher
+        .follow_first_prompt(held.session.clone())
+        .await;
+    settle(&state, held, answer).await;
+}
+
+async fn settle(state: &ServiceState, held: HeldPrompt, answer: FirstPrompt) {
+    state
+        .first_prompts
+        .answered(&held.session.terminal_epoch, answer);
+    match held.sender {
+        HeldFor::Start => {}
+        HeldFor::Note(note) => note.settle(state, held.session, answer).await,
+        HeldFor::Message(message) => message.settle(state, held.session, answer).await,
+        HeldFor::Notice(notice) => notice.settle(state, &held.session, answer).await,
+    }
+}
+
+/// Settles every prompt held now as if its Host had said `answer`. How many.
+#[cfg(test)]
+pub(crate) async fn settle_all(state: &ServiceState, answer: FirstPrompt) -> usize {
+    let held = std::mem::take(&mut state.first_prompts.known().queue);
+    let count = held.len();
+    for held in held {
+        settle(state, held, answer).await;
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(value: Value) -> FirstPrompt {
+        FirstPrompt::of(Some(&serde_json::from_value(value).unwrap()))
+    }
+
+    #[test]
+    fn a_state_or_reason_this_backend_does_not_know_reads_as_not_said() {
+        assert_eq!(FirstPrompt::of(None), FirstPrompt::NotSaid);
+        assert_eq!(said(json!({"state": "held"})), FirstPrompt::Held);
+        assert_eq!(said(json!({"state": "written"})), FirstPrompt::Written);
+        for (token, reason) in [
+            ("person_prompt", FreshPromptLetGoReason::PersonPrompt),
+            ("agent_exited", FreshPromptLetGoReason::AgentExited),
+            ("write_failed", FreshPromptLetGoReason::WriteFailed),
+        ] {
+            let answer = said(json!({"state": "let_go", "reason": token}));
+            assert_eq!(answer, FirstPrompt::LetGo(reason));
+            assert_eq!(
+                answer.wire(),
+                Some(json!({"state": "let_go", "reason": token}))
+            );
+        }
+        for unknown in [
+            json!({"state": "handed_over"}),
+            json!({"state": "let_go"}),
+            json!({"state": "let_go", "reason": "moon_phase"}),
+        ] {
+            assert_eq!(said(unknown), FirstPrompt::NotSaid);
+        }
+        assert_eq!(FirstPrompt::NotSaid.wire(), None);
+    }
+
+    #[test]
+    fn an_answer_counts_for_its_own_start_only() {
+        let prompts = FirstPrompts::default();
+        let gone = FirstPrompt::LetGo(FreshPromptLetGoReason::AgentExited);
+        prompts.answered("terminal-1", gone);
+        assert_eq!(prompts.standing("terminal-1", None), gone);
+        assert_eq!(prompts.standing("terminal-2", None), FirstPrompt::NotSaid);
+    }
+}

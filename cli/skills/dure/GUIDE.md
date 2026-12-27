@@ -415,7 +415,7 @@ anything; Dure holds the brief in the session's Host. The receipt ends `prompt_d
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
 `folder_question` (`input_required` on a backend reached over SSH). Only
 the person answers it, in the agent's pane in the app; once the folder is trusted
-Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
+Dure types the held brief, so don't send it again unless `dure runs show` says that the agent never got it. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
 already trusts that folder. On Windows a number key as the person's answer still drops
 the held brief when Dure can't see the question in the terminal, or when the program

@@ -166,7 +166,12 @@ carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
 SSH). Only the person answers it, in the agent's pane in the app: never press a
 key there for them, also when asked to. Once the folder is trusted Dure types
-the held brief, so never send it again. A Host
+the held brief, so don't send it again unless `dure runs show AGENT_ID` says
+that the agent never got it: something else was typed there first, the agent
+ended, or the write failed. It then says why and prints the command that sends
+the brief again; `--json` carries that as `launch.firstPrompt` (`state` is
+`held`, `written`, `let_go` with a `reason`, or `unknown`: its Host stopped, so
+the agent may not have it). An older Host or backend says nothing there. A Host
 older than the hold writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a

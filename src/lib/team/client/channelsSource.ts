@@ -9,6 +9,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientState, TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { MAX_FILE_BYTES, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
+import { sentAgainAs } from "@/lib/team/deliveryWait";
 import {
 	type ConversationId,
 	type ConversationKey,
@@ -293,6 +294,37 @@ export function channelsActions(
 				return limited
 					? { taken: true, notice: { reason: limited.reason, untilMs: limited.untilMs } }
 					: { taken: true };
+			}),
+		sendAgain: (key, seq) =>
+			inConversation(key, async (organization, conversation) => {
+				const shown = shownMessage(organization, conversation, seq);
+				if (!shown) return unknownMessage;
+				const { threadRoot, attachments = [], answers } = shown;
+				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
+				if (threadRoot !== undefined && !root) return unknownMessage;
+				const clientId = sentAgainAs(shown);
+				// A file belongs to the one message it went with.
+				const drafts: TeamDraftFile[] = [];
+				try {
+					for (const file of attachments) {
+						const bytes = await readFile(key, file, seq);
+						drafts.push({ fileName: file.name, mediaType: file.mediaType, bytes: file.bytes, dataB64: bytesToBase64(bytes) });
+					}
+				} catch {
+					return { taken: false, notice: { reason: "unknown_attachment" } };
+				}
+				const sent = await sendPostFiles(files?.files, conversation, drafts, clientId);
+				if ("refused" in sent) return { taken: false, notice: sent.refused };
+				return store.send(organization, {
+					do: "post",
+					conversation,
+					...(threadRoot === undefined || !root ? {} : { thread: threadRoot, target: targetOf(root) }),
+					body: shown.body,
+					mentions: shown.mentions,
+					clientId,
+					...(answers === undefined ? {} : { answers: { seq: answers.seq } }),
+					...(sent.length ? { attachments: sent } : {}),
+				});
 			}),
 		takeDown: (key, seq) =>
 			inConversation(key, async (organization, conversation) => {

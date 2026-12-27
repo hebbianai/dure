@@ -1,3 +1,4 @@
+use crate::first_prompt::FirstPrompt;
 use hmux_client::ManagedStopQuiescenceFence;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -434,6 +435,22 @@ impl HmuxSessionInspection {
         self.lifecycle == "exited" && self.health == "exited"
     }
 
+    /// What this Host says became of the first prompt of the start that ran in
+    /// `terminal_epoch`. A session that runs another terminal by now, or whose
+    /// Host has stopped, can't say.
+    pub(crate) fn first_prompt(&self, terminal_epoch: &str) -> FirstPrompt {
+        if self.terminal_epoch != terminal_epoch {
+            return FirstPrompt::Unknown;
+        }
+        match &self.agent_runtime_state {
+            Some(state) if state.terminal_epoch == terminal_epoch => {
+                FirstPrompt::of(state.fresh_prompt.as_ref())
+            }
+            None if self.is_exited_exact() => FirstPrompt::Unknown,
+            _ => FirstPrompt::NotSaid,
+        }
+    }
+
     /// The account's usage or rate limit the provider's turn settled on, as
     /// the Host typed it, with or without work the turn left or unsent input
     /// beside it: unlike `settled_turn_failure`, which those keep from being
@@ -640,6 +657,17 @@ pub(crate) struct AgentRuntimeState {
     /// not know reads as a plain input wait.
     #[serde(default)]
     input_reason: Option<String>,
+    /// What became of the first prompt the Host was given to hold, for this
+    /// terminal. Anything this backend can't read is left out, never an
+    /// unreadable descriptor. Older Hosts never say it.
+    #[serde(default, deserialize_with = "readable_fresh_prompt")]
+    fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
+}
+
+fn readable_fresh_prompt<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<hmux_session_protocol::FreshPromptProjection>, D::Error> {
+    serde_json::Value::deserialize(value).map(|value| serde_json::from_value(value).ok())
 }
 
 impl AgentRuntimeState {
@@ -1070,6 +1098,44 @@ mod tests {
         // Its Host died without a word, or the record doesn't say how it ended.
         assert!(!nothing_was_said(false, Some("abandoned_ready_generation")));
         assert!(!nothing_was_said(false, None));
+    }
+
+    #[test]
+    fn what_became_of_a_first_prompt_is_read_of_its_own_terminal_only() {
+        use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+        let of = |said: Option<serde_json::Value>, terminal_epoch: &str| {
+            let mut value = inspection();
+            if let Some(said) = said {
+                value["agentRuntimeState"]["fresh_prompt"] = said;
+            }
+            let session: HmuxSessionInspection = serde_json::from_value(value).unwrap();
+            // What it can't read of this costs nothing of the rest.
+            assert!(session.provider_reported());
+            session.first_prompt(terminal_epoch)
+        };
+        let gone = json!({"state": "let_go", "reason": "agent_exited"});
+        let own = "terminal-epoch-1";
+        assert_eq!(of(Some(gone.clone()), own), FirstPrompt::LetGo(AgentExited));
+        assert_eq!(of(Some(gone), "terminal-epoch-2"), FirstPrompt::Unknown);
+        // An older Host says nothing, and a newer one what this can't know.
+        assert_eq!(of(None, own), FirstPrompt::NotSaid);
+        for said in [
+            json!(null),
+            json!("held"),
+            json!({"reason": "agent_exited"}),
+            json!({"state": "handed_over"}),
+            json!({"state": "let_go", "reason": "moon_phase"}),
+        ] {
+            assert_eq!(of(Some(said), own), FirstPrompt::NotSaid);
+        }
+
+        let mut stopped = inspection();
+        stopped["lifecycle"] = json!("exited");
+        stopped["health"] = json!("exited");
+        stopped["agentRuntimeState"] = json!(null);
+        let stopped: HmuxSessionInspection = serde_json::from_value(stopped).unwrap();
+        assert_eq!(stopped.first_prompt(own), FirstPrompt::Unknown);
     }
 
     #[test]

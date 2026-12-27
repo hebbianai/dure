@@ -23,6 +23,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
@@ -36,9 +37,14 @@ use dure_app::{
 use crate::agent_conversation_api::{AgentConversationApiErrorV1, InputState};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::agent_runtime_transition_apply::deferred;
+use crate::backend_log::{
+    self,
+    event::{HeldText, first_prompt_not_given},
+};
 use crate::child_result_delivery::ChildParent;
+use crate::first_prompt::{FirstPrompt, HeldFor};
 use crate::hmux_session_inspection::HmuxSessionInspection;
-use crate::phone_hub::personal_route::Typing;
+use crate::phone_hub::personal_route::{Typing, TypingAttempt};
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
@@ -46,6 +52,7 @@ use crate::{
     open_session_message, query_hmux_sessions,
 };
 use agent_orchestration::domain::InteractionSender;
+use hmux_session_protocol::FreshPromptLetGoReason;
 
 mod own_turn;
 
@@ -86,6 +93,7 @@ impl Away {
 }
 
 /// One Message the backend sends to an inbox.
+#[derive(Clone)]
 pub(crate) struct InboxMessage {
     pub(crate) ids: InboxMessageIds,
     pub(crate) title: String,
@@ -158,6 +166,7 @@ impl Handed {
 }
 
 /// The IDs one Message takes in each kind of inbox.
+#[derive(Clone)]
 pub(crate) struct InboxMessageIds {
     pub(crate) interaction_id: String,
     pub(crate) input_id: String,
@@ -546,7 +555,8 @@ async fn open_message(
 /// typed, or that the Host may have typed, is never typed again while this
 /// backend runs ([`TypedMessages`]); one being typed now is a Host that has
 /// not answered yet, to its other sender. `at_start`, its Host keeps the text
-/// until the provider can take its first prompt.
+/// until the provider can take its first prompt, and what becomes of it then
+/// is followed ([`crate::first_prompt`]).
 async fn type_message(
     state: &ServiceState,
     session: WorkflowSessionGenerationV1,
@@ -554,7 +564,7 @@ async fn type_message(
     at_start: bool,
     typing: Option<Typing<'_>>,
 ) -> Result<(), BackendDispatchError> {
-    let key = message.ids.input_id;
+    let key = message.ids.input_id.clone();
     let claim = match state.typed_messages.claim(&key) {
         Claim::Typed => return Ok(()),
         Claim::Typing => return Err(RECIPIENT_SILENT.into()),
@@ -567,7 +577,7 @@ async fn type_message(
             runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux")
                 .map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?,
             delivery_idempotency_key: typed_key,
-            session,
+            session: session.clone(),
             intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
             handoff: text,
             start_wait: None,
@@ -582,9 +592,28 @@ async fn type_message(
     }
     let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(_) => TypingOutcome::Accepted,
-        // The Host owns this prompt and will type it at start. Unlike a
-        // launch note, a Work follow-up has no spawn journal to follow.
-        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => TypingOutcome::Accepted,
+        // The Host keeps this prompt and types it once the agent can take
+        // one, or lets it go. One that can't say which has accepted it, as
+        // before a Host could.
+        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
+            match held_prompt(state, &session).await {
+                FirstPrompt::NotSaid | FirstPrompt::Written => TypingOutcome::Accepted,
+                FirstPrompt::Held | FirstPrompt::LetGo(_) | FirstPrompt::Unknown => {
+                    // Followed only once the claim is kept, which the
+                    // answer changes.
+                    claim.keep(TypingOutcome::Held);
+                    let sender = match typing {
+                        Some(typing) => HeldFor::Note(HeldNote {
+                            key,
+                            attempt: typing.attempt(),
+                        }),
+                        None => HeldFor::Message(Box::new(HeldMessage(message))),
+                    };
+                    state.first_prompts.follow(session, sender);
+                    return Ok(());
+                }
+            }
+        }
         Err(failure) if !failure.may_have_written => {
             if let Some(typing) = typing {
                 typing.record(false).await?;
@@ -601,6 +630,103 @@ async fn type_message(
     }
     claim.keep(outcome);
     Ok(())
+}
+
+/// What the Host that just took this prompt to hold says of it. One that did
+/// not answer is asked again as it is followed.
+async fn held_prompt(state: &ServiceState, session: &WorkflowSessionGenerationV1) -> FirstPrompt {
+    let asked = AgentSpawnParentV1 {
+        session_id: session.session_id.clone(),
+        workspace_id: session.workspace_id.clone(),
+    };
+    match inspect(state, &asked).await {
+        Ok(host) => host.first_prompt(&session.terminal_epoch),
+        Err(_) => FirstPrompt::Held,
+    }
+}
+
+/// A Work message its agent's Host holds as the agent's first prompt.
+pub(crate) struct HeldNote {
+    /// Its key in [`TypedMessages`], which its line in Work reads.
+    key: String,
+    attempt: TypingAttempt,
+}
+
+impl HeldNote {
+    /// Its line in Work says from now on what became of it. One the agent
+    /// never got is not sent again here: the person may have typed something
+    /// else since, and says themselves whether they still want it.
+    pub(crate) async fn settle(
+        self,
+        state: &ServiceState,
+        session: WorkflowSessionGenerationV1,
+        answer: FirstPrompt,
+    ) {
+        let outcome = match answer {
+            FirstPrompt::NotSaid | FirstPrompt::Written => TypingOutcome::Accepted,
+            FirstPrompt::LetGo(reason) => TypingOutcome::LetGo(LetGo {
+                reason,
+                terminal_epoch: session.terminal_epoch,
+            }),
+            FirstPrompt::Held | FirstPrompt::Unknown => TypingOutcome::Uncertain,
+        };
+        let arrived = outcome == TypingOutcome::Accepted;
+        state.typed_messages.settle(&self.key, outcome);
+        if arrived {
+            self.attempt.arrived(state).await;
+        }
+    }
+}
+
+/// How often a Message its agent never got is typed again, and how long apart.
+const AGAIN_TRIES: u32 = 120;
+const AGAIN_PAUSE: Duration = Duration::from_secs(5);
+
+/// A Message no one has a line for, which its agent's Host holds as the
+/// agent's first prompt.
+pub(crate) struct HeldMessage(InboxMessage);
+
+impl HeldMessage {
+    /// One the agent never got is typed as it would have been had the agent
+    /// run already: nothing of it was written. Where the agent ended too, or
+    /// its Host never said, it is not typed again, and the log says so.
+    pub(crate) async fn settle(
+        self,
+        state: &ServiceState,
+        session: WorkflowSessionGenerationV1,
+        answer: FirstPrompt,
+    ) {
+        let key = &self.0.ids.input_id;
+        match answer {
+            FirstPrompt::NotSaid | FirstPrompt::Written => {
+                state.typed_messages.settle(key, TypingOutcome::Accepted);
+                return;
+            }
+            FirstPrompt::LetGo(reason) if reason != FreshPromptLetGoReason::AgentExited => {
+                state.typed_messages.forget(key);
+                // A person at the terminal holds it back while they type.
+                for attempt in 0..AGAIN_TRIES {
+                    if attempt > 0 {
+                        tokio::time::sleep(AGAIN_PAUSE).await;
+                    }
+                    let inbox = AgentInbox::Terminal(session.clone());
+                    if inbox.deliver(state, self.0.clone()).await.is_ok() {
+                        return;
+                    }
+                }
+            }
+            // Nobody reads what this process remembers of it: it is only
+            // never typed again.
+            FirstPrompt::LetGo(_) => {}
+            FirstPrompt::Held | FirstPrompt::Unknown => {
+                state.typed_messages.settle(key, TypingOutcome::Uncertain);
+            }
+        }
+        backend_log::record(first_prompt_not_given(
+            HeldText::Message,
+            matches!(answer, FirstPrompt::Held | FirstPrompt::Unknown),
+        ));
+    }
 }
 
 /// `text` as it is typed: lines, without what could steer a terminal.
@@ -633,17 +759,34 @@ struct Keys {
     typing: HashSet<String>,
 }
 
-/// Neither result allows a retry, but only acceptance rules out a lost receipt.
+/// No result allows a retry, but only acceptance rules out a lost receipt.
+#[derive(Clone, Eq, PartialEq)]
 enum TypingOutcome {
     Accepted,
     Uncertain,
+    /// Its Host keeps it until the agent can take a first prompt.
+    Held,
+    /// Its Host kept it, and let it go with nothing of it written.
+    LetGo(LetGo),
+}
+
+/// Why an agent never got a first prompt its Host held.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LetGo {
+    pub(crate) reason: FreshPromptLetGoReason,
+    /// The terminal of the start it was meant for, which alone it is about.
+    pub(crate) terminal_epoch: String,
 }
 
 /// What this process knows of one attempt to type a Message.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Attempt {
     Typing,
     Accepted,
+    /// The agent's Host keeps it as the agent's first prompt.
+    Held,
+    /// The agent never got it, for this reason.
+    LetGo(LetGo),
     /// It ended without a receipt, or another process made it.
     Unknown,
 }
@@ -663,17 +806,29 @@ impl TypedMessages {
     /// the rest of the same release to finish before its receipt is kept.
     pub(crate) fn attempt(&self, key: &str) -> Attempt {
         let keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let accepted = keys
-            .typed
-            .iter()
-            .any(|(typed, result)| typed == key && matches!(result, TypingOutcome::Accepted));
-        if accepted {
-            Attempt::Accepted
-        } else if keys.typing.contains(key) {
-            Attempt::Typing
-        } else {
-            Attempt::Unknown
+        let typed = keys.typed.iter().find(|(typed, _)| typed == key);
+        match typed.map(|(_, outcome)| outcome) {
+            Some(TypingOutcome::Accepted) => Attempt::Accepted,
+            Some(TypingOutcome::Held) => Attempt::Held,
+            Some(TypingOutcome::LetGo(why)) => Attempt::LetGo(why.clone()),
+            Some(TypingOutcome::Uncertain) => Attempt::Unknown,
+            None if keys.typing.contains(key) => Attempt::Typing,
+            None => Attempt::Unknown,
         }
+    }
+
+    /// What became of a Message whose Host held it.
+    fn settle(&self, key: &str, outcome: TypingOutcome) {
+        let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, kept)) = keys.typed.iter_mut().find(|(typed, _)| typed == key) {
+            *kept = outcome;
+        }
+    }
+
+    /// Its Host wrote nothing of this one: it may be typed again.
+    fn forget(&self, key: &str) {
+        let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.typed.retain(|(typed, _)| typed != key);
     }
 
     fn claim(&self, key: &str) -> Claim<'_> {

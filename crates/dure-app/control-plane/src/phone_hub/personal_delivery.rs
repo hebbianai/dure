@@ -15,11 +15,13 @@ use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
 use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
 use dure_team::id::{LimitKind, PrincipalId, ResourceId};
 use futures_util::future::join_all;
+use hmux_session_protocol::FreshPromptLetGoReason;
 use tokio::time::{Instant, timeout_at};
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
+use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::{Opened, PersonalError, UNCONFIRMED};
@@ -354,6 +356,16 @@ async fn waiting<'a>(
             }
             return;
         }
+        // Its Host stopped with it, holding the note or not.
+        Ok(ChildRuntime::Stopped { .. }) => {
+            if let Some((delivery, receipt)) = &note {
+                let known = agent_spawn_apply::first_prompt_of_stopped(state, receipt).await;
+                if let Some(reason) = never_got(known) {
+                    waits.push((*delivery, reason));
+                }
+            }
+            return;
+        }
         // Nothing holds a message for an agent that doesn't run.
         _ => return,
     };
@@ -377,22 +389,62 @@ async fn waiting<'a>(
             *why = reason;
         }
     }
-    if let Some((delivery, receipt)) = note
-        && let Some(conversation) =
-            crate::agent_runtime_transition_apply::native_source_conversation(&authority, &host)
-        && let Some((digest, _)) =
-            crate::agent_runtime_native_io::native_initial_prompt(state, &selection, &conversation)
-                .await
-        && agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest))
-    {
-        // The prompt can be visible while its first turn is still running.
-        // Only the reply route settles the delivery.
+    let Some((delivery, receipt)) = note else {
+        return;
+    };
+    // The prompt can be visible while its first turn is still running.
+    // Only the reply route settles the delivery.
+    let known =
+        agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, Some(&host))
+            .await;
+    if known == FirstPrompt::Written {
         waits.retain(|(item, _)| item.id != delivery.id);
+    } else if let Some(reason) = never_got(known) {
+        for (item, why) in waits.iter_mut() {
+            if item.id == delivery.id {
+                *why = reason;
+            }
+        }
     }
 }
 
-/// Of the deliveries a stored attempt stands for: those whose result nobody
-/// knows, and those that still wait, as they are being typed or were refused.
+/// What a note says whose agent never got it, or of which nobody knows.
+fn never_got(known: FirstPrompt) -> Option<&'static str> {
+    match known {
+        FirstPrompt::LetGo(reason) => Some(let_go_reason(reason)),
+        FirstPrompt::Unknown => Some(UNCONFIRMED),
+        FirstPrompt::NotSaid | FirstPrompt::Held | FirstPrompt::Written => None,
+    }
+}
+
+/// Why its agent never got a first prompt the agent's Host held, as clients
+/// read it on the message (`team.notDelivered.*`).
+fn let_go_reason(reason: FreshPromptLetGoReason) -> &'static str {
+    match reason {
+        FreshPromptLetGoReason::PersonPrompt => "delivery.person_prompt",
+        FreshPromptLetGoReason::AgentExited => "delivery.agent_exited",
+        FreshPromptLetGoReason::WriteFailed => "delivery.write_failed",
+        FreshPromptLetGoReason::Unknown => UNCONFIRMED,
+    }
+}
+
+/// Whether the delivery's agent has run nowhere else since `terminal_epoch`.
+/// After a move to another account or a restart, why the old terminal let a
+/// message go says nothing of the agent that runs now.
+async fn still_runs_in(state: &ServiceState, delivery: &Delivery, terminal_epoch: &str) -> bool {
+    let Ok(agent) = AgentIdV1::new(delivery.agent.as_str()) else {
+        return false;
+    };
+    match child_runtime(state, &agent).await {
+        Ok(ChildRuntime::Terminal(_, authority)) => authority.terminal_epoch == terminal_epoch,
+        Ok(ChildRuntime::Stopped { .. }) => true,
+        _ => false,
+    }
+}
+
+/// Of the deliveries a stored attempt stands for: those that ended without
+/// the agent's receipt, with what is known of them, and those that still
+/// wait, as they are being typed or were refused.
 ///
 /// A Host acceptance can outlive the workspace it was meant to settle.
 /// After replacement only the stored attempt and the agent's answer remain.
@@ -401,7 +453,7 @@ async fn attempted(
     opened: &Opened,
     conversation: ResourceId,
     attempts: Vec<Delivery>,
-) -> Result<(Vec<Delivery>, Vec<Delivery>), PersonalError> {
+) -> Result<(Vec<(Delivery, &'static str)>, Vec<Delivery>), PersonalError> {
     let attempt = |delivery: &Delivery| {
         let ids = mention_ids(&opened.organization, &delivery.id);
         state.typed_messages.attempt(&ids.input_id)
@@ -411,11 +463,11 @@ async fn attempted(
         match attempt(&delivery) {
             Attempt::Typing => waiting.push(delivery),
             Attempt::Accepted => {}
-            Attempt::Unknown => ended.push(delivery),
+            Attempt::Held | Attempt::LetGo(_) | Attempt::Unknown => ended.push(delivery),
         }
     }
     if ended.is_empty() {
-        return Ok((ended, waiting));
+        return Ok((Vec::new(), waiting));
     }
     if let Some(reply) = opened.reply_status(conversation).await? {
         ended.retain(|item| item.agent != reply.agent || item.seq > reply.answered);
@@ -427,7 +479,19 @@ async fn attempted(
             .into_iter()
             .filter(|delivery| attempt(delivery) != Attempt::Accepted),
     );
-    Ok((uncertain, waiting))
+    let mut told = Vec::new();
+    for delivery in uncertain {
+        let reason = match attempt(&delivery) {
+            Attempt::Accepted => continue,
+            Attempt::Held => "delivery.waiting",
+            Attempt::LetGo(why) if still_runs_in(state, &delivery, &why.terminal_epoch).await => {
+                let_go_reason(why.reason)
+            }
+            Attempt::LetGo(_) | Attempt::Typing | Attempt::Unknown => UNCONFIRMED,
+        };
+        told.push((delivery, reason));
+    }
+    Ok((told, waiting))
 }
 
 /// Takes the stored attempts out of `notices`: whom each was made for.
@@ -471,11 +535,11 @@ pub(super) async fn posted(
         return;
     };
     found.retain(|item| attempts.contains(&item.principal));
-    if let Ok((uncertain, _)) = attempted(state, opened, conversation, found).await {
+    if let Ok((ended, _)) = attempted(state, opened, conversation, found).await {
         notices.extend(
-            uncertain
+            ended
                 .iter()
-                .filter_map(|item| notice(&item.principal, UNCONFIRMED)),
+                .filter_map(|(item, reason)| notice(&item.principal, reason)),
         );
     }
 }
@@ -521,7 +585,7 @@ pub(crate) async fn annotate(
         attempts.extend(made.into_iter().map(|agent| (seq, agent)));
     }
     let mut deliveries = Vec::new();
-    let mut uncertain = Vec::new();
+    let mut ended = Vec::new();
     for (conversation, (seqs, attempts)) in by_conversation {
         let found = match timeout_at(
             deadline,
@@ -543,7 +607,7 @@ pub(crate) async fn annotate(
         deliveries.extend(ordinary);
         let check = attempted(state, opened, conversation, typed);
         if let Ok(Ok((unknown, waiting))) = timeout_at(deadline, check).await {
-            uncertain.extend(unknown);
+            ended.extend(unknown);
             deliveries.extend(waiting);
         }
     }
@@ -569,7 +633,7 @@ pub(crate) async fn annotate(
         .await;
         waits
     });
-    let attempts = uncertain.iter().map(|item| (item, UNCONFIRMED));
+    let attempts = ended.iter().map(|(item, reason)| (item, *reason));
     for (delivery, reason) in attempts.chain(join_all(lookups).await.into_iter().flatten()) {
         for message in messages.iter_mut().filter(|message| {
             message.deleted_at_ms.is_none()

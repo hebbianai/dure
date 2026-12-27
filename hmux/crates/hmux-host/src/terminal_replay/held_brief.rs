@@ -19,9 +19,16 @@
 //! reports keeps its brief but not its terminal. Once written, the brief
 //! goes first until the program shows it took its Enter up
 //! (`brief_submit`).
+//!
+//! What became of the brief is published with the agent's state
+//! (`fresh_prompt`) for the rest of the epoch, because its sender was only
+//! told that the Host holds it: held, written, or let go and why.
 
 use super::{AgentPromptKey, AgentPromptTarget, TerminalReplay};
-use crate::local_protocol::AgentRuntimeLifecycle;
+use crate::local_protocol::{
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, FreshPromptLetGoReason,
+    FreshPromptProjection, FreshPromptState,
+};
 use std::time::{Duration, Instant};
 
 /// Before the provider's first report, how long a held brief keeps senders'
@@ -39,6 +46,13 @@ pub(super) const HELD_BRIEF_START_GRACE: Duration = Duration::from_secs(10);
 pub(super) struct HeldBrief {
     key: AgentPromptKey,
     start_moved_at: Instant,
+}
+
+/// What became of the brief a sender left with the Host in this epoch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct LeftBrief {
+    key: AgentPromptKey,
+    fate: FreshPromptProjection,
 }
 
 /// What asking the Host to hold a fresh brief found.
@@ -69,6 +83,10 @@ impl TerminalReplay {
                     key,
                     start_moved_at: now,
                 });
+                self.left_brief = Some(LeftBrief {
+                    key,
+                    fate: FreshPromptProjection::HELD,
+                });
                 FreshPromptHold::Started
             }
             Some(held) if held.key == key => FreshPromptHold::AlreadyHeld,
@@ -84,9 +102,58 @@ impl TerminalReplay {
         }
     }
 
-    /// Lets the held brief go once its writer is done with it.
-    pub fn release_fresh_prompt(&mut self) {
+    /// Lets the held brief go once its writer is done with it: for `unwritten`
+    /// when nothing of it reached the terminal.
+    pub fn release_fresh_prompt(&mut self, unwritten: FreshPromptLetGoReason) {
         self.held_fresh_prompt = None;
+        if let Some(left) = &mut self.left_brief {
+            if left.fate.state == FreshPromptState::Held {
+                left.fate = FreshPromptProjection::let_go(unwritten);
+            }
+        }
+    }
+
+    /// The first bytes of the fresh brief whose text gives `key` reached the
+    /// terminal, whoever wrote it. A brief left with the Host is written then,
+    /// also when the rest of it fails: sending it again would repeat what the
+    /// program took.
+    pub fn fresh_prompt_reached_terminal(&mut self, key: AgentPromptKey) {
+        if let Some(left) = self.left_brief.as_mut().filter(|left| left.key == key) {
+            left.fate = FreshPromptProjection::WRITTEN;
+        }
+    }
+
+    /// The projection to publish when what became of the brief changed.
+    pub fn fresh_prompt_publication(&mut self) -> Option<AgentRuntimeStateProjection> {
+        self.republish_presentation(Instant::now()).ok().flatten()
+    }
+
+    /// What became of the brief left with the Host, beside an agent in
+    /// `lifecycle`. One still held when the agent exits is not given any
+    /// more, before its writer comes to say so.
+    pub(super) fn fresh_prompt_projection(
+        &self,
+        lifecycle: AgentRuntimeLifecycle,
+    ) -> Option<FreshPromptProjection> {
+        let fate = self.left_brief?.fate;
+        if fate.state != FreshPromptState::Held || lifecycle != AgentRuntimeLifecycle::Exited {
+            return Some(fate);
+        }
+        Some(FreshPromptProjection::let_go(
+            if self.fresh_agent_prompt_consumed {
+                FreshPromptLetGoReason::PersonPrompt
+            } else {
+                FreshPromptLetGoReason::AgentExited
+            },
+        ))
+    }
+
+    /// Another agent started in the terminal after one exited: what became of
+    /// a brief for that one is nothing about this one.
+    pub(super) fn forget_exited_agents_brief(&mut self) {
+        if self.held_fresh_prompt.is_none() {
+            self.left_brief = None;
+        }
     }
 
     /// A write of a fresh brief began: it waits for the agent's start, then
@@ -129,7 +196,7 @@ impl TerminalReplay {
     /// earlier write, or by keys pressed before a provider admitted on its
     /// process alone could report a turn they began
     /// (`AgentPromptTarget::started_by_report`).
-    pub(super) fn fresh_prompt_spent(&self, target: &AgentPromptTarget) -> bool {
+    pub fn fresh_prompt_spent(&self, target: &AgentPromptTarget) -> bool {
         target.is_fresh()
             && (self.fresh_agent_prompt_consumed
                 || (self.input_before_provider_start && !target.started_by_report()))

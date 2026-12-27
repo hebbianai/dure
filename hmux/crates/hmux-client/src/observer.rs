@@ -207,6 +207,10 @@ pub struct AgentRuntimeStateDescriptor {
     /// `input_required`; older Hosts never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<hmux_session_protocol::AgentInputReason>,
+    /// What became of the brief the agent's sender left with the Host, in
+    /// this terminal epoch only; older Hosts never report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -737,6 +741,7 @@ pub fn project_agent_runtime_state(
         turn_failure: projection.turn_failure,
         startup_gate: projection.startup_gate,
         input_reason: projection.input_reason,
+        fresh_prompt: projection.fresh_prompt,
     })
 }
 
@@ -1320,6 +1325,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let hello = serve(
             fixture.socket_path.clone(),
@@ -1381,6 +1387,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let _hello = serve(
             fixture.socket_path.clone(),

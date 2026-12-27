@@ -683,6 +683,9 @@ pub struct TerminalReplay {
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<held_brief::HeldBrief>,
+    /// What became of the last brief left with the Host in this epoch; see
+    /// `held_brief`.
+    left_brief: Option<held_brief::LeftBrief>,
     /// Writes of a fresh brief that wait for the agent's start or are being
     /// written; see `held_brief`.
     awaited_fresh_prompts: usize,
@@ -1054,6 +1057,7 @@ impl TerminalReplay {
             past_start_question: false,
             input_before_provider_start: false,
             held_fresh_prompt: None,
+            left_brief: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
             keys_since_raised: KeysSinceRaised::default(),
@@ -2532,6 +2536,13 @@ impl TerminalReplay {
             self.line_view.agent_exited();
             self.forget_queued_prompts();
         } else if agent_started {
+            if self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
+            {
+                self.forget_exited_agents_brief();
+            }
             self.program_status.agent_started(now);
             self.forget_queued_prompts();
             self.start_hold_agent_started(now);
@@ -2558,6 +2569,7 @@ impl TerminalReplay {
             startup_gate,
             // Providers never give one; see `terminal_dialog`.
             input_reason: None,
+            fresh_prompt: self.fresh_prompt_projection(observation.lifecycle),
         };
         self.follow_provider_attention(&projection, now);
         self.agent_runtime_state = Some(projection);

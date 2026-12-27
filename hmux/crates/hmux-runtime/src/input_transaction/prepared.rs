@@ -117,6 +117,12 @@ impl<'a> PreparedInput<'a> {
         if !prefix.is_empty() {
             self.admitted_revision = prepared_revision;
         }
+        if start == 0 && !prefix.is_empty() {
+            if let Some(key) = self.admission.fresh_prompt_key() {
+                host.fresh_prompt_reached_terminal(fence, key)
+                    .map_err(InputTransactionFailure::after_write)?;
+            }
+        }
         // Any keypress may answer a raised attention; focus and pointer
         // reports cannot. An attention response is itself the answer, so a
         // second one for the same attention refuses.

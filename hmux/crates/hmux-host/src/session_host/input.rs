@@ -1,7 +1,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
-use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
+use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
 use crate::terminal_replay::{
     AttentionResponse, ControllerDraftEdit, DraftGuardScope, HeldAgentPrompt, ProgramStatusRead,
     SubmitWrite,
@@ -398,11 +398,45 @@ impl SessionHost {
         Ok(replay.hold_fresh_prompt(key))
     }
 
-    /// Lets the held fresh brief go. A Host whose provider epoch ended holds
-    /// nothing any more.
-    pub fn release_fresh_prompt(&mut self) {
+    /// Lets the fresh brief held in the epoch `expected_fence` names go, for
+    /// `unwritten` when nothing of it was written. A Host whose provider epoch
+    /// ended holds nothing any more, and another epoch's brief is its own.
+    pub fn release_fresh_prompt(
+        &mut self,
+        expected_fence: &SessionFence,
+        unwritten: FreshPromptLetGoReason,
+    ) {
         if let ProviderEpoch::Running { replay, .. } = &mut self.current {
-            replay.release_fresh_prompt();
+            if expected_fence.ensure_matches(replay.fence()).is_ok() {
+                replay.release_fresh_prompt(unwritten);
+            }
+        }
+    }
+
+    /// The first bytes of a fresh brief reached the terminal; see
+    /// `TerminalReplay::fresh_prompt_reached_terminal`.
+    pub fn fresh_prompt_reached_terminal(
+        &mut self,
+        expected_fence: &SessionFence,
+        key: crate::terminal_replay::AgentPromptKey,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.fresh_prompt_reached_terminal(key);
+        Ok(())
+    }
+
+    /// The agent projection to publish when what became of the brief left
+    /// with the Host changed. The change itself stands even when it cannot be
+    /// published now.
+    pub fn fresh_prompt_publication(&mut self) -> Option<AgentRuntimeStateProjection> {
+        match &mut self.current {
+            ProviderEpoch::Running { replay, .. } => replay.fresh_prompt_publication(),
+            _ => None,
         }
     }
 
@@ -430,6 +464,19 @@ impl SessionHost {
                 replay.fresh_prompt_write_ended();
             }
         }
+    }
+
+    /// Whether a fresh brief's one attempt was used up by something else that
+    /// was typed; see `TerminalReplay::fresh_prompt_spent`.
+    #[must_use]
+    pub fn fresh_prompt_spent(
+        &self,
+        expected_fence: &SessionFence,
+        target: &crate::terminal_replay::AgentPromptTarget,
+    ) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. }
+            if expected_fence.ensure_matches(replay.fence()).is_ok()
+                && replay.fresh_prompt_spent(target))
     }
 
     /// Whether a fresh brief can no longer be admitted in this epoch; see

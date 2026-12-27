@@ -6,7 +6,7 @@ import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fak
 import type { PageVisibility } from "@/lib/team/client/readMarks";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
-import { conversationKey, type TeamAttachment, type TeamDraftFile } from "@/lib/team/teamModel";
+import { conversationKey, type TeamAttachment, type TeamDraftFile, type TeamMessage } from "@/lib/team/teamModel";
 
 const VISIBLE: PageVisibility = { visible: () => true, onChange: () => () => {} };
 
@@ -43,8 +43,12 @@ function fileOf(name: string, text: string): TeamDraftFile {
 
 /** The person's workspace, whose posts are kept as they are sent, and a way
  * for files whose answers each test gives. */
-async function workspace(files?: Partial<WorkspaceFiles>, show = vi.fn<ChannelsFiles["show"]>(async () => {})) {
-	const host = createFakeTeamHost([SEEDED]);
+async function workspace(
+	files?: Partial<WorkspaceFiles>,
+	show = vi.fn<ChannelsFiles["show"]>(async () => {}),
+	seeded = SEEDED,
+) {
+	const host = createFakeTeamHost([seeded]);
 	const posts: TeamCommand[] = [];
 	const passOn = host.client.command.bind(host.client);
 	host.client.command = vi.fn(async (organization: string, command: TeamCommand): Promise<TeamReply | TeamRefused> => {
@@ -56,6 +60,60 @@ async function workspace(files?: Partial<WorkspaceFiles>, show = vi.fn<ChannelsF
 	const way = files && { files: files as WorkspaceFiles, show };
 	return { store, posts, show, actions: channelsActions(store, host.client, way) };
 }
+
+describe("a message sent again", () => {
+	const missed: TeamMessage = {
+		id: "msg-first",
+		conversation: "plans",
+		seq: 1,
+		author: "prn-me",
+		body: "the plan",
+		mentions: [],
+		clientId: "first",
+		createdAtMs: 1,
+		replies: 0,
+		attachments: [sentAs("plan.md")],
+		notDelivered: [{ agent: "prn-agent", reason: "delivery.write_failed" }],
+	};
+	const [plans] = SEEDED.conversations;
+	const seeded: FakeOrganization = {
+		...SEEDED,
+		conversations: [{ ...plans, conversation: { ...plans.conversation, lastSeq: 1 }, messages: [missed], lastReadSeq: 1 }],
+	};
+	/** The workspace with that message read, as a view shows it. */
+	async function shown(files: Partial<WorkspaceFiles>) {
+		const at = await workspace(files, undefined, seeded);
+		at.actions.show(PLANS);
+		const messages = () => channelsSnapshot(at.store.getState(), "org-mine").messages.get(PLANS) ?? [];
+		await vi.waitFor(() => expect(messages()).toHaveLength(1));
+		return at;
+	}
+
+	it("goes with its own words and files, under one name however often it is asked, which the host keeps once", async () => {
+		const send = vi.fn<WorkspaceFiles["send"]>(async (_conversation, file) => sentAs(file.name, `att-${file.clientId}`));
+		const read = vi.fn<WorkspaceFiles["read"]>(async () => new TextEncoder().encode("# one") as Uint8Array<ArrayBuffer>);
+		const { actions, posts } = await shown({ send, read });
+		const twice = await Promise.all([actions.sendAgain!(PLANS, 1), actions.sendAgain!(PLANS, 1)]);
+		expect(twice.map(({ taken }) => taken)).toEqual([true, true]);
+		await actions.sendAgain!(PLANS, 1);
+		expect(posts).toHaveLength(3);
+		for (const post of posts) {
+			expect(post).toMatchObject({
+				body: "the plan",
+				clientId: "again-msg-first",
+				attachments: [{ id: "att-again-msg-first-f0", name: "plan.md" }],
+			});
+		}
+	});
+
+	it("does not go without a file that can't be read any more", async () => {
+		const send = vi.fn<WorkspaceFiles["send"]>();
+		const read = vi.fn<WorkspaceFiles["read"]>(async () => ({ refused: { reason: "unknown_attachment" } }));
+		const { actions, posts } = await shown({ send, read });
+		expect(await actions.sendAgain!(PLANS, 1)).toEqual({ taken: false, notice: { reason: "unknown_attachment" } });
+		expect(posts).toHaveLength(0);
+	});
+});
 
 describe("files in a conversation of the person's workspace", () => {
 	it("are sent before the post, in the order picked, and the post carries them", async () => {

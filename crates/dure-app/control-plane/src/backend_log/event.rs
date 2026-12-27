@@ -786,6 +786,12 @@ log_codes! {
         Conversation => "conversation",
     }
 
+    /// What a Host held as an agent's first prompt.
+    HeldText {
+        /// A Message typed into a terminal without an inbox.
+        Message => "message",
+    }
+
     /// What a project move could not establish about the provider.
     MoveProbe {
         Version => "version",
@@ -1123,6 +1129,10 @@ log_events! {
         conversation: Option<ConversationId>,
         may_have_read_it: bool,
     );
+
+    /// A Message its agent's Host held for the agent's start never reached
+    /// the agent, or nobody knows whether it did, and it is not sent again.
+    first_prompt_not_given(held: HeldText, may_have_read_it: bool);
 
     /// The system error number, exit status or signal when there is one.
     project_move_probe_failed(step: MoveProbe, reason: ProbeFailure, code: Option<SystemCode>);

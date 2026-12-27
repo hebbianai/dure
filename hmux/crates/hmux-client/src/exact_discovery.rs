@@ -1500,6 +1500,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         observed.working_directory = Some(crate::WorkingDirectoryDescriptor {
             terminal_epoch: "terminal-1".into(),

@@ -425,6 +425,30 @@ impl InputAdmission {
         }
     }
 
+    /// The text of a fresh brief, whether or not its sender asked for the
+    /// hold, or `None` for every other write.
+    pub(crate) fn fresh_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
+        match self {
+            Self::AgentPrompt(prompt) if prompt.target.is_fresh() => Some(prompt.key),
+            Self::Ordinary
+            | Self::AgentPrompt(_)
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse(_)
+            | Self::DraftResolution { .. } => None,
+            #[cfg(unix)]
+            Self::BriefResubmit => None,
+        }
+    }
+
+    /// Whether this is a fresh brief whose one attempt something else that
+    /// was typed used up (`SessionHost::fresh_prompt_spent`).
+    pub(crate) fn fresh_prompt_spent(&self, host: &SessionHost, fence: &SessionFence) -> bool {
+        self.fresh_prompt_key().is_some()
+            && self
+                .agent_prompt()
+                .is_some_and(|(target, _)| host.fresh_prompt_spent(fence, target))
+    }
+
     /// Whether this is a fresh brief whose attempt is over in the Host
     /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
     pub(crate) fn fresh_prompt_attempt_over(

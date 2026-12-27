@@ -1833,6 +1833,15 @@ impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
             .ok()
             .flatten()
     }
+
+    fn publish(
+        &self,
+        host: std::sync::MutexGuard<'_, SessionHost>,
+        state: hmux_host::local_protocol::AgentRuntimeStateProjection,
+    ) {
+        drop(host);
+        self.broadcast_control(FrameBody::AgentRuntimeState(state));
+    }
 }
 
 impl WindowsServerState {

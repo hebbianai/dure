@@ -1,0 +1,241 @@
+//! What a sender is told once the Host that held its message as an agent's
+//! first prompt has typed it, let it go or stopped (#4363).
+
+use super::team_personal_files_tests::direct_with;
+use super::team_personal_tests::{command, latest, post, query};
+use super::terminal_inbox_tests::{pass_once, terminal};
+use super::*;
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::child_result_delivery::ChildParent;
+use crate::first_prompt::{FirstPrompt, settle_all};
+use hmux_session_protocol::FreshPromptLetGoReason::{AgentExited, PersonPrompt, WriteFailed};
+
+/// The Host says of the first prompt it was given what `said` is, on the
+/// agent state of its own terminal.
+pub(super) async fn host_says(state: &ServiceState, agent: &AgentIdV1, said: Value) {
+    let authority = state.store.agent_checkpoint_binding_authority(agent).await;
+    let shown = state.hmux_identity.discovery_root.join(format!(
+        "session-{}.json",
+        authority.unwrap().unwrap().binding.session_id
+    ));
+    let mut session: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+    session["agentRuntimeState"]["fresh_prompt"] = said;
+    fs::write(&shown, session.to_string()).unwrap();
+}
+
+/// The agent runs in another terminal now, as after a move to another
+/// account or a restart.
+async fn runs_elsewhere_now(state: &ServiceState, agent: &AgentIdV1) {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let moved = sqlx::query(
+        "UPDATE agent_checkpoint_binding_authorities SET terminal_epoch = 'the-next-terminal' \
+         WHERE agent_id = ?",
+    )
+    .bind(agent.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(moved.rows_affected(), 1);
+    pool.close().await;
+}
+
+fn held() -> DeliveryOutcome {
+    DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true)
+}
+
+/// A message from the person that the agent's Host took to hold.
+struct HeldNote {
+    _root: TempDir,
+    _repository: TempDir,
+    state: Arc<ServiceState>,
+    agent: AgentIdV1,
+    prompts: FakePromptDeliverer,
+    direct: dure_team::id::ResourceId,
+}
+
+impl HeldNote {
+    async fn sent(said: Value) -> Self {
+        Self::sent_with(said, vec![held()]).await
+    }
+
+    async fn sent_with(said: Value, outcomes: Vec<DeliveryOutcome>) -> Self {
+        let (root, repository, state, agent, prompts, _) = terminal(outcomes, 0).await;
+        host_says(&state, &agent, said).await;
+        let direct = direct_with(&state, agent.as_str()).await;
+        let first = post(&direct, "first", "first");
+        command(&state, None, &first).await.unwrap();
+        pass_once(&state).await;
+        assert_eq!(prompts.requests().len(), 1);
+        Self {
+            _root: root,
+            _repository: repository,
+            state,
+            agent,
+            prompts,
+            direct,
+        }
+    }
+
+    /// What the message's line says, on the page.
+    async fn line(&self) -> Value {
+        line(&self.state, &self.direct).await
+    }
+
+    /// The same, as a backend that started since reads it.
+    async fn line_after_a_restart(self) -> Value {
+        self.state.phone_hub.shutdown().await;
+        self.state.store.close().await;
+        let path = self.state.store.database_path();
+        let (next, _) = reopen_fixture_service_state(&self.state, path).await;
+        next.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+        line(&next, &self.direct).await
+    }
+}
+
+async fn line(state: &ServiceState, direct: &dure_team::id::ResourceId) -> Value {
+    let page = query(state, None, &latest(direct)).await.unwrap();
+    page["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"].clone()
+}
+
+#[tokio::test]
+async fn a_message_the_agent_never_got_says_why_and_is_not_sent_again_by_itself() {
+    for (reason, told) in [
+        (PersonPrompt, "delivery.person_prompt"),
+        (AgentExited, "delivery.agent_exited"),
+        (WriteFailed, "delivery.write_failed"),
+    ] {
+        let note = HeldNote::sent(json!({ "state": "held" })).await;
+        assert_eq!(note.line().await, "delivery.waiting");
+        assert_eq!(settle_all(&note.state, FirstPrompt::LetGo(reason)).await, 1);
+        assert_eq!(note.line().await, told);
+        // The same post again is the same message, told the same.
+        let again = post(&note.direct, "first", "first");
+        let again = command(&note.state, None, &again).await.unwrap();
+        assert_eq!(again["reply"]["notDelivered"][0]["limit"], told, "{again}");
+        pass_once(&note.state).await;
+        assert_eq!(note.prompts.requests().len(), 1);
+        // Nothing of it is stored: a backend started since says what it knows.
+        assert_eq!(note.line_after_a_restart().await, "delivery.unconfirmed");
+    }
+}
+
+#[tokio::test]
+async fn a_held_message_that_was_typed_has_no_line_then_or_after_a_restart() {
+    let note = HeldNote::sent(json!({ "state": "held" })).await;
+    assert_eq!(settle_all(&note.state, FirstPrompt::Written).await, 1);
+    assert_eq!(note.line().await, Value::Null);
+    assert_eq!(note.line_after_a_restart().await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_held_message_whose_host_stopped_may_not_have_been_received() {
+    let note = HeldNote::sent(json!({ "state": "held" })).await;
+    assert_eq!(settle_all(&note.state, FirstPrompt::Unknown).await, 1);
+    assert_eq!(note.line().await, "delivery.unconfirmed");
+}
+
+/// What an older Host leaves out, and what this backend doesn't know, read as
+/// before a Host could say: the message was taken.
+#[tokio::test]
+async fn a_host_that_does_not_say_leaves_a_held_message_as_taken() {
+    for said in [
+        Value::Null,
+        json!({ "state": "handed_over" }),
+        json!({ "state": "let_go", "reason": "moon_phase" }),
+        json!("held"),
+    ] {
+        let note = HeldNote::sent(said).await;
+        assert_eq!(note.line().await, Value::Null);
+        assert_eq!(settle_all(&note.state, FirstPrompt::Unknown).await, 0);
+        assert_eq!(note.line_after_a_restart().await, Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn why_an_old_terminal_let_a_message_go_is_not_said_of_the_agents_next_one() {
+    let note = HeldNote::sent(json!({ "state": "held" })).await;
+    settle_all(&note.state, FirstPrompt::LetGo(AgentExited)).await;
+    assert_eq!(note.line().await, "delivery.agent_exited");
+    runs_elsewhere_now(&note.state, &note.agent).await;
+    assert_eq!(note.line().await, "delivery.unconfirmed");
+}
+
+/// Pressed twice, Send again posts the words twice under one client id. The
+/// agent is given them once.
+#[tokio::test]
+async fn a_message_sent_again_twice_is_typed_once() {
+    let outcomes = vec![held(), DeliveryOutcome::Succeed];
+    let note = HeldNote::sent_with(json!({ "state": "held" }), outcomes).await;
+    settle_all(&note.state, FirstPrompt::LetGo(WriteFailed)).await;
+    for _ in 0..2 {
+        let again = post(&note.direct, "first", "again-first");
+        command(&note.state, None, &again).await.unwrap();
+        pass_once(&note.state).await;
+    }
+    let requests = note.prompts.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            request.handoff.ends_with("> first\n"),
+            "{}",
+            request.handoff
+        );
+    }
+    let page = query(&note.state, None, &latest(&note.direct))
+        .await
+        .unwrap();
+    let messages = page["answer"]["with"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{page}");
+}
+
+/// A Message from Dure or another agent, which has no line in Work.
+fn message() -> InboxMessage {
+    InboxMessage {
+        ids: InboxMessageIds {
+            interaction_id: "message.first-prompt".into(),
+            input_id: "first-prompt".into(),
+        },
+        title: "From the lead".into(),
+        markdown: "Look at the build.".into(),
+        from: None,
+        hearing: Hearing::NextStep,
+        chat_notice: None,
+    }
+}
+
+#[tokio::test]
+async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it() {
+    for (answer, typed) in [
+        (FirstPrompt::LetGo(PersonPrompt), 2),
+        (FirstPrompt::LetGo(WriteFailed), 2),
+        (FirstPrompt::LetGo(AgentExited), 1),
+        (FirstPrompt::Written, 1),
+        (FirstPrompt::Unknown, 1),
+    ] {
+        let outcomes = vec![held(), DeliveryOutcome::Succeed];
+        let (_root, _repository, state, agent_id, prompts, _) = terminal(outcomes, 0).await;
+        host_says(&state, &agent_id, json!({ "state": "held" })).await;
+        let recipient = ChildParent::Agent {
+            agent_id,
+            session: None,
+        };
+        let give = async || {
+            let inbox = AgentInbox::of(&state, &recipient).await.unwrap().unwrap();
+            inbox.deliver_at_start(&state, message()).await.unwrap();
+        };
+        give().await;
+        // Handed on again while the Host holds it, it is not typed twice.
+        give().await;
+        assert_eq!(prompts.requests().len(), 1);
+        assert_eq!(settle_all(&state, answer).await, 1);
+        give().await;
+        let requests = prompts.requests();
+        assert_eq!(requests.len(), typed, "{answer:?}");
+        assert_eq!(requests[0].handoff, requests[typed - 1].handoff);
+        assert_eq!(requests[0].session, requests[typed - 1].session);
+    }
+}

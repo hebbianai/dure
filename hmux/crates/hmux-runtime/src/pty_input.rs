@@ -245,6 +245,14 @@ impl crate::held_fresh_prompt::HeldPromptRuntime for ServerState {
         .ok()
         .map(|application| application.outcome)
     }
+
+    fn publish(
+        &self,
+        host: std::sync::MutexGuard<'_, hmux_host::session_host::SessionHost>,
+        state: hmux_host::local_protocol::AgentRuntimeStateProjection,
+    ) {
+        self.broadcast_after_host(host, vec![FrameBody::AgentRuntimeState(state)]);
+    }
 }
 
 /// Writes one input frame under the whole-frame serialization. Returns `None`

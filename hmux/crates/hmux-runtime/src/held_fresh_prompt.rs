@@ -10,13 +10,17 @@
 //! (`HeldPromptRuntime::write_held_prompt`), so it is written at most once,
 //! never into a dialog and never after the person's own prompt. It waits
 //! through every refusal that passes and lets the brief go only when its
-//! attempt is over (`TerminalReplay::fresh_prompt_attempt_over`) or the Host
-//! exits.
+//! attempt is over (`TerminalReplay::fresh_prompt_attempt_over`), the Host
+//! exits, or the terminal took nothing of it twice. The sender was told only
+//! that the brief is held, so each step is published with the agent's state
+//! (`AgentRuntimeStateProjection::fresh_prompt`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use hmux_host::local_protocol::{OperationReceiptReason, SessionFence};
+use hmux_host::local_protocol::{
+    AgentRuntimeStateProjection, FreshPromptLetGoReason, OperationReceiptReason, SessionFence,
+};
 use hmux_host::session_host::SessionHost;
 use hmux_host::terminal_replay::{AgentPromptAdmission, FreshPromptHold};
 use terminal_state_protocol::InputIntent;
@@ -47,6 +51,18 @@ pub(crate) trait HeldPromptRuntime: Send + Sync + 'static {
         input_effect: ControllerInputEffect,
         admission: &InputAdmission,
     ) -> Option<InputTransactionOutcome>;
+    /// Publishes `state`, which `host` just gave, in the order of the Host's
+    /// other states, and lets the Host go.
+    fn publish(&self, host: MutexGuard<'_, SessionHost>, state: AgentRuntimeStateProjection);
+}
+
+/// Why the writer of a held brief was done with it, if it wrote nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HoldEnd {
+    /// The brief's attempt was over, or the Host exits.
+    Over,
+    /// The terminal took nothing of it.
+    WriteFailed,
 }
 
 /// Claims the hold for a fresh prompt whose sender asked for it, when its
@@ -104,48 +120,78 @@ fn start_writer_on<R: HeldPromptRuntime>(
 ) -> OperationReceiptReason {
     let writer_runtime = Arc::clone(runtime);
     let admission = admission.for_held_write(HELD_PROMPT_PASS);
+    let held_admission = admission.clone();
+    if let Ok(host) = runtime.host().lock() {
+        publish_fresh_prompt(runtime.as_ref(), host);
+    }
     let spawned = spawn(Box::new(move || {
-        write_once_admitted(writer_runtime.as_ref(), &intent, input_effect, &admission);
-        release(writer_runtime.as_ref());
+        let end = write_once_admitted(writer_runtime.as_ref(), &intent, input_effect, &admission);
+        release(writer_runtime.as_ref(), &admission, end);
     }));
     if spawned.is_err() {
-        release(runtime.as_ref());
+        release(runtime.as_ref(), &held_admission, HoldEnd::WriteFailed);
         return OperationReceiptReason::AgentRuntimeChanged;
     }
     OperationReceiptReason::FreshPromptHeld
 }
 
-/// Lets the brief go, and wakes the writes that waited for it to go first
+/// Publishes what became of the held brief, when it changed.
+fn publish_fresh_prompt(runtime: &impl HeldPromptRuntime, mut host: MutexGuard<'_, SessionHost>) {
+    if let Some(state) = host.fresh_prompt_publication() {
+        runtime.publish(host, state);
+    }
+}
+
+/// Lets the brief go, says why when nothing of it was written, and wakes the
+/// writes that waited for it to go first
 /// (`TerminalReplay::input_reserved_for_person`).
-fn release(runtime: &impl HeldPromptRuntime) {
+fn release(runtime: &impl HeldPromptRuntime, admission: &InputAdmission, end: HoldEnd) {
     if let Ok(mut host) = runtime.host().lock() {
-        host.release_fresh_prompt();
+        let unwritten = match end {
+            HoldEnd::Over if admission.fresh_prompt_spent(&host, runtime.fence()) => {
+                FreshPromptLetGoReason::PersonPrompt
+            }
+            HoldEnd::Over => FreshPromptLetGoReason::AgentExited,
+            HoldEnd::WriteFailed => FreshPromptLetGoReason::WriteFailed,
+        };
+        host.release_fresh_prompt(runtime.fence(), unwritten);
+        publish_fresh_prompt(runtime, host);
     }
     runtime.admission_signal().notify();
 }
 
 /// Waits until the Host admits the held brief, then writes it. A write that
-/// another input overtook between the two waits again; anything else ends
-/// the hold: the brief written, its attempt over, the Host exiting, or a
-/// write that failed.
+/// another input overtook between the two waits again. One the terminal took
+/// nothing of is tried once more, under the same admission. Anything else
+/// ends the hold: the brief written, also in part, its attempt over, the Host
+/// exiting, or a second write that failed.
 fn write_once_admitted(
     runtime: &impl HeldPromptRuntime,
     intent: &InputIntent,
     input_effect: ControllerInputEffect,
     admission: &InputAdmission,
-) {
+) -> HoldEnd {
+    let mut failed = false;
     loop {
         match wait_until_admitted(runtime, admission) {
             Some(AgentPromptWaitOutcome::Ready) => {}
             Some(AgentPromptWaitOutcome::TimedOut) => continue,
-            Some(AgentPromptWaitOutcome::Refused) | None => return,
+            Some(AgentPromptWaitOutcome::Refused) | None => return HoldEnd::Over,
         }
-        if runtime.write_held_prompt(intent, input_effect, admission)
-            != Some(InputTransactionOutcome::NotWritten(
+        match runtime.write_held_prompt(intent, input_effect, admission) {
+            Some(InputTransactionOutcome::NotWritten(
                 OperationReceiptReason::AgentRuntimeChanged,
-            ))
-        {
-            return;
+            )) => {}
+            Some(InputTransactionOutcome::Written | InputTransactionOutcome::Failed(_)) => {
+                return HoldEnd::Over;
+            }
+            Some(InputTransactionOutcome::NotWritten(_)) | None if runtime.exiting() => {
+                return HoldEnd::Over;
+            }
+            Some(InputTransactionOutcome::NotWritten(_)) | None if failed => {
+                return HoldEnd::WriteFailed;
+            }
+            Some(InputTransactionOutcome::NotWritten(_)) | None => failed = true,
         }
     }
 }

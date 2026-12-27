@@ -22,6 +22,7 @@ import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { canSendAgain, sentAgainAs } from "@/lib/team/deliveryWait";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
@@ -227,6 +228,13 @@ export function TeamMessageRow({
 		setMode("confirmTakeDown");
 	};
 	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
+	// Its words stand below again: what became of them is said there.
+	const sentAgain =
+		message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true &&
+		snapshot.messages.get(conversation)?.some((each) => each.author === viewer && each.clientId === sentAgainAs(message));
+	// One's own words, as an edit takes them: a question or a chosen answer
+	// stands once.
+	const sendAgain = controls.edit && !sentSecret ? actions.sendAgain : undefined;
 	const content = (
 		<TeamMessageContent
 			body={message.body}
@@ -332,7 +340,13 @@ export function TeamMessageRow({
 					/>
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
-				<NotDeliveredLines message={message} />
+				{!sentAgain && (
+					<NotDeliveredLines
+						message={message}
+						busy={busy}
+						onSendAgain={sendAgain && (() => void request(() => sendAgain(conversation, seq)))}
+					/>
+				)}
 				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
 						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}

@@ -91,10 +91,10 @@ const message = (extra: Partial<TeamMessage> = {}): TeamMessage => ({
 	...extra,
 });
 
-function show(value: TeamMessage, extra: Partial<TeamChannelsActions> = {}) {
+function show(value: TeamMessage, extra: Partial<TeamChannelsActions> = {}, messages?: readonly TeamMessage[]) {
 	const actions = { edit: vi.fn(async () => ({ taken: true })), ...extra } as unknown as TeamChannelsActions;
 	render(
-		<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
+		<TeamChannelsProvider source={{ snapshot: snapshot(messages), actions }}>
 			<TeamMessageRow
 				conversation={C}
 				message={value}
@@ -137,6 +137,53 @@ describe("copying a message", () => {
 		cleanup();
 		show(message({ body: "", deletedAtMs: 1 }));
 		expect(screen.queryByRole("button", { name: t("common.copy") })).toBeNull();
+	});
+});
+
+describe("a message an agent never got", () => {
+	const missed = (reason: string, extra: Partial<TeamMessage> = {}) =>
+		message({ author: "mina", notDelivered: [{ agent: "theo", reason }], ...extra });
+	const again = () => screen.queryByRole("button", { name: t("team.notDelivered.sendAgain") });
+
+	it.each([
+		["delivery.person_prompt", "team.notDelivered.personPrompt"],
+		["delivery.agent_exited", "team.notDelivered.agentExited"],
+		["delivery.write_failed", "team.notDelivered.writeFailed"],
+		["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
+	])("says why and sends it again on a press: %s", async (reason, key) => {
+		let answer = (_: { taken: true }) => {};
+		const sendAgain = vi.fn(() => new Promise<{ taken: true }>((resolve) => (answer = resolve)));
+		const row = show(missed(reason), { sendAgain });
+		expect(row.textContent).toContain(t(key, { agent: "Theo" }));
+		fireEvent.click(again()!);
+		// A second press while the first is on its way does nothing.
+		fireEvent.click(again()!);
+		expect(sendAgain).toHaveBeenCalledExactlyOnceWith(C, 1);
+		await act(async () => answer({ taken: true }));
+		expect(again()).not.toBeNull();
+	});
+
+	it("says no more of it once its words stand there again", () => {
+		const first = missed("delivery.write_failed");
+		const row = show(first, { sendAgain: vi.fn() }, [first, message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1" })]);
+		expect(again()).toBeNull();
+		expect(row.textContent).not.toContain(t("team.notDelivered.writeFailed", { agent: "Theo" }));
+	});
+
+	it("offers it for no reason this app doesn't know, and for no one else's message or a deleted one", () => {
+		const sendAgain = vi.fn();
+		for (const value of [
+			missed("delivery.moon_phase"),
+			missed("delivery.waiting"),
+			missed("delivery.write_failed", { author: "theo" }),
+			missed("delivery.write_failed", { deletedAtMs: 1 }),
+			missed("delivery.write_failed", { answers: { seq: 1, value: { kind: "chosen", options: [0] } as never } }),
+		]) {
+			show(value, { sendAgain });
+			expect(again()).toBeNull();
+			cleanup();
+		}
+		expect(show(missed("delivery.moon_phase")).textContent).toContain(t("team.notDelivered.other", { agent: "Theo" }));
 	});
 });
 

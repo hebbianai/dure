@@ -885,8 +885,8 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts the person's input holds, a
-    /// person-wait the Host raises (see `person_wait`) coming due or ending,
+    /// changed: the program's own status, the prompts the person's input holds,
+    /// what became of a brief left with the Host, a person-wait the Host raises (see `person_wait`) coming due or ending,
     /// or whether a raised approval's or question's dialog takes an answer
     /// from outside the terminal (`answerable`). Only those and the ordering
     /// fields move. Nothing the provider reported about the turn has changed,
@@ -904,9 +904,11 @@ impl TerminalReplay {
         };
         let program_status = self.program_status_projection(current.lifecycle);
         let held_prompts = self.held_prompts_projection(current.lifecycle, now);
+        let fresh_prompt = self.fresh_prompt_projection(current.lifecycle);
         let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
+            && current.fresh_prompt == fresh_prompt
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -921,6 +923,7 @@ impl TerminalReplay {
             observed_through_output_seq: self.output_seq,
             program_status,
             held_prompts,
+            fresh_prompt,
             ..current.clone()
         };
         if let Some(deadline) = self

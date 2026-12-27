@@ -64,6 +64,7 @@ use crate::backend_log::{
         successor_not_told,
     },
 };
+use crate::first_prompt::{FirstPrompt, HeldFor};
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 /// What the new session or Chat is told: one prompt, or one Message.
@@ -222,6 +223,7 @@ pub(super) async fn tell_committed_target(
             ),
             target_attempt_operation_id(committed),
             None,
+            false,
         )
         .await;
         return;
@@ -269,6 +271,7 @@ pub(super) async fn tell_committed_target(
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            let tells_schedule = intent.pending_scheduled_prompts.is_some();
             if let Some(uncertain) = send_successor_prompt(
                 state,
                 notice,
@@ -279,9 +282,10 @@ pub(super) async fn tell_committed_target(
                 ),
                 operation_id,
                 None,
+                tells_schedule,
             )
             .await
-                && intent.pending_scheduled_prompts.is_some()
+                && tells_schedule
             {
                 // The move has committed. Even a failed journal write must
                 // leave the new session available.
@@ -366,6 +370,7 @@ pub(crate) async fn tell_restored_session(
         &session,
         &operation_id,
         Some(RESTORE_NOTICE_START_WAIT),
+        false,
     )
     .await;
 }
@@ -507,7 +512,9 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
 /// be sent never undoes the change. On failure return whether the Host
 /// may have written it. `start_wait` is how long the notice waits for a
 /// provider that is still starting before the Host keeps it, when that is
-/// less than the Host allows.
+/// less than the Host allows. `tells_schedule` is whether the notice carries
+/// the prompts scheduled in the last session, whose loss the session's pane
+/// says ([`super::schedule_notice`]).
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
@@ -515,6 +522,7 @@ async fn send_successor_prompt(
     session: &WorkflowSessionGenerationV1,
     operation_id: &OperationIdV1,
     start_wait: Option<Duration>,
+    tells_schedule: bool,
 ) -> Option<bool> {
     let delivery = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: runtime_kind_id.clone(),
@@ -526,7 +534,18 @@ async fn send_successor_prompt(
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
         Ok(_) => return None,
-        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => return None,
+        // Kept for the agent's start: what becomes of it then is followed.
+        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
+            let held = HeldNotice {
+                notice,
+                operation_id: operation_id.clone(),
+                tells_schedule,
+            };
+            state
+                .first_prompts
+                .follow(session.clone(), HeldFor::Notice(Box::new(held)));
+            return None;
+        }
         Err(failure) => failure,
     };
     // A notice that may have reached the provider is not repeated as a
@@ -539,13 +558,56 @@ async fn send_successor_prompt(
     {
         return None;
     }
+    not_told(operation_id, host.may_have_written);
+    Some(host.may_have_written)
+}
+
+fn not_told(operation_id: &OperationIdV1, may_have_read_it: bool) {
     backend_log::record(successor_not_told(
         SuccessorTarget::Session,
         ChangeId::of(operation_id),
         None,
-        host.may_have_written,
+        may_have_read_it,
     ));
-    Some(host.may_have_written)
+}
+
+/// A notice the new session's Host holds as the session's first prompt.
+pub(crate) struct HeldNotice {
+    notice: SuccessorNotice,
+    operation_id: OperationIdV1,
+    tells_schedule: bool,
+}
+
+impl HeldNotice {
+    /// One the session never got waits in its inbox instead, as one its Host
+    /// would not take does. The inbox is the Agent's, so a session that ended
+    /// leaves it to the next one.
+    pub(crate) async fn settle(
+        self,
+        state: &ServiceState,
+        session: &WorkflowSessionGenerationV1,
+        answer: FirstPrompt,
+    ) {
+        let uncertain = match answer {
+            FirstPrompt::NotSaid | FirstPrompt::Written => return,
+            FirstPrompt::LetGo(_) => {
+                let message = inbox_message(self.notice, &self.operation_id);
+                if AgentInbox::Session(session.clone())
+                    .deliver(state, message)
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+                false
+            }
+            FirstPrompt::Held | FirstPrompt::Unknown => true,
+        };
+        not_told(&self.operation_id, uncertain);
+        if self.tells_schedule {
+            let _ = super::schedule_notice::missed(state, &self.operation_id, uncertain).await;
+        }
+    }
 }
 
 /// `notice` as Dure's own Message, heard at the recipient's next step.

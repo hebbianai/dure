@@ -38,6 +38,10 @@ pub(crate) struct AgentSpawnStatusBody {
     pub(crate) observe_conversation: bool,
     #[serde(default)]
     pub(crate) include_start: bool,
+    /// Adds what became of a first prompt the Host held (`first_prompt`), for
+    /// a client that knows it (`agent_spawn.first_prompt.v1`).
+    #[serde(default)]
+    pub(crate) observe_first_prompt: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1069,6 +1073,7 @@ mod tests {
                 operation_id: None,
                 idempotency_key: Some("spawn-request-1".into()),
                 observe_conversation: false,
+                observe_first_prompt: false,
                 include_start: false,
             },
         )

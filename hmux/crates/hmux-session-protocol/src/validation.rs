@@ -2039,6 +2039,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let sender = |agent_id: Option<&str>, label: Option<&str>, messages| HeldMessageSender {
             agent_id: agent_id.map(str::to_owned),
@@ -2142,6 +2143,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let draft = |revision: u64, preview: String| HeldDraftProjection { revision, preview };
         let longest = format!("{}…", "x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS));
@@ -2230,6 +2232,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
@@ -2412,6 +2415,7 @@ mod tests {
                 turn_failure: None,
                 startup_gate: None,
                 input_reason: None,
+                fresh_prompt: None,
             }),
             provider_conversation_identity: None,
             process_load: None,
@@ -2622,6 +2626,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(busy.clone()))
@@ -2864,6 +2869,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(projection.clone()))
@@ -3009,6 +3015,7 @@ mod tests {
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(failed.clone()))
@@ -3177,6 +3184,7 @@ mod tests {
             turn_failure: None,
             input_reason: None,
             startup_gate: Some(AgentStartupGate::Login),
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(signed_out.clone()))
@@ -3295,6 +3303,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: Some(AgentInputReason::TerminalDialog),
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(dialog.clone()))
@@ -3362,6 +3371,124 @@ mod tests {
         }
     }
 
+    fn state_with_fresh_prompt(fresh_prompt: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "terminal_epoch": "terminal-1",
+            "revision": "2",
+            "observed_through_output_seq": "4",
+            "lifecycle": "exited",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "process_lifecycle",
+            "fresh_prompt": fresh_prompt,
+        })
+    }
+
+    #[test]
+    fn a_fresh_prompt_reads_the_same_in_every_state_and_is_left_out_when_absent() {
+        use crate::{FreshPromptLetGoReason, FreshPromptProjection};
+
+        for (projection, wire) in [
+            (
+                FreshPromptProjection::HELD,
+                serde_json::json!({"state": "held"}),
+            ),
+            (
+                FreshPromptProjection::WRITTEN,
+                serde_json::json!({"state": "written"}),
+            ),
+            (
+                FreshPromptProjection::let_go(FreshPromptLetGoReason::PersonPrompt),
+                serde_json::json!({"state": "let_go", "reason": "person_prompt"}),
+            ),
+            (
+                FreshPromptProjection::let_go(FreshPromptLetGoReason::AgentExited),
+                serde_json::json!({"state": "let_go", "reason": "agent_exited"}),
+            ),
+            (
+                FreshPromptProjection::let_go(FreshPromptLetGoReason::WriteFailed),
+                serde_json::json!({"state": "let_go", "reason": "write_failed"}),
+            ),
+        ] {
+            let state: AgentRuntimeStateProjection =
+                serde_json::from_value(state_with_fresh_prompt(wire.clone())).unwrap();
+            assert_eq!(state.fresh_prompt, Some(projection));
+            assert_eq!(serde_json::to_value(&state).unwrap()["fresh_prompt"], wire);
+            assert_eq!(
+                state.fresh_prompt.unwrap().let_go_reason(),
+                projection.reason
+            );
+            assert!(
+                frame(FrameBody::AgentRuntimeState(state))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
+
+        // An older Host never sends it, and its frame reads as before.
+        let mut older = state_with_fresh_prompt(serde_json::Value::Null);
+        older.as_object_mut().unwrap().remove("fresh_prompt");
+        let older: AgentRuntimeStateProjection = serde_json::from_value(older).unwrap();
+        assert_eq!(older.fresh_prompt, None);
+        assert!(
+            serde_json::to_value(&older)
+                .unwrap()
+                .get("fresh_prompt")
+                .is_none()
+        );
+    }
+
+    /// What a newer Host says in words this build does not know is "not
+    /// known": the frame stays valid, and no reason is made up.
+    #[test]
+    fn an_unknown_fresh_prompt_state_or_reason_reads_as_not_known() {
+        for (wire, state) in [
+            (
+                serde_json::json!({"state": "parked", "reason": "person_prompt"}),
+                crate::FreshPromptState::Unknown,
+            ),
+            (
+                serde_json::json!({"state": "let_go", "reason": "sun_spot"}),
+                crate::FreshPromptState::LetGo,
+            ),
+            (
+                serde_json::json!({"state": "let_go"}),
+                crate::FreshPromptState::LetGo,
+            ),
+            (
+                serde_json::json!({"state": "held", "reason": "write_failed", "since": 7}),
+                crate::FreshPromptState::Held,
+            ),
+        ] {
+            let read: AgentRuntimeStateProjection =
+                serde_json::from_value(state_with_fresh_prompt(wire)).unwrap();
+            let fresh_prompt = read.fresh_prompt.unwrap();
+            assert_eq!(fresh_prompt.state, state);
+            assert_eq!(fresh_prompt.let_go_reason(), None);
+            assert!(
+                frame(FrameBody::AgentRuntimeState(read))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
+    }
+
+    /// A reader released before the field ignores it.
+    #[test]
+    fn a_reader_that_predates_the_fresh_prompt_reads_the_rest_of_the_state() {
+        #[derive(serde::Deserialize)]
+        struct ReleasedAgentRuntimeState {
+            terminal_epoch: String,
+            lifecycle: AgentRuntimeLifecycle,
+        }
+        let read: ReleasedAgentRuntimeState = serde_json::from_value(state_with_fresh_prompt(
+            serde_json::json!({"state": "let_go", "reason": "write_failed"}),
+        ))
+        .unwrap();
+        assert_eq!(read.terminal_epoch, "terminal-1");
+        assert_eq!(read.lifecycle, AgentRuntimeLifecycle::Exited);
+    }
+
     #[test]
     fn a_held_prompts_wait_rides_only_beside_the_prompts_it_counts() {
         use crate::{AgentInputReason, HeldAgentPromptsProjection};
@@ -3393,6 +3520,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: Some(AgentInputReason::HeldPrompts),
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(held.clone()))

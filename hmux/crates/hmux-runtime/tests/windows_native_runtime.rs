@@ -1106,6 +1106,30 @@ fn send_or_hold(
     delivery
 }
 
+/// Waits until the Host tells a new reader `expected` of the brief left with
+/// it.
+fn wait_for_fresh_prompt(
+    fixture: &WindowsAgentPromptFixture,
+    expected: hmux_client::FreshPromptProjection,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let surface = fixture.surface();
+        let said = surface
+            .initial_agent_runtime_state()
+            .and_then(|state| state.fresh_prompt);
+        surface.detach().unwrap();
+        if said == Some(expected) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Host says {said:?} of the brief instead of {expected:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// What the person types in the session's terminal, written as its own input.
 fn person_types(fixture: &WindowsAgentPromptFixture, keys: &str) {
     let descriptor = fixture.created.session().descriptor();
@@ -1142,6 +1166,7 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
         .expect_err("another brief cannot take the held one's place");
     assert_eq!(other.code(), "hmux_agent_prompt_runtime_changed");
     assert_eq!(other.delivery_state(), "not_written");
+    wait_for_fresh_prompt(&fixture, hmux_client::FreshPromptProjection::HELD);
 
     person_types(&fixture, "\r");
     std::thread::sleep(Duration::from_secs(1));
@@ -1172,6 +1197,7 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
         ["BRIEF", "DRAIN"],
         "the brief is typed once"
     );
+    wait_for_fresh_prompt(&fixture, hmux_client::FreshPromptProjection::WRITTEN);
     fixture.stop("held-dialog");
 }
 
@@ -1205,6 +1231,12 @@ fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
             .lines()
             .collect::<Vec<_>>(),
         ["MY_OWN", "DRAIN"]
+    );
+    wait_for_fresh_prompt(
+        &fixture,
+        hmux_client::FreshPromptProjection::let_go(
+            hmux_client::FreshPromptLetGoReason::PersonPrompt,
+        ),
     );
     fixture.stop("held-person");
 }

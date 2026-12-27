@@ -32,7 +32,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
-import { AGENT_STEP, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -360,7 +360,17 @@ export function ThreadLine({
 	);
 }
 
-export function NotDeliveredLines({ message }: { message: TeamMessage }) {
+/** Whom a message did not reach, and why. `onSendAgain` sends one again that
+ * its agent never got or may not have. */
+export function NotDeliveredLines({
+	message,
+	busy = false,
+	onSendAgain,
+}: {
+	message: TeamMessage;
+	busy?: boolean;
+	onSendAgain?(): void;
+}) {
 	const { snapshot } = useTeamChannels();
 	const openTerminal = useContext(OpenAgentTerminal);
 	if (!message.notDelivered?.length) return null;
@@ -387,6 +397,11 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 					{(each.reason === DELIVERY_WAITING || each.reason === AGENT_STEP) && openTerminal && (
 						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
+						</Button>
+					)}
+					{canSendAgain(each.reason) && onSendAgain && (
+						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" disabled={busy} onClick={onSendAgain}>
+							{t("team.notDelivered.sendAgain")}
 						</Button>
 					)}
 					</span>
