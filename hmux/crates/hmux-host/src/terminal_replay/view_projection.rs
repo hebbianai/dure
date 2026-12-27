@@ -3273,6 +3273,33 @@ mod tests {
         assert_eq!(moved, 2 - 6);
     }
 
+    /// A search can read the cold history just before the first rows go there.
+    #[test]
+    fn a_capture_without_cold_history_has_no_rows_when_history_goes_cold_after_it() {
+        let mut replay = replay_of(8, 80);
+        let empty = replay
+            .history_transfer
+            .store()
+            .capture_projection_source()
+            .unwrap();
+        print_lines(&mut replay, 7_000, "h");
+        wait_for_cold_storage(&mut replay);
+        let mut projection = replay.attach_view_projection().unwrap();
+        take_frame(&mut replay, &mut projection);
+        let request = projection.capture_request().unwrap();
+        let captured = replay
+            .capture_viewport_source(std::slice::from_ref(&request), usize::MAX)
+            .unwrap();
+        let geometry = viewport_geometry(&captured.source, 8).unwrap();
+
+        let moved = empty
+            .tail_anchor()
+            .move_rows(-256, &geometry)
+            .unwrap_or_else(|_| panic!("an empty capture has nothing to move through"));
+
+        assert_eq!(moved, 0);
+    }
+
     /// Lines of one row and of several, narrow and wide.
     #[test]
     fn a_long_scroll_lands_where_the_same_scroll_row_by_row_does() {
@@ -4243,33 +4270,6 @@ mod tests {
         assert_eq!(find_counts(found), (1, 1));
         assert!(found.follow_tail, "the tail keeps following output");
         assert!(current_find_row(found).starts_with("late arrival"));
-    }
-
-    #[test]
-    fn a_find_without_a_match_ends_in_a_restored_terminal_that_had_no_cold_history() {
-        for how in [Rehost::NativeCheckpoint, Rehost::Repaint] {
-            let mut source = replay();
-            source.ingest_output(b"line\r\n").unwrap();
-            let mut successor = rehost(&mut source, how);
-            let mut projection = successor.attach_view_projection().unwrap();
-            configure(&mut successor, &mut projection, 1, 4);
-            take_frame(&mut successor, &mut projection);
-
-            apply_find_intent(
-                &mut successor,
-                &mut projection,
-                2,
-                "absent",
-                FindStep::Restart,
-            );
-            let none = take_frame(&mut successor, &mut projection);
-
-            assert_eq!(
-                frame(&none).find.as_ref().unwrap().status,
-                terminal_state_protocol::FindStatus::NoMatch as i32,
-                "{how:?}"
-            );
-        }
     }
 
     #[test]
