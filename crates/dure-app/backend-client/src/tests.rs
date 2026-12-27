@@ -812,7 +812,7 @@ while IFS= read -r _line; do :; done
 }
 
 /// The server here answers only once it was told that this side is there, and
-/// sends a frame in two parts, between which this side says so again (#4448).
+/// sends a frame in two parts, further apart than the signs of life (#4448).
 #[tokio::test]
 async fn a_server_is_told_that_this_side_is_there_and_no_frame_is_lost() {
     let temporary = tempfile::Builder::new()
@@ -827,7 +827,7 @@ async fn a_server_is_told_that_this_side_is_there_and_no_frame_is_lost() {
     let server = b"#!/bin/sh
 IFS= read -r _sign
 printf '{\"part\":'
-IFS= read -r _sign
+sleep 0.5
 printf '1}\\n'
 while IFS= read -r _sign; do :; done
 ";
