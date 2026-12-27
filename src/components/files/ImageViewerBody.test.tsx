@@ -1,15 +1,42 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { t } from "@/lib/i18n";
 
 afterEach(() => {
 	cleanup();
+	vi.unstubAllGlobals();
 });
 
 describe("ImageViewerBody", () => {
+	it("tracks the fitted width while resizing and zooms from the new scale", () => {
+		let resize: () => void;
+		const disconnect = vi.fn();
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(measure: () => void) { resize = measure; }
+			observe() {}
+			disconnect = disconnect;
+		});
+		render(<ImageViewerBody src="data:image/png;base64,AA==" name="preview.png" />);
+		const img = screen.getByRole("img");
+		let width = 415;
+		Object.defineProperties(img, {
+			naturalWidth: { value: 1960 },
+			naturalHeight: { value: 760 },
+			clientWidth: { get: () => width },
+		});
+		fireEvent.load(img);
+		expect(screen.getByRole("button", { name: "21%" })).toBeTruthy();
+		width = 575;
+		act(() => resize());
+		expect(screen.getByRole("button", { name: "29%" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("panels.imageViewer.zoomIn") }));
+		expect(screen.getByRole("button", { name: "37%" })).toBeTruthy();
+		expect(disconnect).toHaveBeenCalled();
+	});
+
 	it("keeps the image centered via flex and auto margins when zoomed instead of snapping top-left", () => {
 		render(<ImageViewerBody src="data:image/png;base64,AA==" name="shot.png" />);
 		const img = screen.getByRole("img", { name: "shot.png" });

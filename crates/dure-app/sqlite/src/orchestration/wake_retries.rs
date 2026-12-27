@@ -13,6 +13,8 @@ pub struct QueuedOrchestrationWakeV1 {
     pub session: WorkflowSessionGenerationV1,
     pub delivery: DeliveryReceipt,
     pub opened_at_ms: i64,
+    /// The session move time for a Work receipt, independent of later retries.
+    pub held_at_ms: Option<i64>,
     /// The Message the delivery is of.
     pub interaction_id: Option<String>,
 }
@@ -29,7 +31,8 @@ pub struct QueuedOrchestrationWakeV1 {
 /// returned its Event, that earlier wake did what it would. Its retry window
 /// opens when the message opened, or again when the Host last held its wake
 /// at a provider limit (`record_held`), so time spent held does not count
-/// against it.
+/// against it. Work receipts retained past the window follow current
+/// messages so that they cannot fill the entire bounded read.
 pub(crate) async fn queued(
     pool: &SqlitePool,
     reason_codes: &[&str],
@@ -42,7 +45,7 @@ pub(crate) async fn queued(
     }
     let reasons = vec!["?"; reason_codes.len()].join(", ");
     let query = format!(
-        "SELECT authority.worker_session_json,
+        "SELECT authority.worker_session_json, delivery.wake_held_at_ms,
                 json_extract(delivery.delivery_json, '$.receipt') AS receipt_json,
                 json_extract(event.event_json, '$.recordedAtMs') AS opened_at_ms,
                 json_extract(event.event_json, '$.kind.interactionId') AS interaction_id
@@ -56,12 +59,15 @@ pub(crate) async fn queued(
          WHERE delivery.delivery_state <> 'acknowledged'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'queued_until_next_turn'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN ({reasons})
-           AND (json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') <> ?
+           AND (json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') NOT IN (?, ?, ?)
                 OR delivery.delivery_state = 'queued')
            AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') <= ?
-           AND MAX(json_extract(event.event_json, '$.recordedAtMs'),
+           AND (MAX(json_extract(event.event_json, '$.recordedAtMs'),
                    COALESCE(delivery.wake_held_at_ms, 0)) >= ?
-         ORDER BY json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs')
+                OR json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN (?, ?))
+         ORDER BY MAX(json_extract(event.event_json, '$.recordedAtMs'),
+                      COALESCE(delivery.wake_held_at_ms, 0)) < ?,
+                  json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs'), delivery.event_cursor
          LIMIT ?"
     );
     // The only runtime text is one `?` placeholder per reason code; every
@@ -72,7 +78,12 @@ pub(crate) async fn queued(
     }
     statement
         .bind(UNREAD_WAKE_REASON)
+        .bind(WORK_REBOUND_WAKE_REASON)
+        .bind(WORK_CHECK_AT_REST)
         .bind(queued_before_ms)
+        .bind(window_opened_after_ms)
+        .bind(WORK_REBOUND_WAKE_REASON)
+        .bind(WORK_CHECK_AT_REST)
         .bind(window_opened_after_ms)
         .bind(i64::from(limit))
         .fetch_all(pool)
@@ -92,6 +103,9 @@ pub(crate) async fn queued(
                 )?,
                 delivery: decode_domain(column("receipt_json")?, "orchestration delivery receipt")?,
                 opened_at_ms: row.try_get("opened_at_ms").map_err(|error| {
+                    storage("corrupt_queued_orchestration_wake", error.to_string())
+                })?,
+                held_at_ms: row.try_get("wake_held_at_ms").map_err(|error| {
                     storage("corrupt_queued_orchestration_wake", error.to_string())
                 })?,
                 interaction_id: row.try_get("interaction_id").unwrap_or(None),
