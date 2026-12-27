@@ -65,6 +65,17 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the Markdown diagram and source at both panel widths in both themes", () => {
+    for (const width of [380, 960]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 380 ? "markdown-svg-narrow" : "markdown-svg"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["picture", "source", "wide", "tall"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows the old Host update in the large window in both languages, widths and themes", () => {
     for (const width of [1100, 720]) {
       const fixture = UI_CAPTURE_FIXTURES[`agent-update-${width}`];
