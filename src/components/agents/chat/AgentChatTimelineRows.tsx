@@ -36,6 +36,7 @@ import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
 	useChatRecoveryMove,
+	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
@@ -397,9 +398,13 @@ function TimelineRow({
 								</span>
 								<span className="mt-0.5 block">
 									{t(
-										lost.resumable
-											? "agents.chat.cloudContactLost.check"
-											: "agents.chat.cloudContactLost.startNew",
+										projected.lostAnswer === "arrived"
+											? "agents.chat.cloudContactLost.answered"
+											: lost.followed && !projected.lostAnswer
+												? "agents.chat.cloudContactLost.followed"
+												: lost.resumable
+													? "agents.chat.cloudContactLost.check"
+													: "agents.chat.cloudContactLost.startNew",
 									)}
 								</span>
 							</span>
@@ -474,12 +479,13 @@ function TurnFooter({
 	 * what to do next. */
 	actionable: boolean;
 }) {
-	const move = useChatRecoveryMove(
-		turn.state === "failed" ? turn.failure?.itemId : undefined,
-	);
+	const failed = turn.state === "failed" ? turn.failure : undefined;
+	const move = useChatRecoveryMove(failed?.itemId);
+	const latest = useLatestTurnFailure(failed);
+	const failure = actionable ? latest : failed;
 	const step = useCloudStep(
 		useContext(ChatCloudStepOwner),
-		actionable && turn.state === "failed" ? turn.failure?.asks : undefined,
+		actionable ? failure?.asks : undefined,
 	);
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say.
@@ -493,7 +499,6 @@ function TurnFooter({
 			: null;
 	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
-	const failure = turn.state === "failed" ? turn.failure : undefined;
 	if (step && failure?.asks) {
 		// An agent the cloud never started can't move to another account.
 		const recoveries = failure.recoveries.filter((kind) => kind !== "switch_account");
@@ -540,7 +545,7 @@ function TurnFooter({
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
 					{failure
-						? t(failure.copy)
+						? t(failure.copy, failure.vars)
 						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}

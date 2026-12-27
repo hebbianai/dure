@@ -72,6 +72,8 @@ export type TurnFailureRecovery =
  * provider's own words beneath it, and the recoveries it justifies. */
 export interface TurnFailurePresentation {
 	readonly copy: string;
+	/** What the sentence names. */
+	readonly vars?: Record<string, string>;
 	readonly detail: TurnFailureDetail | null;
 	readonly recoveries: readonly TurnFailureRecovery[];
 	/** The step only the person can do that a cloud start waits for, as the
@@ -224,6 +226,20 @@ export function presentTurnFailure(
 		detail: causeDetail(cause, reason, copy),
 		recoveries,
 		...(words && typeof words !== "string" ? CLOUD_STEPS[words.key] : undefined),
+	};
+}
+
+/** A limit of one model, as its sentence and ways on: another model goes on
+ * with the same account (#4493). */
+export function limitedToModel(
+	failure: TurnFailurePresentation,
+	model: string,
+): TurnFailurePresentation {
+	return {
+		...failure,
+		copy: "agents.chat.turnFailure.modelLimit",
+		vars: { model },
+		recoveries: [...failure.recoveries, "choose_model"],
 	};
 }
 

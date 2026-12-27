@@ -322,7 +322,7 @@ describe("creating a workspace", () => {
 		).toBe(true);
 	});
 
-	it("names Settings → Mobile as a link that opens it, where phones can't reach this computer yet", () => {
+	it("names Settings → Phone as a link that opens it, where phones can't reach this computer yet", () => {
 		show({
 			workspace: false,
 			initial: flows({
@@ -336,7 +336,7 @@ describe("creating a workspace", () => {
 		);
 		fireEvent.click(
 			within(dialog()).getByRole("button", {
-				name: t("team.notice.hostingRouteSettings"),
+				name: t("team.notice.hostingRouteSettings", { page: t("settings.nav.phone") }),
 			}),
 		);
 		stop();
@@ -344,7 +344,7 @@ describe("creating a workspace", () => {
 		expect(useTeamFlowsView.getState().dialog).toBeNull();
 	});
 
-	it("lists the phones that would reach it as the owner, and sends their removal to Settings → Mobile", () => {
+	it("lists the phones that would reach it as the owner, and sends their removal to Settings → Phone", () => {
 		show({
 			workspace: false,
 			initial: flows({

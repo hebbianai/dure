@@ -124,13 +124,18 @@ const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === WAITI
 /** Whether a stage's failure code says that the start waits for an answer only a person gives. */
 export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || gateNamedBy(code) !== null;
 
+/** One sentence that holds wherever the Run is: its receipt doesn't say
+ * whether that is a server, which takes no answer from a phone. */
+const WHERE_ANSWERED = "They answer in the main window of their Dure app, for a server in the app on the computer that " +
+  "added it, once that app is connected, or, for a Run on their own computer, on their paired phone too.";
+
 /** Where a Run stands whose folder the person hasn't trusted, whoever started
  * it: Dure asks them in its own window and starts the agent on their answer,
  * or they said no. Null for any other Run. */
 export function folderTrustStanding(receipt) {
   if (waitsForFolderTrust(receipt)) {
-    return "The agent has not started: Dure is asking the person, in its window or on their paired phone, whether to " +
-      "trust its folder, and only they can answer. Once they trust it, the agent starts by itself. If its account was " +
+    return "The agent has not started: Dure is asking the person whether to trust its folder, and only they can answer. " +
+      `${WHERE_ANSWERED} Once they trust it, the agent starts by itself. If its account was ` +
       "removed or signed in again meanwhile, they can only end this start there.";
   }
   if (receipt?.terminalCode !== "agent_spawn_folder_not_trusted") return null;

@@ -865,7 +865,9 @@ describe("Pro conversation view", () => {
 			const stop = onOpenSettings((page) => opened.push(page));
 			fireEvent.click(
 				within(alert).getByRole("button", {
-					name: t("agents.nativeChat.error.showBackends"),
+					name: t("agents.nativeChat.error.showBackends", {
+						page: t("settings.nav.servers").toLowerCase(),
+					}),
 				}),
 			);
 			stop();

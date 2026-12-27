@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "./PageTitle";
@@ -43,8 +43,7 @@ import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
-import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
-import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
@@ -56,6 +55,7 @@ export type { PageId };
 type Destination = {
   route: PageId;
   label?: string;
+  focusPage?: boolean;
   server?: string;
   provider?: Provider;
 };
@@ -72,10 +72,7 @@ export function SettingsDialog({
   initialProvider?: Provider;
 }) {
   const mac = isMacPlatform();
-  const flows = useOptionalTeamFlows();
-  const offered = useTeamSpace()?.offered;
-  const personal = usePersonalSpace();
-  const team = Boolean(flows || offered);
+  const { team, personal, personalPage } = useWorkspaceSettings();
   const backends = useBackendsPageShown();
   useEffect(() => {
     teamSpace.look();
@@ -126,7 +123,9 @@ export function SettingsDialog({
 
   // Only a committed result opens a panel. Typing must not trigger scans or pairing.
   function choose(item: typeof items[number]) {
-    show({ route: item.target ?? item.id, label: searching ? item.label : undefined });
+    show(item.target
+      ? { route: item.target, label: item.label }
+      : { route: item.id, focusPage: searching });
     setQuery("");
     setNarrowNavOpen(false);
   }
@@ -142,14 +141,19 @@ export function SettingsDialog({
     return searching ? `settings-result-${items.indexOf(item)}` : `settings-nav-${item.id}`;
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = content.current;
     if (!root) return;
+    root.scrollTop = 0;
+    // A lower section can share the page's route. Only follow explicit targets.
+    if (route === page && !label) {
+      if (destination.focusPage) root.focus({ preventScroll: true });
+      return;
+    }
     const row = label && Array.from(root.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
       .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
     const section = Array.from(root.querySelectorAll<HTMLElement>("[data-section]")).find(el => el.dataset.section === route);
     const target = row || section?.querySelector<HTMLElement>(":scope > summary") || section;
-    root.scrollTop = 0;
     target?.scrollIntoView?.({ block: row ? "center" : "nearest" });
     if (label) {
       const focus = target ?? root;
@@ -368,7 +372,7 @@ export function SettingsDialog({
                   <div>
                     <InterfaceSettings />
                     <AppearancePage />
-                    {!team && personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
+                    {personalPage === "appearance" && personal && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
                   </div>
                 </>
               )}

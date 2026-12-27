@@ -14,6 +14,9 @@
 // the changes of a cloud agent's turn are, and `cloud_push_` what Dure asked
 // it to do with them; `cloud_question_` asks whether to bring them here. `cloud_allowed`
 // draws the repositories in Settings that a lasting yes was given for.
+// `cloud_lost` is a cloud turn that lost its connection, whose answer Dure
+// asks for, `cloud_answered` the same Chat once it came and
+// `cloud_unanswered` once Dure took its question back.
 // `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
@@ -299,6 +302,49 @@ if (cloudPush) {
 		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
 	];
 }
+const ASKED =
+	"Dure lost its connection to your last turn, so your answer did not arrive here. Repeat your final answer of that turn word for word, with the line that names your pushed commit if it had one. Do no new work. If that turn did not finish, say briefly what is done and what is left.";
+const LOST_ANSWER = { kind: "lost_answer", revision: "lost-answer" } as const;
+const lost = scene === "cloud_lost" || scene === "cloud_answered" || scene === "cloud_unanswered";
+if (lost) {
+	const cause = "Dure restarted while the turn was running.";
+	SCENES.cloud_lost = [
+		...unread.slice(0, 2),
+		row(
+			6,
+			{
+				type: "lifecycle",
+				state: "session_exited",
+				detail: JSON.stringify({
+					kind: "codex_cloud_contact_lost",
+					reason: cause,
+					cause,
+					resumable: true,
+					followed: true,
+				}),
+			},
+			"qa-message",
+		),
+		row(7, { type: "lifecycle", state: "session_ready", detail: null }, "qa-message"),
+		row(8, { type: "queued_input", state: "queued" }, "cloud-answer-qa-6"),
+	];
+	SCENES.cloud_unanswered = [
+		...SCENES.cloud_lost,
+		row(9, { type: "queued_input", state: "canceled" }, "cloud-answer-qa-6"),
+	];
+	SCENES.cloud_answered = [
+		...SCENES.cloud_lost,
+		row(9, { type: "queued_input", state: "dispatched" }, "cloud-answer-qa-6"),
+		row(10, { type: "lifecycle", state: "turn_started", detail: null }, "cloud-answer-qa-6"),
+		row(11, { type: "notice", notice: LOST_ANSWER, markdown: ASKED }, "cloud-answer-qa-6"),
+		row(
+			12,
+			{ type: "message", role: "assistant", markdown: "They pass on Windows too: 212 tests." },
+			"cloud-answer-qa-6",
+		),
+		row(13, { type: "lifecycle", state: "turn_completed", detail: null }, "cloud-answer-qa-6"),
+	];
+}
 const cloudQuestion = scene.match(/^cloud_question_(private|internal|public|unknown|older|server|long)$/)?.[1];
 if (cloudQuestion) {
 	const repository = ["older", "server", "long"].includes(cloudQuestion) ? "public" : cloudQuestion;
@@ -339,7 +385,7 @@ const base = qaChatSessionView({
 			latestFailure: { itemId: SCENES[scene][3].item.itemId, createdAtMs: 7, reason: cloud.reason, userInput: UNREAD },
 		}),
 });
-if ((cloud || cloudResult || cloudPush || cloudQuestion) && base.page) {
+if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
 	if (cloud && !followup) base.page.binding.providerConversationRef = null;
@@ -347,7 +393,7 @@ if ((cloud || cloudResult || cloudPush || cloudQuestion) && base.page) {
 
 function EndedChat() {
 	const [queued, setQueued] = useState(
-		scene === "waits" ? ["Run the tests again."] : scene === "unread" ? [UNREAD] : [],
+		scene === "waits" ? ["Run the tests again."] : scene === "unread" ? [UNREAD] : scene === "cloud_lost" ? [ASKED] : [],
 	);
 	const [refused, setRefused] = useState(false);
 	const typography = useChatContentTypography();
@@ -373,6 +419,7 @@ function EndedChat() {
 						clientMessageId: `queued-${at}`,
 						sequence: at + 1,
 						preview,
+						...(preview === ASKED && { notice: LOST_ANSWER }),
 					})),
 					...(scene === "starting" && { startingForInput: true }),
 					...(waits && {

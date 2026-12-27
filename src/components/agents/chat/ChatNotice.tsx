@@ -13,6 +13,7 @@ import type {
 	AgentChildResultsNoticeV1,
 	AgentNoticeV1,
 	AgentOtherNoticeV1,
+	AgentPlainNoticeV1,
 	AgentRemoteMessageNoticeV1,
 } from "@/lib/agents/chat/agentConversationTypes";
 import {
@@ -101,10 +102,18 @@ function RemoteMessageLine({
 
 /** What a notice of one sentence says: a move to another account, by why
  * its turn had stopped and never by an account's name (#2790), or to
- * another provider, which it names (#2857); and a kind this app doesn't
- * know by the backend's own sentence. */
-function noticeSentence(notice: AgentAccountMoveNoticeV1 | AgentOtherNoticeV1) {
+ * another provider, which it names (#2857); what Dure asks or tells the
+ * agent, by whether it still waits; and a kind this app doesn't know by the
+ * backend's own sentence. */
+function noticeSentence(
+	notice: AgentAccountMoveNoticeV1 | AgentPlainNoticeV1 | AgentOtherNoticeV1,
+	waiting: boolean,
+) {
 	if (notice.kind === "other") return notice.summary;
+	if (notice.kind !== "account_move") {
+		const copy = notice.kind === "lost_answer" ? "lostAnswer" : "cutTurn";
+		return t(`agents.chat.notice.${copy}.${waiting ? "waiting" : "given"}`);
+	}
 	const limit = stoppedAtLimit(notice.stoppedBy);
 	if (notice.provider) {
 		return t(
@@ -129,6 +138,8 @@ function noticeLook(notice: AgentNoticeV1) {
 			return { attention: false, icon: Inbox };
 		case "account_move":
 			return { attention: false, icon: ArrowLeftRight };
+		case "lost_answer":
+		case "cut_turn":
 		case "other":
 			return { attention: false, icon: Info };
 	}
@@ -140,10 +151,12 @@ function noticeLook(notice: AgentNoticeV1) {
 function NoticeLine({
 	notice,
 	markdown,
+	waiting = false,
 	titleRef,
 }: {
 	notice: AgentNoticeV1;
 	markdown: string;
+	waiting?: boolean;
 	titleRef?: RefObject<HTMLSpanElement | null>;
 }) {
 	switch (notice.kind) {
@@ -159,7 +172,9 @@ function NoticeLine({
 			return <NoticeTitle notice={notice} />;
 		default:
 			return (
-				<span className="min-w-0 break-words">{noticeSentence(notice)}</span>
+				<span className="min-w-0 break-words">
+					{noticeSentence(notice, waiting)}
+				</span>
 			);
 	}
 }
@@ -232,7 +247,7 @@ export function QueuedNotice({
 				className={`mr-0.5 size-3.5 shrink-0${attention ? " text-status-warn" : ""}`}
 			/>
 			<span className="min-w-0 flex-1">
-				<NoticeLine notice={notice} markdown={preview} />
+				<NoticeLine notice={notice} markdown={preview} waiting />
 			</span>
 			<IconButton
 				title={t(

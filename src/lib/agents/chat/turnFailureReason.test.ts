@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	cloudTurnFailure,
+	limitedToModel,
 	parseTurnFailureReason,
 	presentTurnFailure,
 	type TurnFailureCause,
@@ -157,6 +158,20 @@ describe("presentTurnFailure", () => {
 			copy: "agents.chat.turnFailure.authenticationFailed",
 			detail: words,
 			recoveries: ["sign_in", "switch_account"],
+		});
+	});
+});
+
+describe("a limit of one model (#4493)", () => {
+	it("names the model and offers another one after the account", () => {
+		const words = "You've hit your Opus limit";
+		expect(
+			limitedToModel(presentTurnFailure("usage_limit", cause("rate_limit", 429, words)), "Opus"),
+		).toEqual({
+			copy: "agents.chat.turnFailure.modelLimit",
+			vars: { model: "Opus" },
+			detail: words,
+			recoveries: ["switch_account", "choose_model"],
 		});
 	});
 });

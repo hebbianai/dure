@@ -28,7 +28,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "Cette version de Dure ne peut pas faire cela. Mettez Dure à jour, puis réessayez.",
 	"ipc.dureBackend.projectRootUnsafe": "Le dossier du projet doit être un répertoire qui vous appartient, désigné par son chemin réel sans liens symboliques, et dans lequel d’autres utilisateurs ne peuvent pas écrire. Corrigez le dossier ou choisissez-en un autre, puis réessayez.",
 	"ipc.dureBackend.projectRootWritableByOthers": "D’autres utilisateurs peuvent écrire dans le dossier du projet, Dure n’y exécutera donc pas d’agents. Retirez leur accès en écriture avec chmod go-w <project-folder>, puis réessayez. L’écriture par le groupe n’est acceptée que lorsque le groupe du dossier est votre groupe privé.",
-	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → Serveurs indique pourquoi.",
+	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → {page} indique pourquoi.",
 	"ipc.dureCoordinator.bindingMismatch": "La réponse de liaison du coordinateur ne correspond pas au volet actuel.",
 	"ipc.dureDelegation.invalidResponse": "Le backend Dure a renvoyé une réponse de délégation invalide.",
 	"ipc.dureDelegation.receiptMismatch": "Le backend Dure a renvoyé un reçu de délégation qui ne correspond pas à la requête.",
