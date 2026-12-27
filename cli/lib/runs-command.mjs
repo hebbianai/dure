@@ -201,8 +201,9 @@ Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends,
 A full window counts until it resets. The command names the limit and its reset
 before switching. Add --anyway to proceed.
 Claude's general limits alone never block a switch because extra usage may cover them.
-The check skips --when-idle waits from outside the session, and still runs for a
-stopped agent or a switch scheduled from inside the agent's own session.
+The check skips --when-idle waits from outside the session.
+A stopped agent switches immediately and is checked even with --when-idle,
+and a switch scheduled from inside the agent's own session is checked too.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs

@@ -1331,6 +1331,7 @@ describe("Run account switching", () => {
       expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === lookup)[1].body)
         .toEqual({ schemaVersion: 1, sessionId: "source-session", workspaceId: "workspace-1" });
     }
+    f.requestBackend.mockClear();
     const busy = await collectRunsCommand({ ...f, environment: {}, errorOutput: () => {},
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
     expect(busy.accountSwitch).toMatchObject({ state: "refused", asksOnce: true, error: { remoteCode: "agent_runtime_source_busy" } });
