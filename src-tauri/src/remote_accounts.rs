@@ -1197,6 +1197,8 @@ mod tests {
         use dure_provider_profile::claude_login::claude_keychain_service;
 
         let (_temp, home) = fixture("claude");
+        // macOS keeps no keychain list for a home without this folder.
+        std::fs::create_dir_all(home.join("Library/Preferences")).unwrap();
         let keychain = home.join("probe.keychain-db");
         let keychain = keychain.to_str().unwrap();
         let security = |args: &[&str]| {
