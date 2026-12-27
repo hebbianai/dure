@@ -251,7 +251,8 @@ function workList(
 		}
 		return {
 			...row, key: talk.key, source: { profile },
-			...(notSent?.has(talk.key) ? { notSent: true } : {}),
+			// An agent that never ran can't take the message, so it must not hold the row.
+			...(notSent?.has(talk.key) && row.failedStart?.stage !== "folder_not_trusted" ? { notSent: true } : {}),
 		};
 	});
 	const list = workConversationList(agents, directs, undefined, starts);

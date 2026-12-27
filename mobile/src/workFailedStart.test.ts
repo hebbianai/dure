@@ -28,8 +28,10 @@ describe("a failed start's sheet", () => {
 	});
 
 	it("says that the start failed when a newer computer names a step this phone doesn't know", () => {
-		const sheet = renderFailedStart({ ...start, stage: "other", reason: undefined }, () => {}, () => {});
-		expect(sheet.querySelector(".failed-start__reason")?.textContent).toBe(t("agents.startFailure.general"));
+		for (const reason of [undefined, start.reason]) {
+			const sheet = renderFailedStart({ ...start, stage: "other", reason }, () => {}, () => {});
+			expect(sheet.querySelector(".failed-start__reason")?.textContent).toBe(t("agents.startFailure.general"));
+		}
 	});
 
 	it("says why Remove is off while the computer can't be reached", () => {

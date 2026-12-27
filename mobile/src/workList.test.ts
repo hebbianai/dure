@@ -171,6 +171,14 @@ describe("failed starts in Work", () => {
 		expect(after.waiting).toBe(0);
 		expect(workItems(after)).toEqual([]);
 	});
+	it("can hide a declined start whose first message was never confirmed", () => {
+		const row = { ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" as const } };
+		const declined = said("a", "Alpha Mac", [row]);
+		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined, row.conversation)]) };
+		const hidden = listOf(context).top[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		expect(workItems(listOf({ ...context, choices: { ...noChoices, hidden: hidden! } }))).toEqual([]);
+	});
 	it("ignores a catalog of unrelated failed starts without a direct conversation", () => {
 		const old = { ...laptop, agentSpawn: { version: 1 as const, capabilities: [], failed_starts:
 			["dure-run", "child", "schedule"].map((agentId) => ({ agentId, name: agentId, ...failedStart })) } };
