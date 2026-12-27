@@ -922,6 +922,7 @@ async fn a_held_prompt_waits_for_the_change_its_agent_keeps() {
         &state,
         &dure_app_sqlite::NativeTerminalAgentV1 {
             agent_id: agent_id.clone(),
+            provider_id: selection(&state, &agent_id).await.provider_id,
             recovery_candidate: false,
             unfinished_attempt: false,
             reads_quota_groups: false,

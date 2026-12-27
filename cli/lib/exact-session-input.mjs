@@ -1,4 +1,5 @@
 import { managedInputFenceJson } from "./managed-input-binding.mjs";
+import { activityColumn } from "./session-activity.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { shortId } from "./short-id.mjs";
 
@@ -87,5 +88,12 @@ export async function resolveLocalManagedInputBinding({ sessionId, workspaceId, 
       "Use dure inspect <session-id> --workspace <workspace-id> --json and dure diagnostics --json in the same channel to check the target. Input was not sent."
     ), { code: "target_unavailable" });
   }
-  return binding;
+  return { ...binding, ...backgroundAtSend(session) };
+}
+
+// Use only the exact observation already made for this input. The prompt can
+// accept it while its agent still has work running in the background.
+export function backgroundAtSend(session) {
+  return session.liveness.state === "alive" && activityColumn(session) === "waiting+background"
+    ? { backgroundWork: true } : {};
 }

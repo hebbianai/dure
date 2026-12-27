@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactDurationIn, rawDurationIn } from "@/lib/ui/compactDuration";
+import { compactDurationIn, rawDurationIn, timeUntilIn } from "@/lib/ui/compactDuration";
 
 describe("compactDurationIn", () => {
 	it("says each part in the language's own short unit", () => {
@@ -14,6 +14,13 @@ describe("compactDurationIn", () => {
 		expect(compactDurationIn("en", [[2, "day"], [5, "hour"]])).toBe("2 days 5 hr");
 		expect(compactDurationIn("ko", [[1, "hour"], [5, "minute"]])).toBe("1시간 5분");
 		expect(compactDurationIn("ko", [[2, "day"], [5, "hour"]])).toBe("2일 5시간");
+	});
+
+	it("says what is left in whole days or hours, never less than an hour", () => {
+		const hour = 3_600_000;
+		expect(timeUntilIn("en", 50 * hour, hour)).toBe("2 days");
+		expect(timeUntilIn("en", 48.5 * hour, hour)).toBe("47 hr");
+		expect(timeUntilIn("ko", hour, 2 * hour)).toBe("1시간");
 	});
 
 	it("says no Latin letter in a language that writes its units otherwise", () => {

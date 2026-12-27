@@ -45,8 +45,8 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
 /// waits on (`wait`), which a subscriber asks for among its required
 /// capabilities (#3475). Other subscribers get today's records.
 pub const WAIT_CAPABILITY: &str = "agent_conversation.activity.wait.v1";
-/// The wait form whose records also say when the open request began
-/// (`attentionSinceUnixMs`, #4149), asked for the same way.
+/// The wait form whose records also say when the open request began, or the
+/// turn failed (`attentionSinceUnixMs`, #4149), asked for the same way.
 pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
@@ -90,9 +90,9 @@ pub(crate) struct AgentActivityV1 {
     /// or the failed turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention_id: Option<String>,
-    /// When the open request `attention_id` names began, in Unix
-    /// milliseconds. The feed sends it only in its since form, as it does
-    /// `reason_code` in its wait form.
+    /// When the open request `attention_id` names began, or the turn it names
+    /// failed (#4550), in Unix milliseconds. The feed sends it only in its
+    /// since form, as it does `reason_code` in its wait form.
     #[serde(skip)]
     pub(crate) attention_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
@@ -429,9 +429,15 @@ async fn activity(
         let outcome = ConversationOutcome::read(&page, runtimes);
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
-            (ConversationAttention::Error, None) => outcome
-                .latest_failure
-                .map(|failure| failure.as_str().to_owned()),
+            (ConversationAttention::Error, None) => {
+                attention_since_ms = page
+                    .latest_failure
+                    .as_ref()
+                    .and_then(|failure| u64::try_from(failure.created_at_ms).ok());
+                outcome
+                    .latest_failure
+                    .map(|failure| failure.as_str().to_owned())
+            }
             _ => {
                 attention_since_ms = page
                     .pending_requests
@@ -590,7 +596,7 @@ fn records(agents: &[AgentActivityV1], form: Form) -> Value {
 /// failed, if one did. A record without it waits on nobody, so a reader
 /// drops the wait it had. A code that isn't a plain token is left out, and
 /// the kind still says the prompt waits. The since form also says when the
-/// open request began (#4149).
+/// open request began (#4149), or the turn failed (#4550).
 fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
     if form >= Form::Since

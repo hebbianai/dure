@@ -668,7 +668,7 @@ async function cmdDiagnostics(opts) {
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
-  const { hub, refusals } = await inspectLocalHub();
+  const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
@@ -911,7 +911,7 @@ async function sendExactSession(sessionId, text, opts) {
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
   const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
-  return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
+  return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
 
 /** Input to a registered Agent, terminal or chat, as `dure send` and
@@ -2007,7 +2007,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
@@ -3454,7 +3454,7 @@ ${formatGroupRows(SPACES_COMMANDS)}
   dure jev evaluate <request.json|-> [--json]
                                       Evaluate typed questions with TypeSafe Jev
 ${BACKEND_COMMANDS_HELP}
-  dure diagnostics [--json] [--check] [--require app,hmux,path,cli]
+  dure diagnostics [--since DATE] [--json] [--check] [--require app,hmux,path,cli]
                                       Check CLI/app compatibility; show channel and session-preserving recovery
                                       Live backend/session health requires the reported read-only checks
 ${PROFILES_COMMANDS_HELP}
@@ -3477,7 +3477,7 @@ use dure read <session-id> --workspace <workspace-id> --json instead.`;
 const DIAGNOSTICS_HELP = `dure diagnostics — inspect the selected CLI and app channel
 
 Usage:
-  dure diagnostics [--json]
+  dure diagnostics [--since DATE] [--json]
   dure diagnostics --check [--require app,hmux,path,cli] [--json]
 
 The default check requires app,hmux,path. Add cli to require a known CLI package
@@ -3488,10 +3488,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
-The refusals section counts the starts, account moves and restarts of the last 30
-days that a check stopped here, by first reason, and whether the next try got
-through. It reads this computer's own records, sends nothing and names what the
-records don't hold. A start stopped before it left any other record is kept 30 days.
+The refusals section counts the starts, messages, account moves and restarts of the
+last 30 days, or from --since on (2026-12-28, or with a time: 2026-12-28T09:30), that a
+check stopped here, by first reason, and whether the next try got through. It reads this
+computer's own records, sends nothing and names what isn't counted, and why.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */

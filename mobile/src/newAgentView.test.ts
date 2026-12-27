@@ -655,6 +655,14 @@ describe("phone New", () => {
 			free(shown);
 			expect(shown.ports.start).not.toHaveBeenCalled();
 		});
+		it("keeps why Dure chose the account when a later status read doesn't say it", async () => {
+			const asks = newUncertain(asksInTerminal);
+			const accountNotice = { reason: "first", name: "Home", leftPercent: 43 };
+			keepStart({ ...asks, accountNotice });
+			const shown = setup({ status: vi.fn(async () => answered(asks)) });
+			await settle();
+			expect(shown.ports.opened).toHaveBeenCalledWith("computer", { ...asks, accountNotice });
+		});
 		it("lets go when a refused start turns out to have one", async () => {
 			const asks = newUncertain(asksInTerminal);
 			const shown = await sent({

@@ -33,6 +33,12 @@ function durationPartsIn(language: string, parts: readonly DurationPart[]): stri
 	return said.map(([value, unit]) => unitIn(language, unit).format(value));
 }
 
+/** What is left until `atMs`: whole days from two days on, then whole hours, at least one. */
+export function timeUntilIn(language: string, atMs: number, nowMs: number): string {
+	const hours = Math.max(1, Math.floor((atMs - nowMs) / 3_600_000));
+	return compactDurationIn(language, hours >= 48 ? [[Math.floor(hours / 24), "day"]] : [[hours, "hour"]]);
+}
+
 /** The Chat turn footer, including seconds below an hour. */
 export function workedDurationIn(language: string, ms: number): string {
 	const totalSeconds = Math.round(ms / 1000);

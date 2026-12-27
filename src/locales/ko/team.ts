@@ -75,7 +75,7 @@ export const team: Record<string, string> = {
 	"team.milestone.prLinked": "풀 리퀘스트를 연결함",
 	"team.milestone.prOpened": "풀 리퀘스트를 엶",
 	"team.milestone.prMerged": "풀 리퀘스트를 병합함",
-	"team.milestone.failure.providerError": "제공자 오류",
+	"team.milestone.failure.providerError": "프로바이더 오류",
 	"team.milestone.failure.usageLimit": "사용량 한도 도달",
 	"team.milestone.failure.signedOut": "로그아웃됨",
 	"team.milestone.failure.startFailed": "시작하지 못함",

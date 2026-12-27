@@ -1,9 +1,9 @@
 export const hmux: Record<string, string> = {
 	"hmux.conversion.batchConfirm.deferredNote": " Les {n} sessions qui ne peuvent pas être converties pour le moment resteront inchangées.",
-	"hmux.conversion.replacementStartFailed": "Impossible de démarrer le Hmux replacement",
+	"hmux.conversion.replacementStartFailed": "Impossible de démarrer la session de remplacement",
 	"hmux.remote.openFailed": "Impossible d’ouvrir une session distante sur {host} : {detail}",
-	"hmux.conversion.batchConfirm.message": "Convertit {n} sessions en session gérée. Chaque provider sera arrêté dans l'ordre et la même conversation sera reprise dans un nouvel epoch de terminal. La position du pane et l'ID de conversation sont conservés.{deferred} Continuer ?",
-	"hmux.conversion.confirm.message": "Passer à {target} arrête le provider actuel et reprend la même conversation dans un nouvel epoch de terminal. La position du pane et l'ID de conversation sont conservés, mais toute commande en cours est interrompue. Continuer ?",
+	"hmux.conversion.batchConfirm.message": "Convertit {n} sessions en session gérée. Chaque fournisseur sera arrêté dans l'ordre et la même conversation sera reprise dans une nouvelle session de terminal. La position du panneau et l'ID de conversation sont conservés.{deferred} Continuer ?",
+	"hmux.conversion.confirm.message": "Passer à {target} arrête le fournisseur actuel et reprend la même conversation dans une nouvelle session de terminal. La position du panneau et l'ID de conversation sont conservés, mais toute commande en cours est interrompue. Continuer ?",
 	"hmux.conversion.eligibility.projectAmbiguous": "La conversion est impossible car plusieurs projets possèdent ce même dossier de travail.",
 	"hmux.conversion.target.managed": "session gérée",
 	"hmux.conversion.target.standalone": "session autonome",
