@@ -36,6 +36,9 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 				authority,
 			});
 		},
+		choosePlace(body: Record<string, unknown>, authority: DureBackendRouteAuthorityV1) {
+			return request("agent_spawn.choose_place", body, { kind: "exact", authority });
+		},
 		async suggestName(
 			note: string,
 			authority: DureBackendRouteAuthorityV1,

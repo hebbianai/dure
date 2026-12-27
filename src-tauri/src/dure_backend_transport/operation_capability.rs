@@ -696,6 +696,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
@@ -734,6 +735,7 @@ mod tests {
             super::MOVE_AVAILABILITY,
             super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
+            "agent_spawn.choose_place.v1",
             "client_link.v1",
             "client_link.relay.v1",
             "provider_credential_profile.clear_name.v1",

@@ -1,7 +1,7 @@
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { launchAccountNote, launchAccountReset } from "@/lib/work/launchAccountNotice";
+import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -779,13 +779,12 @@ function DirectTimeline({
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
 		!(messages ?? []).some((message) =>
-			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
+			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
-	const account = startedHere ? started.accountNotice : undefined;
-	const reset = account && launchAccountReset(account);
+	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
-	const notice = startedHere && account && launchAccountNote(
-		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
+	const notice = startedHere && startNote(
+		started, (messages ?? []).some((message) => message.seq > started.seq), expired,
 	);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {

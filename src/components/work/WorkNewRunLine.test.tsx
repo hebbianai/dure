@@ -71,6 +71,18 @@ function line(...args: Parameters<typeof newState>) {
 const item = (label: string) =>
 	screen.queryByRole("menuitem", { name: new RegExp(`^${label}`) });
 
+it("offers the cloud if possible, and says what it leaves", async () => {
+	line(true, { kind: "new" });
+	const computer = item(t("work.new.computer"));
+	if (!computer) throw new Error("no computer menu");
+	fireEvent.keyDown(computer, { key: "ArrowRight" });
+	const entry = await screen.findByRole("menuitemradio", {
+		name: new RegExp(t("work.place.ifPossible", { name: "Codex Cloud" })),
+	});
+	expect(entry.textContent).toContain(t("work.place.otherwise"));
+	expect(entry.previousElementSibling?.textContent).toBe(t("work.cloud.on", { name: "Codex Cloud" }));
+});
+
 it("offers no worktree or branch in a folder that is no repository", () => {
 	const text = line(false, { kind: "own" });
 	expect(text).not.toContain(t("work.new.inOwnCheckout"));

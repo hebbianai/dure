@@ -6,6 +6,7 @@ import {
 	cloudChoices,
 	type CloudChoices,
 } from "../../../cli/lib/contracts/cloud-environments.mjs";
+import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
@@ -24,6 +25,8 @@ interface CloudProvider {
 	environments?: { setup: string; settings: string };
 	externalSetup?: { url: string; label(): string };
 	requiresProject?: boolean;
+	/** Whether Dure can tell if a task can run there ("if possible"). */
+	decidable?: true;
 	writerCapability?: string;
 	validId(id: string): boolean;
 	failure(code: string): string | undefined;
@@ -55,6 +58,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		decidable: true,
 		externalSetup: {
 			url: "https://claude.ai/code",
 			label: () => t("work.cloud.claudeSetup"),
@@ -83,6 +87,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	codex: {
 		name: "Codex Cloud",
+		decidable: true,
 		reviewIn: "Codex",
 		review() {
 			return t("work.cloud.review", {
@@ -126,6 +131,20 @@ export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
 }
+
+/** The cloud a start goes to: the one the person picked or Dure chose. */
+export function startCloud(
+	request: { cloud?: CloudPlace },
+	chosen: ChosenPlace | undefined,
+): CloudPlace | undefined {
+	if (chosen?.kind !== "cloud") return request.cloud;
+	const { environmentId } = chosen;
+	return { kind: "cloud", ...(environmentId === undefined ? {} : { environmentId }) };
+}
+
+/** A kept attempt's place, as this build reads it. */
+export const keptPlace = (value: unknown) =>
+	chosenPlace({ schemaVersion: 1, destination: value });
 
 export function cloudProblem(
 	provider: Provider,

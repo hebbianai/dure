@@ -1,0 +1,81 @@
+import {
+	CHOOSE_PLACE,
+	chosenPlace,
+	type ChosenPlace,
+	type StartPlaceWhy,
+} from "../../../cli/lib/contracts/start-place.mjs";
+import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
+import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
+import { startCloud } from "./cloudPlace";
+import type { PreparedNewAgent } from "./newAgentAttempt";
+import { chosenCheckout } from "./newAgentCheckout";
+import type { StartNewAgentRequest } from "./newAgentDraft";
+
+const here = (why: StartPlaceWhy): ChosenPlace => ({ kind: "here", why });
+
+/** The person's picks that only a computer can follow. */
+function pickedForHere(request: StartNewAgentRequest): string[] {
+	const checkout = chosenCheckout(request);
+	return [
+		request.model && "model",
+		request.effort && "effort",
+		request.permission !== "inherit" && "permissions",
+		(checkout.kind !== "new" || checkout.baseBranch) && "branch",
+	].filter((pick): pick is string => Boolean(pick));
+}
+
+/** Asks this computer's backend once, before anything starts. A check that
+ * fails is no reason not to start: the task runs here. */
+async function choosePlace(
+	request: StartNewAgentRequest,
+	{ route, body }: PreparedNewAgent,
+): Promise<ChosenPlace> {
+	if (request.files.length) return here({ reason: "files" });
+	const picked = pickedForHere(request);
+	if (picked.length) return here({ reason: "picked", picked });
+	try {
+		const { result } = await createAgentStartClient().choosePlace(
+			{
+				schemaVersion: 1,
+				idempotencyKey: body.idempotencyKey,
+				providerId: body.providerId,
+				executionProfile: body.executionProfile,
+				accountFixed: request.accountChoice !== "app_selected",
+				...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
+				place: body.place,
+			},
+			route,
+		);
+		const place = chosenPlace(result);
+		const unreadable =
+			place?.kind === "cloud" &&
+			place.executionProfile !== undefined &&
+			!parseAgentExecutionProfileV1(place.executionProfile);
+		return place && !unreadable ? place : here({ reason: "backend" });
+	} catch (cause) {
+		return here({
+			reason: dureBackendCapabilityMissing(cause, CHOOSE_PLACE) ? "backend" : "unchecked",
+		});
+	}
+}
+
+/** The start on the place Dure chose, with the login that was checked for it. */
+export async function placeStart(
+	request: StartNewAgentRequest,
+	prepared: PreparedNewAgent,
+): Promise<PreparedNewAgent> {
+	if (!request.cloudIfPossible) return prepared;
+	const chosenPlace = await choosePlace(request, prepared);
+	if (chosenPlace.kind === "here") return { ...prepared, chosenPlace };
+	const login = parseAgentExecutionProfileV1(chosenPlace.executionProfile);
+	return {
+		...prepared,
+		chosenPlace,
+		body: {
+			...prepared.body,
+			worktree: { ...startCloud(request, chosenPlace) },
+			...(login ? { executionProfile: login } : {}),
+		},
+	};
+}
