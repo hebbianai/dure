@@ -23,6 +23,11 @@ const agentUpdate = {
   scenes: ["large-update-en", "large-update-ko"],
 };
 
+const markdownSvg = {
+  page: "scripts/qa/markdown-svg.fixture.html",
+  scenes: ["picture", "source", "wide", "tall"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -47,6 +52,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "markdown-svg": {
+    ...markdownSvg,
+    viewport: { width: 960, height: 840 },
+    about: "Markdown file diagrams and their SVG source",
+  },
+  "markdown-svg-narrow": {
+    ...markdownSvg,
+    viewport: { width: 380, height: 840 },
+    about: "Markdown file diagrams and their SVG source in a narrow pane",
   },
   "first-start": {
     page: "scripts/qa/first-start.fixture.html",
@@ -124,6 +139,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-unconfirmed": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["unconfirmed", "unconfirmed-ko", "unconfirmed-narrow", "unconfirmed-narrow-ko", "unconfirmedNext", "unconfirmedAlone"],
+    about: "A message whose delivery Dure could not confirm: the line under it with Retry, in Korean and in a narrow pane, the same once its person sent a newer message, and a page that does not hold the message",
+  },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
