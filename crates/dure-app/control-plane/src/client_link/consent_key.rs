@@ -106,7 +106,7 @@ impl ConsentKeys {
                 .transpose(),
             // A file of another length is no key: the next change makes one
             // in its place.
-            Place::File(path) => match std::fs::read(path) {
+            Place::File(path) => match read_key(path) {
                 Ok(bytes) => Ok(Key::try_from(bytes.as_slice()).ok()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(_) => Err(KeyError::Unavailable),
@@ -137,8 +137,13 @@ impl ConsentKeys {
     /// never followed through a link. Whether it exists after a failure is
     /// [`Self::is_retired`]'s to say. Blocks.
     pub(crate) fn retire(&self) -> Result<(), KeyError> {
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt as _;
         let folder = self.retired.parent().ok_or(KeyError::Unavailable)?;
+        #[cfg(windows)]
+        let file = crate::private_record::open_private_lock(&self.retired)
+            .map_err(|_| KeyError::Unavailable)?;
+        #[cfg(unix)]
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -151,7 +156,7 @@ impl ConsentKeys {
             return Err(KeyError::Unavailable);
         }
         file.sync_all()
-            .and_then(|()| std::fs::File::open(folder)?.sync_all())
+            .and_then(|()| crate::private_record::sync_directory(folder))
             .map_err(|_| KeyError::Unavailable)
     }
 
@@ -193,6 +198,23 @@ impl ConsentKeys {
     }
 }
 
+fn read_key(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    return std::fs::read(path);
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        let file = crate::private_record::open_for_read(path)?;
+        if !crate::private_record::private_file(&dure_private_files::Entry::of(&file)?) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        // One byte beyond the key distinguishes a longer, damaged file.
+        let mut bytes = Vec::new();
+        file.take(KEY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
 fn retired_in(backend_root: &Path) -> PathBuf {
     backend_root.join("client-link-consent.retired")
 }
@@ -203,28 +225,20 @@ fn retired_in(backend_root: &Path) -> PathBuf {
 /// rename didn't reach the disk.
 fn replace_file(path: &Path, key: &Key) -> Result<(), SwapError> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let folder = path.parent().ok_or(SwapError::Untouched)?;
     let next = path.with_extension("key.next");
     let _ = std::fs::remove_file(&next);
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&next)
+    let written = crate::private_record::create_without_following(&next)
         .and_then(|mut file| {
             file.write_all(key)?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&next, path));
+        .and_then(|()| crate::private_record::replace(&next, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&next);
         return Err(SwapError::Untouched);
     }
-    std::fs::File::open(folder)
-        .and_then(|folder| folder.sync_all())
-        .map_err(|_| SwapError::Gone)
+    crate::private_record::sync_directory(folder).map_err(|_| SwapError::Gone)
 }
 
 #[cfg(target_os = "macos")]
@@ -266,7 +280,7 @@ mod keychain {
     /// each Dure home keeps its own consents, and so its own key.
     pub(super) fn account_of(backend_root: &Path) -> String {
         let folder =
-            std::fs::canonicalize(backend_root).unwrap_or_else(|_| backend_root.to_path_buf());
+            dunce::canonicalize(backend_root).unwrap_or_else(|_| backend_root.to_path_buf());
         let digest = Sha256::digest(folder.as_os_str().as_encoded_bytes());
         let mut account = String::from("consent-key ");
         for byte in &digest[..8] {
@@ -415,6 +429,7 @@ mod keychain {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
@@ -430,6 +445,8 @@ mod tests {
         assert_eq!(keys.swap(None, &[2; 32]), Err(SwapError::Untouched));
         keys.swap(Some(&[1; 32]), &[2; 32]).unwrap();
         assert_eq!(keys.stored(), Ok(Some([2; 32])));
+        assert!(dure_private_files::Entry::at(&path).unwrap().owner_only());
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -459,6 +476,7 @@ mod tests {
 
     /// Anything at the marker's path retires the key, and the marker is
     /// never made through a link.
+    #[cfg(unix)]
     #[test]
     fn anything_at_the_marker_retires_the_key() {
         let scratch = tempfile::tempdir().unwrap();

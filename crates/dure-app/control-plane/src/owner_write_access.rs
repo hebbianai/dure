@@ -8,14 +8,20 @@
 //! every user such a group run logins with umask 0002, so ordinary folders
 //! there are group-writable without being shared with anyone.
 
+#[cfg(unix)]
 use std::ffi::{CStr, OsString};
-use std::fs::Metadata;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::{Mutex, PoisonError};
 
+use dure_private_files::Entry;
+
 /// A user account as the account database reports it.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Account {
     pub(crate) name: Vec<u8>,
@@ -25,6 +31,7 @@ pub(crate) struct Account {
 /// A group and the members it lists. Accounts holding the group as their
 /// primary group are not listed; `AccountDirectory::primary_group_holders`
 /// reports those.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Group {
     pub(crate) name: Vec<u8>,
@@ -33,6 +40,7 @@ pub(crate) struct Group {
 
 /// The account facts the rule reads. A lookup that cannot answer returns
 /// `None`, and the rule then refuses group write.
+#[cfg(unix)]
 pub(crate) trait AccountDirectory {
     fn account(&self, uid: u32) -> Option<Account>;
     fn group(&self, gid: u32) -> Option<Group>;
@@ -41,16 +49,16 @@ pub(crate) trait AccountDirectory {
     fn primary_group_holders(&self, gid: u32) -> Option<Vec<u32>>;
 }
 
-/// Whether `metadata`'s permission bits let nobody but its owner write it.
-pub(crate) fn writable_only_by_owner(
-    metadata: &Metadata,
-    accounts: &impl AccountDirectory,
-) -> bool {
+/// Whether `entry`'s permission bits let nobody but its owner write it.
+#[cfg(unix)]
+pub(crate) fn writable_only_by_owner(entry: &Entry, accounts: &impl AccountDirectory) -> bool {
+    let metadata = entry.metadata();
     let mode = metadata.mode();
     mode & 0o002 == 0
         && (mode & 0o020 == 0 || is_owner_private_group(accounts, metadata.uid(), metadata.gid()))
 }
 
+#[cfg(unix)]
 fn is_owner_private_group(accounts: &impl AccountDirectory, uid: u32, gid: u32) -> bool {
     let Some(owner) = accounts
         .account(uid)
@@ -75,6 +83,7 @@ pub(crate) struct SystemAccounts;
 /// The home directory the account database records for the user this
 /// process runs as, whatever `$HOME` says: a disposable test root sets
 /// `HOME` too, so only the record tells the person's own home from it.
+#[cfg(unix)]
 pub(crate) fn account_home() -> Option<PathBuf> {
     let uid = unsafe { libc::geteuid() };
     with_entry_buffer(|buffer| {
@@ -95,12 +104,16 @@ pub(crate) fn account_home() -> Option<PathBuf> {
     })
 }
 
+#[cfg(unix)]
 const INITIAL_ENTRY_BUFFER_BYTES: usize = 1024;
+#[cfg(unix)]
 const MAX_ENTRY_BUFFER_BYTES: usize = 1 << 20;
 
 /// `getpwent` walks one cursor shared by the whole process.
+#[cfg(unix)]
 static ACCOUNT_WALK: Mutex<()> = Mutex::new(());
 
+#[cfg(unix)]
 impl AccountDirectory for SystemAccounts {
     fn account(&self, uid: u32) -> Option<Account> {
         with_entry_buffer(|buffer| {
@@ -171,6 +184,7 @@ impl AccountDirectory for SystemAccounts {
 
 /// Runs a reentrant database lookup, growing its buffer while it reports
 /// `ERANGE`.
+#[cfg(unix)]
 fn with_entry_buffer<T>(
     mut lookup: impl FnMut(&mut [libc::c_char]) -> (libc::c_int, Option<T>),
 ) -> Option<T> {
@@ -186,6 +200,7 @@ fn with_entry_buffer<T>(
     }
 }
 
+#[cfg(unix)]
 fn c_bytes(value: *const libc::c_char) -> Vec<u8> {
     if value.is_null() {
         return Vec::new();
@@ -193,6 +208,7 @@ fn c_bytes(value: *const libc::c_char) -> Vec<u8> {
     unsafe { CStr::from_ptr(value) }.to_bytes().to_vec()
 }
 
+#[cfg(unix)]
 fn c_bytes_list(mut list: *mut *mut libc::c_char) -> Vec<Vec<u8>> {
     let mut items = Vec::new();
     if list.is_null() {
@@ -210,6 +226,7 @@ fn c_bytes_list(mut list: *mut *mut libc::c_char) -> Vec<Vec<u8>> {
 
 /// Clears errno so the account walk can tell its end from a failure.
 /// Where errno cannot be reached the walk is refused.
+#[cfg(unix)]
 fn clear_errno() -> bool {
     #[cfg(target_os = "linux")]
     let errno = unsafe { libc::__errno_location() };
@@ -224,7 +241,34 @@ fn clear_errno() -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+pub(crate) trait AccountDirectory {
+    fn another_can_sign_in(&self) -> bool;
+}
+#[cfg(windows)]
+impl AccountDirectory for SystemAccounts {
+    fn another_can_sign_in(&self) -> bool {
+        hmux_local_platform::other_accounts::another_account_can_sign_in().unwrap_or(true)
+    }
+}
+
+/// Windows keeps no private group per person, so its access list says who else
+/// may write. A folder outside the person's profile, as on a second drive, lets
+/// every account of the computer write; that is nobody else where no other
+/// account can sign in. Where Windows doesn't tell, somebody can.
+#[cfg(windows)]
+pub(crate) fn writable_only_by_owner(entry: &Entry, accounts: &impl AccountDirectory) -> bool {
+    !entry.others_may_write() || !accounts.another_can_sign_in()
+}
+
+/// No account database lookup here yet. An environment override cannot
+/// prove a disposable team test home is outside the person's real home.
+#[cfg(windows)]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -345,14 +389,17 @@ pub(crate) mod tests {
         fs::create_dir(&path).unwrap();
         let metadata = |mode| {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            fs::metadata(&path).unwrap()
+            Entry::at(&path).unwrap()
         };
         assert!(writable_only_by_owner(&metadata(0o755), &Unreachable));
         assert!(writable_only_by_owner(&metadata(0o700), &Unreachable));
         assert!(!writable_only_by_owner(&metadata(0o757), &Unreachable));
 
         let group_writable = metadata(0o775);
-        let (uid, gid) = (group_writable.uid(), group_writable.gid());
+        let (uid, gid) = (
+            group_writable.metadata().uid(),
+            group_writable.metadata().gid(),
+        );
         let private = Accounts::private_group(uid, gid);
         assert!(writable_only_by_owner(&group_writable, &private));
         assert!(!writable_only_by_owner(
