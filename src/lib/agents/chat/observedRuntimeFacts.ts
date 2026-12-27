@@ -247,6 +247,7 @@ export function observedConversationTitle(
  * reported one. An explicit empty report clears previous choices. */
 export function observedProviderCatalog(
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+	namespace?: string,
 ): readonly ObservedProviderModelV1[] | null {
 	if (!page) return null;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
@@ -255,6 +256,7 @@ export function observedProviderCatalog(
 			!body ||
 			body.type !== "provider_evidence" ||
 			body.kind !== "provider_catalog" ||
+			(namespace !== undefined && body.namespace !== namespace) ||
 			typeof body.value !== "object" ||
 			body.value === null
 		) {

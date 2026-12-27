@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
+import { ChatContextUsage } from "@/components/agents/chat/ChatContextUsage";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
@@ -531,6 +532,9 @@ export function ChatComposer({
 						</TextShimmer>
 					)}
 				</>
+			}
+			besideAction={
+				<ChatContextUsage session={session} selection={launchSelection?.presentation} />
 			}
 			action={
 				canInterrupt && session.activeTurn ? (
