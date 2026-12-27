@@ -141,6 +141,9 @@ interface Verdict extends TurnIdentity {
 	retryAt?: number;
 }
 
+/** A failed read that proved nothing: kept only so that it isn't repeated at once. */
+const waitsToRead = ({ finished, retryAt }: Verdict) => !finished && retryAt !== undefined;
+
 type Verdicts = ReadonlyMap<string, Verdict>;
 type Job = [string, TurnRead];
 
@@ -235,20 +238,20 @@ function publish(next: Map<string, Verdict>, batch = false) {
  * when a list changes or remounts during a read. */
 async function drain() {
 	running = true;
-	const ready: { key: string; request: TurnRead; finished?: boolean }[] = [];
+	const ready: { key: string; request: TurnRead; finished: boolean; unread: boolean }[] = [];
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	// A slow member of a Chat batch must not hold back its ready siblings.
 	function flush() {
 		if (!ready.length) return;
 		const next = new Map(verdicts);
-		for (const { key, request, finished } of ready.splice(0)) {
+		for (const { key, request, finished, unread } of ready.splice(0)) {
 			if (active.get(key) !== request) continue;
 			active.delete(key);
 			next.delete(key);
 			next.set(key, {
 				quiet: request.quiet, completed: request.completed,
-				agentId: request.agentId, session: request.session, version: request.version, finished: finished === true,
-				...(finished === undefined && { retryAt: Date.now() + 60_000 }),
+				agentId: request.agentId, session: request.session, version: request.version, finished,
+				...(unread && { retryAt: Date.now() + 60_000 }),
 			});
 		}
 		publish(next, true);
@@ -257,8 +260,8 @@ async function drain() {
 		const batch = chats.length ? chats.splice(0, 8) : terminals.splice(0, 1);
 		await Promise.all(batch.map(async ([key, request]) => {
 			active.set(key, request);
-			const finished = (await request.read().catch(() => undefined)) ?? (request.longAtRest || undefined);
-			ready.push({ key, request, finished });
+			const answer = await request.read().catch(() => undefined);
+			ready.push({ key, request, finished: answer ?? request.longAtRest, unread: answer === undefined });
 			timer ??= setTimeout(() => {
 				timer = undefined;
 				flush();
@@ -294,7 +297,7 @@ function schedule() {
 		active.delete(key);
 		const previous = verdicts.get(key);
 		if (!request) {
-			if (previous && previous.retryAt === undefined) {
+			if (previous && !waitsToRead(previous)) {
 				next ??= new Map(verdicts);
 				next.delete(key);
 			}
@@ -332,7 +335,7 @@ useAgentAttention.subscribe(({ displayStates, restingSince, restingAfterFailure 
 		return !state || state === "waiting" || state === "exited" || (state === "unknown" && restingSince[agentId] !== undefined);
 	};
 	for (const [key, request] of active) if (!rests(request)) active.delete(key);
-	const next = new Map([...verdicts].filter(([, verdict]) => verdict.retryAt !== undefined || rests(verdict)));
+	const next = new Map([...verdicts].filter(([, verdict]) => waitsToRead(verdict) || rests(verdict)));
 	if (next.size < verdicts.size) publish(next);
 });
 

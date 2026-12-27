@@ -283,6 +283,42 @@ describe("Work conversations with an agent", () => {
 		expect(result.current.projected.finished).toHaveLength(1);
 	});
 
+	it("reads a long resting agent again after a failed read, and returns it when its turn was canceled", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = "unreadable-once";
+		chats(id);
+		listed.tail.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue(answer(id, "turn_canceled"));
+		rest([id], 8 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(1);
+		await act(() => vi.advanceTimersByTimeAsync(60_000));
+		await act(async () => useStore.setState(({ agents }) => ({ agents: [...agents] })));
+		expect(listed.tail).toHaveBeenCalledTimes(2);
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("drops a long rest's unread turn as soon as the agent works", async () => {
+		const id = "unreadable-works";
+		chats(id);
+		listed.tail.mockRejectedValue(new Error("gone"));
+		rest([id], 8 * DAY);
+		const work = renderHook(useList);
+		await act(async () => {});
+		expect(work.result.current.projected.finished).toHaveLength(1);
+		work.unmount();
+		act(() => useAgentAttention.setState({ displayStates: { [id]: "working" } }));
+		act(() => useAgentAttention.setState({ displayStates: { [id]: "exited" } }));
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		listed.tail.mockImplementation(async () => { await held; return answer(id, "turn_canceled"); });
+		const { result } = renderHook(useList);
+		expect(result.current.projected.finished).toHaveLength(0);
+		await act(async () => release());
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
 	it.each(["turn_canceled", "turn_failed"])("keeps a long resting agent whose last turn reads %s", async (state) => {
 		const id = `long-${state}`;
 		chats(id);
