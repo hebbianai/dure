@@ -127,6 +127,10 @@ pub(crate) async fn server_folder_trust_give<R: tauri::Runtime>(
         .await
 }
 
+fn projects_request(folders: &[String], signed: &SignedAnswer) -> Value {
+    json!({ "folders": folders, "signed": signed })
+}
+
 /// The person added the projects at `folders` on that server, or chose them
 /// from those they added before (#4448). The server judges each folder itself.
 #[tauri::command]
@@ -143,7 +147,7 @@ pub(crate) async fn server_projects_trust<R: tauri::Runtime>(
         (&profile_id, replace),
         "folder_trust.give_projects",
         move |server, at_ms| project_trust_bytes(server, &chosen, at_ms),
-        |signed| json!({ "folders": folders, "signed": signed }),
+        |signed| projects_request(&folders, signed),
     )
     .await
 }
@@ -238,5 +242,12 @@ mod tests {
         body.as_object_mut().unwrap().remove("operationId");
         body["givenAtMs"] = json!(5);
         assert_eq!(back.request(&question, &signed), body);
+
+        // Of a project the server takes the folder alone.
+        let projects = projects_request(&["/srv/cedar".into()], &signed);
+        assert_eq!(
+            projects,
+            json!({ "folders": ["/srv/cedar"], "signed": body["signed"] })
+        );
     }
 }

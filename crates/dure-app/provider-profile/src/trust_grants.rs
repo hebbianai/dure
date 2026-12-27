@@ -149,7 +149,11 @@ pub fn grant_project_trust(
 ) -> Result<(), String> {
     let mut refused = Vec::new();
     for record in WORKSPACE_TRUST_RECORDS {
-        for account in project_homes(dure_home, platform_home, record)? {
+        let homes = project_homes(dure_home, platform_home, record).unwrap_or_else(|why| {
+            refused.push(format!("{}: {why}", record.provider));
+            Vec::new()
+        });
+        for account in homes {
             let grant = FolderTrustGrant {
                 provider: record.provider.into(),
                 account,

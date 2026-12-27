@@ -316,26 +316,34 @@ pub(crate) async fn give_by(
     Ok(json!({ "schemaVersion": 1 }))
 }
 
-/// The folder that trusting the project at `chosen` means: a canonical path
-/// that only the user this backend runs as can write to. The home folder and
-/// those above it are no project's.
-fn project_folder(
+/// The folders that trusting the project at `chosen` means, by their canonical
+/// paths: the main one first and, where the person chose a worktree of it, that
+/// one, for a provider that asks in each. Only the user this backend runs as can
+/// write to either. The home folder and those above it are no project's.
+fn project_folders(
     home: &Path,
     chosen: &str,
     accounts: &impl AccountDirectory,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     if !valid_project_path(chosen) {
         return Err("this is no project's folder".into());
     }
-    let folder = dure_git_checkout::project_folder_to_trust(home, Path::new(chosen))?
+    let chosen = Path::new(chosen);
+    let main = dure_git_checkout::project_folder_to_trust(home, chosen)?
         .ok_or("the home folder and those above it are not trusted")?;
-    if !only_the_user_writes(&folder, accounts) {
-        return Err("others can write to the folder".into());
+    let own = chosen.canonicalize().map_err(|error| error.to_string())?;
+    let mut folders = vec![main];
+    if own != folders[0] {
+        folders.push(own);
     }
-    folder
-        .into_os_string()
-        .into_string()
-        .map_err(|_| "the folder's path is not valid Unicode".into())
+    let named = folders.into_iter().map(|folder| {
+        if !only_the_user_writes(&folder, accounts) {
+            return Err("others can write to the folder".to_string());
+        }
+        let path = folder.into_os_string().into_string();
+        path.map_err(|_| "the folder's path is not valid Unicode".to_string())
+    });
+    named.collect()
 }
 
 fn some_projects(folders: &[String]) -> Result<(), BackendDispatchError> {
@@ -360,21 +368,23 @@ pub(crate) async fn give_projects(
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
             let trust = |chosen: &String| {
-                let judged = || project_folder(home, chosen, &SystemAccounts);
-                let folder = judged()?;
+                let judged = || project_folders(home, chosen, &SystemAccounts);
+                let folders = judged()?;
                 // And once more under the locks of each record, right before the write.
                 let unchanged = || {
-                    (judged().as_ref() == Ok(&folder))
+                    (judged().as_ref() == Ok(&folders))
                         .then_some(())
                         .ok_or_else(|| "the folder changed meanwhile".to_string())
                 };
-                dure_provider_profile::grant_project_trust(
-                    dure_home,
-                    home,
-                    &folder,
-                    signed.at_ms,
-                    unchanged,
-                )
+                let trust = |folder: &String| {
+                    let at_ms = signed.at_ms;
+                    dure_provider_profile::grant_project_trust(
+                        dure_home, home, folder, at_ms, unchanged,
+                    )
+                };
+                // Once the main folder is trusted, only a provider that asks in
+                // each worktree gets an answer for the other.
+                folders.iter().try_for_each(trust)
             };
             let refused = folders.iter().filter_map(|chosen| {
                 let why = trust(chosen).err()?;
@@ -403,10 +413,15 @@ pub(crate) async fn untrusted_projects(
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
             let asked = folders.into_iter().filter_map(|chosen| {
-                let folder = project_folder(home, &chosen, &SystemAccounts).ok()?;
-                dure_provider_profile::project_asks(dure_home, home, Path::new(&folder))
-                    .is_ok_and(|asks| asks)
-                    .then(|| json!({ "project": chosen, "folder": folder }))
+                let folders = project_folders(home, &chosen, &SystemAccounts).ok()?;
+                let asks = |folder: &String| {
+                    dure_provider_profile::project_asks(dure_home, home, Path::new(folder))
+                        .is_ok_and(|asks| asks)
+                };
+                folders
+                    .iter()
+                    .any(asks)
+                    .then(|| json!({ "project": chosen, "folder": folders[0] }))
             });
             Ok(asked.collect::<Vec<_>>())
         })

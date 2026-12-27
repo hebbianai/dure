@@ -613,6 +613,9 @@ async fn projects_are_trusted_only_by_the_apps_signature_over_exactly_them() {
     let mut a_start = right.clone();
     let bytes = folder_trust_bytes(&state.scope_id, "", &claudes(folder), at);
     a_start["signed"] = sealed(1, &bytes, at);
+    let mut elsewhere = right.clone();
+    let bytes = project_trust_bytes("another", &[folder.to_string()], at);
+    elsewhere["signed"] = sealed(1, &bytes, at);
     let mut none = right.clone();
     none["folders"] = json!([]);
     for (body, code) in [
@@ -627,6 +630,11 @@ async fn projects_are_trusted_only_by_the_apps_signature_over_exactly_them() {
             "folder_trust_answer_expired",
         ),
         (none, "folder_trust_request_invalid"),
+        (elsewhere, "folder_trust_not_signed"),
+        (
+            trust_projects(state, 1, &[folder], at + 6 * MINUTE),
+            "folder_trust_answer_expired",
+        ),
     ] {
         assert_eq!(refusal(state, GIVE_PROJECTS, body).await, code);
     }
@@ -653,4 +661,33 @@ async fn a_folder_no_project_may_be_is_left_out() {
     let refused = call(state, GIVE_PROJECTS, given).await.unwrap_err();
     assert_eq!(refused.code, "folder_trust_not_written");
     assert_eq!(trusted(&on), [on.folder.as_str()]);
+}
+
+/// A worktree the person adds means its repository, and itself for a provider
+/// that asks in each.
+#[tokio::test]
+async fn a_worktree_the_person_added_is_trusted_with_its_repository() {
+    let on = server().await;
+    let state = &on.state;
+    let home = on._root.path().canonicalize().unwrap();
+    let agy = home.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(agy.parent().unwrap()).unwrap();
+    fs::write(&agy, "{}").unwrap();
+    commit_repository(Path::new(&on.folder));
+    let worktree = home.join("beside");
+    let worktree = worktree.to_str().unwrap();
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "--quiet", "--detach", worktree])
+        .current_dir(&on.folder)
+        .status();
+    assert!(added.unwrap().success());
+    put_key(state, 1);
+    let asked = json!([{ "project": worktree, "folder": on.folder }]);
+    assert_eq!(untrusted_folders(state, &[worktree]).await, asked);
+    let given = trust_projects(state, 1, &[worktree], now());
+    call(state, GIVE_PROJECTS, given).await.unwrap();
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
+    let agy: Value = serde_json::from_slice(&fs::read(&agy).unwrap()).unwrap();
+    assert_eq!(agy["trustedWorkspaces"], json!([on.folder, worktree]));
+    assert_eq!(untrusted_folders(state, &[worktree]).await, json!([]));
 }
