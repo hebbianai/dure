@@ -985,6 +985,7 @@ impl TerminalReplay {
             DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
             DraftGuardScope::QueuedPrompt => {
                 self.input_reserved_for_person_at(now)
+                    || !self.queued_line_cleared(now)
                     || self.pending_controller_input
                         != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
                     || !self.working_prompt()

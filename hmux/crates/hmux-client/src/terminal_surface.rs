@@ -852,7 +852,8 @@ impl TerminalSurfaceAttachment {
 
     /// A best-effort key after a confirmed prompt. Reopen the exact generation
     /// and check its current conversation and program state. Guard the key
-    /// under the Host writer too, with no wait across a draft or dialog.
+    /// under the Host writer too. Give the provider up to two seconds to
+    /// process the paste and redraw an empty prompt.
     #[cfg(feature = "local-runtime")]
     pub fn send_local_working_key(
         catalog: &LocalSessionCatalog,
@@ -890,7 +891,7 @@ impl TerminalSurfaceAttachment {
             })
         } else {
             surface
-                .send_draft_guarded_keys_confirmed(keys, Duration::ZERO, timeout)
+                .send_draft_guarded_keys_confirmed(keys, Duration::from_secs(2), timeout)
                 .map_err(|error| error.source)
         };
         let _ = surface.detach();

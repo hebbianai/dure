@@ -68,15 +68,6 @@ async fn waits(mentioned: &Mentioned, conversation: &ResourceId) -> Vec<bool> {
 #[tokio::test]
 async fn antigravity_work_burst_keeps_each_persons_words_in_order_until_recorded() {
     let (mentioned, conversation) = burst().await;
-    // agy can strand the next submission when these come 50–60 ms apart.
-    {
-        let times = mentioned.wakes.attempted.lock().unwrap();
-        assert!(
-            times
-                .windows(2)
-                .all(|pair| pair[1] - pair[0] >= std::time::Duration::from_secs(1))
-        );
-    }
     assert_eq!(waits(&mentioned, &conversation).await, [true; 3]);
     let requests = mentioned.wakes.requests();
     let mut content = String::new();

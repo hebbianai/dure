@@ -98,10 +98,17 @@ fn a_queued_message_never_gets_a_second_enter_or_another_messages_text() {
             AgentPromptAdmission::Eligible
         );
         submits(&mut replay, SubmitWrite::Queueable);
+        let submitted = Instant::now();
+        assert!(replay.input_reserved_within(DraftGuardScope::QueuedPrompt));
+        assert!(!replay.queued_line_cleared(submitted + TICK));
+        draws(&mut replay, &antigravity(""));
+        assert!(!replay.queued_line_cleared(submitted + Duration::from_millis(15)));
+        assert!(replay.queued_line_cleared(submitted + TICK));
+        assert!(!replay.queued_line_cleared(submitted + Duration::from_millis(2001)));
         if shortcut {
-            assert!(!replay.input_reserved_within(DraftGuardScope::QueuedPrompt));
             replay.record_controller_key_input();
             replay.record_controller_non_inserting_key().unwrap();
+            assert!(!replay.queued_line_cleared(submitted + TICK));
         }
         draws(&mut replay, &antigravity("queued request"));
         assert!(replay.message_left_on_line());

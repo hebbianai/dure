@@ -1,9 +1,9 @@
-//! agy can strand the next input while sending the previous one. Serialize
-//! just that terminal generation, including the check and its possible write.
+//! Serialize one terminal generation through the receipt check, Enter
+//! and the Host's guarded wait for the provider to take the queue key.
 use super::*;
 use std::collections::BTreeMap;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 
 #[derive(Default)]
 pub(in crate::interaction_wake) struct Inputs {
@@ -49,12 +49,6 @@ impl Inputs {
 impl Pace {
     pub(super) fn submitted(&self) -> bool {
         self.last.is_some()
-    }
-
-    pub(in crate::interaction_wake) async fn before_write(&mut self) {
-        if let Some(last) = self.last {
-            sleep_until(last + Duration::from_secs(1)).await;
-        }
     }
 
     pub(in crate::interaction_wake) fn wrote(&mut self) {

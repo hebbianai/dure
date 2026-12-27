@@ -173,9 +173,6 @@ async fn claim_and_deliver(
     let effect_ref = if recorded {
         wake_effect_ref(["work-input", reference, request.handoff.as_str()])?
     } else {
-        if let Some(pace) = pace.as_mut() {
-            pace.before_write().await;
-        }
         let result = state.workflow_prompt_deliverer.deliver(request).await;
         if let Some(pace) = pace.as_mut()
             && result
