@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node scripts/qa/antigravity-work-smoke.mjs --bin DIR --agy FILE --home DIR
+// node scripts/qa/antigravity-work-smoke.mjs --bin DIR --agy FILE --home DIR [--cases resume,burst,question]
 // node scripts/qa/antigravity-work-smoke.mjs --bin DIR --check-storage
 // DIR for --bin contains dure-control-plane, hmux and hmux-runtime.
 // Use a dedicated, signed-in QA home with onboarding complete and no
@@ -19,6 +19,13 @@ import { loadBackendProfiles } from "../../cli/lib/backend-profiles.mjs";
 import { performBackendProfileRequest } from "../../cli/lib/backend-transport.mjs";
 
 const cases = ["burst", "resume", "question"];
+
+export function selectedCases(list) {
+  if (list === undefined) return cases;
+  const selected = list.split(",").map((mode) => mode.trim());
+  assert.ok(selected.every((mode) => cases.includes(mode)), "Use burst, resume or question");
+  return selected;
+}
 
 async function until(read, timeout = 120_000) {
   const end = Date.now() + timeout;
@@ -41,13 +48,13 @@ function received(rows, words) {
   });
 }
 
-export async function exerciseWork(program, print, settle = sleep) {
+export async function exerciseWork(program, print, settle = sleep, selected = cases) {
   let ok = true;
-  for (const mode of cases) {
+  for (const [index, mode] of selected.entries()) {
     const words = [1, 2, 3].map((n) => `qa-${randomUUID()}-${n}`);
     let stage = "launch";
     try {
-      const run = await program.start(mode);
+      const run = await program.start(mode, index + 1);
       stage = "program state";
       await until(() => run.ready());
       stage = "Work submissions";
@@ -118,7 +125,7 @@ function prepareProject(work, home, root, agy, environment) {
   const command = `qa-wait-${randomUUID()}`;
   // Each command finishes inside the ten-second foreground window.
   fs.writeFileSync(path.join(work, command),
-    '#!/bin/sh\nset -eu\ncase "$1" in qa-burst-[123]|qa-resume-[123]) ;; *) exit 1;; esac\ntouch "$1-start"\nsleep 8\ntouch "$1-done"\n',
+    '#!/bin/sh\nset -eu\ncase "$1" in *[!a-z0-9-]*) exit 1;; qa-burst-[0-9]*-[123]|qa-resume-[0-9]*-[123]) ;; *) exit 1;; esac\ntouch "$1-start"\nsleep 8\ntouch "$1-done"\n',
     { mode: 0o700, flag: "wx" });
   const entry = path.join(root, "agy");
   // This guard runs even on version checks. A missing storage flag must
@@ -165,10 +172,12 @@ exec ${quoted(program)} "$@"
 async function main() {
   const { values } = parseArgs({ options: {
     home: { type: "string" }, bin: { type: "string" }, agy: { type: "string" },
+    cases: { type: "string" },
     "check-storage": { type: "boolean" },
   } });
   const probe = values["check-storage"];
-  if (probe) assert.ok(!values.home && !values.agy);
+  if (probe) assert.ok(!values.home && !values.agy && values.cases === undefined);
+  const selected = selectedCases(values.cases);
   const source = fs.realpathSync(values.bin);
   const agy = probe ? undefined : fs.realpathSync(values.agy);
   process.umask(0o077);
@@ -218,7 +227,7 @@ async function main() {
   fs.symlinkSync("versions/qa", path.join(stable, "current"));
   const prepared = prepareProject(work, home, root, agy, environment);
   try {
-    await exerciseHost({ root, environment, work, home, discovery, dureHome, probe, prepared });
+    await exerciseHost({ root, environment, work, home, discovery, dureHome, probe, prepared, selected });
   } finally {
     prepared.cleanup();
     fs.rmSync(stable, { recursive: true, force: true });
@@ -227,7 +236,7 @@ async function main() {
   if (probe) console.log("Host stand-in PASS with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 and a Work delivery");
 }
 
-async function exerciseHost({ root, environment, work, home, discovery, dureHome, probe, prepared }) {
+async function exerciseHost({ root, environment, work, home, discovery, dureHome, probe, prepared, selected }) {
   const execute = promisify(execFile);
   const command = async (file, args) => (await execute(file, args, { env: environment, cwd: work,
     maxBuffer: 8 * 1024 * 1024 })).stdout;
@@ -248,8 +257,8 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
       "--discovery-root", discovery, "--json", "session", "show", binding.sessionId, "--workspace", runtimeWorkspaceId,
     ]));
   };
-  const selected = await command(environment.SHELL, ["-lc", "command -v agy"]);
-  assert.equal(selected.trim(), path.join(root, "agy"));
+  const executable = await command(environment.SHELL, ["-lc", "command -v agy"]);
+  assert.equal(executable.trim(), path.join(root, "agy"));
   await command("git", ["init", "--quiet"]);
   await command("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.test", "-c", "commit.gpgsign=false",
     "commit", "--allow-empty", "--quiet", "-m", "QA"]);
@@ -282,8 +291,9 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
         AND json_extract(e.event_json, '$.kind.interactionId')=i.interaction_id
       JOIN workflow_interaction_deliveries d ON d.authority_key=e.authority_key AND d.event_cursor=e.cursor
       WHERE instr(i.record_json, ?) > 0`);
-    const start = async (mode) => {
-      const marker = `qa-${mode}`;
+    const start = async (mode, index = 1) => {
+      const name = `${mode}-${index}`;
+      const marker = `qa-${name}`;
       const prompt = mode === "question"
         ? "Use your interactive question tool to ask me to choose tea or coffee. Keep the question open until I answer."
         : [
@@ -293,7 +303,7 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
           "Then report the result. Do not run any other command.",
         ].join("\n");
       const { summary } = await dure("run", "--project", "qa-work", "--provider", "antigravity",
-        "--runtime", "terminal", "--send-delivery", "inbox", "--no-parent", "--name", mode, "--notify", "none", prompt);
+        "--runtime", "terminal", "--send-delivery", "inbox", "--no-parent", "--name", name, "--notify", "none", prompt);
       agent = summary.agentId;
       assert.ok(agent);
       const { principal } = await team({ do: "register_agent", agent, managers: [] });
@@ -349,7 +359,7 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
     };
     if (probe) {
       await start("storage");
-    } else if (!await exerciseWork({ start, stop }, console.log)) process.exitCode = 1;
+    } else if (!await exerciseWork({ start, stop }, console.log, sleep, selected)) process.exitCode = 1;
   } finally {
     db?.close();
     try {

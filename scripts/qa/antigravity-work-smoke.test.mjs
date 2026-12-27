@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { exerciseWork, projectSettings } from "./antigravity-work-smoke.mjs";
+import { exerciseWork, projectSettings, selectedCases } from "./antigravity-work-smoke.mjs";
 
-async function exerciseStandIn(alter = () => {}, lastStep) {
+async function exerciseStandIn(alter = () => {}, lastStep, list) {
   const lines = [];
   const program = {
     async stop() {},
@@ -46,7 +46,7 @@ async function exerciseStandIn(alter = () => {}, lastStep) {
       };
     },
   };
-  const ok = await exerciseWork(program, (line) => lines.push(line), async () => {});
+  const ok = await exerciseWork(program, (line) => lines.push(line), async () => {}, selectedCases(list));
   return { ok, lines };
 }
 
@@ -55,6 +55,14 @@ test("the smoke checks the next step, a stopped command and a held question", as
     ok: true,
     lines: ["burst PASS", "resume PASS", "question PASS"],
   });
+});
+
+test("the smoke can repeat only the selected cases in order", async () => {
+  expect((await exerciseStandIn(undefined, undefined, "resume,resume,question")).lines)
+    .toEqual(["resume PASS", "resume PASS", "question PASS"]);
+  for (const list of ["", "unknown", "burst,", "resume,other"]) {
+    expect(() => selectedCases(list)).toThrow();
+  }
 });
 
 test("duplicate or reordered explicit inputs fail even after a successful write", async () => {
