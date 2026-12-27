@@ -46,7 +46,7 @@ fn start_session_that_is_not_ready(provider: &str) -> StartingSession {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf %s \"$HMUX_TERMINAL_EPOCH\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 60"
+            "printf %s \"$HMUX_TERMINAL_EPOCH\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 120"
                 .into(),
             "--".into(),
             epoch.to_string_lossy().into_owned(),
@@ -216,7 +216,7 @@ fn a_drivers_readiness_that_beats_the_hosts_ready_publication_reaches_the_host()
 fn a_session_start_outlasts_a_host_too_busy_to_answer() {
     let fixture = UnixAgentPromptFixture::with_launch(
         "busy-start-report",
-        "exec /bin/sleep 60",
+        "exec /bin/sleep 120",
         std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
         "claude",
         |request| request,

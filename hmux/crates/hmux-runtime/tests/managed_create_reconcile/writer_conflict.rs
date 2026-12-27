@@ -29,8 +29,9 @@ fn preserves_source_when_target_conversation_has_another_writer(
     let target_state = state.path().join("target-state");
     for directory in [&source_state, &owner_state, &target_state] {
         fs::create_dir(directory).unwrap();
-        fs::write(directory.join("hold-open"), b"1").unwrap();
     }
+    let _programs =
+        [&source_state, &owner_state, &target_state].map(|directory| HeldPrograms::new(directory));
     let request = |idempotency_key: &str,
                    session_id: &str,
                    provider_id: &str,
@@ -184,19 +185,14 @@ fn rebooted_writer_request_running(
     .unwrap()
 }
 
-/// An isolated provider state that keeps the fixture provider running.
-fn held_provider_state(
-    state: &std::path::Path,
-    name: &str,
-    survive_host: bool,
-) -> std::path::PathBuf {
+/// A provider state folder of its own, whose programs run until the test ends.
+fn held_provider_state(state: &std::path::Path, name: &str, survive_host: bool) -> HeldPrograms {
     let directory = state.join(name);
     fs::create_dir(&directory).unwrap();
-    fs::write(directory.join("hold-open"), b"1").unwrap();
     if survive_host {
         fs::write(directory.join("survive-host"), b"1").unwrap();
     }
-    directory
+    HeldPrograms::new(&directory)
 }
 
 fn assert_ready_manifest_remains(discovery_root: &std::path::Path, owner: &SessionDescriptor) {
@@ -230,6 +226,9 @@ fn assert_writer_conflict(result: Result<CreatedManagedSession, ManagedCreateErr
 #[test]
 fn a_writer_whose_host_died_without_a_tombstone_releases_its_conversation() {
     let state = tempfile::tempdir().unwrap();
+    let owner_programs = held_provider_state(state.path(), "owner-state", false);
+    let control_programs = held_provider_state(state.path(), "control-state", false);
+    let resume_programs = held_provider_state(state.path(), "resume-state", false);
     let discovery_root = state.path().join("discovery");
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
@@ -237,14 +236,14 @@ fn a_writer_whose_host_died_without_a_tombstone_releases_its_conversation() {
         .create(rebooted_writer_request(
             "rebooted-owner-create",
             "rebooted-owner-session",
-            &held_provider_state(state.path(), "owner-state", false),
+            owner_programs.state(),
         ))
         .unwrap();
     let owner = owner.session().descriptor().clone();
     assert_writer_conflict(creator.create_with_disposition(rebooted_writer_request(
         "rebooted-control-create",
         "rebooted-control-session",
-        &held_provider_state(state.path(), "control-state", false),
+        control_programs.state(),
     )));
 
     // What a reboot leaves: both processes gone, no tombstone written.
@@ -256,7 +255,7 @@ fn a_writer_whose_host_died_without_a_tombstone_releases_its_conversation() {
         .create_with_disposition(rebooted_writer_request(
             "rebooted-resume-create",
             "rebooted-resume-session",
-            &held_provider_state(state.path(), "resume-state", false),
+            resume_programs.state(),
         ))
         .unwrap_or_else(|error| {
             panic!(
@@ -277,6 +276,9 @@ fn a_writer_whose_host_died_without_a_tombstone_releases_its_conversation() {
 #[test]
 fn a_dead_writers_detached_process_does_not_keep_its_conversation() {
     let state = tempfile::tempdir().unwrap();
+    let owner_programs = held_provider_state(state.path(), "owner-state", false);
+    let control_programs = held_provider_state(state.path(), "control-state", false);
+    let resume_programs = held_provider_state(state.path(), "resume-state", false);
     let discovery_root = state.path().join("discovery");
     let published = state.path().join("detached.pid");
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
@@ -285,8 +287,8 @@ fn a_dead_writers_detached_process_does_not_keep_its_conversation() {
         .create(rebooted_writer_request_running(
             "detached-owner-create",
             "detached-owner-session",
-            &held_provider_state(state.path(), "owner-state", false),
-            detaching_provider(&published),
+            owner_programs.state(),
+            detaching_provider(&published, &owner_programs.hold_file()),
         ))
         .unwrap();
     let owner = owner.session().descriptor().clone();
@@ -294,7 +296,7 @@ fn a_dead_writers_detached_process_does_not_keep_its_conversation() {
     assert_writer_conflict(creator.create_with_disposition(rebooted_writer_request(
         "detached-control-create",
         "detached-control-session",
-        &held_provider_state(state.path(), "control-state", false),
+        control_programs.state(),
     )));
 
     terminate_exact_process(&owner.host_process, "Host");
@@ -305,7 +307,7 @@ fn a_dead_writers_detached_process_does_not_keep_its_conversation() {
         .create_with_disposition(rebooted_writer_request(
             "detached-resume-create",
             "detached-resume-session",
-            &held_provider_state(state.path(), "resume-state", false),
+            resume_programs.state(),
         ))
         .unwrap_or_else(|error| {
             panic!(
@@ -329,6 +331,8 @@ fn a_dead_writers_detached_process_does_not_keep_its_conversation() {
 #[test]
 fn a_provider_that_outlived_its_host_keeps_the_conversation() {
     let state = tempfile::tempdir().unwrap();
+    let owner_programs = held_provider_state(state.path(), "owner-state", true);
+    let resume_programs = held_provider_state(state.path(), "resume-state", false);
     let discovery_root = state.path().join("discovery");
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
@@ -336,7 +340,7 @@ fn a_provider_that_outlived_its_host_keeps_the_conversation() {
         .create(rebooted_writer_request(
             "orphaned-owner-create",
             "orphaned-owner-session",
-            &held_provider_state(state.path(), "owner-state", true),
+            owner_programs.state(),
         ))
         .unwrap();
     let owner = owner.session().descriptor().clone();
@@ -351,7 +355,7 @@ fn a_provider_that_outlived_its_host_keeps_the_conversation() {
     assert_writer_conflict(creator.create_with_disposition(rebooted_writer_request(
         "orphaned-resume-create",
         "orphaned-resume-session",
-        &held_provider_state(state.path(), "resume-state", false),
+        resume_programs.state(),
     )));
     terminate_exact_provider_session(&owner.provider_process, "provider session");
 }
