@@ -615,21 +615,24 @@ vi.mock("@tauri-apps/api/core", () => ({
       }
       case "hub_resume_session":
         return resumeAnswer?.();
-      case "hub_switch_session_account":
+      case "hub_switch_session_account": {
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
           return Promise.reject(new Error("response lost"));
         }
+        // Naming the account in use takes the waiting switch back (#3902).
+        const stays = (args.input as { accountId: string | null }).accountId === "acct-work";
         return Promise.resolve({
-          outcome: "scheduled",
+          outcome: stays ? "switched" : "scheduled",
           accounts: [
             { current: false, pending: false },
             { account_id: "acct-work", label: "Work", current: true, pending: false },
-            { account_id: "acct-spare", label: "Spare", current: false, pending: true },
+            { account_id: "acct-spare", label: "Spare", current: false, pending: !stays },
           ],
           detail: null,
           code: null,
         });
+      }
       case "ssh_conversation_transcript":
         if (sshTranscriptError !== undefined) return Promise.reject(sshTranscriptError);
         return Promise.resolve({
@@ -7615,6 +7618,21 @@ describe("세션 화면의 데스크탑 묶음", () => {
       .toBe(t("account.notice.scheduled", { account: "Spare" }));
     expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
       .toContain(t("account.pendingDetail", { usage: t("account.usage.unknown") }));
+
+    // The account that waits says "Cancel switch" (#3902): one press, with no question,
+    // asks for the account the session runs on, as a press of its own.
+    const waitingRow = sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    waitingRow?.click();
+    await settle();
+    expect(sheet()?.querySelector(".confirm-dialog")).toBeNull();
+    const stay = switches()[2] as { input: { actionId: string } };
+    expect(stay).toMatchObject({ input: { sessionId: "hub-live", accountId: "acct-work", confirmRestart: true } });
+    expect(stay.input.actionId).not.toBe(first.input.actionId);
+    expect(sheet()?.querySelector(".account-sheet__notice--done")?.textContent)
+      .toBe(t("account.notice.stayed", { current: "Work", account: "Spare" }));
+    expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
+      .toBe(t("account.usage.unknown"));
   });
 
   /** A paired computer's agent row that offers the mute, opened on the phone. */

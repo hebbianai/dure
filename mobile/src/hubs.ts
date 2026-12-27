@@ -10,6 +10,7 @@
  */
 
 import type { HubSessions } from "./allSessions";
+import { turnClock } from "./computerClock";
 import { quietNotice, quietSince } from "./hubQuiet";
 import type { HubProbe, HubRow } from "./ipc";
 import type { FolderQuestionWire } from "./folderQuestionWire";
@@ -38,6 +39,10 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & FolderQue
     hubLabel: hubTitle(hub),
     reachable: true,
     sessions: probe.sessions,
+    // Only functions travel with the listing. A clock sample is never part
+    // of the census comparison, including when a computer omits its clock.
+    ...(probe.sessions.some(row => row.presentation?.workingSinceMs !== undefined)
+      ? { turnClock: turnClock(probe.now_unix_ms) } : {}),
     newerPhoneFeature: probe.newer_phone_feature,
     ...(probe.agent_spawn ? { agentSpawn: probe.agent_spawn } : {}),
     // Only where the computer takes an answer: an ask the phone can't answer

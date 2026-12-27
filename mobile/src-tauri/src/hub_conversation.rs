@@ -656,7 +656,7 @@ pub(crate) async fn send_prompt(
 /// is [`NO_ANSWER`], as for the transcript: the phone asks only about agents
 /// the catalog listed, which an older desktop never does. An answer in an
 /// older chat version names the computer as the side to update.
-fn agent_chat_timeline_on_stream<S: Read + Write>(
+pub(crate) fn agent_chat_timeline_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,

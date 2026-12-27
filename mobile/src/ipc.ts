@@ -84,12 +84,11 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
   fingerprint: string;
 }
 
-/** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
-export interface HubProbe extends ListedBoxes {
+/** Both hub_probe and hub_open return the paired computer's identity and its answer. */
+export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> {
+  /** This computer's clock at reply time. Never kept in the layout. */
+  now_unix_ms?: number;
   agent_spawn?: { version: 1; capabilities: string[] };
-  /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
-  id: string;
-  box_label: string;
   /** 허브가 이 폰을 무엇으로 인식했는지. 화면이 기억한 값이 아니라 저쪽의 답이다. */
   device_label: string;
   /** QR이 릴레이 주소를 나르고 있었는지. 아니면 같은 네트워크에서만 닿는다. */

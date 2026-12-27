@@ -232,15 +232,25 @@ A session the backend could not stop safely is kept as it was, and the refusal
 (agent_runtime_source_retained) names why when the backend can say; that
 changes nothing either.
 For Claude it also lists the background work still running in the session.
---when-idle waits instead: it tries again until the backend admits it or answers
-otherwise, for up to --timeout SECONDS (default 86400).
-Nothing changes while it waits. The backend decides when the session is idle, as
-for any switch, so it waits only for work the session reports. Stderr names what
-it waits on, and again when the reason or the amount of work it names changes
-(JSON lines with --json). Each later try first reads the runtime and stops, sending
-nothing, if another change replaced it. Ctrl-C stops waiting (exit 130) and running
-out of time exits 124; neither stops or switches anything. It is refused inside
-the Agent it would switch, which cannot become idle while the command waits.
+--when-idle waits instead: the Agent's backend keeps the switch and makes it as
+soon as the session is idle, for up to --timeout SECONDS (default 86400), and the
+command waits for that. Nothing changes while it waits, and the app shows the
+switch as waiting. The backend decides when the session is idle, as for any switch,
+so it waits only for work the session reports. Stderr names what it waits on (JSON
+lines with --json). A change made meanwhile that keeps the switch, such as a model
+picked in the app, leaves the command waiting; one that takes the switch out ends
+it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
+exits 124; both take the switch back, so neither stops or switches anything, then
+or later. Where it can't be taken back the command says that it still waits. Only
+a command that is killed outright leaves the switch waiting unsaid: until its
+--timeout, or for as long as a change that replaced its own waits. It is refused
+inside the Agent it would switch, which cannot become idle while the command waits,
+and by a backend too old to keep a switch. An Agent that runs on the account already
+is asked once, without waiting. So is one that another switch already holds: if
+the answer ends that switch the command waits after all, and if not it says how to
+cancel it.
+A preview says what already waits for the Agent. Naming the account the Agent runs
+on while a switch waits takes that switch back.
 After response loss, retry only with the exact runtime switch command it returns.
 Automatic account recovery is separate: see dure recovery --help; it is opt-in.
 

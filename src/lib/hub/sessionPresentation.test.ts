@@ -21,6 +21,14 @@ it("keeps unobserved activity absent, sends no Git marks, and carries known loca
 	});
 });
 
+it("carries Work's observations only while working, never dating a turn from the row activity", () => {
+	const now = { kind: "responding", display: "working", sinceMs: 42, unconfirmed: true, reported: "Reading" } as const;
+	const row = sessionPresentation({ displayState: "working", activityAt: 900, now });
+	expect(row).toMatchObject({ workingSinceMs: 42, progressUnconfirmed: true, programReport: "Reading" });
+	expect(sessionPresentation({ displayState: "working", activityAt: 900 })).not.toHaveProperty("workingSinceMs");
+	expect(sessionPresentation({ displayState: "waiting", now })).toEqual(sessionPresentation({ displayState: "waiting" }));
+});
+
 it("says where a detail came from, and nothing without one", () => {
 	expect(
 		sessionPresentation({ detail: "Reviewing the list", detailSource: "activity" }),
@@ -132,4 +140,11 @@ it("carries a reached usage limit only while one is known", () => {
 	expect(JSON.stringify(sessionPresentation({ kind: "agent", displayState: "error" }))).not.toContain(
 		"limitResetsAtMs",
 	);
+});
+
+it("carries the exact settled message time independently of activity and omits unknown results", () => {
+	const time = 1_700_000_000_123;
+	expect(sessionPresentation({ kind: "agent", activityAt: time + 456, settledAtMs: time }))
+		.toMatchObject({ settledAtMs: time, activityAt: time + 456 });
+	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
 });

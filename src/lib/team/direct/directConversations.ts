@@ -28,7 +28,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
-import { newestIsReaders } from "@/lib/team/recentConversations";
+import { firstMessageTime, newestIsReaders } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation, SecretSupport } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
@@ -300,14 +300,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		missed("refused" in answer ? answer : { refused: { reason: "unreadable" } });
 		return undefined;
 	};
-	/** `row` with the earliest time its newest message was told with: one from
-	 * a clock that runs ahead is cut to now at each read, and would never
-	 * grow older. */
-	const asFirstSeen = (row: TeamRecentConversation): TeamRecentConversation => {
-		const before = rows.find((each) => each.conversation === row.conversation)?.newest;
-		if (before?.seq !== row.newest.seq || before.atMs >= row.newest.atMs) return row;
-		return { ...row, newest: { ...row.newest, atMs: before.atMs } };
-	};
+	const asFirstSeen = (row: TeamRecentConversation) => firstMessageTime(rows, row);
 	/** How far the person read each conversation in this window, which the
 	 * backend may not have been told yet when it is next read. */
 	const heard = new Map<string, number>();

@@ -1,3 +1,4 @@
+import type { AgentNow } from "@/lib/work/agentNow";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
@@ -23,6 +24,13 @@ export interface SessionAccountSummary {
 	readonly pending?: { readonly label?: string };
 }
 
+/** A live working turn. No start when Work cannot date it. */
+export interface WorkingTurn {
+	readonly workingSinceMs?: number;
+	readonly progressUnconfirmed?: true;
+	readonly programReport?: string;
+}
+
 /** Desktop-owned row presentation carried by the live catalog, never the
  * phone's durable placement cache. Missing observations stay missing. */
 export interface SessionPresentation
@@ -30,7 +38,8 @@ export interface SessionPresentation
 			SpacesFacetSource,
 			"desktopId" | "desktopName" | "branch" | "displayState"
 		>,
-		CatalogDisplayState {
+		CatalogDisplayState,
+		WorkingTurn {
 	readonly pinned?: boolean;
 	readonly pinOrder?: number;
 	readonly detail?: string;
@@ -90,6 +99,9 @@ export interface SessionPresentation
 	 * `displayState` still says what its session does. Absent for one that
 	 * ended or runs and from older desktops. */
 	readonly restingSinceMs?: number;
+	/** The newest direct message, in Unix milliseconds, whose turn Work confirmed.
+	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
+	readonly settledAtMs?: number;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
 	 * `displayState` still says the request. Absent otherwise and from older
@@ -143,6 +155,7 @@ export type SessionAgentRelation = Pick<
 
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
+	readonly now?: AgentNow;
 	readonly detail?: string;
 	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
@@ -154,6 +167,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly continuesAtMs?: number;
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
+	readonly settledAtMs?: number;
 	readonly waitsForLead?: boolean;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
@@ -186,6 +200,11 @@ export function sessionPresentation(
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.displayState === "working" && row.now?.kind === "responding" && {
+			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
+			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
+			...(row.now.reported && { programReport: row.now.reported }),
+		}),
 		projectId: row.projectId,
 		projectName: row.projectName,
 		cwd: row.cwd,
@@ -214,6 +233,7 @@ export function sessionPresentation(
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
+		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
 		...(row.waitsForLead ? { waitsForLead: true as const } : {}),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),

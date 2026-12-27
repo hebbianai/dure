@@ -126,6 +126,8 @@ pub(super) fn serve(
                 .agent_spawn
                 .filter(|backend| backend.offered())
                 .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            // Date only this reply, after all reads, outside the source and kept layout.
+            catalog.now_unix_ms = Some(super::devices::now_ms());
             write_frame(&mut tls, catalog::encode(&catalog), "session_list");
         }
 

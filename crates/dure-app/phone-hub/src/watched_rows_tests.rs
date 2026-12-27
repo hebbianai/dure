@@ -1518,6 +1518,10 @@ fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
     };
     let terminal = |recovery: &Recovery, states| {
         let mut rows_served = vec![row("a")];
+        rows_served[0].presentation = Some(SessionPresentation {
+            settled_at_ms: Some(T0 - 1),
+            ..SessionPresentation::default()
+        });
         rows.rows.serve(
             &mut rows_served,
             &rows.layout.get_with_screen().1,
@@ -1527,7 +1531,9 @@ fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
             None,
         );
         let shown = rows_served.remove(0).presentation?;
-        Some((shown.display_state?, shown.resting_since_ms?))
+        let state = shown.display_state?;
+        assert_eq!(shown.settled_at_ms, (state != "error").then_some(T0 - 1));
+        Some((state, shown.resting_since_ms?))
     };
     let shows = |state: &str| Some((state.to_owned(), T0));
     assert_eq!(terminal(&resting(false), true), shows("exited"));

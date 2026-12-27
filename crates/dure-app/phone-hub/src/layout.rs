@@ -329,9 +329,7 @@ impl SidebarLayout {
                 let seat = self.placements.get(&agent.agent_id);
                 let mut presentation = seat.and_then(|seat| seat.presentation.clone());
                 if let Some(rest) = agent.rest {
-                    let shown = presentation.get_or_insert_with(SessionPresentation::default);
-                    shown.resting_since_ms = Some(rest.since_ms);
-                    shown.display_state = Some(rest.display_state().to_string());
+                    rest.present(presentation.get_or_insert_with(SessionPresentation::default));
                 }
                 HubChatSession {
                     display_title: seat.map(|seat| seat.title.clone()).or(agent.name),
@@ -552,8 +550,9 @@ impl LayoutState {
 }
 
 /// The part of a row's presentation that holds with no screen to observe it:
-/// what the row is, where it sits and who manages it. What the screen
-/// observes live is dropped, so no row says "working" from memory and the
+/// what the row is, where it sits and who manages it. A message's time stays
+/// true without a screen. The phone checks it against the newest message.
+/// Live observations are dropped, so no row says "working" from memory and the
 /// phone offers no switch or setting that nobody can carry out. Every field
 /// is named, so a new one has to be put on one side.
 fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation {
@@ -572,6 +571,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         agent_id,
         manager_agent_id,
         manager_session_id,
+        settled_at_ms,
         activity_at: _,
         display_state: _,
         detail: _,
@@ -584,6 +584,10 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         continues_at_ms: _,
         limit_resets_at_ms: _,
         resting_since_ms: _,
+        // The turn may finish while the screen is gone. Never keep its clock or report.
+        working_since_ms: _,
+        progress_unconfirmed: _,
+        program_report: _,
         waits_for_lead: _,
         held_reason: _,
         held_account: _,
@@ -610,6 +614,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         agent_id,
         manager_agent_id,
         manager_session_id,
+        settled_at_ms,
         ..SessionPresentation::default()
     }
 }
@@ -691,6 +696,19 @@ mod tests {
         assert_eq!(named.ssh, None);
     }
 
+    #[test]
+    fn the_settled_message_time_survives_the_screen_closing() {
+        let time = 1_700_000_000_123_u64;
+        let live = serde_json::from_value(serde_json::json!({
+            "settledAtMs": time, "displayState": "waiting", "activityAt": time + 1
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(kept_presentation(&live)).unwrap(),
+            serde_json::json!({"settledAtMs": time})
+        );
+    }
+
     /// What a hub keeps once its screen is gone: every seat where it was,
     /// of each row's presentation only what holds without a screen, and
     /// each remote box by its name alone.
@@ -714,11 +732,16 @@ mod tests {
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
+                "workingSinceMs": 42, "progressUnconfirmed": true, "programReport": "Running tests",
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
             }))
             .expect("every field reads");
+        let shown = serde_json::to_value(&live).unwrap();
+        assert_eq!(shown["workingSinceMs"], 42);
+        assert_eq!(shown["progressUnconfirmed"], true);
+        assert_eq!(shown["programReport"], "Running tests");
         let mut seat = placement("Dure", "repo", 2);
         seat.branch = Some("main".into());
         seat.presentation = Some(live);
@@ -934,8 +957,13 @@ mod tests {
             name: None,
             rest: None,
         };
+        let mut seat = placement("Workspace", "dure", 0);
+        seat.presentation = Some(SessionPresentation {
+            settled_at_ms: Some(5),
+            ..SessionPresentation::default()
+        });
         state.set(SidebarLayout {
-            placements: HashMap::from([("agent-1".to_string(), placement("Workspace", "dure", 0))]),
+            placements: HashMap::from([("agent-1".to_string(), seat)]),
             desktop_order: vec!["Workspace".to_string()],
             chat_agents: vec![chat("agent-1"), chat("agent-unplaced")],
             ..Default::default()
@@ -960,6 +988,7 @@ mod tests {
             let shown = listed[0].presentation.as_ref().unwrap();
             assert_eq!(shown.display_state.as_deref(), Some(state));
             assert_eq!(shown.resting_since_ms, Some(7));
+            assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
         }
         assert_eq!(
             state.find("agent-1", Duration::ZERO),

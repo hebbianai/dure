@@ -10,10 +10,11 @@ import { dureBackendCapabilityMissing, dureBackendRefused } from "@/lib/ipc/dure
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { FOLDER_TRUST_DECLINED } from "@/lib/ipc/dureFolderQuestions";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
-import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
+import { asRecord } from "@/lib/payloadGuards";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 import { cloudProvider } from "@/lib/work/cloudPlace";
+import { CUT_OFF_MS, keptNote } from "@/lib/work/startOutcome";
 import type { Provider } from "@/types";
 
 export interface FailedStart {
@@ -47,10 +48,6 @@ type StartReading =
 	| { readonly is: "starting" }
 	| { readonly is: "other" };
 
-/** A start that recorded nothing for this long was cut off. Its first use of
- * a provider can download that provider's program, which takes minutes. */
-export const CUT_OFF_MS = 10 * 60_000;
-
 /** How a Run ends that was removed, or whose folder the person didn't trust.
  * Removing it again finishes what an interrupted removal left. */
 const ENDED: ReadonlySet<unknown> = new Set(["agent_spawn_discarded", FOLDER_TRUST_DECLINED]);
@@ -82,16 +79,6 @@ export function failedStep(
 }
 
 const position = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 1;
-
-/** Where a start's first message is kept, by a start or status answer. The
- * backend writes it there before it launches the agent, and looks it up again
- * for each status: none means that no conversation holds the message. */
-export function keptNote(result: Record<string, unknown>): FailedStart["note"] {
-	const kept = asRecord(result.conversation);
-	return nonEmptyString(kept?.conversation) && position(kept?.seq)
-		? { conversation: kept.conversation, seq: kept.seq }
-		: undefined;
-}
 
 function readingOf(
 	agentId: string,

@@ -68,7 +68,6 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.sessionMissing": "이 세션은 더 이상 이 컴퓨터에 없습니다.",
 	"sessions.hubAccountSwitch.unsupported": "이 세션은 계정을 전환할 수 없습니다.",
 	"sessions.hubAccountSwitch.accountMissing": "그 계정은 더 이상 이 컴퓨터에 등록돼 있지 않습니다.",
-	"sessions.hubAccountSwitch.alreadyCurrent": "이 세션은 이미 그 계정을 쓰고 있습니다.",
 	"sessions.hubAccountSwitch.busy": "세션이 작업 중이라 전환을 예약하지 못했습니다. 턴이 끝난 뒤 다시 시도하세요.",
 	"sessions.hubAccountSwitch.stillSwitching": "이 컴퓨터에서 계정 전환이 아직 진행 중입니다. 다시 시도하기 전에 세션을 확인하세요.",
 	"sessions.hubAccountSwitch.needsComputer": "이 전환은 먼저 계정의 대화가 목록에 나오는 방식을 바꾸므로 컴퓨터에서 확인이 필요합니다. 컴퓨터에서 한 번 전환하면 다음부터는 여기서도 됩니다.",

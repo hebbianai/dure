@@ -58,7 +58,7 @@ fn spawn_plan_for(
     .unwrap()
 }
 
-fn spawn_draft(
+pub(crate) fn spawn_draft(
     operation: &str,
     idempotency_key: &str,
     prompt: bool,
@@ -138,7 +138,7 @@ fn event(
     }
 }
 
-fn planned(plan: &AgentSpawnPlanV1) -> AgentSpawnJournalEventV1 {
+pub(crate) fn planned(plan: &AgentSpawnPlanV1) -> AgentSpawnJournalEventV1 {
     event(
         plan,
         1,

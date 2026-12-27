@@ -1,3 +1,5 @@
+mod parent_account;
+
 use super::*;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,
@@ -4141,7 +4143,9 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_eq!(offers[0]["limit"]["count"], 2);
     assert_eq!(offers[0]["target"], "Shared account home");
     let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
-    let original_deadline = now_ms().unwrap() + 15_000;
+    // Just under the minute a new offer lasts, so a slow machine still applies
+    // this one in time.
+    let original_deadline = now_ms().unwrap() + 59_000;
     moves.expire_first_at(original_deadline);
     let _busy = state.agent_operations.acquire(&busy).await;
     let reply = request_over_test_connection(

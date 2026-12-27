@@ -324,6 +324,27 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
     assert_eq!(rested.holds("the child's result").await, 1);
 }
 
+/// An Antigravity agent is woken like any other; whether its new process takes
+/// the Message yet is the Host's to say. Nothing wakes a Cursor agent.
+#[tokio::test]
+async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
+    let rested_agy = rested("antigravity").await;
+    rested_agy
+        .keep("kept-1", "the child's result")
+        .await
+        .unwrap();
+    assert_eq!(rested_agy.launcher.requests().len(), 1);
+    assert_eq!(rested_agy.holds("the child's result").await, 1);
+
+    let rested_cursor = rested("cursor").await;
+    let refused = wake(&rested_cursor.state, "sender", rested_cursor.body("hello?")).await;
+    assert_eq!(
+        refused.unwrap_err().code,
+        "agent_runtime_wake_not_by_message"
+    );
+    rested_cursor.assert_sleeps_on().await;
+}
+
 /// A child's result waits while its lead rests at a usage limit, and wakes the
 /// lead once the limit resets, without a restart of the backend.
 #[tokio::test]
@@ -344,16 +365,21 @@ async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
         .unwrap()
         .unwrap();
     report_child(state, &authority, "ready", "waiting", ("none", None), "1");
-    let resets_at_ms = (now_ms().unwrap() / 1000 + 5) * 1000;
-    fill_window(&rested, resets_at_ms);
+    // Sooner than a paused child is looked at again anyway.
+    fill_window(&rested, (now_ms().unwrap() / 1000 + 10 * 60) * 1000);
 
     let mut deliveries = ChildResultDeliveries::new(state);
     tick(state, &mut deliveries).await.unwrap();
     assert_eq!(rested.launcher.requests().len(), 1, "only the child ran");
     assert_eq!(rested.journal().await, rested.asleep);
 
-    let left = resets_at_ms - now_ms().unwrap() + 1_000;
-    tokio::time::sleep(std::time::Duration::from_millis(left.max(0) as u64)).await;
+    fill_window(&rested, (now_ms().unwrap() / 1000 - 60) * 1000);
+    // Until the reset the waiting child is not looked at, also with a reading
+    // that would let its lead start.
+    deliveries.minutes_later(8);
+    tick(state, &mut deliveries).await.unwrap();
+    assert_eq!(rested.launcher.requests().len(), 1, "before the reset");
+    deliveries.minutes_later(2);
     for _ in 0..2 {
         tick(state, &mut deliveries).await.unwrap();
     }

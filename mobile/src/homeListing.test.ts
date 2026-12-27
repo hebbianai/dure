@@ -3,6 +3,7 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { describe, expect, it, vi } from "vitest";
 import { agentWay, createHomeListing, leadingTalk, type StartedTalk, startedTalk } from "./homeListing";
 import type { HomeRow } from "./homeProjection";
+import type { NewResult } from "./newAgent";
 import { personalCommands } from "./personalCommands";
 import { placeId } from "./personalPlaces";
 import { watchCommands } from "./watchCommands";
@@ -57,6 +58,41 @@ it.each(["same", "other"])("reads a server again after open while the %s server 
 	}
 });
 
+it.each([
+	["opens a kept start's conversation through its agent once newer ones crowd it out (#4311)", { result: { conversation: "cnv-old", principal: "prn-agent" } }, true],
+	["says that a started conversation can't be opened when its agent can't either", { failed: "unavailable" as const }, false],
+])("%s", async (_name, opened, found) => {
+	const id = "hub-1";
+	vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+	vi.spyOn(personalCommands, "hubPersonalQuery").mockResolvedValue({
+		result: { answer: { answer: "recent", with: { organizationId: "org", items: [] } } },
+	});
+	const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue(opened);
+	const hub = { hubId: id, hubLabel: "Laptop", personal: true as const, reachable: true, sessions: [], boxes: [] };
+	const home = createHomeListing(() => ({
+		hubs: [{ id, box_label: "Laptop", endpoint: "", relay_offered: true }],
+		hubSessions: { [id]: hub }, hubErrors: {}, hubLayouts: {}, serverListings: {}, servers: [],
+	}), vi.fn());
+	const result = {
+		receipt: { state: "prompt_delivery_uncertain", plan: { agentId: "agent-1", request: { agentName: "Build" } } },
+		conversation: { conversation: "cnv-old", seq: 3 },
+	} as unknown as NewResult;
+	try {
+		const started = home.started(id, result);
+		if (found)
+			await expect(started).resolves.toMatchObject({
+				key: recentKey(id, "cnv-old"),
+				source: { id, label: "Laptop" },
+				row: { conversation: "cnv-old", with: [{ agentId: "agent-1", name: "Build" }] },
+			});
+		else await expect(started).rejects.toThrow("could not be read yet");
+		expect(command).toHaveBeenCalledExactlyOnceWith(id, { do: "open", agentId: "agent-1" });
+	} finally {
+		home.dispose();
+		vi.restoreAllMocks();
+	}
+});
+
 /** An agent as home lists it. */
 const listed = (name: string, ready = true, displayState = "working") =>
 	({
@@ -90,6 +126,14 @@ describe("the way from a conversation to its agent", () => {
 		expect(open).toHaveBeenCalledTimes(1);
 		expect(agentWay([listed("login", false, "exited")], "agent-login", open).open).toBeUndefined();
 		expect(agentWay([], "agent-login", open)).toEqual({});
+	});
+
+	it("passes the working turn only until the agent finishes, even with a stale display state", () => {
+		const works = { workingSinceMs: 42, progressUnconfirmed: true, programReport: "Building" } as const;
+		const view = { ...listed("login"), ...works };
+		expect(agentWay([view], "agent-login", vi.fn()).works).toEqual(works);
+		expect(agentWay([{ ...view, displayState: "waiting" }], "agent-login", vi.fn()).works).toBeUndefined();
+		expect(agentWay([{ ...view, need: { reason: "unexpected_exit" } }], "agent-login", vi.fn()).works).toBeUndefined();
 	});
 
 	it("tells whether the agent works now, as its row's mark says", () => {

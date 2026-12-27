@@ -68,6 +68,48 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
     )
 }
 
+/// The code of a steer that left Dure and got no answer, as the bridge of
+/// a local provider names it.
+pub(crate) const STEER_UNANSWERED: &str = "steer_unanswered";
+
+/// The error of a steer that left Dure and got no answer: its provider may
+/// have taken it. [`Unanswered`] says what it is recorded as.
+pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
+    AgentProviderCommandErrorV1::new(
+        STEER_UNANSWERED,
+        format!("{provider} did not confirm delivery."),
+    )
+}
+
+/// What a steer that got no answer is recorded as (#4301).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Unanswered {
+    /// Unconfirmed: the store queues no copy and nothing sends it again by
+    /// itself. Whoever sent the message is shown that it may not have
+    /// arrived, and decides.
+    Unconfirmed,
+    /// A refusal, so the input is queued again. Nobody would send Dure's own
+    /// input again, nor one that waited in the queue after its sender was
+    /// answered.
+    Refused,
+}
+
+impl Unanswered {
+    fn records(self, error: AgentProviderCommandErrorV1) -> AgentProviderCommandErrorV1 {
+        if self == Self::Unconfirmed && error.code == STEER_UNANSWERED {
+            AgentProviderCommandErrorV1::new(
+                dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                format!(
+                    "{} Check the conversation before sending again.",
+                    error.detail
+                ),
+            )
+        } else {
+            error
+        }
+    }
+}
+
 pub type AgentProviderCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, AgentProviderCommandErrorV1>> + Send + 'a>>;
 
@@ -684,8 +726,11 @@ where
                 )
                 .await?
         {
+            let intent = prepared.intent.clone();
+            // Its sender was answered when it was queued, so nobody waits
+            // for this steer.
             return self
-                .execute_prepared_steer(provider, &prepared.intent.clone(), prepared)
+                .execute_prepared_steer(provider, &intent, prepared, Unanswered::Refused)
                 .await
                 .map(Some);
         }
@@ -833,7 +878,8 @@ where
             .store
             .record_agent_steer_intent_from(intent, origin, notice)
             .await?;
-        self.execute_prepared_steer(provider, intent, prepared)
+        // Someone sent this message and is shown what became of it.
+        self.execute_prepared_steer(provider, intent, prepared, Unanswered::Unconfirmed)
             .await
     }
 
@@ -857,7 +903,8 @@ where
             .store
             .record_agent_background_steer_intent_from(intent, notice)
             .await?;
-        self.execute_prepared_steer(provider, intent, prepared)
+        // Dure's own input: nobody would send it again.
+        self.execute_prepared_steer(provider, intent, prepared, Unanswered::Refused)
             .await
     }
 
@@ -866,6 +913,7 @@ where
         provider: &P,
         intent: &AgentStartTurnIntentV1,
         prepared: AgentTurnEffectReceiptV1,
+        unanswered: Unanswered,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -896,6 +944,7 @@ where
                 })
                 .await?),
             Err(error) => {
+                let error = unanswered.records(error);
                 self.store
                     .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
                         schema_version: intent.schema_version,
