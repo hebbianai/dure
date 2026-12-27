@@ -8535,6 +8535,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
                     assert_eq!(identity.conversation_id, "conversation-after-noop-output");
                     saw_identity = true;
                 }
+                other if is_session_projection(&other) => {}
                 other => panic!("structured attach received an unexpected control: {other:?}"),
             },
             Err(error) => {
@@ -8656,6 +8657,7 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         match live_surface.read_delivery_record().unwrap() {
             hmux_client::ConnectionRecord::Control(body) => match *body {
                 FrameBody::ProviderConversationIdentity(identity) => break identity,
+                other if is_session_projection(&other) => {}
                 other => {
                     panic!("structured attach received an unexpected control record: {other:?}")
                 }

@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      published-host-tools:
+        description: List the SSH host programs, which the app then downloads from its release, instead of carrying them; only a release does
+        required: false
+        default: false
+        type: boolean
       release-dependencies:
         description: Start from the compiled dependencies the last release of main kept, and keep this build's; only a release of main does
         required: false
@@ -226,6 +231,7 @@ jobs:
           DURE_TELEMETRY_KEY: ${{ inputs.telemetry && vars.DURE_TELEMETRY_KEY || '' }}
           TAURI_CONFIG_FILE: ${{ inputs.tauri-config }}
           REQUIRE_TELEMETRY: ${{ inputs.telemetry && 'true' || 'false' }}
+          PUBLISHED_HOST_TOOLS: ${{ inputs.published-host-tools && 'true' || 'false' }}
         run: |
           if [ "$REQUIRE_TELEMETRY" = true ] && [ -z "$DURE_TELEMETRY_KEY" ]; then
             echo 'DURE_TELEMETRY_KEY is required for an official build'
@@ -234,6 +240,12 @@ jobs:
           [ -n "$DURE_TELEMETRY_KEY" ] || unset DURE_TELEMETRY_KEY
           set -- --bundles appimage,deb
           if [ -n "$TAURI_CONFIG_FILE" ]; then set -- --config "$TAURI_CONFIG_FILE" "$@"; fi
+          # The macOS build publishes the programs' archives (#4117). An earlier
+          # source carries the programs itself.
+          if [ "$PUBLISHED_HOST_TOOLS" = true ] && [ -f src-tauri/tauri.host-tools.conf.json ]; then
+            node scripts/host-tools.mjs pack
+            set -- --config src-tauri/tauri.host-tools.conf.json "$@"
+          fi
           corepack pnpm tauri build "$@"
       # linuxdeploy rewrites every ELF file in the AppDir, which breaks the
       # static Hmux executables; put their exact bytes back. Add the Dure CLI

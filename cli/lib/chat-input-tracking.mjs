@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
-  INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput,
+  INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput, unconfirmedTurn,
 } from "./chat-input.mjs";
 import { queuedForTurn, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -138,6 +138,7 @@ export function chatInputObserver(tracking, {
       return report("queued", await queueWait({ backend, deadlineMs, signal }));
     }
     if (found.kind === "queued" && receipt?.state === "canceled") return report("dropped", { reason: "queue_canceled" });
+    if (unconfirmedTurn(found)) return report("uncertain");
     if (found.kind === "turn" && receipt?.state === "failed") {
       return report("dropped", { reason: "provider_refused", detail: providerFailure(receipt.providerReceipt) });
     }
