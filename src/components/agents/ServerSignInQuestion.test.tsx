@@ -28,24 +28,29 @@ const target = {
 	account: { id: "acc-work", provider: "claude" as const, name: "Work", dir: "/accounts/claude-work" },
 	cwd: "/srv/repo",
 };
-const refusal = new ServerSignInNeededError("Work", "build-box").message;
-const startSession = vi.fn(async () => true);
+const refusal = new ServerSignInNeededError("Work", "build-box");
+const start = vi.fn(async () => {});
 
-const show = (error = refusal) =>
+/** A pane whose agent was started once, and refused with `failure`. */
+const show = async (failure: Error = refusal) => {
+	start.mockRejectedValueOnce(failure);
 	render(
 		<StructuredTerminalRecoveryStatus
 			paneId="agent:asks"
-			error={error}
+			error="session_exited"
 			attachRecovery={{
 				intent: "resume",
+				remote: true,
 				ownerKey: "fixture-runtime",
 				context: "pane=agent:asks",
-				resume: async () => {},
-				startSession,
+				resume: start,
 				askServerSignIn: askServerSignIn(target),
 			}}
 		/>,
 	);
+	await press(button(t("terminal.recovery.resume")));
+	start.mockClear();
+};
 const button = (name: string) => screen.getByRole("button", { name });
 const signIn = () => button(t("agents.serverSignIn.signIn", { host: "build-box" }));
 const copy = () => button(t("agents.serverSignIn.copy"));
@@ -53,14 +58,14 @@ const press = (control: HTMLElement) => act(async () => control.click());
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	startSession.mockResolvedValue(true);
+	start.mockResolvedValue(undefined);
 	mocks.prepareLogin.mockResolvedValue({ commandLine: "claude auth login", signedIn: false });
 	mocks.share.mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
-it("asks where the agent was to appear, and copies nothing by itself", () => {
-	show();
+it("asks where the agent was to appear, and copies nothing by itself", async () => {
+	await show();
 	expect(screen.getByText(t("agents.serverSignIn.question", { account: "Work", host: "build-box" }))).toBeTruthy();
 	expect(screen.getByText(t("agents.serverSignIn.shared"))).toBeTruthy();
 	expect(screen.getAllByRole("button")).toEqual([signIn(), copy()]);
@@ -68,50 +73,48 @@ it("asks where the agent was to appear, and copies nothing by itself", () => {
 	expect(mocks.prepareLogin).not.toHaveBeenCalled();
 });
 
-it("offers other agents no pane action that answers for the person", () => {
-	show();
-	const names = paneActionSnapshot("agent:asks")?.actions ?? [];
-	expect(names).not.toContain(t("agents.serverSignIn.copy"));
-	expect(names).not.toContain(t("agents.serverSignIn.signIn", { host: "build-box" }));
+it("offers other agents no pane action that answers for the person", async () => {
+	await show();
+	expect(paneActionSnapshot("agent:asks")?.actions).toEqual(["resume"]);
 });
 
 it("signs in on the server and starts once that is done", async () => {
-	show();
+	await show();
 	await press(signIn());
 	expect(mocks.prepareLogin).toHaveBeenCalledExactlyOnceWith(target);
 	const [request] = mocks.open.mock.calls[0];
 	expect(request.action).toEqual({ kind: "host_terminal", host: target.host, commandLine: "claude auth login" });
-	expect(startSession).not.toHaveBeenCalled();
+	expect(start).not.toHaveBeenCalled();
 	await act(async () => request.onSignedIn());
-	expect(startSession).toHaveBeenCalledOnce();
+	expect(start).toHaveBeenCalledOnce();
 	expect(mocks.share).not.toHaveBeenCalled();
 });
 
 it("just starts when somebody signed in there meanwhile", async () => {
 	mocks.prepareLogin.mockResolvedValue({ commandLine: "claude auth login", signedIn: true });
-	show();
+	await show();
 	await press(signIn());
 	expect(mocks.open).not.toHaveBeenCalled();
-	expect(startSession).toHaveBeenCalledOnce();
+	expect(start).toHaveBeenCalledOnce();
 });
 
 it("copies when that is chosen, then starts", async () => {
-	show();
+	await show();
 	await press(copy());
 	expect(mocks.share).toHaveBeenCalledExactlyOnceWith(target);
-	expect(startSession).toHaveBeenCalledOnce();
+	expect(start).toHaveBeenCalledOnce();
 });
 
 it("says why a copy failed, starts nothing and still asks", async () => {
 	mocks.share.mockRejectedValue(new Error("Permission denied"));
-	show();
+	await show();
 	await press(copy());
 	expect(mocks.showErrorToast).toHaveBeenCalledWith("Permission denied");
-	expect(startSession).not.toHaveBeenCalled();
+	expect(start).not.toHaveBeenCalled();
 	expect((copy() as HTMLButtonElement).disabled).toBe(false);
 });
 
-it("asks nothing after any other failure", () => {
-	show("Permission denied (publickey)");
+it("asks nothing after any other failure", async () => {
+	await show(new Error("Permission denied (publickey)"));
 	expect(screen.queryByText(t("agents.serverSignIn.shared"))).toBeNull();
 });

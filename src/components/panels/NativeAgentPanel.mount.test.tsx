@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
@@ -789,10 +790,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it.each([
-		["remote_credential_unavailable: remote profile has no credential", true],
-		["SSH connection closed", false],
-	])("hands an explicit remote start to login only for missing auth (%s)", async (message, needsLogin) => {
+	it("gives a refused remote start the question about its server sign-in, and opens no login itself", async () => {
 		const account = {
 			id: "account-remote", provider: "codex" as const,
 			name: "Remote account", dir: "/credentials/codex-remote",
@@ -809,7 +807,7 @@ describe("NativeAgentPanel mount", () => {
 			id: agent.projectId, name: "Remote project", path: agent.worktreePath,
 			kind: "ssh", sshHostId: "host-1", isRepo: false,
 		};
-		const failure = new Error(message);
+		const failure = new ServerSignInNeededError("Remote account", "Remote");
 		mocks.recoverExitedConversation.mockRejectedValueOnce(failure);
 		render(
 			<NativeAgentPanel
@@ -827,15 +825,15 @@ describe("NativeAgentPanel mount", () => {
 		await act(async () => {
 			await expect(action.resume()).rejects.toBe(failure);
 		});
-		if (needsLogin) expect(mocks.openRemoteLogin).toHaveBeenCalledWith(account);
-		else expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
+		expect(action.askServerSignIn).toBeTypeOf("function");
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 		expect(mocks.recoverExitedConversation).toHaveBeenCalledOnce();
 		await act(async () => { await action.resume(); });
 		expect(mocks.recoverExitedConversation).toHaveBeenLastCalledWith({
 			agentId: agent.id, panelId: `agent:${agent.id}`, target: { kind: "fresh" },
 		});
 		expect(mocks.recoverExitedConversation).toHaveBeenCalledTimes(2);
-		expect(mocks.openRemoteLogin).toHaveBeenCalledTimes(needsLogin ? 1 : 0);
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 	});
 
 	afterEach(() => {
@@ -921,15 +919,13 @@ describe("NativeAgentPanel mount", () => {
 		});
 	});
 
-	it("opens the Host sign-in when that start finds no credential there", async () => {
+	it("leaves that start's missing server sign-in for the pane to ask about", async () => {
 		const created = mountedAgent(1);
 		const agent = {
 			...created, provider: "codex" as const, credentialId: "account-remote",
 		};
-		const account = renderRemoteAgent(agent);
-		const required = new Error(
-			"remote_credential_unavailable: remote profile has no credential",
-		);
+		renderRemoteAgent(agent);
+		const required = new ServerSignInNeededError("Remote account", "Remote");
 		mocks.ensureRemote.mockRejectedValueOnce(required);
 
 		await act(async () => {
@@ -937,7 +933,8 @@ describe("NativeAgentPanel mount", () => {
 				mocks.terminalAttachRecovery?.startSession?.(),
 			).rejects.toBe(required);
 		});
-		expect(mocks.openRemoteLogin).toHaveBeenCalledExactlyOnceWith(account);
+		expect(mocks.terminalAttachRecovery?.askServerSignIn).toBeTypeOf("function");
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 	});
 
 	it.each([
