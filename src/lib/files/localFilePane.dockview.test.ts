@@ -72,6 +72,14 @@ describe("local file pane transaction", () => {
 		expect(useStore.getState().activeSpaceId).toBe("review");
 	});
 
+	it("saves the pane at once, for a window without the focus", async () => {
+		fixture();
+		const { panelId } = await openLocalFilePane("review", "/reports/a.md");
+		expect(useStore.getState().layouts.review).toMatchObject({
+			panels: { [panelId]: { params: { path: "/reports/a.md" } } },
+		});
+	});
+
 	it("never substitutes the same path from an SSH pane or another Space", async () => {
 		const api = fixture();
 		const other = fixture("other");

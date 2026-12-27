@@ -74,7 +74,13 @@ const occurrence = {
   createdAtMs: 1700000040000,
   updatedAtMs: 1700000040001,
 };
-if (request.operation === "schedule.inspect") occurrence.run = {
+const progress = request.expected.requiredCapabilities.includes("schedule.progress_v1");
+if (progress) {
+  schedule.enabled = false;
+  schedule.autoPause = { reason: "sign_in", atMs: 1700000640000 };
+  occurrence.blockedReason = "sign_in";
+}
+if (!progress && request.operation === "schedule.inspect") occurrence.run = {
   runId: "run-fixture", taskId: "task-fixture", dispatchId: "dispatch-fixture",
   generation: 1, workspaceId: "workspace-fixture", completed: true,
 };
@@ -91,7 +97,7 @@ const result = request.operation === "agent_spawn.list"
     : request.operation === "schedule.run_once"
       ? { schemaVersion: 1, occurrence }
       : request.operation === "schedule.inspect"
-        ? { schemaVersion: 1, occurrence, resultMarkdown: "Retained daily review report." }
+        ? { schemaVersion: 1, occurrence, resultMarkdown: progress ? null : "Retained daily review report." }
         : { schemaVersion: 1, schedule };
 process.stdout.write(JSON.stringify({
   schemaVersion: 1,
@@ -172,6 +178,115 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure schedule", () => {
+  it("advertises the opt-in progress fields to a current schedule reader", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));
+    expect(manifest.identity.capabilities).toContain("schedule.progress_v1");
+  });
+
+  it.each([
+    ["no_turn", "no turn started within 10 minutes"],
+    ["sign_in", "sign-in required"],
+    ["usage_limit", "provider usage limit reached"],
+    ["question", "provider waiting for an answer or approval"],
+    ["folder_trust", "folder trust required"],
+    ["start_failed", "agent failed to start"],
+  ])("explains %s on the occurrence line", (blockedReason, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it.each([
+    ["start_failed", "hmux_managed_runtime_failed", "Start failed: hmux_managed_runtime_failed; inspect with dure runs show spawn-1"],
+    ["sign_in", "codex_app_server_credential_unavailable", "the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again"],
+    ["folder_trust", "agent_spawn_folder_not_trusted", "Not started: the person didn't trust its folder in Dure"],
+    ["folder_trust", "schedule_skipped_folder_question", "Skipped: an earlier run was waiting for the person's answer about its folder"],
+  ])("keeps the recovery advice for %s (%s)", (blockedReason, errorCode, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "failed", operationId: "spawn-1", blockedReason, errorCode };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it.each([
+    ["no_turn", "none", "no turn started within 10 minutes"],
+    ["usage_limit", "error", "provider usage limit reached"],
+  ])("keeps the Chat inspection command for %s", (blockedReason, attention, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", operationId: "spawn-1", blockedReason,
+      runtime: { state: "unavailable", errorCode: "schedule_runtime_not_native", conversation: { activity: "waiting", attention } } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe(`run — Blocked: ${words}; inspect with dure runs show spawn-1`);
+  });
+
+  it.each(["unknown", "a_later_reason", "constructor"])("still lists schedules and runs for the reason %s", async (reason) => {
+    const ask = (action) => collectScheduleCommand({
+      action,
+      backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["schedule.progress_v1"] } } },
+      requestBackend: async () => ({ backend: { id: "local" }, result: action === "list"
+        ? { schemaVersion: 1, complete: true, schedules: [{ schemaVersion: 1, scheduleId: "daily", revision: 2, name: "Daily",
+          enabled: false, expression: "0 9 * * *", timezone: "UTC", createdAtMs: 1, updatedAtMs: 2, autoPause: { reason, atMs: 2 },
+          runTemplate: { projectId: "dure", providerId: "codex", prompt: "Review", permissionMode: "default" } }] }
+        : { schemaVersion: 1, occurrences: [{ schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1, trigger: { kind: "manual" },
+          idempotencyKey: "run", launchState: "started", operationId: "spawn", createdAtMs: 1, updatedAtMs: 1, blockedReason: reason }] } }),
+    });
+    expect(formatScheduleCommand(await ask("list"))).toContain("made no progress (reason unknown to this version of Dure). Off since");
+    expect(formatScheduleCommand(await ask("occurrences"))).toContain("Blocked: reason unknown to this version of Dure");
+  });
+
+  it("names the usage limit behind a terminal input dialog", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "usage_limit",
+      runtime: { state: "observed", attention: "input_required" } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe("run — Blocked: provider usage limit reached. Waiting for input; awaiting report");
+  });
+
+  it("keeps the question on a blocked run", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "question",
+      runtime: { state: "observed", attention: "approval_required" } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe("run — Blocked: Waiting for approval; awaiting report");
+  });
+
+  it.each(["help", "README.md", "skills/dure/GUIDE.md"])("explains automatic pauses in %s", (source) => {
+    const text = (source === "help"
+      ? spawnSync(process.execPath, [cliPath, "schedule", "--help"], { encoding: "utf8" }).stdout
+      : readFileSync(new URL(`../cli/${source}`, import.meta.url), "utf8")).replace(/\s+/gu, " ");
+    expect(text).toContain("three timed runs in a row");
+    expect(text).toContain("10 minutes");
+    expect(text).toContain("before its first turn");
+    expect(text).toContain("even after a turn");
+    expect(text).toContain("doesn't report turns to Dure");
+    expect(text).toContain("counts only if it fails to start or waits for folder trust");
+    expect(text).toContain("the waiting run starts");
+    expect(text).toContain("the schedule stays off");
+    expect(text).toContain("dure schedule set ID --enabled --expected-revision N");
+  });
+
+  it.each([
+    ["list", [], "schedules"],
+    ["show", ["morning-triage"], "schedule"],
+    ["runs", ["morning-triage"], "occurrences"],
+    ["inspect", ["schedule-run-fixture"], "occurrence"],
+  ])("explains a blocked schedule in %s and its JSON", (command, args, key) => {
+    const fixture = installRemoteFixture({ capabilities: ["schedule.progress_v1"] });
+    const read = (...flags) => {
+      const result = spawnSync(process.execPath, [cliPath, "schedule", command, ...args, "--backend", "remote", ...flags], {
+        encoding: "utf8",
+        env: { ...process.env, DURE_APP_CHANNEL: "stable", DURE_HOME: fixture.root,
+          DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const text = read();
+    const report = JSON.parse(read("--json"))[key];
+    const item = Array.isArray(report) ? report[0] : report;
+    if (key.startsWith("schedule")) {
+      expect(text.split("\n")).toContain("morning-triage paused itself after 3 runs made no progress (sign-in required). Off since 2023-11-14T22:24:00.000Z. Resume with dure schedule set morning-triage --expected-revision 1 --enabled --backend remote");
+      expect(item).toMatchObject({ enabled: false, autoPause: { reason: "sign_in", atMs: 1700000640000 } });
+    } else {
+      expect(text).toContain("Blocked: sign-in required");
+      expect(item).toMatchObject({ launchState: "started", blockedReason: "sign_in" });
+    }
+  });
+
   it.each([false, true])("negotiates optional runtime observation without changing older requests (%s)", async (capable) => {
     let request;
     const report = await collectScheduleCommand({

@@ -361,6 +361,57 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
+async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_undecided() {
+    let rows = Rows::read();
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps::record()
+        .await
+        .iter()
+        .take_while(|step| step.to <= 105)
+    {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 105);
+    builder.connection.close().await.unwrap();
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 105 && step.to == 106 && !step.rebuilds)
+    );
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM schedule_occurrences JOIN schedules USING (schedule_id)
+         WHERE progress_json IS NULL AND auto_pause_json IS NULL AND progress_since_revision IS NULL
+         ORDER BY scheduled_for_ms",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(states, ["pending", "started", "failed"]);
+    // Make the migrated rows visible to a live scheduler without issuing
+    // a new revision that would itself reset the count.
+    sqlx::query("UPDATE schedules SET deleted_at_ms = NULL, enabled = 1")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let id = dure_app::ScheduleIdV1::new("schedules.schedule_id").unwrap();
+    assert!(
+        store
+            .schedule_progress_window(&id, 1700001000000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store.close().await;
+}
+
+#[tokio::test]
 async fn active_turn_reads_a_store_migrated_from_v89() {
     let rows = Rows::read();
     let steps = steps::record().await;
