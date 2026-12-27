@@ -35,6 +35,56 @@ fn window(used_percent: f64, resets_at_s: Option<i64>, captured_at_s: i64) -> Us
 }
 
 #[test]
+fn account_switch_windows_match_launch_limits() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../testdata/account-switch-limit.json")).unwrap();
+    for row in cases {
+        let home = tempfile::tempdir().unwrap();
+        let provider = row["provider"].as_str().unwrap();
+        let cache = if provider == "codex" {
+            CODEX_USAGE_CHECK
+        } else {
+            CLAUDE_USAGE_CHECK
+        };
+        let reset = NOW_S + 3600;
+        write(
+            &home.path().join(cache),
+            &json!({"schemaVersion": 1, "snapshots": [{
+                "credentialId": "work", "capturedAt": NOW_S, "attemptedAt": NOW_S,
+                "rateLimits": [{"limitId": "codex", "usedPercent": row["fiveHour"],
+                    "resetsAt": reset - 1, "usedPercentWeekly": row["weekly"],
+                    "weeklyResetsAt": reset, "credits": {"balance": row["balance"].to_string()}}],
+                "windows": [
+                    {"kind": "weekly", "usedPercent": row["weekly"], "resetsAt": reset},
+                    {"kind": "modelWeekly", "model": "Opus", "usedPercent": row["opus"], "resetsAt": reset}
+                ]
+            }]}),
+        );
+        let login = observe(
+            provider,
+            &ProviderLoginLocationV1 {
+                application_home: home.path(),
+                platform_home: home.path(),
+                profile_directory: None,
+                reference_ids: &["work".into()],
+            },
+            NOW_MS,
+        );
+        let limit = json!(login.launch_limit(row["model"].as_str(), NOW_MS));
+        assert_eq!(limit["window"], row["window"], "{row}");
+        assert_eq!(limit["scope"], row["scope"], "{row}");
+        if !limit.is_null() {
+            let at = if row["window"] == "5h" {
+                reset - 1
+            } else {
+                reset
+            };
+            assert_eq!(limit["resetsAtMs"], at * 1000, "{row}");
+        }
+    }
+}
+
+#[test]
 fn claude_reads_the_profile_cache_and_its_own_account() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();

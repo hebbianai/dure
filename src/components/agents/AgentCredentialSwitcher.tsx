@@ -44,6 +44,7 @@ import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 interface AgentCredentialSwitcherProps {
 	agentId?: string;
+	model?: string | null;
 	provider: Provider;
 	accounts: readonly AccountChoice[];
 	currentAccount?: AccountChoice;
@@ -102,6 +103,7 @@ interface AgentCredentialSwitcherProps {
 
 export function AgentCredentialSwitcher({
 	agentId,
+	model,
 	provider,
 	accounts,
 	currentAccount,
@@ -214,6 +216,7 @@ export function AgentCredentialSwitcher({
 			open={open}
 			onOpenChange={setOpen}
 			provider={provider}
+			model={model ?? null}
 			accounts={accounts}
 			currentAccountId={selectedAccountId}
 			pendingAccountId={

@@ -9,8 +9,8 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { formatLastTurnFailure, landedTurnFailure, readLastTurnFailure } from "./last-turn-failure.mjs";
 import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
-import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
-  selectRegisteredAccount } from "./registered-account-profiles.mjs";
+import { registeredAccountLabel } from "./registered-account-profiles.mjs";
+import { readSwitchTarget, switchLimitMessage } from "./run-account-target.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
 import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
@@ -25,7 +25,6 @@ import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-rea
 import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
 import { isSourceBusyRefusal, isSourceRetained, keptSourceSteps, lookUntilIdle, ownLoginComesBack, refusalLabel,
   ownLoginPending, parkedCheckWords, targetCheckWords,
@@ -109,7 +108,7 @@ async function keepCurrentLogin({ base, pending, stay, cancels, account, account
  * agreement to what the preview's `sharesConversations` says. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
-  onlyIfEnded = false, shareConversations = false, stay, signal = whenIdle?.signal, startedOver,
+  onlyIfEnded = false, shareConversations = false, anyway = false, stay, signal = whenIdle?.signal, startedOver,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -149,23 +148,9 @@ export async function collectRunAccountSwitch({
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
       : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
   }
-  let profile;
-  let accountLabel;
-  // Moving to the provider's own login names no account, but may change the
-  // one the Agent leaves.
-  const profiles = requested === "default" && !PROVIDERS[run.providerId]?.accountsThroughDure ? []
-    : await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
-  if (!profiles) {
-    return failure("account_switch_profiles_invalid", "The backend returned invalid credential profile handles.");
-  }
-  if (requested !== "default") {
-    profile = selectRegisteredAccount(profiles, requested);
-    if (!profile) {
-      return failure("account_switch_account_unavailable", registeredAccountUnavailableMessage({
-        providerId: run.providerId, account: requested, profiles, backendId: backend.profile.id }));
-    }
-    accountLabel = registeredAccountLabel(profiles, profile);
-  }
+  const { profiles, profile, accountLabel, error: targetError } = await readSwitchTarget({
+    providerId: run.providerId, requested, backend, requestBackend });
+  if (targetError) return failure(targetError.code, targetError.message);
   const account = profile?.referenceId ?? requested;
   const credentialGeneration = profile?.credentialGeneration;
   const selected = agentExecutionProfile(account, credentialGeneration);
@@ -239,6 +224,12 @@ export async function collectRunAccountSwitch({
   // else waits for it is not this command's to replace.
   const waits = Boolean(whenIdle) && confirmRestart && !closed && !pending &&
     !sameAgentExecutionProfile(sourceProfile, selected);
+  if (profile && !anyway && !waits && !onlyIfEnded && sourceProfile?.reference_id !== account &&
+      sourceProfile?.credential_generation !== credentialGeneration) {
+    const message = await switchLimitMessage({ profile, accountLabel, providerId: run.providerId,
+      model: pending?.sourceLaunchSelection.model ?? launch?.model, backend, requestBackend });
+    if (message) return { ...failure("account_switch_limit_reached", message), account };
+  }
   // The exact command of one switch request; only it repeats that request.
   // A switch the backend may keep is asked for again by the command that
   // waits: it reads what waits there and replaces exactly that.
@@ -277,7 +268,7 @@ export async function collectRunAccountSwitch({
     return lastTurnFailure ? { lastTurnFailure } : {};
   };
   let undone = await failedTurn();
-  if (!confirmRestart) return { ...prepared, ...undone, ...(held ? { atRest: held } : {}) };
+  if (!confirmRestart) return { ...prepared, ...(anyway && { anyway }), ...undone, ...(held ? { atRest: held } : {}) };
   if (whenIdle && await callerIsSource(observation, { environment: whenIdle.environment, backend, requestBackend })) {
     return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
       "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
@@ -546,7 +537,7 @@ export async function collectRunAccountSwitch({
       const again = await read();
       if (again.ok && again.result.state === "stable" && !signal?.aborted) {
         return collectRunAccountSwitch({ run, observation: again.result, account: requested, confirmRestart, backend,
-          requestBackend, native, shareConversations, signal, whenIdle, startedOver: { startedAt, tries } });
+          requestBackend, native, shareConversations, anyway, signal, whenIdle, startedOver: { startedAt, tries } });
       }
     }
     const guided = withSwitchTargetGuidance(report.error, accountLabel ?? account) ??
@@ -770,7 +761,8 @@ const triesAgainAtOnce = (error) => (isSourceRetained(error) && !isSourceBusyRef
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
-  preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
+  preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report),
+    ...(report.anyway ? ["--anyway"] : []))}`,
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
   not_agreed: (report, reference, account) => [
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
@@ -859,6 +851,7 @@ export function formatAccountSwitchWaiting(event, reference) {
 }
 
 export function formatRunAccountSwitch(report, reference) {
+  if (report.error?.code === "account_switch_limit_reached") return report.error.message;
   const account = report.accountLabel ?? report.account;
   if (report.cancels) {
     const preview = report.state === "preview";

@@ -1,5 +1,6 @@
 import { Titled } from "@/components/ui/tooltip";
 import { currentLang, t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
 import {
 	type AccountUsageMeter,
 	tightestSeparateLimit,
@@ -64,15 +65,24 @@ export function accountMenuLimit(
 	const note = meter.unchecked
 		? { note: uncheckedUsageNote(meter.unchecked, nowSec, language) }
 		: {};
+	const { full } = meter;
+	const warning = full && [
+		full.window === "5h" ? t("usage.window.fiveHour") : t("usage.window.weekly"),
+		full.scope,
+		t("usage.limit.fullUntil", { time: momentLabel(full.resetsAtMs, nowSec * 1000) }),
+	].filter(Boolean).join(" · ");
 	const tightest = tightestQuotaLine(meter, fallbackName);
-	if (tightest) return { pct: null, reset: tightest, ...note };
+	if (tightest) return { pct: null, reset: warning ?? tightest, ...note };
 	const lines = accountLimitLines(meter, fallbackName, nowSec, language);
 	return {
 		pct: meter.pct,
 		reset:
+			(!full?.scope ? warning : undefined) ??
 			lines.generalReset?.label ??
 			usageResetLabel(usageDurationLabel(meter.resetLabel)),
-		separate: lines.separate,
+		separate: lines.separate.map((line) =>
+			warning && line.id === `model:${full?.scope}` ? { ...line, label: warning } : line,
+		),
 		...note,
 	};
 }

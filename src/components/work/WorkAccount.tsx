@@ -15,11 +15,12 @@ import type { AccountProfile, Agent } from "@/types";
 
 interface WorkAccountProps {
 	agent: Agent;
+	model?: string | null;
 	suggestion?: LaunchAccountNotice["suggestion"];
 }
 
 /** Only a host without a backend needs its pane's sign-in terminal. */
-export function WorkAccount({ agent, suggestion }: WorkAccountProps) {
+export function WorkAccount({ agent, model, suggestion }: WorkAccountProps) {
 	const signsInOnItsHost =
 		isHmuxPaneBinding(agent.runtimeBinding) &&
 		agent.runtimeBinding.source === "ssh" &&
@@ -27,7 +28,7 @@ export function WorkAccount({ agent, suggestion }: WorkAccountProps) {
 	return signsInOnItsHost ? (
 		suggestion ? null : <AccountName agent={agent} />
 	) : (
-		<AccountSwitch agent={agent} suggestion={suggestion} />
+		<AccountSwitch agent={agent} model={model} suggestion={suggestion} />
 	);
 }
 
@@ -35,7 +36,7 @@ function AccountName({ agent }: { agent: Agent }) {
 	return useAgentAccountName(agent) ?? t("common.default");
 }
 
-function AccountSwitch({ agent, suggestion }: WorkAccountProps) {
+function AccountSwitch({ agent, model, suggestion }: WorkAccountProps) {
 	const profile = agentManagerBackendProfileId(agent);
 	const [transitioning, setTransitioning] = useState(false);
 	const moves = useMemo(() => agentCredentialPort(agent.id, profile), [agent.id, profile]);
@@ -65,7 +66,7 @@ function AccountSwitch({ agent, suggestion }: WorkAccountProps) {
 	return (
 		<>
 			{account.confirmation ?? (
-				<AgentCredentialSwitcher {...account.switcher} variant="value" suggestion={suggestion} />
+				<AgentCredentialSwitcher {...account.switcher} model={model} variant="value" suggestion={suggestion} />
 			)}
 			{account.dialog}
 		</>

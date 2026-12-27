@@ -1,0 +1,12 @@
+[
+  { "name": "full week, no selected model", "provider": "codex", "weekly": 100, "window": "weekly" },
+  { "name": "full five hours", "provider": "codex", "fiveHour": 100, "window": "5h" },
+  { "name": "the last reset wins", "provider": "codex", "fiveHour": 100, "weekly": 100, "window": "weekly" },
+  { "name": "purchased credits", "provider": "codex", "weekly": 100, "balance": 2 },
+  { "name": "only Opus is full", "provider": "claude", "weekly": 26, "opus": 100, "model": "claude-opus-4-1", "window": "weekly", "scope": "Opus" },
+  { "name": "family and context suffix", "provider": "claude", "opus": 100, "model": "OPUS[1m]", "window": "weekly", "scope": "Opus" },
+  { "name": "another model", "provider": "claude", "opus": 100, "model": "sonnet" },
+  { "name": "a different family", "provider": "claude", "opus": 100, "model": "opuses" },
+  { "name": "provider chooses", "provider": "claude", "opus": 100 },
+  { "name": "room", "provider": "claude", "opus": 99.9, "model": "opus" }
+]

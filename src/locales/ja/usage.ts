@@ -63,6 +63,7 @@ export const usage: Record<string, string> = {
 	"usage.collector.installFailed": "コレクターのインストールに失敗しました",
 	"usage.collector.installedNotice": "コレクターがインストールされました — 次回の Claude 応答から % が収集されます",
 	"usage.collector.missingPct": "上限%はローカルログにありません。コレクターをインストールすると実測%が表示されます。",
+	"usage.limit.fullUntil": "{time} まで上限に達しています",
 	"usage.limit.fiveHour": "5時間上限",
 	"usage.limit.another": "別の上限",
 	"usage.limit.tipModelFiveHourPct": "{model} 5時間 — 上限 {pct}%",

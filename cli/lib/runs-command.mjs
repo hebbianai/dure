@@ -53,7 +53,7 @@ export const RUNS_HELP = `Usage:
                    [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]
   dure runs move <agent> --project PROJECT [--backend ID] [--json]
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
-  dure runs switch-account <agent> --account ACCOUNT|default
+  dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
                            [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
@@ -197,6 +197,9 @@ Apply command: it is also the retry after an uncertain response.
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
 Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends, without an app.
+If a recent reading shows the chosen account would stop this agent, the command
+names the limit and its reset before switching. Add --anyway to proceed. A switch
+scheduled with --when-idle can run after the reset and is not blocked.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs
@@ -306,8 +309,11 @@ export function parseRunsOptions(args) {
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
-      "share-conversations": { type: "boolean" },
+      "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
+  if (values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) {
+    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+  }
   let stay;
   if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
     const operationId = values["expected-operation-id"];
@@ -548,7 +554,7 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
-        stay: opts.stay,
+        stay: opts.stay, anyway: opts.anyway,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
