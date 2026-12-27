@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 import type { SshKeyAsk } from "@/lib/ipc";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import type { PairedDevice } from "@/lib/ipc/system";
+import type { EarlierProjects } from "@/lib/spaces/earlierProjects";
 import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
 import { openUpdateCard, resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
@@ -18,6 +19,14 @@ const mocks = vi.hoisted(() => ({
 	folders: vi.fn((): readonly FolderQuestion[] => []),
 	phones: vi.fn((_asking: boolean): PairedDevice[] => []),
 	folderNames: vi.fn(async (_names: unknown) => undefined),
+	earlier: vi.fn((_asking: boolean): readonly EarlierProjects[] => []),
+}));
+vi.mock("@/components/ssh/useEarlierProjects", () => ({
+	useEarlierProjects: (asking: boolean) => ({
+		waiting: mocks.earlier(asking),
+		answered: () => {},
+		read: async () => {},
+	}),
 }));
 vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/dureFolderQuestions")>()),
@@ -79,6 +88,7 @@ afterEach(() => {
 	resetUpdateNotices();
 	mocks.folders.mockReturnValue([]);
 	mocks.phones.mockReturnValue([]);
+	mocks.earlier.mockReturnValue([]);
 	useStore.setState({ sshHosts: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
 
@@ -214,6 +224,20 @@ describe("Toaster key ask card", () => {
 		render(<Toaster brief={false} />);
 		expect(await screen.findByRole("region", { name: t("ssh.keyAsk.title") })).toBeTruthy();
 		expect(screen.queryByRole("region", phone)).toBeNull();
+	});
+
+	it("asks about a server's earlier projects after a phone, and before what can wait (#4448)", async () => {
+		mocks.asks.mockResolvedValue([]);
+		const cedar = { folder: "/srv/cedar", name: "cedar", paths: ["/srv/cedar"], ids: ["cedar"] };
+		mocks.earlier.mockReturnValue([{ server: "box", projects: [cedar] }]);
+		const card = { name: t("agents.earlierProjects.title.one", { count: 1, server: "box" }) };
+		const { rerender } = render(<Toaster brief={false} />);
+		expect(await screen.findByRole("region", card)).toBeTruthy();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(screen.queryByText(t("settings.privacy.notice.title"))).toBeNull();
+		mocks.phones.mockReturnValue([{ device_id: "device_1", label: "Phone", answers_allowed: false }]);
+		rerender(<Toaster brief={false} />);
+		expect(screen.queryByRole("region", card)).toBeNull();
 	});
 
 	it("stands only for a Host the app lists", async () => {
