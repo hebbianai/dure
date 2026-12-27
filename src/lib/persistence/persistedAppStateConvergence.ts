@@ -19,6 +19,7 @@ import {
 	convergePersistedAgents,
 	convergePersistedReferences,
 } from "@/lib/persistence/persistedResourceConvergence";
+import { normalizedCommandMessagesOff, type NotifyPrefs } from "@/lib/settings/notifyPrefs";
 import { classifyTerminalPaneHost } from "@/lib/terminal/paneHostIdentity";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import {
@@ -51,6 +52,20 @@ function idEntityPolicy<T extends { id: string }>(): DurableFieldConvergence<
 > {
 	return convergeDurableIdEntities;
 }
+
+/** Each server is a separate switch. A window changing one must not undo
+ * another window's change to a different server. */
+const convergeNotifyPrefs: DurableFieldConvergence<NotifyPrefs> = (base, local, remote) => {
+	const merged = recordPolicy<NotifyPrefs>()(base, local, remote);
+	if (merged === DURABLE_FIELD_MISSING || local === DURABLE_FIELD_MISSING || remote === DURABLE_FIELD_MISSING)
+		return merged;
+	const off = convergeDurableOrderedStrings(
+		base === DURABLE_FIELD_MISSING ? [] : normalizedCommandMessagesOff(base?.commandMessagesOff),
+		normalizedCommandMessagesOff(local?.commandMessagesOff),
+		normalizedCommandMessagesOff(remote?.commandMessagesOff),
+	);
+	return { ...merged, commandMessagesOff: off === DURABLE_FIELD_MISSING ? [] : off };
+};
 
 /** A concurrent preference write cannot bring a retired invitation back. */
 const convergeUiPrefs: DurableFieldConvergence<PersistedAppState["uiPrefs"]> = (base, local, remote) => {
@@ -808,7 +823,7 @@ const policies = {
 	terminalFontSize: convergeDurableCas,
 	terminalPrefs: recordPolicy<PersistedAppState["terminalPrefs"]>(),
 	uiPrefs: convergeUiPrefs,
-	notifyPrefs: recordPolicy<PersistedAppState["notifyPrefs"]>(),
+	notifyPrefs: convergeNotifyPrefs,
 	stats: recordPolicy<PersistedAppState["stats"]>(),
 	accounts: idEntityPolicy<PersistedAppState["accounts"][number]>(),
 	activeAccounts: recordPolicy<PersistedAppState["activeAccounts"]>(),

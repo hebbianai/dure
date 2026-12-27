@@ -316,6 +316,25 @@ describe("the messages that stop when a Host is removed", () => {
 		expect(useStoppedMessagesStore.getState().hosts).toEqual({});
 	});
 
+	it("forgets the command messages preference only for the removed profile", async () => {
+		const { notifyPrefs } = useStore.getState();
+		useStore.setState({ sshHosts: [host("ssh-build", "Build")] });
+		catalog.profiles = [profile("build", "ssh-build")];
+		useStore.getState().setNotifyPrefs({ commandMessagesOff: ["build", "gpu"] });
+		try {
+			vi.mocked(removeDureBackendProfile)
+				.mockResolvedValueOnce({ kind: "refused", code: "backend_profiles_remove_failed", message: "" })
+				.mockResolvedValueOnce({ kind: "done", version: null });
+			const plan = planSshHostRemoval("ssh-build");
+			await forgetSshHostBackendProfile(plan);
+			expect(useStore.getState().notifyPrefs.commandMessagesOff).toEqual(["build", "gpu"]);
+			await forgetSshHostBackendProfile(plan);
+			expect(useStore.getState().notifyPrefs.commandMessagesOff).toEqual(["gpu"]);
+		} finally {
+			useStore.setState({ notifyPrefs });
+		}
+	});
+
 	it("are said on the other Hosts' rows once it is removed, and only when it was the one they were on through", async () => {
 		useStore.setState({
 			sshHosts: [host("ssh-build", "Build"), host("ssh-build-2", "Build 2")],

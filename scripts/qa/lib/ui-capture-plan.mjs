@@ -12,6 +12,12 @@ const restingTerminal = {
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
 };
 
+const backendCommands = {
+  page: "scripts/qa/backend-host-setup.fixture.html",
+  scenes: ["en", "ko"].flatMap((lang) =>
+    ["on", "off", "shared", "paired", "absent"].map((state) => `commands-${lang}-${state}`)),
+};
+
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
   scenes: ["account-switched", "account-picked", "account-full",
@@ -59,6 +65,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 360 },
     scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
+  },
+  "backend-commands": {
+    ...backendCommands,
+    viewport: { width: 1200, height: 900 },
+    about: "Settings → Servers, messages from commands to the phone",
+  },
+  "backend-commands-narrow": {
+    ...backendCommands,
+    viewport: { width: 900, height: 900 },
+    about: "Messages from commands at the main window's minimum width",
   },
   "backend-host-setup": {
     page: "scripts/qa/backend-host-setup.fixture.html",

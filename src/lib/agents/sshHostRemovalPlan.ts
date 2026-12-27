@@ -264,6 +264,11 @@ export async function forgetSshHostBackendProfile(
 	if (profileId === undefined) return undefined;
 	const stopped = await messagesStoppedWith(profileId);
 	const outcome = await removeDureBackendProfile(profileId);
+	if (outcome.kind !== "refused" || outcome.code === "backend_profiles_selection_not_found") {
+		const { notifyPrefs, setNotifyPrefs } = useStore.getState();
+		if (notifyPrefs.commandMessagesOff.includes(profileId))
+			setNotifyPrefs({ commandMessagesOff: notifyPrefs.commandMessagesOff.filter((id) => id !== profileId) });
+	}
 	if (outcome.kind !== "refused") {
 		forgetMessagesStopped([profileId]);
 		if (stopped)

@@ -5,10 +5,14 @@ import {
 	cleanup,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as system from "@/lib/ipc/system";
+import * as hostPhones from "@/lib/ipc/hostPhones";
+import { useServerPhones } from "./useServerPhones";
 import { setLang } from "@/lib/i18n";
 import {
 	checkDureBackendSetup,
@@ -127,8 +131,10 @@ function show(
 const row = (profileId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-row="${profileId}"]`);
 
+const originalPrefs = useStore.getState().notifyPrefs;
 beforeEach(() => {
 	setLang("en");
+	vi.spyOn(system, "hubDevices").mockResolvedValue([]);
 });
 afterEach(() => {
 	cleanup();
@@ -136,7 +142,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
-	useStore.setState({ sshHosts: [] });
+	useStore.setState({ sshHosts: [], notifyPrefs: originalPrefs });
 });
 
 /** The copy button of the command that lets the account linger. */
@@ -622,6 +628,69 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		return view;
 	}
+
+	describe("command messages to the phone", () => {
+		const name = "Send messages from commands to your phone";
+		const phone = { device_id: "phone", label: "My phone" };
+		const toggle = (id: string) => within(row(id)!).getByRole("switch", { name });
+
+		it("needs a paired phone and Messages from agents", async () => {
+			const view = await showRead([pinned()], [linked], [build]);
+			expect(screen.queryByRole("switch", { name })).toBeNull();
+			view.unmount();
+			vi.mocked(system.hubDevices).mockResolvedValue([phone]);
+			useStore.getState().setNotifyPrefs({ agentMessage: false });
+			await showRead([pinned()], [linked], [build]);
+			expect(screen.queryByRole("switch", { name })).toBeNull();
+			await act(async () => useStore.getState().setNotifyPrefs({ agentMessage: true }));
+			expect(toggle("build").getAttribute("aria-checked")).toBe("true");
+			expect(row("build")?.textContent).not.toContain("Turning it off here");
+			expect(row("build")?.textContent).not.toContain("A phone paired with");
+			act(() => useStore.getState().setNotifyPrefs({ enabled: false }));
+			expect(screen.queryByRole("switch", { name })).toBeNull();
+		});
+
+		it("switches both Hosts of a backend together from either row", async () => {
+			vi.mocked(system.hubDevices).mockResolvedValue([phone]);
+			const twin = sshHost("ssh-twin", "Twin", { host: build.host });
+			const second = testDureBackendProfile("twin", "ssh", {
+				target: { source: "ssh", hostId: "twin", appHostId: twin.id,
+					remote: { host: build.host, port: 22, user: "dure" } },
+			});
+			await showRead([pinned(), second], [linked, { ...linked, profileId: "twin" }], [build, twin]);
+			expect(row("build")?.textContent).toContain("Turning it off here turns it off for Twin too.");
+			expect(row("twin")?.textContent).toContain("Turning it off here turns it off for Build box too.");
+			fireEvent.click(toggle("twin"));
+			expect(toggle("build").getAttribute("aria-checked")).toBe("false");
+			expect([...useStore.getState().notifyPrefs.commandMessagesOff].sort()).toEqual(["build", "twin"]);
+			fireEvent.click(toggle("build"));
+			expect(toggle("twin").getAttribute("aria-checked")).toBe("true");
+			expect(useStore.getState().notifyPrefs.commandMessagesOff).toEqual([]);
+		});
+
+		it("shows a direct pairing the phone reported for this Host", async () => {
+			vi.mocked(system.hubDevices).mockResolvedValue([{
+				...phone, held_hosts: [{ box_id: build.id, device_id: "there" }],
+			}]);
+			await showRead([pinned()], [linked], [build]);
+			expect(row("build")?.textContent).toContain("A phone paired with Build box itself still gets them from there.");
+			expect(row("build")?.textContent).toContain("My phone");
+		});
+
+		it("names a phone the server already listed without asking it again", async () => {
+			vi.mocked(system.hubDevices).mockResolvedValue([phone]);
+			const list = vi.spyOn(hostPhones, "hubHostPhones").mockResolvedValue({
+				state: "on", devices: [{ device_id: "second", label: "Field phone" }],
+			});
+			const hook = renderHook(() => useServerPhones(false));
+			await act(async () => { await hook.result.current.devices("build"); });
+			hook.unmount();
+			await showRead([pinned()], [linked], [build]);
+			expect(list).toHaveBeenCalledOnce();
+			expect(row("build")?.textContent).toContain("A phone paired with Build box itself still gets them from there.");
+			expect(row("build")?.textContent).toContain("Field phone");
+		});
+	});
 
 	it("leaves what this computer's backend holds out of every row while an older one is in its way", async () => {
 		const unreadable =
