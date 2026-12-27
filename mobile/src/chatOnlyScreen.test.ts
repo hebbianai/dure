@@ -4,6 +4,8 @@ import { RESTING, workFixture } from "../qa/workFixture";
 import { hubSessionOrigin } from "./allSessions";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { agentWay } from "./homeListing";
+import { t } from "./i18n";
+import { type HubProbeSession, ipc } from "./ipc";
 import type { TalkController } from "./talkView";
 
 const made = vi.hoisted(() => ({
@@ -17,7 +19,7 @@ vi.mock("./talkView", () => ({
 	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
 		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
-		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), needsListing: () => false, listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
 		made.views.push({ row: row.conversation, view, end: () => end(), asks });
 		return view;
 	},
@@ -75,6 +77,87 @@ describe("the conversation on screen", () => {
 		reachable = false;
 		screens.listed();
 		expect(button()).toBeNull();
+		screens.dispose();
+	});
+
+	it("follows the listing for the limit that stopped a Chat agent (#4588)", async () => {
+		const listing = workFixture(false, Date.now());
+		const [hub] = listing.hubs;
+		const resetsAtMs = Date.now() + 3_600_000;
+		const session = { ...hub!.sessions[0]!, session_id: "chat-1", session_class: "chat_owned", agent_chat: true, presentation: { displayState: "error" as const } };
+		let presentation: HubProbeSession["presentation"] = session.presentation;
+		const latest_failure = { sequence: 1 };
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({
+			outcome: "timeline",
+			timeline: {
+				provider_id: "claude",
+				items: [{ kind: "status", sequence: 1, state: "turn_failed", reason: "usage_limit" }],
+				history_complete: true, latest: 1, latest_failure, pending: [], queued: [],
+			} as never,
+		}));
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(),
+			asks: {
+				listing: () => ({ ...listing, hubs: [{ ...hub!, sessions: [{ ...session, presentation }] }] }),
+				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
+			},
+		});
+		const page = screens.render({ source, session }, vi.fn());
+		document.body.append(page);
+		screens.sync({ source, session });
+		await vi.waitFor(() => expect(page.querySelector(".agent-chat__failure")).not.toBeNull());
+		const says = () => page.querySelector(".agent-chat__failure")?.textContent ?? "";
+		expect(says()).not.toContain("Resets");
+		// The reading came after the screen opened.
+		presentation = { displayState: "error", limitResetsAtMs: resetsAtMs };
+		screens.listed();
+		expect(says()).toContain("Resets");
+		const limited = { ...session, presentation };
+		expect(screens.render({ source, session: limited }, vi.fn()).textContent).not.toContain("Limit reached");
+		// It moved to another account.
+		presentation = { displayState: "error" };
+		screens.listed();
+		expect(says()).not.toContain("Resets");
+		screens.dispose();
+		read.mockRestore();
+		page.remove();
+	});
+
+	it("opens a chat agent that ended with its cloud turn unconfirmed for reading only (#4607)", () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.length > 0)!;
+		const drawn = (screens: ReturnType<typeof open>, presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			// A chat row is always `ready`: only what it shows says that it ended.
+			const session = { ...hub.sessions[0]!, ready: true, lifecycle: "ready", agent_chat: true, presentation };
+			const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+			const page = screens.render({ source, session }, vi.fn());
+			return { composer: page.querySelector(".chat__composer") !== null, closed: page.querySelector(".chat__closed")?.textContent };
+		};
+		const composer = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			const screens = open();
+			const shown = drawn(screens, presentation);
+			screens.dispose();
+			return shown;
+		};
+		// As the hub sends it.
+		expect(composer({ displayState: "exited", cloudTurnUnconfirmed: true, removable: true }))
+			.toEqual({ composer: false, closed: t("chat.ended") });
+		// A message still wakes one that rests, and reaches one that runs.
+		for (const takes of [
+			{ displayState: "exited", restingSinceMs: 1, cloudTurnUnconfirmed: true },
+			{ displayState: "working", cloudTurnUnconfirmed: true },
+			{ displayState: "exited" },
+		] as const) expect(composer(takes)).toEqual({ composer: true, closed: undefined });
+		// Opened again from the list, the chat of an agent that was started again
+		// takes messages. One that is stopped while its chat is open keeps what
+		// the person typed.
+		const screens = open();
+		const ended = { displayState: "exited", cloudTurnUnconfirmed: true } as const;
+		expect(drawn(screens, ended).composer).toBe(false);
+		expect(drawn(screens, { displayState: "working" })).toEqual({ composer: true, closed: undefined });
+		expect(drawn(screens, ended).composer).toBe(true);
 		screens.dispose();
 	});
 

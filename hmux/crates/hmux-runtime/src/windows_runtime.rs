@@ -207,6 +207,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_COMPACTION_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
         hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
@@ -2575,7 +2576,12 @@ fn accept_loop(
             Err(TransportError::FirstByteTimeout) => continue,
             Err(TransportError::Interrupted) => break,
             Err(_) if state.stopping.load(Ordering::Acquire) => break,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("accept", &error);
+                // A failure that lasts must not fill the log.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let (first, attestable) = match accepted.read_first_frame_before(
@@ -2584,7 +2590,10 @@ fn accept_loop(
             FRAME_COMPLETION_TIMEOUT,
         ) {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("first frame", &error);
+                continue;
+            }
         };
         let scope = SessionScope::new(
             state.fence.workspace_id.clone(),
@@ -2593,7 +2602,10 @@ fn accept_loop(
         );
         let verified = match attestable.verify_same_user(scope) {
             Ok(verified) => verified,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("same-user check", &error);
+                continue;
+            }
         };
         let (reader, writer, interrupt, _peer) = verified.into_parts();
         let interrupt: Arc<dyn TransportInterrupt> = interrupt;
@@ -2601,9 +2613,21 @@ fn accept_loop(
         let client_state = Arc::clone(&state);
         let client_token = token.clone();
         thread::spawn(move || {
-            let _ = serve_client(first, transport, client_state, &client_token);
+            if let Err(error) = serve_client(first, transport, client_state, &client_token) {
+                log_connection_failure("serving", &error);
+            }
         });
     }
+}
+
+/// Standard error is `HMUX_RUNTIME_LOG` when that is set (`host_stderr`).
+/// Without it nobody may read this pipe, where `eprintln!` would panic.
+fn log_connection_failure(stage: &str, error: &dyn std::fmt::Display) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        io::stderr(),
+        "hmux-runtime: client connection closed at {stage}: {error}"
+    );
 }
 
 fn serve_client(

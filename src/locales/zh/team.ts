@@ -63,6 +63,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.writeFailed": "{agent} 没有收到: Dure 无法将其输入到终端。请重新发送。",
 	"team.notDelivered.sendAgain": "重新发送",
 	"team.notDelivered.unconfirmed": "这条消息可能尚未送达 {agent}。如有需要，你可以重新发送。",
+	"team.notDelivered.compacting": "{agent} 会在压缩完成后阅读这条消息。",
 	"team.notDelivered.agentStep": "等待发送 · {agent} 正在工作",
 	"team.notDelivered.agentApproval": "等待发送 · {agent} 需要批准",
 	"team.notDelivered.agentQuestion": "等待发送 · {agent} 正在等待答复",

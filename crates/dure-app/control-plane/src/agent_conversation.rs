@@ -142,6 +142,31 @@ pub enum ReservedInput {
     Queued,
 }
 
+/// An in-memory clock for providers that announce only the edges. A
+/// repeated start (or another read of Pi's busy state) keeps the same age.
+#[derive(Default)]
+pub(crate) struct CompactionClock(std::sync::atomic::AtomicU64);
+
+impl CompactionClock {
+    pub(crate) fn observe(&self, compacting: bool) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !compacting {
+            return self.0.swap(0, Relaxed) != 0;
+        }
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return false;
+        };
+        self.0
+            .compare_exchange(0, now.as_millis() as u64, Relaxed, Relaxed)
+            .is_ok()
+    }
+
+    pub(crate) fn since(&self) -> Option<u64> {
+        let since = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        (since != 0).then_some(since)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum TurnCommand {
     Start(ReservedInput),
@@ -184,6 +209,11 @@ impl TurnReplies {
 /// direction through `commit_provider_event`; the common service never branches
 /// on provider identity.
 pub trait AgentProviderCommands: Send + Sync {
+    /// Live activity only. Never creates or completes a timeline turn.
+    fn compacting_since_ms(&self) -> Option<u64> {
+        None
+    }
+
     fn turn_replies(&self) -> Option<(&TurnReplies, std::time::Duration)> {
         None
     }
@@ -355,6 +385,8 @@ pub struct AgentConversationNotificationV1 {
     pub kinds: Vec<AgentConversationNotificationKindV1>,
 }
 
+type AcceptedInput = Box<dyn Fn(&dure_app::AgentIdV1) + Send + Sync>;
+
 /// Detached provider-neutral conversation authority. Broadcast messages are
 /// invalidation hints only; reconnect always fetches the durable store first.
 pub struct AgentConversationService<S> {
@@ -365,6 +397,9 @@ pub struct AgentConversationService<S> {
     /// token bursts.
     state_notifications: broadcast::Sender<AgentConversationNotificationV1>,
     backend_home: Option<std::path::PathBuf>,
+    // Admission publishes the row before the provider replies. Load depends
+    // on the subsequent acceptance, including a steer into a running turn.
+    accepted_inputs: Arc<std::sync::OnceLock<AcceptedInput>>,
 }
 
 impl<S> AgentConversationService<S>
@@ -379,6 +414,7 @@ where
             notifications,
             state_notifications,
             backend_home: None,
+            accepted_inputs: Default::default(),
         }
     }
 
@@ -1022,6 +1058,7 @@ where
                 notifications: self.notifications.clone(),
                 state_notifications: self.state_notifications.clone(),
                 backend_home: self.backend_home.clone(),
+                accepted_inputs: self.accepted_inputs.clone(),
             };
             let input = intent.clone();
             if matches!(command, Start(_)) {
@@ -1172,6 +1209,7 @@ where
                     .complete_agent_turn_effect_with_admission(&completion, deferred)
                     .await?
             };
+        self.accepted(binding, &completed);
         if outcome.is_err() && matches!(command, Steer(_)) {
             self.announce_queue_change(&intent.interaction_session_id)
                 .await;
@@ -1249,6 +1287,21 @@ where
         // Dure's own input: nobody would send it again.
         self.execute_turn(provider, prepared, None, Steer(Background))
             .await
+    }
+
+    pub(super) fn on_accepted_input(
+        &self,
+        notify: impl Fn(&dure_app::AgentIdV1) + Send + Sync + 'static,
+    ) {
+        let _ = self.accepted_inputs.set(Box::new(notify));
+    }
+
+    fn accepted(&self, binding: &AgentInteractionBindingV1, receipt: &AgentTurnEffectReceiptV1) {
+        if receipt.state == AgentTurnEffectStateV1::Accepted
+            && let Some(listener) = self.accepted_inputs.get()
+        {
+            listener(&binding.agent_id);
+        }
     }
 
     pub async fn answer_pending<P>(

@@ -63,6 +63,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.writeFailed": "{agent} ne l’a pas reçu : Dure n’a pas pu le saisir dans son terminal. Envoyez-le à nouveau.",
 	"team.notDelivered.sendAgain": "Envoyer à nouveau",
 	"team.notDelivered.unconfirmed": "{agent} n’a peut-être pas reçu ce message. Vous pouvez l’envoyer à nouveau.",
+	"team.notDelivered.compacting": "{agent} lira ce message après le compactage.",
 	"team.notDelivered.agentStep": "Envoi en attente · {agent} travaille",
 	"team.notDelivered.agentApproval": "Envoi en attente · {agent} demande votre accord",
 	"team.notDelivered.agentQuestion": "Envoi en attente · {agent} attend une réponse",

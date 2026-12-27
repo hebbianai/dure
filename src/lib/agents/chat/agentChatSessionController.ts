@@ -357,8 +357,8 @@ export class AgentChatSessionController {
 		await this.submissions.send(input, restore, editOf);
 	}
 
-	resendFailedTurn(): Promise<void> {
-		return resendFailedTurn(this.port);
+	resendFailedTurn(goOn?: string): Promise<void> {
+		return resendFailedTurn(this.port, goOn);
 	}
 
 	sendUnconfirmedAgain(clientMessageId: string): Promise<void> {

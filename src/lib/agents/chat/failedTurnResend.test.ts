@@ -7,6 +7,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import {
+	canGoOnFromFailedTurn,
 	canResendFailedTurn,
 	resendFailedTurn,
 	sendUnconfirmedAgain,
@@ -123,6 +124,40 @@ describe("resendFailedTurn", () => {
 		const notice = cutNoticeWithAll(["finish the report", "and send it"]);
 		expect(canResendFailedTurn(failed({}, notice))).toBe(false);
 		expect(await sentBy(notice)).toEqual([]);
+	});
+});
+
+describe("going on from a failed turn (#4550)", () => {
+	it("needs no kept message, and goes once per failure", () => {
+		expect(canGoOnFromFailedTurn(failed({}, null))).toBe(true);
+		expect(canGoOnFromFailedTurn(failed({ resentFailureItemId: "failure-1" }))).toBe(false);
+		expect(canGoOnFromFailedTurn(failed({ sending: true }))).toBe(false);
+		expect(canGoOnFromFailedTurn(failed(), true)).toBe(false);
+	});
+
+	it("is no way on from a conversation too long for its model", () => {
+		const full = failed();
+		full.page!.latestFailure = { ...full.page!.latestFailure!, reason: "context_window_exceeded" };
+		expect(canGoOnFromFailedTurn(full)).toBe(false);
+	});
+
+	it("is left out for a cloud's failure, which says what to do there", () => {
+		const cloud = failed();
+		cloud.page!.place = { kind: "cloud" };
+		expect(canGoOnFromFailedTurn(cloud)).toBe(false);
+	});
+
+	it("sends its words also after an answer the failure cut off, and marks the failure answered", async () => {
+		const send = vi.fn(async () => {});
+		const update = vi.fn();
+		const settled = failed({}, null);
+		const snapshot = { ...settled, page: { ...settled.page!, liveText: [{}] } };
+		await resendFailedTurn(
+			{ snapshot: () => snapshot, update, send } as unknown as AgentChatSessionPort,
+			"Go on.",
+		);
+		expect(send.mock.calls.map(([input]: unknown[]) => input)).toEqual(["Go on."]);
+		expect(update).toHaveBeenCalledWith({ resentFailureItemId: "failure-1" });
 	});
 });
 

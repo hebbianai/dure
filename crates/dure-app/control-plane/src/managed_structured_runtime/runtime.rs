@@ -3,6 +3,28 @@ use crate::managed_launch_left::LaunchLeft;
 use crate::provider_credential_profile::native_provider_state_environment;
 use cloud::require_local;
 
+impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
+    async fn preview_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<PreparedProviderCredential, Error> {
+        // A preview must not prepare shared files in the account.
+        let login = self
+            .credential_profiles
+            .resolve(provider_id, execution_profile)
+            .await
+            .map_err(map_credential_error)?;
+        let env = native_provider_state_environment(provider_id, login.as_ref())
+            .map_err(map_credential_error)?;
+        prepared_provider_credential_from_environment(
+            self.configuration.provider.kind,
+            execution_profile,
+            env,
+        )
+    }
+}
+
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
     fn confirm_login<'a>(
         &'a self,
@@ -15,17 +37,34 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
             if kind != ManagedProviderKind::Codex {
                 return Ok(false);
             }
-            // A preview must not prepare shared files in the account.
-            let login = self
-                .credential_profiles
-                .resolve(provider_id, execution_profile)
-                .await
-                .map_err(map_credential_error)?;
-            let env = native_provider_state_environment(provider_id, login.as_ref())
-                .map_err(map_credential_error)?;
-            let target =
-                prepared_provider_credential_from_environment(kind, execution_profile, env)?;
+            let target = self.preview_login(provider_id, execution_profile).await?;
             self.probe_login(target, within).await
+        })
+    }
+
+    fn login_catalog<'a>(
+        &'a self,
+        provider: &'a ProviderIdV1,
+        profile: &'a AgentExecutionProfileV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Vec<serde_json::Value>>> {
+        Box::pin(async move {
+            if self.configuration.provider.kind != ManagedProviderKind::Codex {
+                return Ok(None);
+            }
+            let target = self.preview_login(provider, profile).await?;
+            let Ok(executable) = self.configuration.provider.current() else {
+                return Ok(None);
+            };
+            let mut models = Vec::new();
+            let confirmed = crate::codex_structured_connection::probe_target(
+                &executable,
+                &target.environment,
+                target.expected_home.as_deref(),
+                crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
+                Some(&mut models),
+            )
+            .await?;
+            Ok(confirmed.then_some(models))
         })
     }
 

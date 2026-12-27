@@ -50,6 +50,20 @@ pub(crate) fn offers_personal() -> bool {
     super::personal_phones::kept()
 }
 
+/// The feed of the chat agents, writing the hub's rows as its own reader does
+/// while a phone looks, until this is dropped.
+pub(crate) fn chat_feed(state: &crate::ServiceState) -> impl Sized + use<> {
+    super::chat_watch::ChatFeed::open(
+        Arc::clone(&state.store),
+        Arc::clone(&state.agent_conversation_runtimes),
+        state.agent_conversations.state_notifications(),
+        Some((
+            state.phone_hub.alerting().expect("it hosts").rows,
+            dure_phone_hub::watched_rows::Writer::Rows,
+        )),
+    )
+}
+
 /// The hub as whoever turns it on or off holds it, until this is dropped.
 pub(crate) async fn held(hub: &PhoneHubService) -> impl Sized + '_ {
     hub.hosting.lock().await

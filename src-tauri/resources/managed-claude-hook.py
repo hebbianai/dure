@@ -625,6 +625,32 @@ def pre_compact_guidance(native):
         os.write(1, (SHORT_SUMMARY + "\n").encode("utf-8"))
 
 
+def report_pre_compact(native):
+    # The instruction has already gone to Claude. Send only the edge, in
+    # one small pipe write, and never wait for a reply or inherit stdout.
+    session = native.get("session_id")
+    trigger = native.get("trigger")
+    if (native.get("agent_id") is not None or trigger not in ("manual", "auto")
+            or not isinstance(session, str) or not 0 < len(session.encode()) <= 256):
+        return
+    fence = inherited_fence()
+    if fence is None or not os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
+        return
+    root = state_root()
+    if root is not None:
+        pre_tool_use_forgotten(root, fence["session_id"])
+    event = {"hook_event_name": "PreCompact", "session_id": session, "trigger": trigger}
+    body = encoded(next(claude_hook_requests(event, fence, None)))
+    frame = len(body).to_bytes(4, "big") + body
+    if len(frame) <= 4096:
+        child = subprocess.Popen(
+            [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        with child.stdin:
+            child.stdin.write(frame)
+
+
 def report_claude(native, fence, deadline, root=None):
     """Deliver one Claude hook event for the broker to decide. The broker
     sends an announcement on only with a report that names its conversation,
@@ -960,6 +986,7 @@ def main():
         return
     if not codex and native.get("hook_event_name") == "PreCompact":
         pre_compact_guidance(native)
+        report_pre_compact(native)
         return
     fence = inherited_fence()
     if fence is None:

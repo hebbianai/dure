@@ -4,8 +4,8 @@ import { OnboardingImportCheckbox } from "@/components/onboarding/OnboardingImpo
 import { HostNameText } from "@/components/ssh/HostNameText";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { t } from "@/lib/i18n";
-import { splitAroundPlaceholder } from "@/lib/settings/mobilePairing";
+import { t, tAround } from "@/lib/i18n";
+import { pairingServerLabels, splitAroundPlaceholder } from "@/lib/settings/mobilePairing";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
 
@@ -93,7 +93,7 @@ export function StepActions({
 			)}
 			<Button size="lg" className="h-10 px-8" disabled={busy} aria-busy={busy} onClick={onContinue}>
 				{label}
-				<ArrowRight data-icon="inline-end" />
+				<ArrowRight aria-hidden="true" />
 			</Button>
 		</div>
 	);
@@ -114,9 +114,7 @@ export function PairingServers({
 	const title = useId();
 	const allServers = t("settings.mobile.pair.allServers", { count: hosts.length });
 	const selected = hosts.filter(({ id }) => !excluded.has(id)).length;
-	const names = hosts.map(({ name, host }) => name.trim() || host);
-	const counts = new Map<string, number>();
-	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+	const servers = pairingServerLabels(hosts);
 	return (
 		<section aria-labelledby={title} className="flex min-h-0 flex-1 flex-col text-sm">
 			<StepHeading
@@ -140,15 +138,13 @@ export function PairingServers({
 			)}
 			<ScrollArea type="auto" className="-mx-1 min-h-0 flex-1" viewportClassName="overscroll-contain px-1">
 				<ul className="pr-2">
-					{hosts.map(({ id, host, user }, index) => {
-						const name = names[index];
-						const account = counts.get(name) === 1 ? undefined : `${user}@${host}`;
+					{servers.map(({ id, name, account, label }) => {
 						return (
 							<li key={id}>
 								<label className="flex cursor-pointer items-start gap-2 py-1">
 									<OnboardingImportCheckbox
 										className="mt-0.5"
-										label={account ? `${name} ${account}` : name}
+										label={label}
 										checked={!excluded.has(id)}
 										onChange={(checked) => {
 											const next = new Set(excluded);
@@ -167,7 +163,27 @@ export function PairingServers({
 					})}
 				</ul>
 			</ScrollArea>
+			{selected === 0 && (
+				<p role="status" className="shrink-0 py-2 text-sm text-muted-foreground">
+					{t("settings.mobile.pair.noneSelected")}
+				</p>
+			)}
 		</section>
+	);
+}
+
+export function ScanStep() {
+	const [before, after] = tAround("settings.mobile.pair.step2", "button");
+	return (
+		<Step index={2}>
+			<p>
+				{before}
+				<span className="inline-block rounded-md border border-border bg-muted px-2 text-xs font-medium">
+					{t("settings.mobile.pair.scanButton")}
+				</span>
+				{after}
+			</p>
+		</Step>
 	);
 }
 

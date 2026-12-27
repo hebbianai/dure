@@ -15,10 +15,17 @@ import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
-const signIn = vi.hoisted(() => ({ run: vi.fn(), cancel: vi.fn() }));
+const signIn = vi.hoisted(() => ({
+	run: vi.fn(),
+	cancel: vi.fn(),
+	localOpen: vi.fn(),
+}));
 vi.mock("@/lib/agents/backendSignIn", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
 	runBackendSignIn: signIn.run,
+}));
+vi.mock("@/components/agents/useSignInDialog", () => ({
+	useSignInDialog: () => ({ open: signIn.localOpen, dialog: null }),
 }));
 vi.mock("@/components/agents/AccountsDialog", () => ({
 	AccountsDialog: () => <div>accounts of this computer</div>,
@@ -26,7 +33,10 @@ vi.mock("@/components/agents/AccountsDialog", () => ({
 vi.mock("@/lib/agents/repoBranchLoad", () => ({
 	readRepoBranchState: async () => ({ branches: [], worktrees: [] }),
 }));
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	signIn.localOpen.mockReset();
+});
 
 function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = []) {
 	const folder = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo };
@@ -312,5 +322,76 @@ describe("signing in on a server (#3940)", () => {
 		fireEvent.click(await openAccounts());
 		expect(await screen.findByText("accounts of this computer")).toBeTruthy();
 		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+});
+
+it("explains an unsupported installed version and lets the person enter a model name for a new run", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "grok";
+	state.choices.model = null;
+	state.choices.effort = null;
+	state.providers = ["grok"];
+	state.catalog = {
+		onOpenChange: vi.fn(),
+		loading: false,
+		error: true,
+		failure: "version_unsupported",
+		refresh: vi.fn(),
+		catalog: undefined,
+	};
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(
+		screen.getByRole("button", { name: t("work.new.runSettings") }),
+		{ key: "Enter" },
+	);
+	fireEvent.keyDown(item(t("agents.chat.modelLabel"))!, { key: "Enter" });
+	expect(
+		await screen.findByText(
+			t("agents.catalog.versionUnsupported", { provider: "Grok Build" }),
+		),
+	).toBeTruthy();
+	fireEvent.click(
+		screen.getByRole("menuitem", { name: t("agents.catalog.enterModelName") }),
+	);
+	const input = await screen.findByRole("textbox", {
+		name: t("agents.catalog.customModelTitle"),
+	});
+	fireEvent.change(input, { target: { value: "grok-4.5" } });
+	fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+	expect(state.change).toHaveBeenCalledWith({
+		model: "grok-4.5",
+		effort: null,
+	});
+});
+
+it("offers provider sign-in in the Model submenu when the catalog reports a missing login", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "grok";
+	state.choices.model = null;
+	state.choices.effort = null;
+	state.providers = ["grok"];
+	state.catalog = {
+		onOpenChange: vi.fn(),
+		loading: false,
+		error: true,
+		failure: "not_signed_in",
+		refresh: vi.fn(),
+		catalog: undefined,
+	};
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(
+		screen.getByRole("button", { name: t("work.new.runSettings") }),
+		{ key: "Enter" },
+	);
+	fireEvent.keyDown(item(t("agents.chat.modelLabel"))!, { key: "Enter" });
+	expect(await screen.findByText(t("agents.catalog.notSignedIn"))).toBeTruthy();
+	fireEvent.click(
+		screen.getByRole("menuitem", {
+			name: t("agents.catalog.signInToProvider", { provider: "Grok Build" }),
+		}),
+	);
+	expect(signIn.localOpen).toHaveBeenCalledOnce();
+	expect(signIn.localOpen.mock.calls[0]?.[0]).toMatchObject({
+		action: { kind: "command", command: "grok login" },
 	});
 });

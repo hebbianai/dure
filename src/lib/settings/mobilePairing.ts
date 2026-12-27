@@ -9,6 +9,18 @@ import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
 import type { DeviceAlerts, NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { pathFromHome } from "@/lib/ui/homePath";
 
+/** Name an SSH server the same way before and after pairing. */
+export function pairingServerLabels(hosts: readonly import("@/types").SshHostConfig[]) {
+	const names = hosts.map(({ name, host }) => name.trim() || host);
+	const counts = new Map<string, number>();
+	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+	return hosts.map(({ id, host, user }, index) => {
+		const name = names[index];
+		const account = counts.get(name) === 1 ? undefined : `${user}@${host}`;
+		return { id, name, account, label: account ? `${name} ${account}` : name };
+	});
+}
+
 export function pairingNeedsUpdate(error: string): boolean {
 	return error === "hmux_pairing_update_required" ||
 		error.includes("hmux_independent_install_pairing_capability_unavailable");

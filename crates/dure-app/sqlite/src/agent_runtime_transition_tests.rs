@@ -332,6 +332,76 @@ async fn transition_commit_atomically_replaces_the_single_active_selection() {
     );
 }
 
+/// A failure stays with the login its turn ran on, also once the Agent runs
+/// on another one (#4493).
+#[tokio::test]
+async fn a_login_is_read_as_of_an_instant_across_a_switch() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let home = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-home".into(),
+        credential_generation: Some("home-generation".into()),
+    };
+    let login_at = async |at_ms| {
+        store
+            .agent_login_at(&source.agent_id, at_ms)
+            .await
+            .unwrap()
+            .map(|(_, login)| login)
+    };
+    assert_eq!(login_at(120).await, Some(execution_profile()));
+    // A failure from before this Agent, in a conversation it resumed.
+    assert_eq!(
+        login_at(source.updated_at_ms).await,
+        Some(execution_profile())
+    );
+    assert_eq!(login_at(source.updated_at_ms - 1).await, None);
+
+    let mut plan = intent("transition-1", "switch-agent-1-to-another-account");
+    plan.target_execution_profile = home.clone();
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let mut target_authority = structured_authority();
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &mut target_authority
+    else {
+        unreachable!()
+    };
+    binding.execution_profile = home.clone();
+    let steps = [
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        AgentRuntimeTransitionAdvanceV1::TargetStarted {
+            workspace: None,
+            launch_idempotency_key: None,
+            authority: Box::new(target_authority.clone()),
+        },
+        AgentRuntimeTransitionAdvanceV1::Committed,
+    ];
+    for (revision, step) in (1..).zip(steps) {
+        if revision == 2 {
+            publish_runtime_authority(&store, &target_authority).await;
+        }
+        // Until the switch commits, the Agent runs on the login it leaves.
+        assert_eq!(login_at(125).await, Some(execution_profile()));
+        store
+            .advance_agent_runtime_transition(&advance(
+                &plan.operation_id,
+                revision,
+                step,
+                110 + revision * 10,
+            ))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(login_at(139).await, Some(execution_profile()));
+    assert_eq!(login_at(140).await, Some(home));
+    let nobody = AgentIdV1::new("agent-unknown").unwrap();
+    assert_eq!(store.agent_login_at(&nobody, 140).await.unwrap(), None);
+}
+
 #[tokio::test]
 async fn transition_admission_rejects_a_stale_source_runtime_authority() {
     let temp_dir = TempDir::new().unwrap();

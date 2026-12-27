@@ -61,14 +61,17 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;
-	/** When the agent's model group's usage limit resets while recovery is off
-	 * and nothing continues it by itself (#2170). */
+	/** When the usage limit that stopped the agent resets: a terminal agent's
+	 * that nothing continues by itself (#2170), or a Chat agent's (#4588). */
 	readonly limitResetsAtMs?: number;
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: SessionPresentation["settledAtMs"];
 	readonly stoppedAtMs?: SessionPresentation["stoppedAtMs"];
+	/** Nobody knows yet how the agent's last turn in a cloud ended, as its
+	 * computer says: one that ended keeps its place (#4607). */
+	readonly cloudTurnUnconfirmed?: true;
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */

@@ -855,6 +855,14 @@ impl PhoneHubService {
             .clone()
     }
 
+    /// The chat agents whose last turn in a cloud the hub's feed told as
+    /// unconfirmed ([`WatchedRows::unconfirmed`]).
+    fn unconfirmed_cloud_turns(&self) -> Vec<String> {
+        self.alerting()
+            .map(|alerting| alerting.rows.unconfirmed())
+            .unwrap_or_default()
+    }
+
     /// The name the person knows one of this backend's Agents by (#3088),
     /// wherever the hub names it to them: the title the desktop's sidebar
     /// shows for it, as the attached screen published it to this hosting. With
@@ -2029,7 +2037,7 @@ fn persons_ssh(dure_home: &Path) -> PersonsSsh {
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }

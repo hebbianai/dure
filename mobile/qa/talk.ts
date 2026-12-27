@@ -10,6 +10,10 @@
  *   read; `files-failed`: each reason why one did not open; `text-files`: a
  *   long Markdown note, a code file and a log over 64 KB, as their first
  *   lines, under a message with emphasis and a link (#3114);
+ * - `versions`: a picture sent three times as newer versions of one (#4573),
+ *   the earlier two folded; `versions-open`: and opened; `versions-answered`:
+ *   one the person answered, which stays; `versions-older`: the first is on a
+ *   page not read yet;
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
  *   its table scrolled to the end;
@@ -38,7 +42,8 @@
  * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
  *   which the phone can send again; `asks-failed-refused`: that did not go;
  *   `asks-failed-signin`: on a sign-in; `asks-failed-limit`: on a usage
- *   limit, with the account switch the computer offers; `asks-failed-cloud`: in Codex Cloud,
+ *   limit, with the account switch the computer offers, which resets in
+ *   `&limit=<minutes>`; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
  *   terminal agent's.
@@ -204,6 +209,30 @@ const ASKED: Record<string, () => object[]> = {
 			values: [{ id: "branch", value: "release/0.3" }, { id: "when", value: "after 18:00" }],
 		}),
 };
+/** One picture sent three times, each with what changed: all three in a row,
+ * and with the person's words after the first. */
+const versions = async () => {
+	/** The number of the first version, after the person's request. */
+	const first = seq + 2;
+	const send = async (minutesAgo: number, words: string, index: number, more: object = {}) =>
+		agent(minutesAgo, words, { attachments: [await shot(index, "pricing.png", 1200, 800)], ...more });
+	if (scene === "versions-answered") {
+		const answered = [
+			me(52, "Send me a picture of the new pricing page."),
+			await send(31, "A first draft.", 0, { replacedBy: first + 2 }),
+			me(28, "Make the middle plan stand out more."),
+			await send(24, "The middle plan stands out now.", 1, { replaces: { first } }),
+		];
+		return { folded: [], answered };
+	}
+	const folded = [
+		me(52, "Send me a picture of the new pricing page."),
+		await send(31, "A first draft.", 0, { replacedBy: first + 1 }),
+		await send(24, "The middle plan stands out now.", 1, { replaces: { first }, replacedBy: first + 2 }),
+		await send(13, "Added yearly prices and lined up the buttons.", 2, { replaces: { first } }),
+	];
+	return { folded, answered: [] };
+};
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	working: () => [
 		me(14, "What changed in the sign-in flow?"),
@@ -266,6 +295,23 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		me(4, "Can I see it move?"),
 		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "application/octet-stream", 5 * 1024 * 1024)] }),
 	],
+	versions: async () => (await versions()).folded,
+	"versions-open": async () => (await versions()).folded,
+	"versions-answered": async () => (await versions()).answered,
+	"versions-older": async () => {
+		const first = seq + 2;
+		const steps = (from: number, count: number) =>
+			Array.from({ length: count }, (_, index) => agent(from - index, `Checked page ${from - index} of the site.`));
+		return [
+			me(60, "Send me a picture of the new pricing page."),
+			agent(59, "A first draft.", { attachments: [await shot(0, "pricing.png", 1200, 800)], replacedBy: first + 21 }),
+			...steps(58, 20),
+			agent(30, "The middle plan stands out now.", { attachments: [await shot(1, "pricing.png", 1200, 800)], replaces: { first }, replacedBy: first + 26 }),
+			...steps(29, 4),
+			agent(20, "Added yearly prices.", { attachments: [await shot(2, "pricing.png", 1200, 800)], replaces: { first } }),
+			...steps(19, 8),
+		];
+	},
 	"files-failed": async () => [
 		agent(31, "The report, the build log and the whole trace:", {
 			attachments: [
@@ -472,6 +518,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
+		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
@@ -560,7 +607,16 @@ const view = createTalkView({
 	...(scene === "server" ? { files: false } : {}),
 	...(scene === "choice-update" ? { unanswered: () => ({ why: "talk.question.update" }) } : {}),
 	...(scene === "choice-server" ? { unanswered: () => ({ why: "talk.question.server" }) } : {}),
-	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
+	query: async (asked) => {
+		if (asked.read === "file") return fileAnswer(asked);
+		if (scene !== "versions-older" || asked.read !== "timeline") return reached({ result: { answer } });
+		// Fourteen a page, each a moment later than it was asked for.
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		const { range } = asked;
+		const before = typeof range === "object" && "before" in range ? range.before : Number.POSITIVE_INFINITY;
+		const held = (messages as { seq: number }[]).filter((each) => each.seq < before);
+		return reached({ result: { answer: { answer: "messages", with: { messages: held.slice(-14), more: held.length > 14 } } } });
+	},
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
@@ -638,4 +694,8 @@ if (scene === "files-opening" || scene === "files-failed") {
 			while (chip.getAttribute("aria-busy") === "true") await soon();
 		}
 	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "versions-open") {
+	while (!document.querySelector(".talk__versions > summary")) await soon();
+	document.querySelector<HTMLElement>(".talk__versions > summary")!.click();
 }

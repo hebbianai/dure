@@ -188,6 +188,30 @@ fn position((x, y): (f64, f64), in_pixels: bool) -> Position {
     }
 }
 
+/// How many times [`settle`] moves a shown window whose position still
+/// differs from the target on Windows: the first moves it back onto the
+/// target monitor (triggering `WM_DPICHANGED` across scales), and a second
+/// snaps the top-left corner if DPI scaling nudged it.
+#[cfg(any(windows, test))]
+const MAX_SETTLE_TRIES: usize = 2;
+
+/// Moves a shown window to `expected` while `read` reports another physical
+/// position, up to [`MAX_SETTLE_TRIES`] times.
+#[cfg(any(windows, test))]
+pub(super) fn settle<E>(
+    expected: PhysicalPosition<i32>,
+    mut read: impl FnMut() -> Result<PhysicalPosition<i32>, E>,
+    mut place: impl FnMut(PhysicalPosition<i32>) -> Result<(), E>,
+) -> Result<(), E> {
+    for _ in 0..MAX_SETTLE_TRIES {
+        if read()? == expected {
+            return Ok(());
+        }
+        place(expected)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +422,103 @@ mod tests {
             position((10.4, 20.6), true),
             Position::Physical(PhysicalPosition::new(10, 21))
         );
+    }
+
+    #[test]
+    fn a_shown_box_already_at_its_spot_is_not_moved_again() {
+        let expected = PhysicalPosition::new(-1784, 317);
+        let mut reads = 0;
+        let mut moves = Vec::new();
+        assert_eq!(
+            settle::<&str>(
+                expected,
+                || {
+                    reads += 1;
+                    Ok(expected)
+                },
+                |spot| {
+                    moves.push(spot);
+                    Ok(())
+                },
+            ),
+            Ok(())
+        );
+        assert_eq!(reads, 1);
+        assert!(moves.is_empty());
+    }
+
+    #[test]
+    fn a_shown_box_left_on_another_monitor_is_moved_back_at_most_twice() {
+        let expected = PhysicalPosition::new(-1784, 317);
+        // First read sees the main-display spot Windows left it at; one move
+        // puts it on the target monitor.
+        let mut observed = [PhysicalPosition::new(583, 239), expected].into_iter();
+        let mut moves = Vec::new();
+        assert_eq!(
+            settle::<&str>(
+                expected,
+                || Ok(observed.next().unwrap()),
+                |spot| {
+                    moves.push(spot);
+                    Ok(())
+                },
+            ),
+            Ok(())
+        );
+        assert_eq!(moves, vec![expected]);
+
+        // If crossing scales nudges the top-left corner, a second move snaps
+        // it back, and a position the system keeps clamping stops there.
+        let mut observed = [
+            PhysicalPosition::new(583, 239),
+            PhysicalPosition::new(-1952, 276),
+            PhysicalPosition::new(-1952, 276),
+        ]
+        .into_iter();
+        let mut moves = Vec::new();
+        assert_eq!(
+            settle::<&str>(
+                expected,
+                || Ok(observed.next().unwrap()),
+                |spot| {
+                    moves.push(spot);
+                    Ok(())
+                },
+            ),
+            Ok(())
+        );
+        assert_eq!(moves, vec![expected, expected]);
+    }
+
+    #[test]
+    fn settling_stops_on_an_error_from_reading_or_moving() {
+        let expected = PhysicalPosition::new(-1784, 317);
+        let mut moves = 0;
+        assert_eq!(
+            settle(
+                expected,
+                || Err("gone"),
+                |_| {
+                    moves += 1;
+                    Ok(())
+                },
+            ),
+            Err("gone")
+        );
+        assert_eq!(moves, 0);
+
+        let mut reads = 0;
+        assert_eq!(
+            settle(
+                expected,
+                || {
+                    reads += 1;
+                    Ok(PhysicalPosition::new(583, 239))
+                },
+                |_| Err("refused"),
+            ),
+            Err("refused")
+        );
+        assert_eq!(reads, 1);
     }
 }

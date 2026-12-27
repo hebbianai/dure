@@ -105,9 +105,10 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
 	const state = item.failedStart && item.failedStart.stage !== "folder_not_trusted" ? "error" : view && !item.waits ? workRowState(view) : undefined;
-	if (state && AGENT_STATUS_MARK[state].onGlyph) {
+	const markState = state === "waiting" && view?.compactingSinceMs !== undefined ? "working" : state;
+	if (markState && AGENT_STATUS_MARK[markState].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
-		const badge = agentDot(state, { decorative: namesState });
+		const badge = agentDot(markState, { decorative: namesState });
 		badge.classList.add("session-row__badge");
 		mark.append(badge);
 	}
@@ -202,9 +203,9 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	const stop = workItemStop(item, now);
 	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
 	if (stop) return undefined;
-	if (item.view && workItemWorks(item)) {
-		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
-			return { working: workingWords(item.view), namesState: true };
+	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
+		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}
 	if (item.stopped) return { text: t("work.row.stopped"), namesState: true };
@@ -284,7 +285,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
-	if (workItemStop(item, model.now)) item$.classList.add("work-row--stopped");
+	if (workItemStop(item, model.now) || (!item.talk && limitSaid(item, model.now))) item$.classList.add("work-row--stopped");
 	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	// It stands under its lead, the row before it.

@@ -791,6 +791,24 @@ describe("PaneChrome", () => {
     expect(container.querySelector('[data-agent-tone="live"]')).toBeNull();
   });
 
+  it("shows a working mark for manual compaction without changing the waiting state", () => {
+    const agent = makeAgent({ id: "manual" });
+    useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });
+    const { container } = renderAgentPane(agent);
+    const mark = () => container.querySelector(WORKING_MARK);
+    expect(mark()).toBeNull();
+    const show = (since?: number) => act(() => useStore.setState({
+      sessionAgentRuntimeState: {
+        [agent.sessionId]: { ...terminalRuntime("waiting"), compactingSinceUnixMs: since },
+      },
+    }));
+    show(Date.now());
+    expect(mark()).toBeTruthy();
+    expect(useStore.getState().agentActivity[agent.id]).toBe("waiting");
+    show();
+    expect(mark()).toBeNull();
+  });
+
   it("keeps an exact managed Host working state across hydration and a stale exit", () => {
     const sessionId = "managed-live-session";
     const workspaceId = "managed-live-workspace";
@@ -1401,7 +1419,8 @@ describe("PaneChrome", () => {
     const hint = await hoverHint(badge);
     expect(hint).toContain("web-dev");
     expect(hint).toContain("0.1.1+abcdef123456");
-    expect(hint).toContain("standalone");
+    expect(hint).toContain("세션 종류: 독립형");
+    expect(hint).toMatch(/^이 pane은 세션에 연결되어 있지 않습니다\./);
   });
 
   it("keeps the hard-state badge nameless even without metadata", () => {
@@ -2706,7 +2725,9 @@ describe("PaneChrome", () => {
     });
     // Hard pane failures keep the compact label; session details stay in title.
     const stuck = screen.getByText("연결 오류");
-    expect(await hoverHint(stuck)).toContain("codex-1");
+    const hint = await hoverHint(stuck);
+    expect(hint).toContain("codex-1");
+    expect(hint).toContain("이유: structured terminal reconnect exhausted");
   });
 
   it("presents the credential replacement gap as connecting instead of an error", () => {
