@@ -1,5 +1,5 @@
 import type { AgentNow } from "@/lib/work/agentNow";
-import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
@@ -84,12 +84,17 @@ export interface SessionPresentation
 	/** Its display manager when that is a plain shell row, by the Hmux
 	 * Session the phone keys that row by. At most one of the two is set. */
 	readonly managerSessionId?: string;
-	/** When the Agent's backend continues it by itself after its usage
-	 * limit resets, while recovery waits for that: the backend's own wait
-	 * (`agent_recovery.waits`), not a row's words. The phone reads it with
-	 * the shared needs-person and row rules, as the desktop does. Absent
+	/** When the Agent's backend continues it by itself after its usage limit
+	 * resets or a passing fault, while recovery waits for that: the backend's
+	 * own wait (`agent_recovery.waits`), not a row's words. The phone reads it
+	 * with the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** Beside a wait to go on by itself after a passing fault (#4529), and why
+	 * the turn was cut off, where that is known. Without `continuesAtMs` it
+	 * waits for the provider to answer. A word on the wire; absent otherwise
+	 * and from older computers. */
+	readonly recoveryFault?: { readonly cause?: string };
 	/** When the usage limit that stopped the Agent resets: a terminal Agent's
 	 * model group's, while recovery is off and nothing continues it by itself
 	 * (`agent_recovery.waits`'s `limitsReached`), or a Chat Agent's, while it
@@ -168,6 +173,22 @@ export type SessionAgentRelation = Pick<
 	"managerAgentId" | "managerSessionId"
 > & { readonly agentId: string };
 
+/** What a row says of the backend's wait: after a passing fault (#4529) only
+ * while the agent still shows the error (`failed`), as a wait listed for one
+ * that finished a turn since is over, and no time once that has passed or
+ * while the provider doesn't answer. */
+export function publishedWait(
+	continuesAtMs: number | undefined,
+	fault: RecoveryFault | undefined,
+	failed: boolean,
+	nowMs: number,
+): { readonly continuesAtMs?: number; readonly fault?: RecoveryFault } {
+	if (!fault) return { continuesAtMs };
+	if (!failed) return {};
+	const timed = !fault.unreached && continuesAtMs !== undefined && continuesAtMs > nowMs;
+	return { fault, ...(timed ? { continuesAtMs } : {}) };
+}
+
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
 	readonly now?: AgentNow;
@@ -180,6 +201,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly notificationsMuted?: boolean;
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
+	readonly fault?: RecoveryFault;
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: number;
@@ -251,6 +273,7 @@ export function sessionPresentation(
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.fault ? { recoveryFault: row.fault.cause ? { cause: row.fault.cause } : {} } : {}),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
 		...(row.stoppedAtMs === undefined ? {} : { stoppedAtMs: row.stoppedAtMs }),
