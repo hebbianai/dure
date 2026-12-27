@@ -40,6 +40,8 @@ import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
 import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
 import { SshHostUnreachedDialog } from "@/components/ssh/SshHostUnreachedDialog";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
+import { askBackendRemoval } from "@/lib/platform/backendActions";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import {
   hostKeyMarkState,
@@ -500,6 +502,18 @@ export function SshPane() {
                 // No sentence may be cut, whatever its name's length, so the
                 // row grows instead.
                 wholeQuestion
+                instead={
+                  keepsBackend
+                    ? {
+                        label: t("ssh.removeHost.backendFirst"),
+                        onClick: () => {
+                          setConfirmingRemoveHost(null);
+                          askBackendRemoval(h.id);
+                          openSettingsPage("backends");
+                        },
+                      }
+                    : undefined
+                }
                 question={question}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
                 busy={removingHost}

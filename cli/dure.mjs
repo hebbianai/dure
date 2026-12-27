@@ -40,6 +40,7 @@ import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integrat
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
+  cliScriptIdentity,
   createDiagnosticReport,
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
@@ -54,7 +55,7 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
-import { inspectHubRuns } from "./lib/hub-run-records.mjs";
+import { inspectLocalHub } from "./lib/local-hub-inspection.mjs";
 import {
   inspectRuntimeIdentity,
   readProcessTable,
@@ -636,29 +637,17 @@ function managedReadCompatibilityMessage(inspection) {
   );
 }
 
-function currentCliIdentity() {
-  return inspectCliIdentity({
-    scriptPath: CLI_SCRIPT_PATH,
-    invocationPath: process.argv[1],
-    invokedAs: invokedCommand || CLI_COMMAND,
-  });
-}
+const cliInvocation = {
+  scriptPath: CLI_SCRIPT_PATH,
+  invocationPath: process.argv[1],
+  invokedAs: invokedCommand || CLI_COMMAND,
+};
 
 function cmdVersion(opts) {
-  const identity = currentCliIdentity();
+  const identity = cliScriptIdentity(cliInvocation);
   process.stdout.write(
     (opts.json ? JSON.stringify(versionReport(identity)) : formatVersion(identity)) + "\n",
   );
-}
-
-/** Reads the local hub's run records; never starts or contacts the hub. */
-async function inspectLocalHub() {
-  try {
-    const { localBackendRoot } = await import("./lib/local-backend.mjs");
-    return inspectHubRuns({ backendRoot: localBackendRoot() });
-  } catch {
-    return { state: "unavailable" };
-  }
 }
 
 async function cmdDiagnostics(opts) {
@@ -673,10 +662,10 @@ async function cmdDiagnostics(opts) {
       fail(error instanceof Error ? error.message : String(error));
     }
   }
-  const identity = currentCliIdentity();
+  const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
-  const hub = await inspectLocalHub();
+  const { hub, refusals } = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
@@ -691,6 +680,7 @@ async function cmdDiagnostics(opts) {
     runtimeIdentity,
     selectedChannel: APP_CHANNEL,
     hub,
+    refusals,
     hmux: {
       command: hmuxInspection.command,
       version: hmuxInspection.version ?? null,
@@ -3028,10 +3018,9 @@ function cmdSkills(opts) {
       skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
       return;
     }
-    const { packageVersion, buildId } = currentCliIdentity();
-    process.stdout.write(opts.json
-      ? `${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`
-      : markdown);
+    if (!opts.json) return process.stdout.write(markdown);
+    const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
+    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }
   if (sub === "list") {
@@ -3510,6 +3499,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
+The refusals section counts the starts, account moves and restarts of the last 30
+days that a check stopped here, by first reason, and whether the next try got
+through. It reads this computer's own records, sends nothing and names what the
+records don't hold.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */

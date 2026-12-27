@@ -55,6 +55,43 @@ fn app_caps() -> AppCapabilities {
     }
 }
 
+// The provider-profile crate's account preparation is Unix-only. Share
+// its settings decision with the Windows shell, which runs the CLI locally.
+#[path = "../../crates/dure-app/provider-profile/src/sign_in/store.rs"]
+mod codex_store;
+
+#[tauri::command(async)]
+fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
+    use std::path::PathBuf;
+    let account = match dir {
+        Some(dir) => {
+            let root = crate::app_home::app_root_resolution()
+                .ok()?
+                .0
+                .join("accounts");
+            let path = PathBuf::from(dir).canonicalize().ok()?;
+            if path.parent()? != root.canonicalize().ok()?
+                || !path.file_name()?.to_str()?.starts_with("codex-")
+            {
+                return None;
+            }
+            path
+        }
+        None => dure_app::effective_codex_config_root_v1(
+            None,
+            false,
+            std::env::var_os("CODEX_HOME").map(PathBuf::from),
+            dirs::home_dir(),
+        )
+        .ok()?,
+    };
+    let system = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("OpenAI/Codex");
+    codex_store::sign_in_warning(&account, &system)
+}
+
 #[tauri::command]
 fn home_dir() -> String {
     dirs::home_dir()
@@ -350,6 +387,7 @@ pub fn run() {
             crate::file_drafts::file_draft_remove,
             crate::file_drafts::file_drafts_remove_under,
             home_dir,
+            codex_sign_in_warning,
             crate::durable_writes::durable_write_take,
             crate::durable_writes::durable_write_newest,
             crate::durable_writes::durable_write_unseen,

@@ -2,7 +2,6 @@
 // target selection.
 
 mod agent_state_report;
-mod brief_resubmit;
 mod broker;
 mod connection_accept;
 mod connection_end;
@@ -35,6 +34,7 @@ mod pty_input;
 mod pty_io;
 mod pty_output;
 mod recovery;
+mod resubmit;
 mod retirement_timer;
 mod runtime_diagnostics;
 mod runtime_identity;
@@ -347,6 +347,8 @@ fn advertised_base_capabilities() -> Vec<String> {
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string());
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
+    capabilities
+        .push(hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY.to_string());
     capabilities.push(
         hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY.to_string(),
     );
@@ -2572,6 +2574,11 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
         session_host.observe_direct_agent_launch(&fence)?;
+    } else if packet.session_class == SessionClass::Managed
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, &provider_identity_program)
+    {
+        session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,
@@ -5862,8 +5869,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             cpu_reading = Some((observation.load.cpu_percent, observation.current_until));
         }
         let inspection_failed = inspecting && identity.is_none();
-        // A brief's Enter the program never read, claimed on this tick.
-        let resubmit_brief: bool;
+        // The Host's own Enter for a sender, claimed on this tick.
+        let resubmit_due: bool;
         let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
@@ -5876,8 +5883,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
                 .flatten();
-            resubmit_brief = host
-                .claim_brief_resubmit(&state.fence, Instant::now())
+            resubmit_due = host
+                .claim_resubmit(&state.fence, Instant::now())
                 .unwrap_or(false);
             let mut metadata_changed = false;
             let mut agent_changed = false;
@@ -5965,8 +5972,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             changed
         };
-        if resubmit_brief {
-            brief_resubmit::start_writer(&state);
+        if resubmit_due {
+            resubmit::start_writer(&state);
         }
         if inspecting {
             let now = Instant::now();
@@ -6609,6 +6616,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
 
@@ -6664,6 +6672,7 @@ mod tests {
                 turn_failure: None,
                 startup_gate: None,
                 input_reason: None,
+                fresh_prompt: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 hmux_host::local_protocol::ProviderConversationIdentityProjection {

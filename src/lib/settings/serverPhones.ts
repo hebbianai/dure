@@ -197,10 +197,12 @@ const UNPINNED: ReadonlySet<string | undefined> = new Set([
 	"server_id_shared",
 ]);
 
-/** What the person reads when this app signs no answer for `server`: its row in
- *  Settings says why. */
+/** This app signs no answer for the server, whose ID it hasn't confirmed. */
+export const unpinnedServer = (cause: unknown): boolean => UNPINNED.has(refusal(cause).code);
+
+/** What the person reads then about `server`: its row in Settings says why. */
 export const unpinnedServerLine = (cause: unknown, server: string): string | undefined =>
-	UNPINNED.has(refusal(cause).code)
+	unpinnedServer(cause)
 		? t("settings.mobile.answers.serverId", { server, page: t("settings.nav.servers") })
 		: undefined;
 

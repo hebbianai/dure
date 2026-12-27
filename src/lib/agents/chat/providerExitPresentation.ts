@@ -8,6 +8,7 @@ import {
 } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
 import { sessionExitNotice } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { FOLDER_GONE } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
 
@@ -80,15 +81,27 @@ export function presentProviderExit(
 	// carries the backend's words, replaces them; what a Resume or a person's
 	// fix waits on stays above that answer. Its code is never shown.
 	const waiting = waitingRestart(exit.wait);
+	// Older hosts name a missing folder only on the queued input's wait.
+	// A different refusal from a later Resume takes precedence.
+	const failed = answered?.state === "failed" ? answered.refusal : undefined;
+	const folderGone =
+		failed?.folderGone ||
+		(waiting?.kind === "person" &&
+			exit.wait?.code === FOLDER_GONE &&
+			(!answered || failed?.code === "agent_conversation_request_invalid"));
 	// A refusal that names the failed check of the account's folder says
 	// what to do in full, so its code isn't shown under it (#2662).
-	const refusal =
-		answered?.state !== "failed"
-			? undefined
-			: answered.refusal.check
-				? { message: answered.refusal.message }
-				: presentBackendRefusal(answered.refusal);
-	const resting = restingSinceMs !== undefined && !sendRefused && !exit.reason && !exit.wait;
+	const refusal = !failed || folderGone
+		? undefined
+		: failed.check
+			? { message: failed.message }
+			: presentBackendRefusal(failed);
+	const resting = restingSinceMs !== undefined && !sendRefused && !exit.reason && !exit.wait && !folderGone;
+	const cause = folderGone
+		? "agents.chat.restoreFolder"
+		: waiting && waiting.kind !== "login"
+			? WAIT_CAUSE[waiting.kind]
+			: undefined;
 	return {
 		ended: {
 			message: sendRefused
@@ -103,7 +116,7 @@ export function presentProviderExit(
 		pending: presentation.pending,
 		...(exit.heldUntilMs !== undefined &&
 			nowMs < exit.heldUntilMs && { heldUntilMs: exit.heldUntilMs }),
-		...("outcome" in presentation && {
+		...(!folderGone && "outcome" in presentation && {
 			outcome: {
 				message: t(presentation.outcome, { reason: refusal?.message ?? "" }),
 				...(refusal?.detail && { detail: refusal.detail }),
@@ -115,9 +128,6 @@ export function presentProviderExit(
 					message: t("agents.chat.resumeFailed", { reason: waiting.message }),
 				},
 			}),
-		...(waiting &&
-			waiting.kind !== "login" && {
-				cause: { message: t(WAIT_CAUSE[waiting.kind]) },
-			}),
+		...(cause && { cause: { message: t(cause) } }),
 	};
 }

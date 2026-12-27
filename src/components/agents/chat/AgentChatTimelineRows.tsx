@@ -10,7 +10,11 @@ import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
-import { ChatCloudPushRequest, ChatCloudResult } from "@/components/agents/chat/ChatCloudBranch";
+import {
+	ChatCloudChanges,
+	ChatCloudPushRequest,
+	ChatCloudResult,
+} from "@/components/agents/chat/ChatCloudBranch";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
@@ -32,6 +36,7 @@ import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
 	useChatRecoveryMove,
+	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
@@ -63,7 +68,11 @@ import {
 	sessionExitDetail,
 	sessionHeldUntil,
 } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
+import {
+	readCloudChangesWaiting,
+	readCloudPushRequest,
+	readCloudResult,
+} from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import {
 	type PlanStepState,
@@ -338,6 +347,15 @@ function TimelineRow({
 		case "provider_evidence": {
 			const result = readCloudResult(body);
 			if (result) return <ChatCloudResult result={result} rowKey={projected.key} />;
+			const waiting = readCloudChangesWaiting(body);
+			if (waiting)
+				return (
+					<ChatCloudChanges
+						waiting={waiting}
+						itemId={projected.timeline.item.itemId}
+						rowKey={projected.key}
+					/>
+				);
 			const request = readCloudPushRequest(body);
 			if (request) return <ChatCloudPushRequest request={request} />;
 			const skipped = readSkippedHooks(body);
@@ -378,9 +396,13 @@ function TimelineRow({
 								</span>
 								<span className="mt-0.5 block">
 									{t(
-										lost.resumable
-											? "agents.chat.cloudContactLost.check"
-											: "agents.chat.cloudContactLost.startNew",
+										projected.lostAnswer === "arrived"
+											? "agents.chat.cloudContactLost.answered"
+											: lost.followed && !projected.lostAnswer
+												? "agents.chat.cloudContactLost.followed"
+												: lost.resumable
+													? "agents.chat.cloudContactLost.check"
+													: "agents.chat.cloudContactLost.startNew",
 									)}
 								</span>
 							</span>
@@ -450,9 +472,10 @@ function TurnFooter({
 	 * what to do next. */
 	actionable: boolean;
 }) {
-	const move = useChatRecoveryMove(
-		turn.state === "failed" ? turn.failure?.itemId : undefined,
-	);
+	const failed = turn.state === "failed" ? turn.failure : undefined;
+	const move = useChatRecoveryMove(failed?.itemId);
+	const latest = useLatestTurnFailure(failed);
+	const failure = actionable ? latest : failed;
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say.
 	const outcome =
@@ -465,7 +488,6 @@ function TurnFooter({
 			: null;
 	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
-	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
 		<div
 			data-agent-turn-footer
@@ -483,7 +505,7 @@ function TurnFooter({
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
 					{failure
-						? t(failure.copy)
+						? t(failure.copy, failure.vars)
 						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}

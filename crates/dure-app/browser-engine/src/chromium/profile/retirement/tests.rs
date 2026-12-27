@@ -1,5 +1,6 @@
 use super::*;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 
 fn selected() -> BrowserProfileIdV1 {
     BrowserProfileIdV1::new("retire:stored-profile").unwrap()
@@ -14,6 +15,7 @@ fn payload(root: &Path) -> PathBuf {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires native boot identity")]
 fn native_claim_blocks_deletion_until_exact_owner_confirms_exit() {
     let directory = tempfile::tempdir().unwrap();
     let id = selected();
@@ -52,6 +54,7 @@ fn unknown_malformed_or_foreign_claims_preserve_stored_data() {
     let root = storage_root(directory.path(), &id).unwrap();
     let data = payload(&root);
     let path = root.join("native-claim.json");
+    drop(dure_private_files::create_private_file(&path).unwrap());
     for bytes in [
         Vec::new(),
         b"partial json".to_vec(),
@@ -65,7 +68,6 @@ fn unknown_malformed_or_foreign_claims_preserve_stored_data() {
         .unwrap(),
     ] {
         fs::write(&path, &bytes).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             retire_storage(directory.path(), &id).unwrap_err().code,
             "browser_profile_exit_unconfirmed"
@@ -85,7 +87,11 @@ fn interrupted_partial_retirement_resumes_after_lock_owner_exits() {
     fs::write(&other, b"partial").unwrap();
     let retained = claim(&root, &id).unwrap();
     fs::remove_file(&other).unwrap();
-    let marker = fs::read(root.join("native-claim.json")).unwrap();
+    // Windows enforces the exclusive lock even on a second read handle.
+    let mut reader: &File = &retained;
+    reader.rewind().unwrap();
+    let mut marker = Vec::new();
+    reader.read_to_end(&mut marker).unwrap();
     assert_eq!(
         retire_storage(directory.path(), &id).unwrap_err().code,
         "browser_profile_deletion_in_progress"
@@ -114,6 +120,7 @@ fn a_finished_retirement_is_not_held_by_a_child_that_has_not_exec_ed() {
     drop(child);
 }
 
+#[cfg(unix)]
 #[test]
 fn storage_removal_unlinks_nested_symlinks_without_following_them() {
     let directory = tempfile::tempdir().unwrap();
@@ -136,6 +143,7 @@ fn storage_removal_unlinks_nested_symlinks_without_following_them() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn retirement_rejects_symlinked_claim_and_storage_root() {
     let directory = tempfile::tempdir().unwrap();

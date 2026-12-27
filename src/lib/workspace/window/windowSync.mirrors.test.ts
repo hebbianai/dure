@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 type Listener = (event: { payload: unknown }) => void;
 const native = vi.hoisted(() => ({
+	label: "main",
 	listeners: new Map<string, { listener: Listener; target?: unknown }>(),
 	emitted: [] as Array<{ event: string; payload: unknown }>,
 	emitTo: vi.fn(async () => {}),
@@ -22,7 +23,7 @@ vi.mock("@/lib/platform/tauriBridge", () => ({
 	},
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
-	getCurrentWebviewWindow: () => ({ label: "main" }),
+	getCurrentWebviewWindow: () => ({ label: native.label }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emitTo: native.emitTo }));
 
@@ -45,6 +46,7 @@ const recovery = {
 };
 
 beforeEach(() => {
+	native.label = "main";
 	native.listeners.clear();
 	native.emitted.length = 0;
 	native.emitTo.mockClear();
@@ -82,9 +84,13 @@ it("publishes what only the main window knows", async () => {
 	stop();
 });
 
-it.each(["?desktop=space", "?popout=space"])(
+it.each([
+	["?desktop=space", "win-123-1"],
+	["?popout=space", "win-popout-space"],
+])(
 	"asks the main window for it and holds it in the window %s",
-	async (search) => {
+	async (search, label) => {
+		native.label = label;
 		window.history.replaceState(null, "", `/${search}`);
 		const stop = startWindowSync();
 		await vi.waitFor(() => expect(native.emitTo).toHaveBeenCalledTimes(3));
@@ -106,6 +112,10 @@ it.each(["?desktop=space", "?popout=space"])(
 		});
 		stop();
 		expect(getHmuxPaneHealth(recovery.paneHealthId)).toBeUndefined();
-		expect(native.emitted).toEqual([]);
+		// The window can own a source pane. It announces readiness once
+		// and publishes none of the facts held by the main window.
+		expect(native.emitted).toEqual([
+			{ event: "dure://agent-session/source-ready", payload: label },
+		]);
 	},
 );

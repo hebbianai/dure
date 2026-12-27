@@ -11,7 +11,7 @@ export function useSshRegistrationDecision() {
 
 /** Store wiring for the remote folder browser dialog. */
 export function useAddRemoteProjectDialogState(hostId: string) {
-  const ensureProjectForPath = useStore((s) => s.ensureProjectForPath);
+  const addServerProject = useStore((s) => s.addServerProject);
   const host = useStore((s) => s.sshHosts.find((h) => h.id === hostId));
-  return { ensureProjectForPath, host };
+  return { addServerProject, host };
 }
