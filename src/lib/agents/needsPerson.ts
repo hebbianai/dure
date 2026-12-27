@@ -11,7 +11,11 @@
 // while that wait lasts. Nothing here is
 // persisted, answered or acknowledged. The module imports no store, i18n or
 // React, so the phone's build can share it.
-import { type AgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	type RestingAfterFailure,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 
 /** The needs of an agent that has not started. The app lists no agent for it,
  * so only Work adds them (`workNeedsPerson`): its start failed (#3532), or
@@ -40,10 +44,11 @@ export interface NeedsPerson {
 /** Agent id → why a person is needed. Agents that need no one are absent. */
 export type NeedsPersonMap = ReadonlyMap<string, NeedsPerson>;
 
-/** Display states that require a person (error · blocked · input ·
+/** Display states that require a person (error · limit · blocked · input ·
  * signedOut). */
 export const NEEDS_PERSON_DISPLAY_STATES: ReadonlySet<string> = new Set([
 	"error",
+	"limit",
 	"blocked",
 	"input",
 	"signedOut",
@@ -61,7 +66,7 @@ export function waitsForPerson(displayState: string | undefined): boolean {
  * NEEDS_PERSON_DISPLAY_STATES exactly is a tested contract. */
 export const NEEDS_PERSON_REASON_BY_STATE: Readonly<
 	Partial<Record<AgentDisplayState, Exclude<NeedsPersonReason, "unexpected_exit" | StartNeedReason>>>
-> = { blocked: "approval", input: "input", signedOut: "sign_in", error: "error" };
+> = { blocked: "approval", input: "input", signedOut: "sign_in", error: "error", limit: "error" };
 
 /** The runtime's typed cause for a managed provider that exited at its
  * sign-in screen. Copy keys on this code, never on the summary prose. */
@@ -108,7 +113,7 @@ const LEAD_ANSWERS_WITHIN_MS = 60_000;
 
 /** The display states of a lead that takes no message now. One this window
  * can't read proves nothing, so it is not among them. */
-const LEAD_CANNOT_ANSWER: ReadonlySet<AgentDisplayState> = new Set(["exited", "signedOut", "error"]);
+const LEAD_CANNOT_ANSWER: ReadonlySet<AgentDisplayState> = new Set(["exited", "signedOut", "error", "limit"]);
 
 export interface LeadRequest {
 	readonly displayState: AgentDisplayState;
@@ -203,7 +208,7 @@ export interface NeedsPersonFacts {
 	/** The agents whose open request is still their lead's to answer. */
 	readonly waitsForLead?: Readonly<Record<string, true | undefined>>;
 	/** The agents that rest after a failed turn. */
-	readonly restingAfterFailure?: Readonly<Record<string, true | undefined>>;
+	readonly restingAfterFailure?: Readonly<Record<string, RestingAfterFailure | undefined>>;
 }
 
 /** The needs-person map over the registered agents. Agents with no fact are

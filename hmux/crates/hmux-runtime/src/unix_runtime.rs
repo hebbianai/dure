@@ -4581,7 +4581,7 @@ fn serve_client(
         .read_frame(&codec)?
         .ok_or("Hmux client closed before hello")?
         .into_valid()?;
-    let FrameBody::Hello(hello) = hello_frame.body else {
+    let FrameBody::Hello(mut hello) = hello_frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let attach_mode = match hello.requested_mode {
@@ -4621,6 +4621,7 @@ fn serve_client(
             RetryPosture::Never,
         );
     };
+    hello.restrict_runtime_state_capabilities();
     if let Err(rejection) = permit.promote(connection_class(
         &state,
         &hello.requested_mode,

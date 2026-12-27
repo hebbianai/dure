@@ -1,4 +1,5 @@
 import type { FileTarget } from "@/lib/files/fileTarget";
+import { pathBasename } from "@/lib/files/paths";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
@@ -237,7 +238,7 @@ function CandidatePicker({
   candidates: string[];
   onPick: (path: string) => void;
 }) {
-  const name = missingPath.split("/").pop() ?? missingPath;
+  const name = pathBasename(missingPath);
   return (
     <div className="h-full overflow-auto px-4 py-4">
       <p className="text-xs text-muted-foreground">

@@ -14,6 +14,7 @@ import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
+import { resolveAppSshHostId } from "./ssh-host-selection.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
 // running on a registered app SSH host; `backend install` installs this CLI's
@@ -139,23 +140,30 @@ async function runHostCommand(
   if (!request || opts.backendSpecified || opts.check) context.fail(help);
   await reportOutcome(
     opts,
-    () =>
-      perform(request, {
-        ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
-        loadCatalog: readsOnly
-          ? () => loadBackendProfilesIfAny()
-          : () =>
-              loadBackendProfilesWithDefault({
-                bootstrapMissing: true,
-                cliScriptPath: context.cliScriptPath,
-              }),
-        lookupHost: (hostId) =>
-          lookupAppSshHost(hostId, { descriptor: context.loadServer() }),
-        pinHostKeys: (request) =>
-          pinAppSshHostKeys(request, { descriptor: context.loadServer() }),
-        packageVersion: context.packageVersion,
-        onProgress: progressFor(opts),
-      }),
+    () => {
+      const hostId = resolveAppSshHostId(request.hostId, {
+        registry: context.loadRegistry?.(),
+      });
+      return perform(
+        { ...request, hostId },
+        {
+          ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
+          loadCatalog: readsOnly
+            ? () => loadBackendProfilesIfAny()
+            : () =>
+                loadBackendProfilesWithDefault({
+                  bootstrapMissing: true,
+                  cliScriptPath: context.cliScriptPath,
+                }),
+          lookupHost: (id) =>
+            lookupAppSshHost(id, { descriptor: context.loadServer() }),
+          pinHostKeys: (pinRequest) =>
+            pinAppSshHostKeys(pinRequest, { descriptor: context.loadServer() }),
+          packageVersion: context.packageVersion,
+          onProgress: progressFor(opts),
+        },
+      );
+    },
     { format, errorReport },
   );
 }

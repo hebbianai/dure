@@ -143,7 +143,7 @@ impl OneMachine {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
     use dure_backend_client::test_support::{write_catalog, write_owner_file};

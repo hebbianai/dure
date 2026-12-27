@@ -875,17 +875,12 @@ impl LocalConnection {
 
     /// The seeding snapshot, for callers whose flow has no other answer.
     ///
-    /// An attach that offered no `reconnect_cursor` always has one, so for every
-    /// such caller this cannot fail. It returns a `Result` rather than
-    /// unwrapping so that adding a cursor to one of those call sites without
-    /// also handling [`AttachReplay::Resumed`] is a refusal at run time instead
-    /// of a panic — and so no `expect` grows here that a later reader would
-    /// have to re-derive the safety of.
+    /// Resumed, viewport and state-only attaches have no seeding snapshot.
     pub fn require_initial_snapshot(&self) -> Result<&ScreenSnapshot, ClientError> {
         self.initial_snapshot
             .as_ref()
             .ok_or(ClientError::InconsistentStream {
-                reason: "this attach resumed from a cursor and has no seeding snapshot",
+                reason: "This attach has no seeding snapshot",
             })
     }
 
@@ -3491,6 +3486,7 @@ fn attach_capability_profile(options: &ConnectionOptions) -> AttachCapabilityPro
         let mut requested: Vec<_> = required
             .iter()
             .chain(&options.optional_capabilities)
+            .filter(|c| Hello::runtime_state_capability(c))
             .map(|s| (*s).to_owned())
             .collect();
         requested.sort();

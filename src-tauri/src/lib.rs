@@ -77,7 +77,7 @@ mod webview_recovery;
 mod conversation_account;
 mod launch_answers;
 mod launch_features;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod disposable_launch_home;
 mod launch_environment;
 #[cfg(any(target_os = "linux", test))]
@@ -1789,12 +1789,12 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_caps, create_account_dir, prepare_local_managed_create_launch, APP_FEATURES,
-        APP_PROTOCOL_VERSION,
+        app_caps, prepare_local_managed_create_launch, APP_FEATURES, APP_PROTOCOL_VERSION,
     };
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
 
+    #[cfg(unix)]
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1806,10 +1806,10 @@ mod tests {
             ("DURE_HOME", &dure_home),
         ]);
 
-        let profile = create_account_dir("codex".into(), "work".into()).unwrap();
+        let profile = super::create_account_dir("codex".into(), "work".into()).unwrap();
 
         assert!(profile.created);
-        let kept = create_account_dir("codex".into(), "work".into()).unwrap();
+        let kept = super::create_account_dir("codex".into(), "work".into()).unwrap();
         assert!(!kept.created);
         assert_eq!(kept.dir, profile.dir);
         assert_eq!(

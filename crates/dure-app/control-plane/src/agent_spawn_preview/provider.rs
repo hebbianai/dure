@@ -12,6 +12,17 @@ use tokio::time::{Instant, timeout_at};
 use crate::provider_login_observation::ProviderLoginObservationV1;
 use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
 
+pub(crate) mod suggest;
+
+use suggest::Settings;
+
+struct Candidate {
+    provider_id: ProviderIdV1,
+    execution_profile: AgentExecutionProfileV1,
+    settings: Settings,
+}
+
+const CHECK_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
 const NO_ROOM: &str = "agent_spawn_no_provider_room";
 
 pub(super) async fn choose(
@@ -43,19 +54,40 @@ pub(super) async fn choose(
         request.execution_profile = planned.execution_profile.clone();
         return Ok(json!({"reason":"planned"}));
     }
+    let settings = Settings::from(&*request);
+    let (chosen, notice) =
+        select(state, settings, Some(request), Instant::now() + CHECK_TIME).await?;
+    request.provider_id = chosen.provider_id;
+    request.execution_profile = chosen.execution_profile;
+    request.model = chosen.settings.model;
+    Ok(notice)
+}
+
+/// A suggestion uses the same constraints and existing allocations, but has
+/// no parent and never participates in recording a start.
+async fn select(
+    state: &ServiceState,
+    settings: Settings,
+    request: Option<&AgentSpawnPreviewIntentV1>,
+    deadline: Instant,
+) -> Result<(Candidate, Value), BackendDispatchError> {
     let now = crate::now_ms().map_err(|_| "agent_spawn_clock_unavailable")?;
-    let deadline = Instant::now() + std::time::Duration::from_millis(1500);
     let mut candidates = Vec::new();
     for provider in state.agent_providers.provider_ids() {
         for (profile, account) in allowed_logins(state, provider).await? {
-            let mut candidate = request.clone();
-            candidate.provider_id = provider.clone();
-            candidate.execution_profile = profile;
+            let candidate = Candidate {
+                provider_id: provider.clone(),
+                execution_profile: profile,
+                settings: settings.clone(),
+            };
             candidates.push((candidate, account));
         }
     }
     // New holds the name lock. A slow provider cannot take another
     // provider's turn, or extend the deadline by the size of the list.
+    if request.is_none() && Instant::now() >= deadline {
+        return Err(BackendDispatchError::deadline_exceeded());
+    }
     let checks = candidates
         .iter_mut()
         .map(|(candidate, account)| check(state, candidate, account.as_ref(), now, deadline));
@@ -98,14 +130,17 @@ pub(super) async fn choose(
         return Err(no_room(logins, now));
     };
     let (index, mut notice) = choices.swap_remove(index);
-    *request = candidates.swap_remove(index).0;
+    let chosen = candidates.swap_remove(index).0;
     if fresh {
         if !left_out.is_empty() {
             notice["leftOut"] = json!(left_out);
         }
-        Ok(notice)
+        Ok((chosen, notice))
     } else {
-        Ok(json!({"reason":"only_login","accountName":notice["accountName"]}))
+        Ok((
+            chosen,
+            json!({"reason":"only_login","accountName":notice["accountName"]}),
+        ))
     }
 }
 
@@ -151,7 +186,7 @@ fn no_room(logins: Vec<Value>, now: i64) -> BackendDispatchError {
 
 async fn check(
     state: &ServiceState,
-    candidate: &mut AgentSpawnPreviewIntentV1,
+    candidate: &mut Candidate,
     account: Option<&ProviderRecoveryAccountV1>,
     now: i64,
     deadline: Instant,
@@ -175,7 +210,7 @@ async fn check(
     if login.signed_in == Some(false) {
         return Err(signed_out());
     }
-    let requested = candidate.model.as_ref().map(|m| m.as_str());
+    let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
     let model = quota_model(provider, requested)?;
     let automatic_group = requested.is_none() && model.is_some();
     let room = included_room(provider, account, &login, model, now)?;
@@ -187,7 +222,10 @@ async fn check(
         .check_launch_links(provider, profile)
         .await
         .map_err(|_| unconfirmed())?;
-    let needs_catalog = model.is_some() || candidate.effort.is_some();
+    if Instant::now() >= deadline {
+        return apply_check_result(room, true, automatic_group);
+    }
+    let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
     let mut inconclusive = false;
     let listing = if needs_catalog && provider.as_str() == "codex" {
         let runtime = state
@@ -259,11 +297,11 @@ async fn check(
         }
     };
     if let Some(catalog) = listing {
-        let effort = candidate.effort.as_ref().map(|e| e.as_str());
-        let chat = candidate.interaction_preference.is_none();
+        let effort = candidate.settings.effort.as_ref().map(|e| e.as_str());
+        let chat = candidate.settings.interaction_preference.is_none();
         if automatic_group {
             let id = gemini_model(&catalog, effort, chat).ok_or_else(unsupported)?;
-            candidate.model =
+            candidate.settings.model =
                 Some(dure_app::AgentSpawnModelSelectionV1::parse(id).map_err(|_| unsupported())?);
             if !supported(state, candidate) {
                 return Err(unsupported());
@@ -381,21 +419,22 @@ async fn allowed_logins(
     Ok(vec![(account.execution_profile(), Some(account))])
 }
 
-fn supported(state: &ServiceState, request: &AgentSpawnPreviewIntentV1) -> bool {
+fn supported(state: &ServiceState, request: &Candidate) -> bool {
     let provider = &request.provider_id;
     let mode = request
+        .settings
         .permission_override
         .unwrap_or(ProviderLaunchPermissionOverrideV1::RequireApprovals)
         .concrete();
-    if request.interaction_preference.is_some() {
-        return (request.send_delivery.is_none()
+    if request.settings.interaction_preference.is_some() {
+        return (request.settings.send_delivery.is_none()
             || matches!(provider.as_str(), "claude" | "codex"))
             && matches!(
                 state.agent_providers.launch_plan(
                     provider,
                     &mode,
-                    request.model.as_ref(),
-                    request.effort.as_ref(),
+                    request.settings.model.as_ref(),
+                    request.settings.effort.as_ref(),
                     None
                 ),
                 Ok(Some(_))
@@ -408,15 +447,15 @@ fn supported(state: &ServiceState, request: &AgentSpawnPreviewIntentV1) -> bool 
         && matches!(
             agent_spawn_api::structured_plan(
                 &state.agent_providers,
-                request.interaction_preference,
+                request.settings.interaction_preference,
                 AgentProviderStructuredSessionRequestV1 {
                     provider_id: provider,
                     execution_profile: &request.execution_profile,
                     permission_mode: &mode,
-                    model: request.model.as_ref(),
-                    effort: request.effort.as_ref(),
-                    has_setup_command: request.setup_command.is_some(),
-                    provider_conversation_ref: &request.provider_conversation_ref,
+                    model: request.settings.model.as_ref(),
+                    effort: request.settings.effort.as_ref(),
+                    has_setup_command: request.settings.has_setup_command,
+                    provider_conversation_ref: &Default::default(),
                 },
             ),
             Ok(Some(_))
@@ -516,7 +555,7 @@ fn included_room(
 
 async fn catalog(
     state: &ServiceState,
-    request: &AgentSpawnPreviewIntentV1,
+    request: &Candidate,
     account: Option<&ProviderRecoveryAccountV1>,
 ) -> Result<Option<Value>, Value> {
     let mut body = json!({"schemaVersion":1,"providerId":request.provider_id});
@@ -590,6 +629,60 @@ fn version(value: &Value) -> Option<[u64; 3]> {
 mod tests {
     use super::*;
     use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
+
+    #[tokio::test]
+    async fn provider_choice_deadline_after_folder_checks_leaves_an_ordinary_login_inconclusive() {
+        use crate::provider_credential_profile::{
+            ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
+            ProviderCredentialProfileRegistry,
+        };
+        use std::sync::Arc;
+
+        struct NoProgram;
+        impl ProviderCredentialProfileLaunchPreparer for NoProgram {
+            fn prepare(
+                &self,
+                _: &ProviderIdV1,
+                _: &std::path::Path,
+            ) -> Result<
+                dure_provider_profile::PreparedProviderProfileLaunch,
+                ProviderCredentialLaunchFailureV1,
+            > {
+                panic!("an expired check must not prepare a program")
+            }
+
+            fn login_signed_in<'a>(
+                &'a self,
+                _: &'a ProviderIdV1,
+                _: &'a hmux_client::ProviderStateEnvironment,
+                _: i64,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+                panic!("an expired check must not probe the login")
+            }
+        }
+
+        let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+        state.credential_profiles =
+            Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+                root.path().to_path_buf(),
+                state.store.clone(),
+                Arc::new(NoProgram),
+            ));
+        let mut candidate = Candidate {
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            settings: serde_json::from_value(json!({
+                "schemaVersion":1, "interactionPreference":"native_cli"
+            }))
+            .unwrap(),
+        };
+        let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now())
+            .await
+            .unwrap();
+        assert!(room.reading.is_none());
+        assert_eq!(notice["reason"], "unconfirmed");
+        assert!(sole_login(&[notice]));
+    }
 
     #[test]
     fn provider_choice_requires_an_exact_model_effort_and_runtime() {

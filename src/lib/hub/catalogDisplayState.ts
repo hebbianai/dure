@@ -8,7 +8,10 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 /** What the catalog may carry as a display state: every state a phone
  * already knows. An older phone indexes its status table by it, so a state
  * it does not know would fail its whole home. */
-type CatalogDisplayStateValue = Exclude<AgentDisplayState, "signedOut">;
+type CatalogDisplayStateValue = Exclude<
+	AgentDisplayState,
+	"signedOut" | "limit"
+>;
 
 export interface CatalogDisplayState {
 	readonly displayState?: CatalogDisplayStateValue;
@@ -18,13 +21,14 @@ export interface CatalogDisplayState {
 
 /** A signed-out agent travels as the input wait every phone already lists
  * under Needs you, plus `signedOut` for a phone that names the sign-in, so
- * an older phone still shows that someone is needed. */
+ * an older phone still shows that someone is needed. A usage-limit stop
+ * travels as `error` until the hub carries its reason (#4724). */
 export function catalogDisplayState(
 	state: AgentDisplayState | undefined,
 ): CatalogDisplayState {
-	return state === "signedOut"
-		? { displayState: "input", signedOut: true }
-		: { displayState: state };
+	if (state === "signedOut") return { displayState: "input", signedOut: true };
+	if (state === "limit") return { displayState: "error" };
+	return { displayState: state };
 }
 
 /** The display state a catalog row stands for. */
