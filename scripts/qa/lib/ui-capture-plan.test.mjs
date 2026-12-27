@@ -140,7 +140,7 @@ describe("ui:capture fixtures", () => {
       { scene: null, theme: "dark" },
     ]);
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["ssh-config-routes"])).toContainEqual({
-      scene: "refused",
+      scene: "dialog-refused",
       theme: "dark",
     });
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["chat-cloud"])).toContainEqual({

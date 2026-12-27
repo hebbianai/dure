@@ -5,7 +5,6 @@ import {
 	Ellipsis,
 	Folder,
 	GitBranch,
-	History,
 	LayoutGrid,
 	MessagesSquare,
 	Pin,
@@ -22,7 +21,6 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
-import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
 import { followLocalUnread, followWaitingCount, readLocalUnread, readWorkUnread } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
@@ -54,6 +52,8 @@ import {
 	railItemSurface,
 } from "@/lib/sidebar/railTone";
 import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 import { cn } from "@/lib/utils";
 import {
@@ -85,9 +85,7 @@ const RAIL_ICONS: Record<RailViewId, ComponentType<{ className?: string }>> = {
 	work: Bot,
 	spaces: LayoutGrid,
 	channels: MessagesSquare,
-	recovery: History,
 	files: Folder,
-	ssh: SshRailIcon,
 	github: GitBranch,
 	automations: Workflow,
 	extension: Plug,
@@ -381,6 +379,11 @@ export function ActivityRail({
 		);
 	};
 	const moreLabel = t("sidebar.rail.more");
+	const settingsLabel = t("sidebar.rail.settings");
+	const settingsShortcut = formatShortcutLabels(useShortcutKeys("open-settings"));
+	const settingsTooltip = settingsShortcut
+		? `${settingsLabel} (${settingsShortcut})`
+		: settingsLabel;
 	return (
 		// 레일과 패널 사이 경계는 --border가 아니라 glass 헤어라인이다. 사이드바
 		// 전체가 하나의 표면이고 레일은 그 안의 구획이라, 창 바깥 테두리와 같은
@@ -480,7 +483,7 @@ export function ActivityRail({
 			) : null}
 			{/* Settings remains the final rail action. The update affordance, when
 			    present, owns the bottom spacer immediately above it. */}
-			<Titled title={t("sidebar.rail.settings")} side="right">
+			<Titled title={settingsTooltip} side="right">
 				<button
 					type="button"
 					className={cn(
@@ -488,7 +491,7 @@ export function ActivityRail({
 						railItemSurface(false),
 						updateCount === 0 && "mt-auto",
 					)}
-					aria-label={t("sidebar.rail.settings")}
+					aria-label={settingsLabel}
 					onClick={onOpenSettings}
 				>
 					<Settings className={RAIL_ICON_SIZE} />
