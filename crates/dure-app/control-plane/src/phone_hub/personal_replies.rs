@@ -33,7 +33,9 @@ const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 /// that takes one for the other reports it wrongly, or sends it again.
 ///
 /// It names each form this backend keeps, so an agent need not find them in the
-/// guide (#4479). The block a response ends with is read by [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says the same.
+/// guide (#4479). The block a response ends with is read by
+/// [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says
+/// the same.
 pub(super) fn how_to_answer(auto_reply: bool) -> String {
     let (delivery, choice, instead) = if auto_reply {
         (

@@ -1934,8 +1934,8 @@ response can ask too: end it with one fenced code block marked `dure`, with a
 line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
 more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
 A line `file: PATH` sends a file with the answer, up to 10. Dure reads it as the
-answer comes in, only from your working folder or your own temporary folders, and
-not through a link or a name that starts with a dot. The answer says which file
+answer comes in, only from your working folder or a temporary folder nobody else
+can write to, and not through a link or a name that starts with a dot. The answer says which file
 was not sent and why; send any other file with `dure notify --file`.
 A block with anything else in it, or with text after it, stays in your answer as
 you wrote it. A question that asks leave, or one with `--otherwise`, goes with

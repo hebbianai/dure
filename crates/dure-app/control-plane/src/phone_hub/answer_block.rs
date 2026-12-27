@@ -21,6 +21,9 @@
 use dure_team::ask::{AskField, AskOption, AskResponse, Question};
 use dure_team::file::MAX_ATTACHMENTS;
 
+/// The most bytes a question takes of a message's text. A longer one can't
+/// stand whole above its choices.
+const MAX_ASKED_BYTES: usize = 8 * 1024;
 /// The word that marks the block.
 const MARK: &str = "dure";
 
@@ -74,7 +77,11 @@ pub(super) fn read(response: &str) -> Option<Block<'_>> {
         let value = value.trim();
         match name {
             "file" if files.len() < MAX_ATTACHMENTS && !value.is_empty() => files.push(value),
-            "question" if asked.is_none() && !value.is_empty() => asked = Some(value),
+            "question"
+                if asked.is_none() && !value.is_empty() && value.len() <= MAX_ASKED_BYTES =>
+            {
+                asked = Some(value);
+            }
             "many" if many.is_none() => {
                 many = Some(match value {
                     "yes" => true,
@@ -276,6 +283,7 @@ mod tests {
             block.replace("- B", "field: C"),
             block.replace("- B", "many: maybe\n- B"),
             block.replace("question: Which?", "question:"),
+            block.replace("Which?", &"x".repeat(MAX_ASKED_BYTES + 1)),
             block.replace("- A", "question: Or?\n- A"),
             "```dure\nquestion: Which?\n```".to_owned(),
         ] {
