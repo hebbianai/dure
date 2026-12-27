@@ -103,7 +103,7 @@ backend, which keeps it with the message; the person opens it there.
 
 --progress sends a quiet interim update while answering a pending person
 request: it updates the conversation's progress line in place with no desktop
-or phone alert and leaves your final answer returning automatically. Decisions
+or phone alert. It is not your answer, which the person still waits for. Decisions
 and blockers must use plain dure notify (with --option, --field or
 --permission) so they surface immediately.
 
