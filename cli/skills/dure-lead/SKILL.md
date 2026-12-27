@@ -305,10 +305,17 @@ kept). Leave it if there is no app, and under the review policy keep it until
 its pull request is merged, because it may still have review feedback to
 address.
 
+Before waiting, check what the final step will need. Start preparing it early,
+for example by building the baseline while tests run.
+Do independent work first unless it would slow the work in progress.
+Set a time to expect news. If it passes, check the cause once and clear it
+or name the decision needed and who can make it.
+
 Loop until every item is merged, handed back, escalated or (review policy)
-green and waiting for review: dispatch ready items up to the cap, wait on the
-oldest active worker, re-check GitHub for each worker whose turn ended, update
-the tracking comment, repeat. On every pass run
+green and waiting for review. Dispatch ready items up to the cap. After the
+first wait, use `dure wait --children next --after CURSOR` with the cursor
+from the last result. Re-check GitHub for each worker whose turn ended and
+update the tracking comment. On every pass run
 `gh pr checks` for each open pull request, including those of workers that
 have already gone idle.
 

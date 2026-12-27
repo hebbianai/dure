@@ -16,6 +16,8 @@ export interface RowAgentAway {
 	/** Since when it rests, for one that isn't running because its backend put
 	 * it to rest (#3928). */
 	restingSinceMs?: number;
+	/** Its last turn had failed before the rest, and the row says that (#4550). */
+	restsAfterFailure?: true;
 }
 
 /** What a Work row says of its agent (#3407). */
@@ -40,7 +42,8 @@ export type RowAgentNow =
  * read: that process is gone (`needsPersonOf`). An error takes the
  * newest words' place even while they are unread: they don't say why the
  * agent stopped, and the row's count still says they wait. Only a question of
- * the agent's stays, as its answer moves the agent on. One its backend
+ * the agent's stays, as its answer moves the agent on. A rest after the error
+ * changes neither. One its backend
  * continues by itself says when, as a working one says that it works.
  * `words`: the row has newest words; `messageWaits`: the agent hasn't
  * received the person's message; `unanswered`: it has no answer yet, received
@@ -72,7 +75,12 @@ export function rowAgentNow(
 	});
 	if (exitedAlone) return away("exitedUnexpectedly");
 	if (now?.kind === "away" && now.restingSinceMs !== undefined)
-		return { ...away("notRunning"), restingSinceMs: now.restingSinceMs };
+		return {
+			...away("notRunning"),
+			restingSinceMs: now.restingSinceMs,
+			// The person's message wakes it, so that it waits says more.
+			...(now.restsAfterFailure && !messageWaits && !asks ? { inPlace: true, restsAfterFailure: true } : {}),
+		};
 	if (now?.kind === "responding" || now?.kind === "continues") return wordsWait && !unanswered ? undefined : now;
 	if (now?.kind === "waits" && now.display === "error") return asks ? undefined : { kind: "stopped", ...now.stop };
 	if (now?.kind !== "away") return undefined;

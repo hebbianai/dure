@@ -47,6 +47,13 @@ next try got through. It reads the local backend's records without starting the
 backend, sends nothing and never changes the exit status. `coverage: partial`
 means that some refusals leave no record yet; `not_recorded` names them.
 
+A start stopped outside its recorded stages leaves no other record, so the
+backend adds a line to `backend/logs/refusals.jsonl` in the Dure home: the time,
+the Dure release, how far the start came, a reason code, whether a person or an
+agent asked, and a digest that ties its tries together. Only you can open the
+file. It stays on this computer, keeps at most 256 KiB, and drops lines after 30
+days.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect
@@ -247,7 +254,7 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 Both apply on the chat runtime too: a chat-runtime agent is idle once its
 conversation has no running or queued turn and no open question.
 
-A schedule saved in the app while Default agent pane is Terminal records
+A schedule saved in the app with “New agents open in” set to Terminal records
 `interactionPreference: "native_cli"`, and its runs start as terminal sessions.
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
@@ -287,7 +294,7 @@ never start later. After Trust the waiting run starts. After Don't trust it ends
 existing trust decision in the selected account: for that folder, for its
 repository's main folder or, outside any repository, for a parent. Without one it
 fails with `schedule_claude_project_trust_required`; Dure does not accept trust
-dialogs or turn bypass approvals into folder trust. While the app is open there,
+dialogs or treat “Don't ask” as folder trust. While the app is open there,
 Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider

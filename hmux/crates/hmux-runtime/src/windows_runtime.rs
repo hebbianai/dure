@@ -121,12 +121,7 @@ use windows_provider_environment::provider_environment;
 use crate::structured_upstream::StructuredUpstream;
 use windows_terminal::WindowsTerminalSurface;
 use crate::controller_input_effect::ControllerInputEffect;
-use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-};
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetProcessTimes, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1149,7 +1144,9 @@ fn spawn_host_after_preflight(
     // The broker's standard streams are inherited pipe handles. A long-lived
     // Host must not retain them when Windows enables handle inheritance for
     // the launch packet pipe, or the caller can never observe broker EOF.
-    seal_broker_standard_handles()?;
+    hmux_local_platform::standard_handles::keep_from_children().map_err(|error| {
+        format!("Windows Hmux broker could not seal a standard handle before Host launch: {error}")
+    })?;
     let capture_stderr = env::var_os("HMUX_RUNTIME_LOG")
         .filter(|value| !value.is_empty())
         .is_none();
@@ -1240,23 +1237,6 @@ fn spawn_host_after_preflight(
         }
         thread::sleep(READY_POLL);
     }
-}
-
-fn seal_broker_standard_handles() -> Result<()> {
-    for standard_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(standard_handle) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(format!(
-                "Windows Hmux broker could not seal a standard handle before Host launch: {}",
-                io::Error::last_os_error()
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 fn host_is_ready(packet: &WindowsHostLaunchPacket) -> Result<bool> {
