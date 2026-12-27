@@ -156,14 +156,15 @@ impl NotSent {
 /// The files `named` in the response of `turn`, which ended at
 /// `finished_at_ms`, kept for its message to carry. They are read once,
 /// however often this is asked. None while that goes on: the route is woken
-/// at its end.
+/// at its end. With `at_most`, the answer goes without what is not read by
+/// then.
 pub(super) async fn sent(
     state: &ServiceState,
     opened: &Opened,
     turn: &EndedTurn,
     sender: Option<&Sender>,
     finished_at_ms: Option<i64>,
-    named: &[&str],
+    (named, at_most): (&[&str], Option<Duration>),
 ) -> Option<Arc<Sent>> {
     if named.is_empty() {
         return Some(Arc::default());
@@ -181,16 +182,15 @@ pub(super) async fn sent(
             reads.begin(id, wake, reading)
         }
     };
-    let sent = timeout(AT_ONCE, read.wait_for(Option::is_some)).await;
-    match sent {
-        Ok(Ok(sent)) => sent.clone(),
+    let sent = timeout(at_most.unwrap_or(AT_ONCE), read.wait_for(Option::is_some)).await;
+    let why = match sent {
+        Ok(Ok(sent)) => return sent.clone(),
         // Reading ended without a word.
-        Ok(Err(_)) => {
-            let named: Vec<_> = named.iter().map(|path| (*path).to_owned()).collect();
-            Some(Arc::new(Sent::nothing(&named, NotSent::Failed)))
-        }
-        Err(_) => None,
-    }
+        Ok(Err(_)) => NotSent::Failed,
+        Err(_) => at_most.map(|_| NotSent::Slow)?,
+    };
+    let named: Vec<_> = named.iter().map(|path| (*path).to_owned()).collect();
+    Some(Arc::new(Sent::nothing(&named, why)))
 }
 
 impl Reads {
@@ -218,6 +218,14 @@ impl Reads {
             (Instant::now(), read)
         });
         read.clone()
+    }
+
+    /// Lets no file be read until the answer to this is dropped.
+    #[cfg(test)]
+    pub(crate) async fn hold(&self) -> tokio::sync::OwnedSemaphorePermit {
+        let all = u32::try_from(MOST_READS).unwrap();
+        let at_once = Arc::clone(&self.at_once);
+        at_once.acquire_many_owned(all).await.unwrap()
     }
 
     /// The answer under `id` is posted.
@@ -310,10 +318,15 @@ async fn read_and_keep(
     });
     let mut sent = Sent::default();
     for (nth, path) in named.iter().enumerate() {
-        let staged = timeout_at(until.into(), read.recv()).await;
-        let kept = match staged.ok().flatten().unwrap_or(Err(NotSent::Slow)) {
-            Ok(staged) => keep(&opened, &turn, (nth, path), staged).await,
-            Err(why) => Err(why),
+        let kept = match timeout_at(until.into(), read.recv()).await {
+            Ok(Some(Ok(staged))) => keep(&opened, &turn, (nth, path), staged).await,
+            Ok(Some(Err(why))) => Err(why),
+            Ok(None) | Err(_) => {
+                // What still comes is this file's, and not the next one's.
+                read.close();
+                while read.try_recv().is_ok() {}
+                Err(NotSent::Slow)
+            }
         };
         sent.add(path, kept);
     }

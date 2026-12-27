@@ -1924,7 +1924,7 @@ async fn recovered_order(check_unread: bool) {
     );
     let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
     assert_eq!(
-        personal_replies::conclude(&state, &opened, &home, agent, &first, Some(next))
+        personal_replies::conclude(&state, &opened, &home, agent, &first, (Some(next), None))
             .await
             .unwrap(),
         personal_replies::TurnAnswer::Posted

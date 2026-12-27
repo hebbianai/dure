@@ -25,6 +25,8 @@ tokio::task_local! {
     pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
 }
 
+/// How long a notice waits for the files of the answer before it.
+const FILES_BEFORE_A_NOTICE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long an answer waits to learn its question's project.
 const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -287,7 +289,9 @@ pub(super) async fn finish_with_read_limit(
             continue;
         }
         let next = turns.get(index + 1).and_then(|turn| turn.started_at_ms);
-        match conclude(state, opened, home, agent, completed, next).await {
+        // A notice behind this answer waits for its files, but not for long.
+        let files = limit.map(|_| FILES_BEFORE_A_NOTICE);
+        match conclude(state, opened, home, agent, completed, (next, files)).await {
             Ok(TurnAnswer::Posted) => {
                 result.posted = true;
                 if opened
@@ -472,7 +476,8 @@ pub(crate) async fn answer(
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
-    Ok(conclude(state, opened, home, agent, turn, None).await? == TurnAnswer::Posted)
+    let answer = conclude(state, opened, home, agent, turn, (None, None)).await?;
+    Ok(answer == TurnAnswer::Posted)
 }
 
 pub(crate) async fn conclude(
@@ -481,7 +486,7 @@ pub(crate) async fn conclude(
     home: &HomeId,
     agent: &AgentIdV1,
     turn: &turn::Completed,
-    next_started: Option<i64>,
+    (next_started, files_at_most): (Option<i64>, Option<std::time::Duration>),
 ) -> Result<TurnAnswer, PersonalError> {
     let Some(started_at_ms) = turn.started_at_ms else {
         return Ok(TurnAnswer::Skipped);
@@ -642,13 +647,14 @@ pub(crate) async fn conclude(
     if let Some(block) = super::answer_block::read(text) {
         // The files of one already answered are not read.
         if !opened.turn_waits(kept.clone()).await? {
+            state.phone_hub.answer_files.forget(kept.client_id.as_str());
             return Ok(TurnAnswer::Skipped);
         }
         let sender = super::notices::resolve(state, &claim).await;
         let finished = turn.finished_at_ms;
         let sender = sender.as_ref();
-        let sent =
-            super::answer_files::sent(state, opened, &kept, sender, finished, &block.files).await;
+        let files = (&block.files[..], files_at_most);
+        let sent = super::answer_files::sent(state, opened, &kept, sender, finished, files).await;
         let Some(sent) = sent else {
             return Ok(TurnAnswer::Reading);
         };
