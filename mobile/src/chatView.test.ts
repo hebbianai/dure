@@ -677,6 +677,7 @@ describe("the chat view", () => {
     });
 
     it("tries a prompt the computer kept again on the retry floor, not on each step", async () => {
+      vi.useFakeTimers();
       const send = vi
         .fn<ChatViewOptions["send"]>()
         .mockResolvedValueOnce({ state: "refused", code: "not_idle" })
@@ -684,20 +685,23 @@ describe("the chat view", () => {
       const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
       controller?.observe(working());
       type(container, "deploy");
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(1);
       for (const revision of ["2", "3", "4"]) controller?.observe(working({ revision }));
-      await flush();
+      await vi.advanceTimersByTimeAsync(19);
       expect(send).toHaveBeenCalledTimes(1);
       expect(container.querySelector(".chat__row--queued")).not.toBeNull();
 
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(20);
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
     });
 
     /** A permission dialog that raced the send: the floor must not lapse behind it. */
     it("keeps the retry floor due through an approval, and sends once when the turn goes on", async () => {
+      vi.useFakeTimers();
       const send = vi
         .fn<ChatViewOptions["send"]>()
         .mockResolvedValueOnce({ state: "refused", code: "attention_pending" })
@@ -705,23 +709,24 @@ describe("the chat view", () => {
       const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
       controller?.observe(working());
       type(container, "deploy");
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(1);
 
       // The floor comes due while the approval is open: nothing goes.
       controller?.observe(working({ revision: "2", attention: "approval_required" }));
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(40);
       expect(send).toHaveBeenCalledTimes(1);
 
       // Answered, the turn goes on: it is tried once, not on every step.
       controller?.observe(working({ revision: "3" }));
       controller?.observe(working({ revision: "4" }));
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
     });
 
     it("withdraws the mid-turn offer when the server did not negotiate it, and delivers once at idle (#2336)", async () => {
+      vi.useFakeTimers();
       const send = vi
         .fn<ChatViewOptions["send"]>()
         .mockResolvedValueOnce({
@@ -734,32 +739,32 @@ describe("the chat view", () => {
       const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
       controller?.observe(working());
       type(container, "deploy");
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(1);
       expect(container.querySelector(".chat__row--queued")?.textContent).toContain(t("chat.queue.queued"));
       expect(container.querySelector(".chat__row--queued")?.textContent).not.toContain(t("chat.queue.sending"));
 
       // Waiting past multiple poll intervals and working steps makes no further dials.
       for (const revision of ["2", "3", "4"]) controller?.observe(working({ revision }));
-      await new Promise((resolve) => setTimeout(resolve, 65));
+      await vi.advanceTimersByTimeAsync(65);
       expect(send).toHaveBeenCalledTimes(1);
 
       // Idle delivers the queued prompt once.
       controller?.observe(runtime({ turnCompletedCount: "2" }));
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
 
       // A later turn on the same chat queues immediately without dialing or showing "Sending...".
       controller?.observe(working({ revision: "5", turnCompletedCount: "2" }));
       type(container, "second");
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--queued")?.textContent).toContain(t("chat.queue.queued"));
       expect(container.querySelector(".chat__row--queued")?.textContent).not.toContain(t("chat.queue.sending"));
 
       controller?.observe(runtime({ turnCompletedCount: "3" }));
-      await flush();
+      await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(3);
     });
   });
@@ -2006,13 +2011,15 @@ describe("pictures with a prompt", () => {
   });
 
   it("changes nothing stored once the chat is gone, even for a picture still being made ready", async () => {
+    vi.useFakeTimers();
     saveReturnedDraft(localStorage, key, "look", "identity_changed");
     const opened = open({ pictures: "offered" });
     pasteFile(opened.container);
+    expect(opened.container.querySelector(".chat__picture--preparing")).not.toBeNull();
     leave(opened);
     // Sent or cleared meanwhile, by the chat opened next.
     saveReturnedDraft(localStorage, key, "", "identity_changed");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.advanceTimersByTimeAsync(0);
     expect(loadChatEntry(localStorage, key)).toBeUndefined();
   });
 
