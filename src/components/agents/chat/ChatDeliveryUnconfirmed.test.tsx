@@ -124,7 +124,7 @@ function show(
 
 const line = () => document.querySelector('[data-slot="delivery-unconfirmed"]');
 const retry = () =>
-	screen.queryByRole("button", { name: t("agents.chat.retrySend") });
+	screen.queryByRole("button", { name: t("common.retry") });
 
 describe("a message whose delivery could not be confirmed", () => {
 	it("says so in one line right under the message, with the composer's sentence, and is no alert", () => {
@@ -145,7 +145,7 @@ describe("a message whose delivery could not be confirmed", () => {
 		expect(retry()).toBeNull();
 	});
 
-	it("offers the composer's Retry under the message its session can send again", () => {
+	it("offers Retry under the message its session can send again", () => {
 		const send = vi.fn();
 		show(joined, "second", send);
 		fireEvent.click(retry()!);

@@ -6,11 +6,12 @@ import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { cn } from "@/lib/utils";
 
 /** Dure's word, under a person's message, that its delivery could not be
- * confirmed (#4301): the sentence and the act the composer's own unconfirmed
- * send has. It asks the person to look, and nothing failed for certain, so
- * its tone is on the glyph and it is no alert. Retry sends the message
- * `clientMessageId` as a new one, once, while it is the one the session can
- * send again (`unconfirmedToSendAgain`). A line that stands alone names no
+ * confirmed (#4301): the sentence the composer's own unconfirmed send has. It
+ * asks the person to look, and nothing failed for certain, so its tone is on
+ * the glyph and it is no alert. Retry sends the message `clientMessageId` as
+ * a new one, once, while it is the one the session can send again
+ * (`unconfirmedToSendAgain`): the plain word, as under a failed turn, since
+ * it is not the same send again. A line that stands alone names no
  * message and offers nothing. Retry is the chat's quiet action, and goes
  * below the sentence where the two do not fit on one line. */
 export function ChatDeliveryUnconfirmed({
@@ -44,7 +45,7 @@ export function ChatDeliveryUnconfirmed({
 								className={CHAT_QUIET_ACTION}
 								onClick={send}
 							>
-								{t("agents.chat.retrySend")}
+								{t("common.retry")}
 							</Button>
 						</span>
 					)}
