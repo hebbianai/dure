@@ -228,8 +228,10 @@ try {
   await workScroller.evaluate(el => { el.scrollTop -= 16; });
   await expect(tab.getByRole("button", { name: /latest|최신/ })).toBeVisible();
   const workReadingTop = await workScroller.evaluate(el => el.scrollTop);
-  await tab.evaluate(() => window.showSteps(250));
-  await expect(tab.getByText("Steps")).toBeVisible();
+  await tab.evaluate(() => { document.getElementById("root").hidden = true; window.showSteps(250); });
+  await expect(tab.getByText("Steps")).toBeAttached();
+  await tab.evaluate(() => { document.getElementById("root").hidden = false; });
+  await expect(tab.getByRole("button", { name: /latest|최신/ })).toBeVisible();
   await expect.poll(workGap).toBeGreaterThan(250);
   assert.equal(await workScroller.evaluate(el => el.scrollTop), workReadingTop);
   console.log("PASS: late steps preserve a reader's deliberate upward scroll");
@@ -326,7 +328,8 @@ try {
   const box = await scroller.boundingBox();
   await tab.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await tab.mouse.wheel(0, -16);
-  await expect.poll(distanceFromEnd).toBeGreaterThan(2);
+  // WebKit can deliver this wheel tick over several frames.
+  await expect.poll(distanceFromEnd).toBe(16);
   const nearEnd = await scroller.evaluate(el => ({ top: el.scrollTop, height: el.scrollHeight }));
   await tab.evaluate(() => window.chatQa.stream());
   await expect.poll(() => scroller.evaluate(el => el.scrollHeight)).toBeGreaterThan(nearEnd.height);

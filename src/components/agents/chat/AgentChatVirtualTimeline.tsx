@@ -318,8 +318,9 @@ export function AgentChatVirtualTimeline({
 		const showsEnd =
 			scroller.scrollHeight - scroller.clientHeight - deviation.offset() <=
 			END_THRESHOLD_PX;
-		// Setting the value it has would still render the list once more.
-		if (showsEnd !== atEnd) setAtEnd(showsEnd);
+		// A hidden view reports zero for every dimension. It cannot tell
+		// us the latest message is visible or clear the jump button.
+		if (scroller.clientHeight > 0 && showsEnd !== atEnd) setAtEnd(showsEnd);
 		// Kept only for who asked: a list nobody adds rows before renders no
 		// more for it. A hidden pane reports no height and no offset: it is
 		// nowhere.
