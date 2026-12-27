@@ -60,6 +60,7 @@ export function NativeAgentChatComposer({
 	onContinueInTerminal,
 	placeholder,
 	ariaLabel,
+	hint,
 	hideRequestCards = false,
 }: {
 	agent: Agent;
@@ -86,11 +87,14 @@ export function NativeAgentChatComposer({
 	/** Optional accessible name override so assistive technology distinguishes
 	 * this box from an adjacent conversation box even after text is typed. */
 	ariaLabel?: string;
+	/** Optional quiet helper line above the composer explaining where messages go. */
+	hint?: string;
 	/** Suppresses the inline request card when the host surface pins that same
 	 * answerable card at the top of the panel. */
 	hideRequestCards?: boolean;
 }) {
 	const reasonId = useId();
+	const hintId = useId();
 	// The approval or question the agent waits on, shown until this chat's
 	// answer to it reached the terminal, on the card every surface shows.
 	const requests = useNativeAgentRequests(agent, runtime, chat);
@@ -194,6 +198,15 @@ export function NativeAgentChatComposer({
 							<ActionErrorText presentation={current.notice ?? error} />
 						</ChatAlert>
 					)}
+					{hint && (
+						<p
+							id={hintId}
+							data-slot="composer-hint"
+							className="m-0 mb-1 px-1 text-[11px] leading-4 text-muted-foreground"
+						>
+							{hint}
+						</p>
+					)}
 				</>
 			}
 			header={
@@ -226,7 +239,12 @@ export function NativeAgentChatComposer({
 				},
 				readOnly: sending || chatDraft.moving,
 				"aria-describedby":
-					reason && !requestSaysMore ? reasonId : undefined,
+					[
+						reason && !requestSaysMore ? reasonId : undefined,
+						hint ? hintId : undefined,
+					]
+						.filter(Boolean)
+						.join(" ") || undefined,
 			}}
 			controls={
 				<>
