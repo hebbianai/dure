@@ -137,9 +137,9 @@ it.each([false, undefined])("keeps a completed or unknown setup quiet (%s)", asy
 	open = status;
 	system = true;
 	render(<AccountsPage />);
-	const button = await screen.findByRole("button", { name: finish });
-	expect(within(screen.getByRole("radio", { name: "Work" })).queryByText(note)).toBeNull();
-	expect(button.getAttribute("aria-label")).toContain(t("agents.account.defaultCli"));
+	const button = await screen.findByRole("button", { name: /Finish setup.*System login/ });
+	// The page shows its last reading until the new one is in.
+	await waitFor(() => expect(within(screen.getByRole("radio", { name: "Work" })).queryByText(note)).toBeNull());
 	fireEvent.click(button);
 	await waitFor(() => expect(mocks.shell).toHaveBeenCalledExactlyOnceWith({ commandLine: "agy" }));
 	expect(mocks.setup).not.toHaveBeenCalled();
