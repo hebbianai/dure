@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { exerciseWork, projectSettings } from "./antigravity-work-smoke.mjs";
 
-async function exerciseStandIn(alter = () => {}) {
+async function exerciseStandIn(alter = () => {}, lastStep) {
   const lines = [];
   const program = {
     async stop() {},
@@ -14,6 +14,7 @@ async function exerciseStandIn(alter = () => {}) {
         const inputs = pending.map((word) => ({
           type: "USER_INPUT",
           status: "DONE",
+          created_at: new Date(3000).toISOString(),
           source: "USER_EXPLICIT",
           content: `<USER_REQUEST>\n> ${word}\n</USER_REQUEST>`,
         }));
@@ -27,6 +28,7 @@ async function exerciseStandIn(alter = () => {}) {
           words.length === 3 && words.every((word, i) => word === pending[i]) &&
           status === (mode === "question" ? "queued_until_next_turn" : "triggered"),
         rows: () => rows,
+        lastStarted: () => lastStep,
         finished() {
           if (stopped || checks++ === 0) return false;
           rows.push({ type: "GENERIC", status: "DONE" });
@@ -71,4 +73,9 @@ test("the dedicated home trusts just the fresh project and its generated command
     trustedWorkspaces: ["/qa/project"],
     permissions: { allow: ["command(./qa-wait-1)"] },
   });
+});
+
+test("the last foreground command must not start before all messages arrive", async () => {
+  expect((await exerciseStandIn(undefined, 4000)).ok).toBe(true);
+  expect((await exerciseStandIn(undefined, 2000)).ok).toBe(false);
 });
