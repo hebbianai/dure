@@ -10,7 +10,7 @@ export type RowAgentNow =
 			/** `exitedUnexpectedly`: its provider exited on its own, as its
 			 * Host recorded. */
 			kind: "notRunning" | "exitedUnexpectedly" | "unreached";
-			/** The person's message is the newest, and waits for it. */
+			/** The person's message is the newest, and it hasn't received it. */
 			messageWaits: boolean;
 			/** It takes the newest words' place; else only the row's
 			 * accessible name says it, beside its mark. */
@@ -23,7 +23,7 @@ export type RowAgentNow =
 /** What a Work row says of its agent, as the line under its conversation
  * reads it (`agentNow`). A working agent's line takes the newest words'
  * place (#3337). An ended agent's or an unreachable one's state does where
- * it changes what the person should expect: their message waits, or the
+ * it changes what the person should expect: their message has no answer, or the
  * computer can't be reached; and where the row has no words. Its own last
  * words stay otherwise, as the summary the person comes back for. An
  * unreachable agent is never called ended (#819), and an unknown state alone
@@ -33,26 +33,28 @@ export type RowAgentNow =
  * row marked unread) keep their place. One whose provider exited on its own
  * (`exitedAlone`, its Host's record of it) says so whatever its last state
  * read: that process is gone (`needsPersonOf`). `words`: the row has newest
- * words; `messageWaits`: the person's message still waits. */
+ * words; `messageWaits`: the agent hasn't received the person's message;
+ * `unanswered`: it has no answer yet, received or not. */
 export function rowAgentNow(
 	now: AgentNow | null | undefined,
 	{
 		words,
 		messageWaits,
+		unanswered = messageWaits,
 		wordsWait,
 		unreachable,
 		exitedAlone = false,
-	}: { words: boolean; messageWaits: boolean; wordsWait: boolean; unreachable: boolean; exitedAlone?: boolean },
+	}: { words: boolean; messageWaits: boolean; unanswered?: boolean; wordsWait: boolean; unreachable: boolean; exitedAlone?: boolean },
 ): RowAgentNow | undefined {
 	const away = (kind: Exclude<RowAgentNow["kind"], "responding">): Exclude<RowAgentNow, { kind: "responding" }> => ({
 		kind,
 		messageWaits,
-		inPlace: messageWaits || !words || (kind === "unreached" && !wordsWait),
+		inPlace: unanswered || !words || (kind === "unreached" && !wordsWait),
 	});
 	if (exitedAlone) return away("exitedUnexpectedly");
 	if (now?.kind === "away" && now.restingSinceMs !== undefined)
 		return { ...away("notRunning"), restingSinceMs: now.restingSinceMs };
-	if (now?.kind === "responding") return wordsWait && !messageWaits ? undefined : now;
+	if (now?.kind === "responding") return wordsWait && !unanswered ? undefined : now;
 	if (now?.kind !== "away") return undefined;
 	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;
 	return kind && away(kind);

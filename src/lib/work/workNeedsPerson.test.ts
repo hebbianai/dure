@@ -44,7 +44,7 @@ import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import { conversationKey } from "@/lib/team/teamModel";
 import { needYouOnly, teamUnreadCount } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
+import { needsPersonOnWork, unansweredBy, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -84,10 +84,16 @@ describe("needsPersonOnWork", () => {
 	});
 });
 
-describe("messageWaitsOn", () => {
+describe("unansweredBy", () => {
 	it("names the agents whose conversation ends with the person's own words", () => {
 		const unnamed = { ...talk("x", "person"), with: [] };
-		expect([...messageWaitsOn([talk("asked", "person"), talk("answered", "agent"), unnamed])]).toEqual(["asked"]);
+		expect([...unansweredBy([talk("asked", "person"), talk("answered", "agent"), unnamed])]).toEqual(["asked"]);
+	});
+
+	it("names one that received the message too: its exit cut the answer off (#4436)", () => {
+		const received = { ...talk("received", "person"), messagesReceived: true as const };
+		expect([...unansweredBy([received])]).toEqual(["received"]);
+		expect([...workNeedsPerson(new Map([["received", EXIT]]), [received]).keys()]).toEqual(["received"]);
 	});
 });
 

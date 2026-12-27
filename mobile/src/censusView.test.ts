@@ -1136,6 +1136,20 @@ describe("a row whose agent isn't running (#3407)", () => {
     expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(false);
   });
 
+  it("says only that it isn't running once its agent received the message, and an exit still waits (#4436)", () => {
+    const received = (id: string) => ({ ...mine(id, "Ship it?", 4), messagesReceived: true as const });
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("ended", "exited", 9, { ready: false }), agent("crashed", "exited", 9, exit("crashed"))]),
+        said: inbox([received("ended"), received("crashed")]),
+      }),
+      noActions,
+    );
+    expect(words(screen, "ended")).toBe(t("work.row.notRunning"));
+    expect(words(screen, "crashed")).toBe(t("home.needsYou.unexpectedExit"));
+    expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(true);
+  });
+
   it("says so in place of the person's message, and how it ended, as the desktop's row does", () => {
     const asleep = agent("resting", "exited", 9, { ready: false });
     const rests = (row: ReturnType<typeof agent>) => ({ ...row, presentation: { ...row.presentation, restingSinceMs: NOW - MINUTE } });

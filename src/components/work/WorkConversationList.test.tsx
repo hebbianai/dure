@@ -443,6 +443,18 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
 	});
 
+	it("says only that it isn't running once its agent received the message (#4436)", () => {
+		const received = { ...mine, messagesReceived: true as const };
+		rows([
+			["ended", "exited", 0, received],
+			["crashed", "exited", 0, received],
+		]);
+		listed.needs.set("crashed", { reason: "unexpected_exit" });
+		render(<WorkConversationList />);
+		expect(words("ended")).toBe(t("work.conversations.notRunning"));
+		expect(words("crashed")).toBe(t("agents.row.unexpectedExit"));
+	});
+
 	it("keeps authorship but drops the wait after a queue withdrawal", () => {
 		const withdrawn = { ...mine, messagesWithdrawn: true as const };
 		useBackendCompatibilityStore.setState({ backends: [server("studio", "unreachable")] });

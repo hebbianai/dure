@@ -8,8 +8,8 @@ use std::time::Duration;
 use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeState};
 use dure_app::{
     AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
-    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
-    AgentTurnEffectStateV1,
+    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentSpawnJournalStore as _, AgentTimelinePageV1,
+    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
 };
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
 use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
@@ -153,8 +153,9 @@ pub(crate) async fn read_chat_input(
     })
 }
 
-/// Keep the preview and its author intact. Only an explicit cancellation
-/// can end the wait for a message that the person wrote last.
+/// Keep the preview and its author intact. Only what the records prove ends
+/// the wait for a message that the person wrote last: it was withdrawn, or
+/// its agent has it.
 pub(super) async fn annotate_recent(
     state: &ServiceState,
     opened: &Opened,
@@ -170,12 +171,12 @@ pub(super) async fn annotate_recent(
         let Ok(id) = AgentIdV1::new(agent.as_str()) else {
             continue;
         };
-        let check = |seqs| withdrawn(state, opened, &row.conversation, &id, seqs);
-        if !check(vec![newest.seq]).await? {
+        let check = |seqs| settled(state, opened, &row.conversation, &id, seqs);
+        let Some(mut received) = check(vec![newest.seq]).await? else {
             continue;
-        }
-        // An earlier input may still need an answer, even after it left
-        // the queue. Walk back to the last reply only after a cancellation.
+        };
+        // An earlier input may still wait, or need an answer. Walk back to
+        // the last reply.
         let Some(reply) = opened
             .reply_status(row.conversation.clone())
             .await
@@ -196,35 +197,46 @@ pub(super) async fn annotate_recent(
                 )
                 .await
                 .map_err(personal_error)?;
-            if !check(earlier.iter().map(|message| message.seq).collect()).await? {
+            let Some(more) = check(earlier.iter().map(|message| message.seq).collect()).await?
+            else {
                 break;
-            }
+            };
+            received |= more;
             end = first;
         }
-        row.messages_withdrawn = end <= start;
+        if end <= start {
+            row.messages_received = received;
+            row.messages_withdrawn = !received;
+        }
     }
     Ok(())
 }
 
-/// An input without a queue receipt retains its original wait.
-async fn withdrawn(
+/// None while one of the messages still waits, or nothing proves that it
+/// doesn't. Else whether the agent has any of them: the rest were withdrawn.
+async fn settled(
     state: &ServiceState,
     opened: &Opened,
     conversation: &ResourceId,
     agent: &AgentIdV1,
     seqs: Vec<u64>,
-) -> Result<bool, BackendDispatchError> {
+) -> Result<Option<bool>, BackendDispatchError> {
     let count = seqs.len();
     let deliveries = opened
         .message_deliveries(conversation.clone(), seqs)
         .await
         .map_err(personal_error)?;
     if deliveries.len() != count {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut received = false;
     for delivery in deliveries {
         if delivery.agent.as_str() != agent.as_str() {
-            return Ok(false);
+            return Ok(None);
+        }
+        if has(state, opened, agent, &delivery).await? {
+            received = true;
+            continue;
         }
         let ids = mention_ids(&opened.organization, &delivery.id);
         let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
@@ -234,10 +246,61 @@ async fn withdrawn(
             .await
             .map_err(unreadable)?
         {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(received))
+}
+
+/// Whether the agent has the message, by the records that own its delivery,
+/// also once it runs no more: a start's by its journal, a Chat's by what its
+/// provider took, a terminal's by its inbox or what was typed into it.
+async fn has(
+    state: &ServiceState,
+    opened: &Opened,
+    agent: &AgentIdV1,
+    delivery: &Delivery,
+) -> Result<bool, BackendDispatchError> {
+    if agent_start::is_note_delivery(&delivery.id) {
+        return Ok(delivery.state == DeliveryState::Taken
+            || state
+                .store
+                .agent_spawn_receipt_by_agent_id(agent)
+                .await
+                .map_err(unreadable)?
+                .is_some_and(|start| agent_spawn_apply::terminal_prompt_taken(&start, None)));
+    }
+    // What the route hasn't handed on yet waits there.
+    if delivery.state != DeliveryState::Taken {
+        return Ok(false);
+    }
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+    if let Some(taken) = state
+        .store
+        .agent_input_taken(agent, &input)
+        .await
+        .map_err(unreadable)?
+    {
+        return Ok(taken);
+    }
+    let progress = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+        .map_err(unreadable)?;
+    if progress.is_empty() {
+        let (unconfirmed, _) = opened
+            .still_unconfirmed(vec![delivery.clone()])
+            .await
+            .map_err(personal_error)?;
+        return Ok(unconfirmed.is_empty());
+    }
+    Ok(progress.iter().any(|entry| {
+        entry.receipt.state != InboxState::Queued
+            || entry.receipt.wake.as_ref().map(|wake| wake.state)
+                == Some(DeliveryWakeState::Triggered)
+    }))
 }
 
 async fn chat_wait(

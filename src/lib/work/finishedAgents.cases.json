@@ -5,6 +5,8 @@
 	{ "name": "new agent message", "minutes": 0, "finished": false },
 	{ "name": "new person message", "minutes": 0, "person": true, "finished": false },
 	{ "name": "person still waiting", "person": true, "finished": false },
+	{ "name": "person's message received, quiet for a day", "person": true, "received": true, "finished": true },
+	{ "name": "person's message received an hour ago", "minutes": 60, "person": true, "received": true, "finished": false },
 	{ "name": "working", "state": "working", "finished": false },
 	{ "name": "connecting", "state": "connecting", "finished": false },
 	{ "name": "unreachable", "state": "unknown", "finished": false },

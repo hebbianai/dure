@@ -468,6 +468,9 @@ export interface TeamRecentConversation {
 	with: readonly TeamParty[];
 	/** The person took back their queued messages in this conversation. */
 	messagesWithdrawn?: true;
+	/** Its agent has all the person wrote since its last answer, besides what
+	 * they took back. Older backends don't say. */
+	messagesReceived?: true;
 	newest: {
 		seq: number;
 		atMs: number;

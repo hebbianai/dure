@@ -616,6 +616,8 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     // The new message waits for the agent to run again, and the route rests.
     start.pass_with(&mut route).await;
     assert!(!start.pass_with(&mut route).await.waiting);
+    let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+    assert!(row.get("messagesReceived").is_none(), "{row}");
 }
 
 #[tokio::test]
@@ -636,6 +638,8 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         let page = start.page().await;
         assert_eq!(page.len(), 1);
         assert!(page[0].get("notDelivered").is_none());
+        let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+        assert!(row.get("messagesReceived").is_none(), "{row}");
     }
 }
 

@@ -4,7 +4,7 @@
 // its team line and Spaces read the needs-person authority itself
 // (`needsPersonOf`), so they keep an exit's notice with Resume.
 import type { NeedsPerson, NeedsPersonMap, StartNeedReason } from "@/lib/agents/needsPerson";
-import { readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
+import { readerMessageUnanswered, readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { agentKey, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
 
@@ -23,18 +23,19 @@ interface WaitingStart {
 
 /** Whether a need holds the agent's Work row, and the counts, for the
  * person. Every need does but an exit its Host recorded, which holds them
- * only while the person's message waits. Otherwise the row reads "Exited
- * unexpectedly" with the plain ended look and stands by its time. */
-export function needsPersonOnWork(need: Pick<NeedsPerson, "reason"> | undefined, messageWaits: boolean): boolean {
-	return need !== undefined && (need.reason !== "unexpected_exit" || messageWaits);
+ * only while the person's message has no answer. Otherwise the row reads
+ * "Exited unexpectedly" with the plain ended look and stands by its time. */
+export function needsPersonOnWork(need: Pick<NeedsPerson, "reason"> | undefined, unanswered: boolean): boolean {
+	return need !== undefined && (need.reason !== "unexpected_exit" || unanswered);
 }
 
-/** The agents a message waits for, keyed as in the needs-person map. */
-export function messageWaitsOn(conversations: readonly TeamRecentConversation[]): ReadonlySet<string> {
+/** The agents with no answer yet to the person's last message, keyed as in
+ * the needs-person map. */
+export function unansweredBy(conversations: readonly TeamRecentConversation[]): ReadonlySet<string> {
 	const on = new Set<string>();
 	for (const row of conversations) {
 		const agentId = recentAgent(row)?.agentId;
-		if (agentId !== undefined && readerMessageWaits(row)) on.add(agentId);
+		if (agentId !== undefined && readerMessageUnanswered(row)) on.add(agentId);
 	}
 	return on;
 }
@@ -104,12 +105,12 @@ export function workNeedsPerson(
 	unread: ReadonlySet<string> = new Set(),
 	starts: ReturnType<typeof waitingStarts> = new Map(),
 ): NeedsPersonMap {
-	let waits: ReadonlySet<string> | undefined;
+	let unanswered: ReadonlySet<string> | undefined;
 	let kept: Map<string, NeedsPerson> | undefined;
 	for (const [agentId, need] of needs) {
 		if (need.reason !== "unexpected_exit" || unread.has(agentId)) continue;
-		waits ??= messageWaitsOn(conversations);
-		if (needsPersonOnWork(need, waits.has(agentId))) continue;
+		unanswered ??= unansweredBy(conversations);
+		if (needsPersonOnWork(need, unanswered.has(agentId))) continue;
 		kept ??= new Map(needs);
 		kept.delete(agentId);
 	}
