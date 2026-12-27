@@ -153,3 +153,31 @@ async fn a_server_is_refused_with_the_reason() {
     assert_eq!(refused.code(), "backend_transport_ssh_unsupported");
     assert!(refused.message().contains("can't connect to servers"));
 }
+
+/// Dure's command line reads the same file through Node.
+#[test]
+fn a_files_state_has_the_numbers_node_gives_for_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("program");
+    std::fs::write(&path, "content").unwrap();
+    let state = crate::FileState::of(&dure_private_files::Entry::at(&path).unwrap());
+    let read = "const s = require('fs').statSync(process.argv[1], { bigint: true }); \
+        console.log([s.dev, s.ino, s.size, s.mtimeNs / 1000000000n, s.mtimeNs % 1000000000n].join(' '))";
+    let node = std::process::Command::new("node")
+        .args(["-e", read])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let node = String::from_utf8(node.stdout).unwrap();
+    assert_eq!(
+        node.trim(),
+        format!(
+            "{} {} {} {} {}",
+            state.device,
+            state.inode,
+            state.size,
+            state.modified_seconds,
+            state.modified_nanoseconds
+        )
+    );
+}

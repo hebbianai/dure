@@ -3,7 +3,8 @@
 
 use dure_private_files::Entry;
 
-/// One state of one file.
+/// One state of one file, in the numbers Node gives for it: Dure's command
+/// line compares them with its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileState {
     pub device: u64,
@@ -40,12 +41,15 @@ impl FileState {
         use std::os::windows::fs::MetadataExt as _;
         /// Windows counts in steps of 100 nanoseconds.
         const STEPS: u64 = 10_000_000;
+        /// And from the year 1601 on.
+        const SECONDS_TO_1970: i64 = 11_644_473_600;
         let (id, metadata) = (entry.id(), entry.metadata());
         let written = metadata.last_write_time();
-        let seconds = (written / STEPS) as i64;
+        let seconds = (written / STEPS) as i64 - SECONDS_TO_1970;
         let nanoseconds = (written % STEPS * 100) as i64;
         Self {
-            device: id.volume,
+            // The serial number Windows shows for a drive. Node knows no more.
+            device: id.volume & u64::from(u32::MAX),
             // NTFS numbers its files in the lower half alone.
             inode: (id.file as u64) ^ ((id.file >> 64) as u64),
             size: metadata.len(),
