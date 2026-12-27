@@ -2630,7 +2630,7 @@ describe("Run account switching", () => {
   function keepsForRest(f, busy = "agent_working", backgroundWork) {
     // `busy: null` is an Agent at rest.
     const request = f.requestBackend.getMockImplementation();
-    const kept = { busy, asks: [], change: undefined, target: undefined, changes: 0 };
+    const kept = { busy, backgroundWork, asks: [], change: undefined, target: undefined, changes: 0 };
     f.requestBackend.mockImplementation(async (backend, r) => {
       if (r.operation === "agent_runtime.projection.inspect") {
         const answer = await request(backend, r);
@@ -2654,7 +2654,7 @@ describe("Run account switching", () => {
         choice: { account: { id: target.reference_id ?? null }, ...(launch ? { model: { id: launch.model ?? null } } : {}) },
         askedAtMs: 0, deadlineMs: atRest.withinMs };
       return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: kept.busy,
-        ...(backgroundWork ? { backgroundWork } : {}) } };
+        ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}) } };
     });
     // The Agent rests, and its backend makes the switch.
     kept.rests = () => {
@@ -2712,6 +2712,93 @@ describe("Run account switching", () => {
     const said = errorOutput.mock.calls[0][0];
     expect(said).toContain("agent_runtime_source_busy (agent_background_work): The session's turn ended");
     expect(said.includes("Still running in the session (1 shell):\n  shell shell-1: Run the release checks")).toBe(named);
+  });
+
+  const shell = (id, label) => ({ items: [{ id, kind: "shell", label, startedUnixMs: 5 }],
+    counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 }, truncated: false });
+
+  /** A --when-idle wait on `kept`'s backend. After each pause `then` gets the
+   * minutes waited; the wait gives up after `minutes`. */
+  async function waitMinutes(f, minutes, then) {
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const pause = async (ms) => { await clock.sleep(ms); then(clock.now() / 60_000); };
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: String(minutes * 60) } });
+    return { report, said: errorOutput.mock.calls.map(([line]) => line) };
+  }
+
+  it("--when-idle asks again after ten minutes and names what holds the switch by then (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_working");
+    // The turn ends after a minute, and a shell it started runs on.
+    const { report, said } = await waitMinutes(f, 15, (waited) => {
+      if (waited >= 1) Object.assign(kept, { busy: "agent_background_work", backgroundWork: shell("shell-1", "Run the release checks") });
+    });
+    expect(said).toHaveLength(2);
+    expect(said[0]).toContain("(agent_working)");
+    expect(said[1]).toContain("(agent_background_work)");
+    expect(said[1]).toContain("shell shell-1: Run the release checks");
+    // The second ask takes the place of the first, for the time that is left,
+    // and the last one takes the switch back.
+    expect(kept.asks).toHaveLength(3);
+    expect(kept.asks[1].body).toMatchObject({ expectedSourceRevision: 1, targetExecutionProfile: { reference_id: "work" },
+      atRest: { replaces: "change-1" } });
+    expect(kept.asks[1].body.atRest.withinMs).toBeLessThanOrEqual(5 * 60_000);
+    expect(kept.asks[1].body.atRest.withinMs).toBeGreaterThan(4 * 60_000);
+    expect(kept.asks[2].body).toMatchObject({ atRest: { replaces: "change-2" } });
+    expect(kept.change).toBeUndefined();
+    expect(report.accountSwitch).toMatchObject({ state: "refused", waited: { outcome: "timed_out", tries: 2,
+      reasonCode: "agent_background_work" } });
+  });
+
+  it.each([
+    ["says nothing new while the same work holds it", () => {}, 1],
+    ["names other work that holds it since", (kept) => { kept.backgroundWork = shell("shell-2", "Watch the logs"); }, 2],
+  ])("--when-idle that asks again %s (#2961)", async (_label, change, notices) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const { said } = await waitMinutes(f, 25, (waited) => { if (waited >= 1) change(kept); });
+    expect(said).toHaveLength(notices);
+    // At the start, after 10 and 20 minutes, and to take the switch back.
+    expect(kept.asks).toHaveLength(4);
+  });
+
+  it("--when-idle whose second ask finds the session at rest has made the switch (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const { report } = await waitMinutes(f, 60, (waited) => { if (waited >= 9) kept.busy = null; });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", waited: { outcome: "answered", tries: 2 } } });
+    expect(kept.asks).toHaveLength(2);
+  });
+
+  it("--when-idle waits on when its second ask is refused (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const answer = f.requestBackend.getMockImplementation();
+    let refusals = 0;
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition" && r.body.atRest?.replaces) {
+        refusals += 1;
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_transition_conflict", disposition: "terminal" } });
+      }
+      return answer(backend, r);
+    });
+    const { report } = await waitMinutes(f, 60, (waited) => { if (waited >= 12 && kept.change) kept.rests(); });
+    expect(refusals).toBe(1);
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", waited: { outcome: "answered" } } });
+  });
+
+  it("--when-idle leaves a change that replaced its own as it is after ten minutes (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const { report } = await waitMinutes(f, 60, (waited) => {
+      if (kept.change?.changeId === "change-1") kept.change = { ...kept.change, changeId: "from-the-app", deadlineMs: 86_400_000 };
+      if (waited >= 25 && kept.change) kept.rests();
+    });
+    expect(kept.asks).toHaveLength(1);
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
   });
 
   it("--when-idle waits the same way for a Chat session (#3902)", async () => {
