@@ -897,7 +897,7 @@ impl SubscriptionWorker {
 
 /// Whether `route` leads to a server. Until this computer's backend has
 /// started there may be no profile to read, and then it is that one.
-fn names_server(root: &Path, config: &super::RuntimeConfig, route: &DureBackendRouteV1) -> bool {
+pub(super) fn names_server(root: &Path, config: &super::RuntimeConfig, route: &DureBackendRouteV1) -> bool {
     use dure_backend_client::ProfileTransport;
     super::selected_profile(root, config, route.profile_id())
         .is_ok_and(|selected| matches!(selected.profile.transport, ProfileTransport::Ssh { .. }))

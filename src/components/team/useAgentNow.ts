@@ -7,7 +7,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { restingText } from "@/lib/agents/restingWords";
-import { useBackendStartTold } from "@/lib/platform/previousBackend";
+import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
@@ -17,13 +17,28 @@ import { useStore } from "@/store";
 /** Whether an ended session of one of this app's agents may only rest. This
  * computer's backend ends the sessions of agents it puts to rest (#3928), and
  * until it is up it can't say which those are (#4418). */
-export function useExitUnsaid(id: string | undefined): boolean {
+function useExitUnsaid(id: string | undefined): boolean {
 	const unsaid = useAgentAttention((facts) => id !== undefined && facts.recoveryUnknown[id] === true);
-	const here = useStore((store) => {
-		const agent = id === undefined ? undefined : agentIndexOf(store.agents).get(id);
-		return agent && agentBackendProfileId(agent);
-	});
-	return useBackendStartTold(here) && unsaid;
+	return useAgentBackendStart(id) !== null && unsaid;
+}
+
+function useAgentBackendStart(id: string | undefined) {
+	return useBackendStart(
+		useStore((store) => {
+			const agent = id === undefined ? undefined : agentIndexOf(store.agents).get(id);
+			return agent && agentBackendProfileId(agent);
+		}),
+	);
+}
+
+/** The state a list marks one of this app's agents with: none while its
+ * backend, still to come up, hasn't said it (#4418). */
+export function useAgentMarkedState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentShownState(id);
+	const start = useAgentBackendStart(id);
+	const unsaid = useExitUnsaid(id);
+	const unread = unsaid || start === "starting" || start === "failed";
+	return unread && state === "unknown" ? undefined : state;
 }
 
 /** The state of one of this app's agents, as its row shows it. */

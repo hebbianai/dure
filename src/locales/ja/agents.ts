@@ -287,6 +287,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.moveSideUnknown": "{account}（組織不明）",
 	"agents.chat.lifecycle.turn_interrupted": "セッション再起動によりターン中断",
 	"agents.chat.lifecycle.turn_started": "ターン開始",
+	"agents.chat.backendNotStarted": "このコンピューターの Dure バックエンドはまだ起動していません。Dure が引き続き起動を試みます。",
 	"agents.chat.loadFailed": "Chatを読み込めませんでした。",
 	"agents.chat.opaqueValue": "この値を表示できません。",
 	"agents.chat.loadEarlierHistory": "以前の履歴を表示",

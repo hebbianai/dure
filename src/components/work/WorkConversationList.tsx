@@ -100,7 +100,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 		? list.direct.sources.find(({ profile }) => profile === LOCAL_BACKEND_PROFILE)?.state
 		: undefined;
 	const unread = startTold && here !== "ready" && here !== "old";
-	const failedHere = unread && here === "unreachable" && !backendStarting;
+	const failedHere = unread && !backendStarting && (here === "unreachable" || here === "busy") && here;
 	const hasHidden = !found && projected.hidden.length > 0;
 	const isTrulyEmpty = found
 		? found.length === 0
@@ -221,7 +221,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 								: !unread
 									? t("work.list.empty")
 									: failedHere
-										? backendWaitWords("unreachable")
+										? backendWaitWords(failedHere)
 										: t("work.conversation.reading")}
 						</p>
 						{!found && failedHere && (

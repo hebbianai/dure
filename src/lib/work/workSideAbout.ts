@@ -116,7 +116,8 @@ export function resolveAboutLaunchFacts({
 	 * row without one says nothing, rather than Auto. */
 	unread?: boolean;
 }): AboutLaunchFacts {
-	const unset = (automatic: string) => (unread && !selection ? "—" : automatic);
+	const nothingRead = unread && !selection;
+	const unset = (automatic: string) => (nothingRead ? "—" : automatic);
 	const models = catalog?.models ?? [];
 	const modelMenu = catalogModelMenu(
 		provider,
@@ -158,7 +159,7 @@ export function resolveAboutLaunchFacts({
 							? humanizeModelId(selectedModelValue)
 							: unset(t("agents.quickDispatch.autoModel"))),
 				),
-				editable,
+				editable: editable && !nothingRead,
 				checkedValue: selectedModelValue,
 				options: [
 					{ value: null, label: t("agents.quickDispatch.autoModel") },
@@ -189,7 +190,7 @@ export function resolveAboutLaunchFacts({
 							? humanizeEffort(selectedEffortValue)
 							: unset(t("agents.quickDispatch.autoEffort"))),
 				),
-				editable: editable && !catalogRulesOutEffort,
+				editable: editable && !nothingRead && !catalogRulesOutEffort,
 				checkedValue: selectedEffortValue,
 				options: [
 					{ value: null, label: t("agents.quickDispatch.autoEffort") },

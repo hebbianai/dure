@@ -109,6 +109,7 @@ describe("resolveAboutLaunchFacts", () => {
 	it("doesn't call an unread selection Auto while the backend starts, and keeps a known one (#4418)", () => {
 		const shown = (selection?: { model: string | null; effort: string | null }, unread?: boolean) => {
 			const facts = resolveAboutLaunchFacts({ provider: "claude", selection, editable: true, unread });
+			expect(facts.model?.editable).toBe(facts.model?.display !== "—");
 			return [facts.model?.display, facts.effort?.display];
 		};
 		const auto = [t("agents.quickDispatch.autoModel"), t("agents.quickDispatch.autoEffort")];

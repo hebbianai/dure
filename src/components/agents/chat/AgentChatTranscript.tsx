@@ -44,7 +44,7 @@ import {
 } from "@/lib/agents/chat/providerHistoryPages";
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
-import { usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
 
 /** A Chat Agent's committed conversation, with the provider history older
@@ -161,6 +161,7 @@ export function AgentChatTranscript({
 		!page && session.phase === "error",
 		session.retryConnection,
 	);
+	const startFailed = useBackendStart(session.draftIdentity.backendProfileId) === "failed";
 	useEffect(() => {
 		if (session.phase !== "ready" || !page || readyReported.current) return;
 		readyReported.current = true;
@@ -188,7 +189,11 @@ export function AgentChatTranscript({
 		return (
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
-					<span>{words ?? session.error ?? t("agents.chat.loadFailed")}</span>
+					<span>
+						{startFailed
+							? t("agents.chat.backendNotStarted")
+							: (words ?? session.error ?? t("agents.chat.loadFailed"))}
+					</span>
 					<div className="flex flex-wrap items-center justify-center gap-2">
 						<Button
 							size="sm"

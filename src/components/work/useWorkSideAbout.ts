@@ -8,7 +8,6 @@ import {
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useAgentRuntimeReplacing } from "@/components/work/useAgentRuntimeReplacing";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
-import { useExitUnsaid } from "@/components/team/useAgentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	AmbiguousAgentRuntimeTargetError,
@@ -458,11 +457,10 @@ export function useWorkSideAgentRunState(agent: Agent): WorkSideAgentRunState {
 	const displayState = useAgentAttention(
 		(state) => state.displayStates[agent.id],
 	);
-	const unsaid = useExitUnsaid(agent.id);
 	const lifecycle = useStore(
 		(state) => state.sessionAgentRuntimeState[agent.sessionId]?.lifecycle,
 	);
-	if (displayState === "exited" || lifecycle === "exited") return unsaid ? "resting" : "ended";
+	if (displayState === "exited" || lifecycle === "exited") return "ended";
 	if (displayState === "working") return "working";
 	return "resting";
 }

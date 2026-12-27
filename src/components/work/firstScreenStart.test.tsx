@@ -190,6 +190,8 @@ afterEach(() => {
 });
 
 const MODEL = "gpt-5.6-sol";
+/** Whether the message box offers a choice of permissions. */
+const offersChoice = () => !(screen.getByLabelText(t("agents.chat.permissionLabel")) as HTMLButtonElement).disabled;
 
 it("shows no failure while the backend takes 30 s to answer, then the right values by itself", async () => {
 	const tell = backendStart();
@@ -201,8 +203,11 @@ it("shows no failure while the backend takes 30 s to answer, then the right valu
 		expect(shown()).toContain("Release notes");
 	}
 	expect(shown()).not.toContain(MODEL);
+	// Nobody chooses against values that nobody read.
+	expect(offersChoice()).toBe(false);
 	await tell("up");
 	expect(shown()).toContain(MODEL);
+	expect(offersChoice()).toBe(true);
 	expect(failures()).toEqual([]);
 });
 

@@ -4,6 +4,7 @@
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import {
+	type BackendStart,
 	followPreviousBackend,
 	type PreviousBackend,
 	type PreviousBackendEnd,
@@ -54,18 +55,22 @@ export function onLocalBackendUp(onUp: () => void): () => void {
 	});
 }
 
+/** How the start of `profileId`'s backend goes, when it is this computer's and
+ * this window hears of it. */
+export function useBackendStart(profileId: string | undefined): BackendStart | null {
+	return usePreviousBackendStore(({ shown }) => startOf(profileId, shown));
+}
+
 /** Whether the backend of `profileId` is this computer's and still starting:
  * nothing that waits for it has failed yet (#4418). Always false for a server,
  * which has a state of its own, and in a window nothing tells of the start. */
 export function useBackendStarting(profileId: string | undefined): boolean {
-	return usePreviousBackendStore(
-		({ shown }) => startOf(profileId, shown) === "starting",
-	);
+	return useBackendStart(profileId) === "starting";
 }
 
 /** Whether this window hears how the start of `profileId`'s backend goes. */
 export function useBackendStartTold(profileId: string | undefined): boolean {
-	return usePreviousBackendStore(({ shown }) => startOf(profileId, shown) !== null);
+	return useBackendStart(profileId) !== null;
 }
 
 /** The one rule for a view that reads the backend of `profileId` as the app

@@ -430,7 +430,7 @@ describe("AgentChatSurface", () => {
 			expect(screen.getByRole("status").textContent).toBe(t("agents.chat.connecting"));
 			expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 			start("failed");
-			expect(screen.getByRole("alert").textContent).toContain("not started yet");
+			expect(screen.getByRole("alert").textContent).toContain(t("agents.chat.backendNotStarted"));
 			expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 			expect(value.retryConnection).not.toHaveBeenCalled();
 			start("up");

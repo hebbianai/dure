@@ -2,7 +2,7 @@
 // What About reads of this computer's backend while that starts (#4418).
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAgentShownState } from "@/components/team/useAgentNow";
+import { useAgentMarkedState, useAgentShownState } from "@/components/team/useAgentNow";
 import { useWorkSideAboutSummary, useWorkSideAgentRunState } from "@/components/work/useWorkSideAbout";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
@@ -49,16 +49,20 @@ it("reads the claimed task again once the backend is up", async () => {
 	expect(mocks.readWorkClaims).toHaveBeenCalledTimes(2);
 });
 
-it("calls an agent ended only once the backend said that it doesn't rest", async () => {
+it("offers to continue an ended agent all along, and its row calls it exited only once the backend said that it doesn't rest", async () => {
 	useAgentAttention.setState({ displayStates: { [agent.id]: "exited" }, recoveryUnknown: { [agent.id]: true } });
 	const run = renderHook(() => useWorkSideAgentRunState(agent));
 	const row = renderHook(() => useAgentShownState(agent.id));
 	// Nothing tells this window of the start: as before.
 	expect([run.result.current, row.result.current]).toEqual(["ended", "exited"]);
-	await tell("starting");
-	expect([run.result.current, row.result.current]).toEqual(["resting", "unknown"]);
-	await tell("up");
-	expect([run.result.current, row.result.current]).toEqual(["resting", "unknown"]);
+	const mark = renderHook(() => useAgentMarkedState(agent.id));
+	for (const start of ["starting", "failed", "up"] as const) {
+		await tell(start);
+		expect([run.result.current, row.result.current]).toEqual(["ended", "unknown"]);
+		// A dot would say that it stopped.
+		expect(mark.result.current).toBeUndefined();
+	}
 	act(() => useAgentAttention.setState({ recoveryUnknown: {} }));
 	expect([run.result.current, row.result.current]).toEqual(["ended", "exited"]);
+	expect(mark.result.current).toBe("exited");
 });
