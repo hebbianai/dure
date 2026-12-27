@@ -20,7 +20,7 @@ import {
 } from "@/lib/agents/usageLimitHandoffPolicy";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
-import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
+import { limitMoveSuggestion } from "@/lib/ipc/limitMoveSuggestion";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
 
@@ -139,11 +139,12 @@ export function useUsageLimitDecision({
 			);
 		}
 		let current = true;
-		// An older backend has no suggestion, and one that can't say has none.
 		const suggestion = backendProfileId
-			? createAccountRecoveryClient(backendProfileId)
-					.suggestion(agentId)
-					.catch(() => null)
+			? limitMoveSuggestion(
+					backendProfileId,
+					agentId,
+					JSON.stringify([failureItemId, currentCredentialId, poolKey]),
+				)
 			: null;
 		void Promise.all([usageRecent(5).catch(() => undefined), suggestion])
 			.then(([report, suggested]) => {

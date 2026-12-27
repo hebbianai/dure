@@ -321,9 +321,11 @@ async fn target(
         &reading.provider,
         &reading.login,
         models.first()?.as_deref(),
-        Some((reading.window.as_ref()?, &models)),
         now,
-        None,
+        agent_spawn_preview::Need::Move {
+            agent: &members.first()?.agent,
+            limit: Some((reading.window.as_ref()?, &models)),
+        },
     );
     let mut target = tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
         .await

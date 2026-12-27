@@ -207,7 +207,8 @@ pub(crate) async fn ran_logins_on(
 /// Before a start the parent is on the preview. Afterwards only the Run
 /// journal identifies it. A parent on another backend (parentClient) never
 /// supplies a local Agent ID.
-pub(crate) enum Run<'a> {
+#[derive(Clone, Copy)]
+pub enum Run<'a> {
     Launch(&'a AgentSpawnPreviewIntentV1),
     Agent(&'a AgentIdV1),
 }
@@ -644,7 +645,7 @@ impl crate::SqliteDomainStore {
         excluded: &[ProviderCredentialProfileV1],
         rooms: &[ProviderAccountRoomV1],
         now: i64,
-        launch: Option<&AgentSpawnPreviewIntentV1>,
+        run: Run<'_>,
     ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
@@ -662,9 +663,7 @@ impl crate::SqliteDomainStore {
             entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
             ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now) && entry.used < 100.0
         });
-        candidates
-            .best_on(&mut connection, launch.map(Run::Launch), now)
-            .await
+        candidates.best_on(&mut connection, Some(run), now).await
     }
 }
 

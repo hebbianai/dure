@@ -8,6 +8,7 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_spawn_preview::{Need, candidate};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 #[derive(Deserialize)]
@@ -113,15 +114,21 @@ async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCr
         .await
         .ok()
         .flatten()?;
-    let lookup = crate::agent_spawn_preview::candidate(
-        state,
-        &selection.provider_id,
-        &selection.execution_profile,
-        selection.model.as_ref().map(|model| model.as_str()),
-        None,
-        now_ms().ok()?,
-        None,
-    );
+    let now = now_ms().ok()?;
+    let (provider, login) = (&selection.provider_id, &selection.execution_profile);
+    let models = [selection.model.as_ref().map(ToString::to_string)];
+    let model = models[0].as_deref();
+    let lookup = async {
+        // The target needs room in the window this login has used up.
+        let window = state
+            .credential_profiles
+            .observe_profile_login(provider, login, now)
+            .await
+            .and_then(|login| login.launch_limit(model, now));
+        let limit = window.as_ref().map(|window| (window, &models[..]));
+        let need = Need::Move { agent, limit };
+        candidate(state, provider, login, model, now, need).await
+    };
     tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
         .await
         .ok()?

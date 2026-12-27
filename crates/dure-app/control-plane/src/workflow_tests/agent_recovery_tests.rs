@@ -2714,6 +2714,64 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     assert_eq!(selected_reference(&state, &agent_id).await, "fable-full");
 }
 
+/// The chat's own suggestion needs a reading of the window the agent stopped
+/// at: an account read for all models only can be full for this one.
+#[tokio::test]
+async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
+    let now = now_ms().unwrap() / 1000;
+    for (read, expected) in [(false, "working"), (true, "first")] {
+        let (_root, state, _, agent_id) = recovery_pool_fixture_on(
+            "claude",
+            Some("claude-fable-5-2"),
+            &["first", "working"],
+            &[],
+            |state, home| {
+                logins_signed_in(state, home);
+                let reading = |id: Option<&str>, used: f64, model: Option<f64>, hours: i64| {
+                    let window = |kind: &str, model: Option<&str>, used: f64| {
+                        json!({"id": "window", "kind": kind, "model": model, "usedPercent": used,
+                            "resetsAt": now + hours * 3600})
+                    };
+                    let mut windows = vec![window("weekly", None, used)];
+                    windows.extend(model.map(|used| window("modelWeekly", Some("Fable"), used)));
+                    json!({"credentialId": id, "capturedAt": now - 10, "attemptedAt": now - 10,
+                        "error": null, "windows": windows})
+                };
+                let path = home.join("claude-usage-snapshots.json");
+                fs::write(
+                    &path,
+                    json!({"schemaVersion": 1, "snapshots": [
+                        reading(None, 50.0, Some(100.0), 60),
+                        reading(Some("first"), 20.0, read.then_some(20.0), 22),
+                        reading(Some("working"), 5.0, Some(0.0), 160),
+                    ]})
+                    .to_string(),
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                for id in ["first", "working"] {
+                    let login = home.join(format!("accounts/claude-{id}/.credentials.json"));
+                    fs::write(login, b"{}").unwrap();
+                }
+                false
+            },
+            None,
+        )
+        .await;
+        let answer = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.read",
+            "account_recovery.suggestion.v1",
+            json!({"schemaVersion": 1, "agentId": agent_id, "suggest": true}),
+        )
+        .await;
+        assert_eq!(
+            answer["result"]["suggestion"]["referenceId"], expected,
+            "{answer}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn recovery_skips_a_login_its_provider_reports_signed_out() {
     let (_root, state, runtime, agent_id) =
