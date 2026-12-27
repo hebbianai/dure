@@ -67,6 +67,8 @@ struct Expected {
     #[serde(default)]
     signed_out: bool,
     #[serde(default)]
+    at_limit: bool,
+    #[serde(default)]
     switching_account: bool,
     #[serde(default)]
     terminal_dialog: bool,
@@ -115,6 +117,7 @@ fn a_row_shows_what_the_shared_table_says() {
             let told = Expected {
                 display_state: shown.display_state.as_str().to_owned(),
                 signed_out: shown.signed_out,
+                at_limit: shown.at_limit,
                 switching_account: shown.switching_account,
                 terminal_dialog: shown.terminal_dialog,
                 held_prompts: shown.held_prompts,
@@ -205,6 +208,49 @@ fn unreadable_held_messages_cost_nothing_else() {
     let shown = shows(&reading, None, None);
     assert_eq!(shown.display_state, RowState::Input);
     assert_eq!(shown.held_prompts, None);
+}
+
+/// Unknown or non-limit `turn_failure` values never break the reading and stay
+/// plain errors, while provider limits carry `at_limit` beside `error`.
+#[test]
+fn provider_limits_set_at_limit_and_unknown_failures_stay_plain_errors() {
+    for (reason, expected_limit) in [
+        (serde_json::json!("usage_limit"), true),
+        (serde_json::json!("rate_limit"), true),
+        (serde_json::json!("provider_error"), false),
+        (serde_json::json!("future_reason_v9"), false),
+        (serde_json::json!(42), false),
+    ] {
+        let reading: Reading = serde_json::from_value(serde_json::json!({
+            "terminal_epoch": "e1",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "attention_id": "err-1",
+            "turn_failure": reason,
+        }))
+        .unwrap();
+        let shown = shows(&reading, None, None);
+        assert_eq!(shown.display_state, RowState::Error, "{reason}");
+        assert_eq!(shown.at_limit, expected_limit, "{reason}");
+        assert!(takes_no_message(&reading), "{reason}");
+    }
+    let chat = ChatActivity {
+        interaction_session_id: "c1".into(),
+        timeline_epoch: "t1".into(),
+        lifecycle: AgentRuntimeLifecycle::Running,
+        activity: "waiting".into(),
+        attention: "error".into(),
+        attention_id: Some("fail-1".into()),
+        attention_since_ms: None,
+        compacting_since_ms: None,
+        turn_completed_sequence: "0".into(),
+        cloud_turn_unconfirmed: false,
+        at_limit: true,
+    };
+    let shown = shows(&chat_reading(&chat), None, None);
+    assert_eq!(shown.display_state, RowState::Error);
+    assert!(shown.at_limit);
 }
 
 /// The table's chat agents, which have no Host (`chatCases`).

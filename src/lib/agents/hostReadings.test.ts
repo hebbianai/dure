@@ -55,6 +55,7 @@ interface HostReading {
 interface Shows {
 	readonly displayState: string;
 	readonly signedOut?: true;
+	readonly atLimit?: true;
 	readonly switchingAccount?: true;
 	readonly terminalDialog?: true;
 	readonly heldPrompts?: number;
@@ -222,6 +223,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 		const shows: Shows = {
 			displayState: presentation.displayState ?? "",
 			...(presentation.signedOut ? { signedOut: true as const } : {}),
+			...(presentation.atLimit ? { atLimit: true as const } : {}),
 			...(presentation.switchingAccount
 				? { switchingAccount: true as const }
 				: {}),
@@ -285,8 +287,15 @@ describe("the shared table of Host readings", () => {
 							"signedOut" | "limit"
 						>,
 						...(step.shows.signedOut ? { signedOut: true } : {}),
+						...(step.shows.atLimit ? { atLimit: true } : {}),
 					}),
-				).toBe(step.shows.signedOut ? "signedOut" : word);
+				).toBe(
+					step.shows.signedOut
+						? "signedOut"
+						: step.shows.atLimit
+							? "limit"
+							: word,
+				);
 			}
 		}
 	});

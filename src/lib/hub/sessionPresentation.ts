@@ -248,13 +248,15 @@ export function sessionPresentation(
 	relation?: SessionAgentRelation,
 ): SessionPresentation {
 	// Claude's own limit dialog travels as a turn the limit stopped, which a
-	// phone already out reads too, and not as a dialog (#4708).
+	// phone already out reads too, and not as a dialog (#4708). A failed turn
+	// with a reset is at its limit too, whatever its Host said of it (#4724).
 	const atLimitDialog = row.limitResetsAtMs !== undefined && row.hostWait?.reason === "terminal_dialog";
+	const atLimit = atLimitDialog || (row.limitResetsAtMs !== undefined && row.displayState === "error");
 	return {
 		pinned: row.pinned,
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
-		...catalogDisplayState(atLimitDialog ? "error" : row.displayState),
+		...catalogDisplayState(atLimit ? "limit" : row.displayState),
 		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
 			compactingSinceMs: row.now.compactingSinceMs,
 		}),

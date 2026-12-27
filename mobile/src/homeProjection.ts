@@ -349,7 +349,14 @@ function reportedDisplayState(
 	const source = view.row.source;
 	if (!source.reachable) return undefined;
 	if (lifecycleDisplayState(source.session.lifecycle) === "exited")
-		return shownAgentState("exited", restsAfterFailure(view) || undefined);
+		return shownAgentState(
+			"exited",
+			restsAfterFailure(view)
+				? view.displayState === "limit"
+					? "limit"
+					: true
+				: undefined,
+		);
 	return view.displayState
 		? recoveryAdjustedDisplayState(view.displayState, view.continuesAtMs)
 		: undefined;
@@ -619,7 +626,11 @@ export function sessionLimitResetMs(
 	for (const hub of Object.values(hubs)) {
 		if (!hub.reachable) continue;
 		const presentation = hub.sessions.find((session) => session.session_id === sessionId)?.presentation;
-		if (presentation?.displayState === "error" && presentation.limitResetsAtMs !== undefined) {
+		if (
+			presentation &&
+			isFailedDisplayState(presentedDisplayState(presentation)) &&
+			presentation.limitResetsAtMs !== undefined
+		) {
 			return presentation.limitResetsAtMs;
 		}
 	}

@@ -500,6 +500,17 @@ describe("what waits on the Work list", () => {
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
 		expect(row("limited").querySelector(".work-row__state")).toBeNull();
 		expect(words("limited")).toBe(t("home.needsYou.error"));
+
+		// With `atLimit` and no reset time, the row says Limit reached instead of a generic error (#4724).
+		draw([
+			session("limited-no-time", "error", { presentation: { atLimit: true } }),
+			session("limited-past", "error", { presentation: { atLimit: true, limitResetsAtMs: Date.now() - 60_000 } }),
+			session("limited-with-time", "error", { presentation: { atLimit: true, limitResetsAtMs: future } }),
+		]);
+		expect(words("limited-no-time")).toBe(t("agents.status.limitReached"));
+		expect(row("limited-no-time").classList).toContain("work-row--stopped");
+		expect(words("limited-past")).toBe(t("agents.status.limitReached"));
+		expect(words("limited-with-time")).toBe(recoveryText({ limitResetsAtMs: future }, Date.now()));
 	});
 
 	it("says it on a Chat agent's row as well, resting or not", () => {

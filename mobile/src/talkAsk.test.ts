@@ -249,7 +249,11 @@ describe("the conversation an alert opens on (#3113)", () => {
 			listOf([agent("errs", "error", { ...patch, presentation: { limitResetsAtMs } })], ["errs"]);
 		const ahead = Date.now() + 3_600_000;
 		const limited = errs(ahead);
-		expect(askingTalk(limited, rowKey(limited, "errs"))?.key).toBe(talkKey("errs"));
+		// One whose computer says the limit, but knows no reset, too (#4724).
+		const noReset = listOf([agent("errs", "error", { presentation: { atLimit: true } })], ["errs"]);
+		for (const list of [limited, noReset]) {
+			expect(askingTalk(list, rowKey(list, "errs"))?.key).toBe(talkKey("errs"));
+		}
 		// The limit is over, or the agent's screen is its chat already.
 		for (const list of [errs(Date.now() - 1), errs(ahead, { agent_chat: true, session_class: "chat_owned" })]) {
 			expect(askingTalk(list, rowKey(list, "errs"))).toBeUndefined();
@@ -655,8 +659,38 @@ describe("a failed turn in the conversation (#4290)", () => {
 	});
 
 	it("leads to a terminal agent's terminal, whose computer sends no reason", () => {
-		const { says, button } = draw(agent("errs", "error"));
+		const { node, says, button } = draw(agent("errs", "error"));
+		expect(node?.classList).toContain("talk-ask--failed");
 		expect(says).toBe(t("agents.chat.turnFailure.providerError"));
 		expect(button?.textContent).toBe(t("chat.openTerminal"));
+	});
+
+	it("shows a terminal agent stopped at a usage limit in the person-wait accent (#4724)", () => {
+		const future = Date.now() + 2 * 3_600_000;
+		const withTime = agent("errs", "error", { presentation: { atLimit: true, limitResetsAtMs: future } as never });
+		const withoutTime = agent("errs", "error", { presentation: { atLimit: true } as never });
+		const drawWithSwitch = (session: HubProbeSession) => {
+			const list = listOf([session], ["errs"]);
+			const card = talkAsk(list, talkKey("errs"));
+			const run = vi.fn();
+			const node = card && renderTalkAsk(card, {}, { open, openTerminal, retryTurn, switchAccount: () => run });
+			return {
+				node,
+				lines: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])].map((button) => button.textContent),
+			};
+		};
+		const plain = drawWithSwitch(withoutTime);
+		expect(plain.node?.classList).toContain("talk-ask--limit");
+		expect(plain.lines).toEqual([t("agents.status.limitReached")]);
+		expect(plain.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
+
+		const timed = drawWithSwitch(withTime);
+		expect(timed.node?.classList).toContain("talk-ask--limit");
+		expect(timed.lines).toEqual([
+			t("agents.chat.turnFailure.usageLimit"),
+			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", future, Date.now()) }),
+		]);
+		expect(timed.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
 	});
 });

@@ -12,6 +12,7 @@
  * elsewhere the row says why and opens the terminal (#3078).
  */
 
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
@@ -203,31 +204,33 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 		: t("home.needsYou.heldPrompts.other", { n: heldPrompts });
 }
 
-/** What the row says its agent waits for, where it has no words of its own:
- * an answer, an error, an exit. */
-export function waitParts(card: NeedsYouCard): readonly TextPart[] {
-	const said = terminalWaitText(card);
-	return said === undefined ? needsPersonParts(card.status, card.server) : [{ text: said }];
-}
-
-/** Whether a usage limit stopped the agent in error: a chat-owned one's
- * timeline says so, and a terminal agent's computer says when it resets, while
- * that is ahead (#4708). */
+/** Whether a usage or rate limit stopped the agent in error (#4724): its
+ * timeline's own reason decides where there is one. Otherwise its computer says
+ * so, and one that doesn't yet still says when the limit resets, while that is
+ * ahead (#4708). */
 export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = Date.now()): boolean {
 	if (failure) return failure.atLimit === true;
-	return (
-		status.kind === "error" &&
-		!opensChatOnly(view.row.source.session) &&
-		view.limitResetsAtMs !== undefined &&
-		view.limitResetsAtMs > nowMs
-	);
+	if (view.displayState === "limit") return true;
+	return status.kind === "error" && view.limitResetsAtMs !== undefined && view.limitResetsAtMs > nowMs;
+}
+
+/** What the row says its agent waits for, where it has no words of its own:
+ * an answer, an error, a limit, an exit. */
+export function waitParts(card: NeedsYouCard): readonly TextPart[] {
+	const said = terminalWaitText(card);
+	if (said !== undefined) return [{ text: said }];
+	if (card.status.kind === "error" && stoppedAtLimit(card)) {
+		return [{ text: t(AGENT_STATUS_MARK.limit.labelKey) }];
+	}
+	return needsPersonParts(card.status, card.server);
 }
 
 /** What stopped an agent in error, in its own chat's sentences: Dure's own
  * second sentence too, such as a cloud's, and never a provider's raw words,
- * which that chat shows. A terminal agent's computer sends no reason but the
- * reset of its limit, and one that offers a model names the group whose limit
- * stopped it. */
+ * which that chat shows. Where a computer offers a model, its group's sentence
+ * comes first (#4621). A terminal agent's computer sends no reason, but that a
+ * limit stopped it: a usage limit where its reset is known, and "Limit
+ * reached" alone without one (#4724). */
 function failureSentences(card: NeedsYouCard, offered: HubModelOffer | undefined): readonly string[] {
 	const { failure, view } = card;
 	const atLimit = stoppedAtLimit(card);
@@ -243,7 +246,9 @@ function failureSentences(card: NeedsYouCard, offered: HubModelOffer | undefined
 			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
 		];
 	}
-	if (atLimit) return [t(presentTurnFailure("usage_limit").copy), ...(resets ? [resets] : [])];
+	if (atLimit) {
+		return resets ? [t(presentTurnFailure("usage_limit").copy), resets] : [t(AGENT_STATUS_MARK.limit.labelKey)];
+	}
 	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
 	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];
 }

@@ -828,7 +828,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		});
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(resetsAtMs);
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
-		expect(presentation("hmux-1")).toMatchObject({ displayState: "error", limitResetsAtMs: resetsAtMs });
+		expect(presentation("hmux-1")).toMatchObject({ displayState: "error", atLimit: true, limitResetsAtMs: resetsAtMs });
 		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-2") } }));
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBeUndefined();
 	});
@@ -854,15 +854,15 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const send = vi.fn();
 		renderHook(() => useHubSidebarLayout(send));
 		const says = () => {
-			const { displayState, limitResetsAtMs, terminalDialog } = lastSent(send).placements["hmux-1"].presentation ?? {};
-			return { displayState, limitResetsAtMs, terminalDialog };
+			const { displayState, atLimit, limitResetsAtMs, terminalDialog } = lastSent(send).placements["hmux-1"].presentation ?? {};
+			return { displayState, atLimit, limitResetsAtMs, terminalDialog };
 		};
-		const plain = { displayState: "input", limitResetsAtMs: undefined, terminalDialog: true };
+		const plain = { displayState: "input", atLimit: undefined, limitResetsAtMs: undefined, terminalDialog: true };
 		show(dialog("dialog-1"));
 		expect(says()).toEqual(plain);
 		const resetsAtMs = Date.now() + 3_600_000;
 		limit(resetsAtMs);
-		const limited = { displayState: "error", limitResetsAtMs: resetsAtMs, terminalDialog: undefined };
+		const limited = { displayState: "error", atLimit: true, limitResetsAtMs: resetsAtMs, terminalDialog: undefined };
 		expect(says()).toEqual(limited);
 		show(dialog("dialog-2"));
 		expect(says()).toEqual(plain);
@@ -903,6 +903,10 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(sent()).toBe(resetsAtMs);
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
 		expect(sent()).toBe(resetsAtMs);
+		// Resting or active limit-reached states still carry the Chat reset time and atLimit (#4724).
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
+		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
 		expect(sent()).toBeUndefined();
 	});

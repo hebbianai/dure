@@ -124,7 +124,8 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 export function askingTalk(list: WorkList, rowKey: string): RecentListRow | undefined {
 	const item = workItems(list).find((each) => each.view?.row.key === rowKey);
 	if (!item?.talk) return undefined;
-	const limited = item.card && !item.card.failure && stoppedAtLimit(item.card);
+	const { card } = item;
+	const limited = card && !card.failure && !opensChatOnly(card.view.row.source.session) && stoppedAtLimit(card);
 	return asked(item) || limited ? item.talk : undefined;
 }
 

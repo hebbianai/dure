@@ -530,6 +530,16 @@ pub struct SessionPresentation {
     /// desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_out: Option<bool>,
+    /// A usage or rate limit stopped the agent's last turn (#4724). It rides
+    /// beside `display_state: "error"`, so an older phone still lists the wait
+    /// while a newer phone shows the person-wait accent and limit copy. Odd
+    /// values read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub at_limit: Option<bool>,
     /// The agent reads connecting because its backend's recovery is moving
     /// its expired sign-in to another account, as the desktop's attention
     /// watcher resolved it. The phone's rows say so; nobody is called.
@@ -1740,6 +1750,35 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.signed_out, None);
+    }
+
+    /// A usage-limit stop travels beside the error older phones show, and odd
+    /// values never break the catalog (#4724).
+    #[test]
+    fn an_at_limit_stop_rides_beside_error_and_ignores_odd_values() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("error".into()),
+            at_limit: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "error", "atLimit": true })
+        );
+        for raw in [
+            r#"{"displayState":"error"}"#,
+            r#"{"displayState":"error","atLimit":false}"#,
+            r#"{"displayState":"error","atLimit":"yes"}"#,
+            r#"{"displayState":"error","atLimit":1}"#,
+            r#"{"displayState":"error","atLimit":null}"#,
+        ] {
+            let parsed: SessionPresentation = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed.at_limit, None, "{raw}");
+        }
     }
 
     /// A wait after a passing fault travels beside the waiting state older

@@ -33,6 +33,8 @@ use crate::claude_sdk_host_client::{
 };
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
+/// What the ID of every row this bridge writes begins with.
+pub(crate) const ITEM_ID_PREFIX: &str = "claude-item-";
 const MAX_REPLAY_PAGES: usize = 1024;
 const MAX_HISTORY_PAGES: usize = 64;
 const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -1191,7 +1193,7 @@ fn pending_request(value: &Value) -> Result<AgentPendingRequestDraftV1, ClaudeTi
     })
 }
 
-fn map_event(
+pub(crate) fn map_event(
     interaction_session_id: &AgentInteractionSessionIdV1,
     identity: &ClaudeDch1QueryIdentity,
     event: &ClaudeDch1ProviderEvent,
@@ -1665,7 +1667,7 @@ fn timeline_item_id(
     identity: &ClaudeDch1QueryIdentity,
     key: &str,
 ) -> Result<AgentTimelineItemIdV1, ClaudeTimelineBridgeError> {
-    AgentTimelineItemIdV1::new(format!("claude-item-{}", digest(&(identity, key))?))
+    AgentTimelineItemIdV1::new(format!("{ITEM_ID_PREFIX}{}", digest(&(identity, key))?))
         .map_err(|_| ClaudeTimelineBridgeError::new("timeline_item_id_invalid"))
 }
 
