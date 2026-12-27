@@ -55,7 +55,7 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_> {
         Box::pin(async move {
             self.conversations
-                .start_turn_intent(
+                .submit_turn(
                     &AgentStartTurnIntentV1 {
                         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
                         interaction_session_id: request.binding.interaction_session_id,
@@ -66,6 +66,7 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
                         requested_at_ms: request.requested_at_ms,
                     },
                     None,
+                    crate::agent_conversation::StartWait::Journal,
                 )
                 .await
                 .map_err(|error| match error {

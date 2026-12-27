@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Duration, timeout};
 use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
@@ -304,12 +304,16 @@ impl JsonRpcSocketClient {
         ))
     }
 
+    pub(crate) fn request_timeout(&self) -> Duration {
+        self.patience.request_timeout()
+    }
+
     pub(crate) async fn request(
         &self,
         method: impl Into<String>,
         params: Value,
     ) -> Result<Value, JsonRpcSocketClientError> {
-        self.request_with_timeout(method, params, self.patience.request_timeout())
+        self.request_ordered(method, params)
             .await
             .map(|reply| reply.result)
     }
@@ -321,13 +325,12 @@ impl JsonRpcSocketClient {
         method: impl Into<String>,
         params: Value,
     ) -> Result<OrderedReply, JsonRpcSocketClientError> {
-        self.request_with_timeout(method, params, self.patience.request_timeout())
+        self.request_tracked(method.into(), params, self.request_timeout(), false)
             .await
+            .map_err(|lost| lost.error)
     }
 
-    /// The result of a request that nothing depends on, when it comes within
-    /// `deadline`. Where [`Self::request`] gives up a connection that doesn't
-    /// answer, this one leaves it as it is.
+    /// An optional read with its own deadline.
     pub(crate) async fn request_if_answered(
         &self,
         method: impl Into<String>,
@@ -359,9 +362,14 @@ impl JsonRpcSocketClient {
         params: Value,
         deadline: Duration,
     ) -> Result<OrderedReply, JsonRpcSocketClientError> {
-        self.request_tracked(method.into(), params, deadline)
-            .await
-            .map_err(|lost| lost.error)
+        let mut guard = ConnectionGuard::new(&self.close, &self.connected);
+        let result = self
+            .request_tracked(method.into(), params, deadline, false)
+            .await;
+        if !matches!(&result, Err(lost) if lost.error.code == "request_timeout") {
+            guard.disarm();
+        }
+        result.map_err(|lost| lost.error)
     }
 
     /// [`Self::request`] for a request that must not be sent twice: its
@@ -371,7 +379,7 @@ impl JsonRpcSocketClient {
         method: impl Into<String>,
         params: Value,
     ) -> Result<Value, LostRequest> {
-        self.request_tracked(method.into(), params, self.patience.request_timeout())
+        self.request_tracked(method.into(), params, self.request_timeout(), true)
             .await
             .map(|reply| reply.result)
     }
@@ -381,13 +389,13 @@ impl JsonRpcSocketClient {
         method: String,
         params: Value,
         deadline: Duration,
+        keep_reply: bool,
     ) -> Result<OrderedReply, LostRequest> {
         let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
         let sent = Arc::new(AtomicBool::new(false));
         let closed =
             || JsonRpcSocketClientError::new("connection_closed", "app-server disconnected");
-        let mut guard = ConnectionGuard::new(&self.close, &self.connected);
         let operation = async {
             self.commands
                 .send(ClientCommand::Request {
@@ -418,15 +426,24 @@ impl JsonRpcSocketClient {
                     unanswered: false,
                 })
         };
-        match timeout(deadline, operation).await {
-            Ok(result) => {
-                guard.disarm();
-                result
+        tokio::pin!(operation);
+        match timeout(deadline, &mut operation).await {
+            Ok(result) => result,
+            Err(_) => {
+                let unanswered = sent.load(Ordering::SeqCst);
+                if !unanswered {
+                    // A write that stalls can block every other command.
+                    self.disconnect();
+                } else if keep_reply {
+                    // The caller's deadline belongs to the conversation. Only
+                    // the original reply or the connection ending settles it.
+                    return operation.await;
+                }
+                Err(LostRequest {
+                    error: JsonRpcSocketClientError::new("request_timeout", "request timed out"),
+                    unanswered,
+                })
             }
-            Err(_) => Err(LostRequest {
-                error: JsonRpcSocketClientError::new("request_timeout", "request timed out"),
-                unanswered: sent.load(Ordering::SeqCst),
-            }),
         }
     }
 
@@ -508,6 +525,20 @@ impl JsonRpcSocketClient {
         }
     }
 
+    /// Pause between attempts at an authoritative read. Never repeat a command.
+    pub(crate) async fn retry_read(&self, code: &str, delay: &mut Duration) -> bool {
+        if code != "request_timeout" {
+            return false;
+        }
+        tokio::select! {
+            _ = self.ended() => false,
+            () = tokio::time::sleep(*delay) => {
+                *delay = (*delay * 2).min(REQUEST_TIMEOUT);
+                self.is_connected()
+            }
+        }
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
     }
@@ -565,7 +596,7 @@ async fn run_connection(
         mut detach,
         end,
     } = signals;
-    let pending = Arc::new(Mutex::new(BTreeMap::<u64, PendingReply>::new()));
+    let mut pending = BTreeMap::<u64, PendingReply>::new();
     let mut delivered = 0_u64;
     let mut detached = false;
     let mut pending_incoming: Option<JsonRpcSocketIncomingV1> = None;
@@ -591,7 +622,16 @@ async fn run_connection(
                 }
                 let (value, written, sent) = match command {
                     ClientCommand::Request { id, method, params, reply, sent } => {
-                        pending.lock().await.insert(id, reply);
+                        // Reclaim abandoned reads. Never evict an outstanding
+                        // command to make room, or send one we cannot track.
+                        pending.retain(|_, reply| !reply.is_closed());
+                        if reply.is_closed() { continue; }
+                        if pending.len() == COMMAND_CAPACITY {
+                            let error = JsonRpcSocketClientError::new("request_timeout", "request timed out");
+                            let _ = reply.send((Err(error), delivered));
+                            continue;
+                        }
+                        pending.insert(id, reply);
                         (
                             json!({ "id": id, "method": method, "params": params }),
                             None,
@@ -691,7 +731,7 @@ async fn run_connection(
                 if let Some(id) = value.get("id").and_then(Value::as_u64)
                     && (value.get("result").is_some() || value.get("error").is_some())
                 {
-                    if let Some(reply) = pending.lock().await.remove(&id) {
+                    if let Some(reply) = pending.remove(&id) {
                         let _ = reply.send((rpc_result(&value), delivered));
                     }
                     continue;
@@ -720,7 +760,7 @@ async fn run_connection(
     // The requests that wait get no reply: each caller sees its reply end.
     // Whether its request was written then says whether the app server may
     // have taken it.
-    pending.lock().await.clear();
+    pending.clear();
     end.send_replace(Some(if detached {
         ConnectionEnd::Detached
     } else {
@@ -1154,17 +1194,111 @@ mod tests {
             .expect("connect");
 
         let lost = client
-            .request_tracked("turn/steer".into(), json!({}), Duration::from_millis(300))
+            .request_tracked(
+                "turn/steer".into(),
+                json!({}),
+                Duration::from_millis(300),
+                false,
+            )
             .await
             .expect_err("request must time out");
 
         assert_eq!(lost.error.code, "request_timeout");
         assert!(lost.unanswered);
+        assert!(client.is_connected());
+        drop(client);
         fixture.await.expect("fixture task");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_requests_are_bounded_before_writing_any_more() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rpc.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (read, mut reads) = mpsc::unbounded_channel();
+        let peer = tokio::spawn(async move {
+            let mut socket = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            while let Some(Ok(Message::Text(_))) = socket.next().await {
+                read.send(()).unwrap();
+            }
+        });
+        let (client, _incoming) = JsonRpcSocketClient::connect(&path, Default::default())
+            .await
+            .unwrap();
+        let mut tasks = Vec::new();
+        for _ in 0..COMMAND_CAPACITY {
+            let client = client.clone();
+            tasks.push(tokio::spawn(async move {
+                client.request_once("turn/steer", Value::Null).await
+            }));
+            reads.recv().await.unwrap();
+        }
+        let full = client.request_once("extra", Value::Null).await.unwrap_err();
+        assert!(!full.unanswered);
+        assert!(client.is_connected());
+        client.disconnect();
+        for task in tasks {
+            assert!(task.await.unwrap().unwrap_err().unanswered);
+        }
+        peer.await.unwrap();
+        assert!(reads.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_and_unknown_ids_cannot_answer_the_next_request() {
+        let root = tempfile::tempdir().unwrap();
+        let socket_path = root.path().join("rpc.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let peer = tokio::spawn(async move {
+            let mut socket = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..3 {
+                let frame = socket.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                ids.push(request["id"].clone());
+            }
+            for id in [json!(999), ids[0].clone(), ids[2].clone(), ids[1].clone()] {
+                socket
+                    .send(Message::Text(
+                        json!({"id":id,"result":id}).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            socket.next().await
+        });
+        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            client.request("first", Value::Null).await.unwrap_err().code,
+            "request_timeout"
+        );
+        assert!(client.is_connected());
+        {
+            let pending = client.request_once("turn/start", Value::Null);
+            tokio::pin!(pending);
+            assert!(
+                timeout(Duration::from_secs(31), &mut pending)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                client.request("second", Value::Null).await.unwrap(),
+                json!(3)
+            );
+            assert_eq!(pending.await.unwrap(), json!(2));
+        }
+        drop(client);
+        peer.await.unwrap();
+    }
+
     #[tokio::test]
-    async fn a_request_timeout_retires_the_connection_instead_of_reusing_a_hung_socket() {
+    async fn an_explicit_long_request_limit_still_retires_the_connection() {
         let root = tempfile::tempdir().expect("tempdir");
         let socket_path = root.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).expect("bind fixture");

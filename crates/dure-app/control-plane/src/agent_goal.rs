@@ -225,7 +225,7 @@ pub(crate) async fn advance(
     };
     if receipt
         .as_ref()
-        .is_some_and(|receipt| receipt.state != AgentTurnEffectStateV1::Accepted)
+        .is_some_and(|receipt| receipt.state == AgentTurnEffectStateV1::Failed)
     {
         return Err("agent_goal_start_unconfirmed");
     }

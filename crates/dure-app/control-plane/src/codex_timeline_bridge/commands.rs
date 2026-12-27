@@ -4,6 +4,10 @@ impl<S> AgentProviderCommands for CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
 {
+    fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
+        Some((&self.replies, self.client.request_timeout()))
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -34,7 +38,7 @@ where
             }
             let response = self
                 .client
-                .request(
+                .request_once(
                     "turn/start",
                     self.settings_for_turn_start()
                         .turn_start_params(&self.thread_id, intent),
@@ -45,22 +49,26 @@ where
                     if let Some(provider_turn_id) =
                         response.pointer("/turn/id").and_then(Value::as_str)
                         && let Some(turn) = self.active_turn.lock().await.as_mut()
+                        && turn.client_message_id == intent.client_message_id
                     {
                         turn.provider_turn_id = Some(provider_turn_id.into());
                     }
                     self.establish_thread(now_ms()?).await?;
                     Ok(response)
                 }
-                Err(error) => {
-                    self.active_turn.lock().await.take();
-                    Err(provider_client_error(error))
+                Err(lost) => {
+                    self.active_turn
+                        .lock()
+                        .await
+                        .take_if(|turn| turn.client_message_id == intent.client_message_id);
+                    Err(provider_client_error(lost.error))
                 }
             }
         })
     }
 
     fn steers(&self) -> bool {
-        true
+        !self.replies.starting()
     }
 
     fn steer_turn<'a>(
@@ -154,7 +162,6 @@ where
                     provider_receipt: result.clone(),
                 });
             }
-            let mut confirmation_guard = PendingConfirmationGuard::new(&self.client);
             if let Err(error) = self
                 .client
                 .respond_with_delivery(id.clone(), Ok(result.clone()), Some(delivered))
@@ -171,46 +178,14 @@ where
                 }
                 return Err(provider_client_error(error));
             }
-            let mut confirmation = confirmation;
-            match timeout(PENDING_RESOLUTION_TIMEOUT, &mut confirmation).await {
-                Ok(Ok(())) => {
-                    confirmation_guard.disarm();
-                    Ok(result)
-                }
-                Ok(Err(_)) => Err(AgentProviderCommandErrorV1::new(
+            // The delivered answer stays on its route. A late
+            // serverRequest/resolved commits it exactly as an early one.
+            match timeout(PENDING_RESOLUTION_TIMEOUT, confirmation).await {
+                Ok(Ok(())) => Ok(result),
+                _ => Err(AgentProviderCommandErrorV1::new(
                     "answer_unconfirmed",
-                    "Codex request confirmation was interrupted",
+                    "Codex did not confirm that the request is no longer pending",
                 )),
-                Err(_) => {
-                    let claimed = {
-                        let mut routes = self.pending_routes.lock().await;
-                        if routes.get(&provider_key).is_some_and(|route| {
-                            route.answer.as_ref().is_some_and(|answer| {
-                                answer.idempotency_key == intent.idempotency_key
-                            })
-                        }) {
-                            routes.remove(&provider_key);
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if claimed {
-                        self.client.disconnect();
-                        Err(AgentProviderCommandErrorV1::new(
-                            "answer_unconfirmed",
-                            "Codex did not confirm that the request is no longer pending",
-                        ))
-                    } else {
-                        confirmation_guard.disarm();
-                        confirmation.await.map(|()| result).map_err(|_| {
-                            AgentProviderCommandErrorV1::new(
-                                "answer_unconfirmed",
-                                "Codex request confirmation was interrupted",
-                            )
-                        })
-                    }
-                }
             }
         })
     }
@@ -222,6 +197,13 @@ where
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
+            if !self.replies.ready(request).await {
+                self.client.disconnect();
+                return Err(AgentProviderCommandErrorV1::new(
+                    "turn_not_ready",
+                    "Codex turn has no provider id",
+                ));
+            }
             let active = self.active_turn.lock().await.clone().ok_or_else(|| {
                 AgentProviderCommandErrorV1::new("turn_not_active", "Codex has no active turn")
             })?;
@@ -237,11 +219,13 @@ where
                 AgentProviderCommandErrorV1::new("turn_not_ready", "Codex turn has no provider id")
             })?;
             self.client
-                .request(
+                .request_with_timeout(
                     "turn/interrupt",
                     json!({ "threadId": self.thread_id, "turnId": provider_turn_id }),
+                    self.client.request_timeout(),
                 )
                 .await
+                .map(|reply| reply.result)
                 .map_err(provider_client_error)
         })
     }

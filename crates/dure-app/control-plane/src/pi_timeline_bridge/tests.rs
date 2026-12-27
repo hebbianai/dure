@@ -30,6 +30,8 @@ struct FakeSession {
     /// Whether Pi takes a request for its models and never answers it. Half a
     /// minute then passes at once.
     hides_models: bool,
+    miss_read: bool,
+    answered: usize,
 }
 
 impl FakeSession {
@@ -129,6 +131,24 @@ impl FakePi {
                     {
                         tokio::time::pause();
                         tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                        tokio::time::resume();
+                        continue;
+                    }
+                    if request["method"] == "extension_ui_response" {
+                        session.lock().unwrap().answered += 1;
+                        session.lock().unwrap().pending_ui.clear();
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                        tokio::time::resume();
+                        continue;
+                    }
+                    if request["method"] == "get_state"
+                        && std::mem::take(&mut session.lock().unwrap().miss_read)
+                    {
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                        tokio::task::yield_now().await;
+                        tokio::time::advance(std::time::Duration::from_secs(2)).await;
                         tokio::time::resume();
                         continue;
                     }
@@ -289,6 +309,8 @@ async fn attached() -> (
         service: Arc::clone(&service),
         journal,
         projection: Mutex::default(),
+        replies: Default::default(),
+        refresh: Default::default(),
         established: AtomicBool::new(true),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
@@ -822,4 +844,48 @@ async fn a_compaction_stored_before_dure_turns_without_answers_stays_out() {
     }
     sync(&bridge).await;
     assert_eq!(rows(&newest_page(&service, &binding).await), stored);
+}
+
+#[tokio::test]
+async fn an_unanswered_permission_refreshes_the_list_without_another_change_event() {
+    let (root, service, binding) = conversation_fixture("pi", SESSION).await;
+    let (pi, attached) = attach_to_fake(&root, &service, &binding, "pi.sock").await;
+    pi.session()
+        .pending_ui
+        .push(json!({"id":"one","method":"confirm","title":"Run?"}));
+    attached.connection.activity().await.unwrap();
+    let pending = newest_page(&service, &binding)
+        .await
+        .pending_requests
+        .remove(0);
+    let answer = AgentPendingAnswerIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        request_id: pending.request.request_id,
+        client_message_id: pending.request.client_message_id,
+        idempotency_key: "answer-one".into(),
+        answer: json!({"decision":"allow"}),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    pi.session().miss_read = true;
+    let receipt = service
+        .answer_pending(attached.commands.as_ref(), &answer)
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, AgentPendingAnswerStateV1::Uncertain);
+    // The first refresh also misses its 30-second deadline.
+    tokio::time::timeout(std::time::Duration::from_secs(40), async {
+        while !newest_page(&service, &binding)
+            .await
+            .pending_requests
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(attached.connection.is_connected());
+    assert_eq!(pi.session().answered, 1);
 }

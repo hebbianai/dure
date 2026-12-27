@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
-    AgentProviderCommandErrorV1, AgentProviderCommands,
+    AgentProviderCommandErrorV1, AgentProviderCommands, StartWait,
 };
 use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor};
 use crate::{
@@ -1185,12 +1185,21 @@ where
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationApiErrorV1> {
+        self.submit_turn(intent, origin, StartWait::Caller).await
+    }
+
+    pub(crate) async fn submit_turn(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        wait: StartWait,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationApiErrorV1> {
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let commands = self.commands(&intent.interaction_session_id).await?;
         self.service
-            .start_turn(commands.as_ref(), intent, origin)
+            .submit_turn(commands.as_ref(), intent, origin, wait)
             .await
             .map_err(Into::into)
     }
@@ -1265,10 +1274,13 @@ where
                 self.service.keep_stop_asked(&request).await;
             }
         }
-        let receipt = self
-            .service
-            .interrupt_turn(commands?.as_ref(), &request)
-            .await?;
+        // A phone can stop listening before the provider's deadline.
+        let service = self.service.clone();
+        let commands = commands?;
+        let receipt =
+            tokio::spawn(async move { service.interrupt_turn(commands.as_ref(), &request).await })
+                .await
+                .map_err(|_| AgentConversationApiErrorV1::RuntimeUnavailable)??;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 

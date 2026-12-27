@@ -81,32 +81,6 @@ struct PendingRoute {
     answer: Option<PendingAnswerFlight>,
 }
 
-struct PendingConfirmationGuard {
-    client: JsonRpcSocketClient,
-    armed: bool,
-}
-
-impl PendingConfirmationGuard {
-    fn new(client: &JsonRpcSocketClient) -> Self {
-        Self {
-            client: client.clone(),
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PendingConfirmationGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.client.disconnect();
-        }
-    }
-}
-
 pub(crate) struct CodexTimelineBridge<S> {
     binding: AgentInteractionBindingV1,
     client: JsonRpcSocketClient,
@@ -129,6 +103,7 @@ pub(crate) struct CodexTimelineBridge<S> {
     sequence: Mutex<i64>,
     connection_generation: String,
     active_turn: Mutex<Option<ActiveTurn>>,
+    replies: crate::agent_conversation::TurnReplies,
     conversation_established: Mutex<bool>,
     connected: AtomicBool,
     accepting_turns: AtomicBool,
@@ -175,6 +150,7 @@ where
             sequence: Mutex::new(sequence),
             connection_generation: connection_generation()?,
             active_turn: Mutex::new(None),
+            replies: Default::default(),
             conversation_established: Mutex::new(conversation_established),
             connected: AtomicBool::new(true),
             accepting_turns: AtomicBool::new(true),
@@ -196,6 +172,7 @@ where
         self: &Arc<Self>,
         handed: HandedOverIncoming,
     ) -> tokio::task::JoinHandle<()> {
+        self.replies.attach(self.clone());
         let bridge = Arc::clone(self);
         let HandedOverIncoming {
             early,
@@ -3192,6 +3169,15 @@ mod tests {
     /// answer reaches Codex, so its turn goes on either way.
     #[tokio::test]
     async fn a_connector_to_reconnect_waits_for_the_person_and_either_answer_reaches_codex() {
+        connector_answers(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_permission_confirmation_still_closes_the_card() {
+        connector_answers(true).await;
+    }
+
+    async fn connector_answers(late: bool) {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -3220,6 +3206,12 @@ mod tests {
                         ask(1),
                     ]
                 } else {
+                    if late {
+                        tokio::time::pause();
+                        tokio::time::advance(Duration::from_secs(31)).await;
+                        tokio::task::yield_now().await;
+                        tokio::time::resume();
+                    }
                     answered.send(said.clone()).unwrap();
                     let resolved = json!({ "method": "serverRequest/resolved", "params": {
                         "threadId": "thread-history", "requestId": said["id"],
@@ -3303,10 +3295,29 @@ mod tests {
                 answer: json!({ "decision": decision }),
                 requested_at_ms: 2,
             };
-            service
+            let receipt = service
                 .answer_pending(bridge.as_ref(), &answer)
                 .await
                 .unwrap();
+            if late {
+                assert_eq!(
+                    receipt.state,
+                    dure_app::AgentPendingAnswerStateV1::Uncertain
+                );
+                timeout(Duration::from_secs(5), async {
+                    while service
+                        .answer_pending(bridge.as_ref(), &answer)
+                        .await
+                        .unwrap()
+                        .state
+                        != dure_app::AgentPendingAnswerStateV1::Succeeded
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
             let said = answers.recv().await.unwrap();
             assert_eq!(said["result"], json!({ "action": action }));
         }

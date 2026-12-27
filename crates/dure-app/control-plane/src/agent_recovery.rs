@@ -1121,7 +1121,7 @@ async fn advance_locked(
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
     match state.agent_conversations.start_recovery_turn(&record).await {
-        Ok(Some(receipt)) if receipt.state == AgentTurnEffectStateV1::Accepted => {
+        Ok(Some(receipt)) if receipt.state != AgentTurnEffectStateV1::Failed => {
             Ok(AgentRecoveryHoldV1::Owned)
         }
         Ok(Some(_)) => Err("agent_recovery_turn_unconfirmed"),

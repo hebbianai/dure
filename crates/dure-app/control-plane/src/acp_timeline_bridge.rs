@@ -666,18 +666,28 @@ where
                 Some(Ended(turn, through, answer))
             }),
             Watch::Receipt(turn) => Box::pin(async move {
+                let mut pause = RECEIPT_INTERVAL;
+                tokio::time::sleep(RECEIPT_INTERVAL).await;
                 loop {
-                    tokio::time::sleep(RECEIPT_INTERVAL).await;
-                    let reply = client
+                    let reply = match client
                         .request_ordered(
                             PROMPT_STATUS_METHOD,
                             json!({"clientMessageId": turn.client_message_id}),
                         )
                         .await
-                        .ok()?;
+                    {
+                        Ok(reply) => reply,
+                        Err(e) if client.retry_read(&e.code, &mut pause).await => continue,
+                        Err(_) => return None,
+                    };
+                    pause = RECEIPT_INTERVAL;
+
                     let answer = match reply.result["status"].as_str() {
                         Some("answered") => receipt_answer(&reply.result["answer"]),
-                        Some("pending") => continue,
+                        Some("pending") => {
+                            tokio::time::sleep(RECEIPT_INTERVAL).await;
+                            continue;
+                        }
                         _ => Err(lost()),
                     };
                     return Some(Ended(turn, reply.incoming_before, answer));

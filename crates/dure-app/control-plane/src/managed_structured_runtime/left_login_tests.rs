@@ -44,7 +44,7 @@ pub(super) struct Fixture {
     _root: TempDir,
     _host: LifetimeLock,
     hmux_runtime: PathBuf,
-    pub(super) manager: ManagedStructuredRuntimeManager<SqliteDomainStore>,
+    pub(super) manager: Arc<ManagedStructuredRuntimeManager<SqliteDomainStore>>,
     pub(super) binding: AgentInteractionBindingV1,
     pub(super) selection: AgentRuntimeSelectionV1,
     /// The driver's Hmux session.
@@ -179,7 +179,7 @@ impl Fixture {
     }
 
     /// How many prompts wait in the Chat's queue.
-    async fn queued(&self) -> usize {
+    pub(super) async fn queued(&self) -> usize {
         self.manager
             .conversation_service
             .read_queue(&AgentQueueReadRequestV1 {
@@ -212,7 +212,14 @@ pub(super) async fn fixture(
     failed: impl Into<Option<FailedLogin>>,
     status: &'static str,
 ) -> Fixture {
-    let failed = failed.into();
+    chat_fixture(ManagedProviderKind::Codex, failed.into(), Some(status)).await
+}
+
+pub(super) async fn chat_fixture(
+    kind: ManagedProviderKind,
+    failed: Option<FailedLogin>,
+    status: Option<&'static str>,
+) -> Fixture {
     let root = tempfile::Builder::new()
         .prefix("dll")
         .tempdir_in("/tmp")
@@ -251,9 +258,9 @@ pub(super) async fn fixture(
             .await
             .unwrap(),
     );
-    seed(&store, &base, 1).await;
+    seed_provider(&store, &base, 1, kind.id()).await;
     let agent = store
-        .agent(&AgentIdV1::new("agent-codex-scale-0").unwrap())
+        .agent(&AgentIdV1::new(format!("agent-{}-scale-0", kind.id())).unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -267,7 +274,8 @@ pub(super) async fn fixture(
         reference_id: "codex-a".into(),
     };
     let own = registered(generation('1'));
-    let own = (failed != Some(FailedLogin::DefaultSignedOut)).then_some(&own);
+    let own = (kind == ManagedProviderKind::Codex && failed != Some(FailedLogin::DefaultSignedOut))
+        .then_some(&own);
     let login = execution_profile(&store, &credential_home, own).await;
     match failed {
         Some(FailedLogin::Replaced) => {
@@ -284,7 +292,7 @@ pub(super) async fn fixture(
     let request = StructuredProviderOpenRequestV1 {
         agent_id: agent.agent_id.clone(),
         execution_profile: login.clone(),
-        provider_conversation_ref: Some("thread-left".into()),
+        provider_conversation_ref: status.map(|_| "thread-left".into()),
         permission_mode: ProviderPermissionModeV1::Default,
         model: None,
         effort: None,
@@ -293,11 +301,15 @@ pub(super) async fn fixture(
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     conversation_service.create(&binding).await.unwrap();
     // The Chat ran under an earlier backend, which settled its history.
-    let binding = settle_history(&conversation_service, &binding).await;
+    let binding = if status.is_some() {
+        settle_history(&conversation_service, &binding).await
+    } else {
+        binding
+    };
     let selection = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent.agent_id.clone(),
-        provider_id: ProviderIdV1::new(CODEX_PROVIDER_ID).unwrap(),
+        provider_id: ProviderIdV1::new(kind.id()).unwrap(),
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         execution_profile: login,
         permission_mode: ProviderPermissionModeV1::Default,
@@ -314,7 +326,7 @@ pub(super) async fn fixture(
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider.clone()),
+            ManagedProviderExecutable::new(kind, provider.clone()),
             provider,
             hmux_runtime.clone(),
             discovery_root.clone(),
@@ -340,7 +352,7 @@ pub(super) async fn fixture(
         workspace_id,
         &files.session_id,
         &files.idempotency_key,
-        CODEX_PROVIDER_ID,
+        kind.id(),
     );
     frame(
         &hmux_runtime.with_extension("create-reconcile"),
@@ -355,7 +367,7 @@ pub(super) async fn fixture(
     let stop = ManagedStopRequest::new(
         format!(
             "{}-stop-{}",
-            ManagedProviderKind::Codex.process_namespace(),
+            kind.process_namespace(),
             &digest(&descriptor.session_id)[..24]
         ),
         &descriptor.session_id,
@@ -395,7 +407,8 @@ pub(super) async fn fixture(
         &exact_directory(&base.join("workspace-0")).unwrap(),
         &account,
         failed,
-        status,
+        status.unwrap_or("completed"),
+        crate::pi_session_client::SessionId::for_binding(&binding).ok(),
         Arc::clone(&asked),
         Arc::clone(&asked_notify),
         (held.subscribe(), refused.subscribe()),
@@ -404,7 +417,7 @@ pub(super) async fn fixture(
         _root: root,
         _host: host,
         hmux_runtime,
-        manager,
+        manager: Arc::new(manager),
         binding,
         selection,
         descriptor,
@@ -427,6 +440,7 @@ fn app_server(
     home: &Path,
     failed: Option<FailedLogin>,
     status: &'static str,
+    session: Option<crate::pi_session_client::SessionId>,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
     asked_notify: Arc<tokio::sync::Notify>,
     (held, refused): (
@@ -445,12 +459,14 @@ fn app_server(
                 Arc::clone(&asked),
                 Arc::clone(&asked_notify),
             );
+            let session = session.clone();
             let (mut held, refused) = (held.clone(), refused.clone());
             tokio::spawn(async move {
                 asked.lock().unwrap().push(HANDSHAKE.into());
                 asked_notify.notify_waiters();
                 let _ = held.wait_for(|held| *held != Some(HANDSHAKE)).await;
                 let mut socket = accept_async(stream).await.unwrap();
+                let mut running = false;
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();
                     let Some(id) = request.get("id").cloned() else {
@@ -464,6 +480,21 @@ fn app_server(
                     let reply = match method.as_str() {
                         method if *refused.borrow() == Some(method) => {
                             json!({ "id": id, "error": { "code": -32600, "message": "refused" } })
+                        }
+                        "thread/start" => {
+                            json!({"id":id, "result":{"thread":{"id":"thread-left","turns":[]},"cwd":cwd}})
+                        }
+                        "turn/start" => json!({"id":id,"result":{"turn":{"id":"provider-turn-1"}}}),
+                        "turn/steer" | "turn/interrupt" | "abort" => json!({"id":id,"result":{}}),
+                        "get_state" => json!({"id":id,"result":{
+                            "sessionId":session.as_ref().unwrap().as_str(),"sessionFile":format!("{cwd}/session.jsonl"),
+                            "isStreaming":running,"isCompacting":false,"pendingMessageCount":0,"pendingPrompt":false,
+                            "pendingUi":[],"thinkingLevel":"off","model":{"provider":"fixture","id":"model"}
+                        }}),
+                        "get_entries" => json!({"id":id,"result":{"entries":[],"leafId":null}}),
+                        "prompt" => {
+                            running = true;
+                            json!({"id":id,"result":{"accepted":true}})
                         }
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
                         "account/read"

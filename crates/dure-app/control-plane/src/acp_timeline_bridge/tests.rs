@@ -28,6 +28,7 @@ struct Agent {
     open: Vec<Value>,
     /// The driver's prompt receipts, by client message ID.
     receipts: BTreeMap<String, Value>,
+    skip_next_status: bool,
     /// Everything the bridge sent, in order.
     sent: Vec<Value>,
     /// The request ID of the prompt the agent runs.
@@ -68,6 +69,7 @@ impl Agent {
                 self.mode = message["params"]["modeId"].as_str().unwrap().into();
                 json!({})
             }
+            "_dure/prompt_status" if std::mem::take(&mut self.skip_next_status) => return vec![],
             "_dure/prompt_status" => {
                 let message = message["params"]["clientMessageId"].as_str().unwrap();
                 self.receipts
@@ -1003,4 +1005,49 @@ async fn a_turn_runs_after_the_oldest_receipts_are_gone() {
     })
     .await;
     assert_eq!(said(&page), ["User: Prompt 1", "Assistant: Done"]);
+}
+
+#[tokio::test]
+async fn a_receipt_watcher_survives_a_timed_out_read() {
+    let (root, service, binding, first, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    send(&service, &binding, &attached.unwrap(), 1).await;
+    drop(first);
+    let mut agent = Agent::in_mode("default");
+    agent
+        .receipts
+        .insert("client-1".into(), json!({"status":"pending"}));
+    let (acp, attached) = attach_again(
+        &root,
+        &service,
+        &binding,
+        "again.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let attached = attached.unwrap();
+    acp.agent().skip_next_status = true;
+    tokio::time::pause();
+    timeout(Duration::from_secs(5), async {
+        while acp.agent().skip_next_status {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!acp.agent().skip_next_status);
+    tokio::time::advance(Duration::from_secs(31)).await;
+    acp.agent().receipts.insert(
+        "client-1".into(),
+        json!({"status":"answered","answer":{"result":{"stopReason":"end_turn"}}}),
+    );
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    assert!(attached.connection.is_connected());
+    until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCompleted"]
+    })
+    .await;
 }
