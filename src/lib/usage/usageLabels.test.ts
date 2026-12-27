@@ -9,7 +9,7 @@ import {
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	uncheckedUsageNote,
-	withInlineReset,
+	usageResetsInLabel,
 } from "./usageLabels";
 
 describe("Codex credit labels", () => {
@@ -110,27 +110,25 @@ describe("Codex credit labels", () => {
 	});
 });
 
-describe("a reset said after a line", () => {
-	it("says the time until the reset in the reader's language", () => {
+describe("a reset for a glance", () => {
+	it("says only the largest unit, in the reader's language", () => {
 		// Each test leaves the language as it found it: the suites around this
 		// one set theirs once, when the file is read.
 		const shown = currentLang();
 		try {
 			setLang("ko");
-			expect(withInlineReset("x", "1d 2h")).toBe(
-				`x ${t("usage.reset.inlineDotted", { reset: "1일 2시간" })}`,
-			);
+			expect(usageResetsInLabel("23h 27m")).toBe("23시간 후");
 			setLang("en");
-			expect(withInlineReset("x", "1d 2h")).toBe(
-				`x ${t("usage.reset.inlineDotted", { reset: "1 day 2 hr" })}`,
-			);
+			expect(usageResetsInLabel("23h 27m")).toBe("in 23 hr");
+			expect(usageResetsInLabel("3d 4h")).toBe("in 3 days");
+			expect(usageResetsInLabel("27m")).toBe("in 27 min");
 		} finally {
 			setLang(shown);
 		}
 	});
 
-	it("leaves the line as it is with no reset", () => {
-		expect(withInlineReset("x", null)).toBe("x");
+	it("says nothing with no reset", () => {
+		expect(usageResetsInLabel(null)).toBeNull();
 	});
 });
 

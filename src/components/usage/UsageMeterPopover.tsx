@@ -1,10 +1,12 @@
 import { Popover } from "radix-ui";
 import { type ReactNode, type Ref, useId } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { HoverFacts } from "@/components/ui/hover-facts";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
+import type { UsageHover } from "@/lib/usage/usageHover";
 import { compactUsageIndicator } from "@/lib/usage/usageMeter";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
@@ -88,7 +90,7 @@ function UsageMeter({
 export function UsageMeterPopover({
 	provider,
 	pct,
-	tip,
+	hover,
 	children,
 	dataSlot = "usage-provider-popover",
 	triggerRef,
@@ -96,7 +98,7 @@ export function UsageMeterPopover({
 }: {
 	provider: Provider;
 	pct: number | null;
-	tip: string;
+	hover: UsageHover;
 	children: ReactNode;
 	dataSlot?: string;
 	triggerRef?: Ref<HTMLButtonElement>;
@@ -108,7 +110,9 @@ export function UsageMeterPopover({
 	});
 	return (
 		<Popover.Root>
-			<Titled title={tip}>
+			<Titled
+				title={<HoverFacts heading={hover.heading} groups={hover.groups} />}
+			>
 				<Popover.Trigger asChild>
 					<button
 						ref={triggerRef}
@@ -119,7 +123,9 @@ export function UsageMeterPopover({
 					>
 						<UsageMeter provider={provider} pct={pct} />
 						<span id={descriptionId} className="sr-only">
-							{tip}
+							{hover.spoken.map((sentence) => (
+								<span key={sentence}>{sentence}. </span>
+							))}
 						</span>
 					</button>
 				</Popover.Trigger>

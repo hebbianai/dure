@@ -683,12 +683,6 @@ describe("the Antigravity usage view", () => {
 			["5 hours · Claude and GPT models", "0%", null, false],
 			["Weekly · Claude and GPT models", "100%", "Resets in 1 day", true],
 		]);
-		expect(view.tip.split("\n")).toEqual([
-			"Gemini Models 5h — 20% of limit · resets in 1 hr",
-			"Gemini Models weekly — 72% of limit · resets in 2 days",
-			"Claude and GPT models 5h — 0% of limit",
-			"Claude and GPT models weekly — 100% of limit · resets in 1 day",
-		]);
 		// agy reports no tokens, and nothing needs installing.
 		expect(view.metrics).toEqual([
 			{ label: t("usage.agents.working"), value: "1" },
@@ -724,7 +718,6 @@ describe("the Antigravity usage view", () => {
 		});
 		expect(view).toMatchObject({
 			pct: null,
-			tip: notice,
 			limits: [],
 			notices: [notice],
 		});
@@ -756,7 +749,6 @@ describe("the Grok Build usage view", () => {
 			value: "28%",
 			reset: "Resets in 1 day",
 		});
-		expect(view.tip).toBe("Weekly — 28% of limit · resets in 1 day");
 		expect(view.notices).toEqual([t("usage.source.checkedAgo", { ago: "2 min" })]);
 		expect(view.metrics).toEqual([]);
 	});

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
-	describeResources,
 	formatBytes,
 	formatDiskFree,
 	formatPercent,
+	resourceFacts,
 	type SystemResources,
 } from "@/lib/usage/systemResources";
 
@@ -50,18 +50,31 @@ describe("formatDiskFree", () => {
 	});
 });
 
-describe("describeResources", () => {
-	const labels = { cpu: "CPU", memory: "메모리", sessions: "세션", disk: "디스크" };
+describe("resourceFacts", () => {
+	const labels = {
+		cpu: "CPU",
+		memory: "Memory",
+		sessions: "Sessions",
+		disk: "Disk",
+	};
+	const rows = (resources: SystemResources, sessions: number) =>
+		resourceFacts(resources, sessions, labels).map(({ label, value }) => [
+			label,
+			value,
+		]);
 
-	it("요약이 줄인 값을 전부 편다", () => {
-		expect(describeResources(base, 3, labels)).toBe(
-			"CPU 12% · 메모리 4.5GB / 16GB · 세션 3 · 디스크 120GB / 926GB",
-		);
+	it("says in full what the bar shortens, one row for each", () => {
+		expect(rows(base, 3)).toEqual([
+			["CPU", "12%"],
+			["Memory", "4.5GB / 16GB"],
+			["Sessions", "3"],
+			["Disk", "120GB / 926GB"],
+		]);
 	});
 
-	it("디스크를 못 재면 그 항목만 빠진다", () => {
-		expect(describeResources({ ...base, diskFreeBytes: null }, 0, labels)).toBe(
-			"CPU 12% · 메모리 4.5GB / 16GB · 세션 0",
-		);
+	it("leaves out only the disk when it can't be measured", () => {
+		expect(
+			rows({ ...base, diskFreeBytes: null }, 0).map(([label]) => label),
+		).toEqual(["CPU", "Memory", "Sessions"]);
 	});
 });
