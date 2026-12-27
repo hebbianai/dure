@@ -3,7 +3,7 @@ import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
-import { createDirectConversations, type DirectConversationsOptions } from "@/lib/team/direct/directConversations";
+import { createDirectConversations, type DirectConversationsOptions, type MessageSearch } from "@/lib/team/direct/directConversations";
 import { writeFirst } from "@/lib/work/writeFirst";
 
 const UNREACHED = { code: "team_unreachable" };
@@ -37,6 +37,8 @@ function backend(name: string, rows: Row[] = []) {
 		shownBy: Number.POSITIVE_INFINITY,
 		open: vi.fn<DirectConversationsOptions["openWith"]>(),
 		queries: [] as Record<string, unknown>[],
+		/** What a search there finds: the conversation and time of each message. */
+		hits: [] as { conversation: string; atMs: number }[],
 		held: 0,
 		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The held watch tells of something new, or ends with the connection. */
@@ -64,6 +66,26 @@ function backend(name: string, rows: Row[] = []) {
 			const { after, limit, read } = query as { after?: { atMs: number }; limit: number; read: string };
 			there.queries.push(query as Record<string, unknown>);
 			if (there.down) throw UNREACHED;
+			if (read === "search")
+				return {
+					answer: {
+						answer: "found",
+						with: {
+							hits: there.hits.map(({ conversation, atMs }, index) => ({
+								id: `msg-${index}`,
+								conversation,
+								seq: index + 1,
+								author: `prn-${conversation}`,
+								onBehalfOf: [],
+								body: `said in ${conversation}`,
+								mentions: [],
+								clientId: `c-${index}`,
+								createdAtMs: atMs,
+							})),
+							complete: true,
+						},
+					},
+				};
 			if (read !== "recent") return { answer: { answer: "messages", with: { messages: [], more: false } } };
 			const later = [...there.rows].sort((a, b) => b.atMs - a.atMs).filter((row) => !after || row.atMs < after.atMs);
 			const page = later.slice(0, limit);
@@ -1298,5 +1320,87 @@ describe("the conversations with the person's agents", () => {
 		expect(made.getState()).toMatchObject({ sources: [{ state: "ready" }], more: false });
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["n"]);
 		stop();
+	});
+
+	describe("searching what was said (#3270)", () => {
+		const SEARCHES = { search: true } as const;
+		const searched = (made: ReturnType<typeof list>["made"]) => {
+			const told = vi.fn<(found: MessageSearch) => void>();
+			made.search("said", told);
+			return () => told.mock.lastCall?.[0];
+		};
+		const found = (state: MessageSearch | undefined) => state?.hits.map(({ key }) => key);
+
+		it("finds on every computer, newest first, and says which were not searched", async () => {
+			const local = backend("local", [{ conversation: "a", atMs: NOW - 10 }]);
+			const build = backend("build", [{ conversation: "a", atMs: NOW - 5 }]);
+			const old = backend("old", [{ conversation: "c", atMs: NOW - 5 }]);
+			const away = backend("away");
+			local.says = { ...local.says, ...SEARCHES } as WorkspaceStatus;
+			build.says = { ...build.says, ...SEARCHES } as WorkspaceStatus;
+			away.down = true;
+			local.hits = [{ conversation: "a", atMs: NOW - 900 }];
+			build.hits = [{ conversation: "a", atMs: NOW - 100 }];
+			const { made } = list({ local, build, old, away });
+			made.setSources(sources("local", "build", "old", "away"));
+			made.watch();
+			await settle();
+			const state = searched(made);
+			await settle();
+			expect(found(state())).toEqual(["build a", "local a"]);
+			expect(state()).toMatchObject({
+				pending: false,
+				more: false,
+				missed: [
+					{ source: { profile: "old" }, why: "old" },
+					{ source: { profile: "away" }, why: "unreachable" },
+				],
+			});
+			// A backend from before search is not asked what it can't answer.
+			expect(old.queries.some(({ read }) => read === "search")).toBe(false);
+		});
+
+		it("lists the conversation of an old message, so that it opens", async () => {
+			const rows = Array.from({ length: 120 }, (_, index) => ({ conversation: `c${index}`, atMs: NOW - index }));
+			const local = backend("local", rows);
+			local.says = { ...local.says, ...SEARCHES } as WorkspaceStatus;
+			local.hits = [{ conversation: "c110", atMs: NOW - 110 }];
+			const { made } = list({ local });
+			made.setSources(sources("local"));
+			made.watch();
+			await settle();
+			expect(made.getState().rows).toHaveLength(50);
+			const state = searched(made);
+			await settle();
+			expect(found(state())).toEqual(["local c110"]);
+			expect(made.getState().rows.some(({ key }) => key === "local c110")).toBe(true);
+		});
+
+		it("shows what one computer found while another is slow, and nothing once it is stopped", async () => {
+			const local = backend("local", [{ conversation: "a", atMs: NOW }]);
+			const build = backend("build", [{ conversation: "b", atMs: NOW }]);
+			for (const each of [local, build]) each.says = { ...each.says, ...SEARCHES } as WorkspaceStatus;
+			local.hits = [{ conversation: "a", atMs: NOW }];
+			const { made } = list({ local, build });
+			made.setSources(sources("local", "build"));
+			made.watch();
+			await settle();
+			const answer = build.calls.query;
+			let release = () => {};
+			build.calls.query = async (query) => {
+				await new Promise<void>((resolve) => (release = resolve));
+				return answer(query);
+			};
+			const told = vi.fn<(found: MessageSearch) => void>();
+			const stop = made.search("said", told);
+			await settle();
+			expect(told).toHaveBeenCalledTimes(1);
+			expect(told.mock.lastCall?.[0]).toMatchObject({ pending: true });
+			expect(found(told.mock.lastCall?.[0])).toEqual(["local a"]);
+			stop();
+			release();
+			await settle();
+			expect(told).toHaveBeenCalledTimes(1);
+		});
 	});
 });

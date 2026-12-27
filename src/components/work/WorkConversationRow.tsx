@@ -114,7 +114,7 @@ function useAgentWords(
 }
 
 /** Today's time, else the day. */
-function rowTime(atMs: number, nowMs: number): string {
+export function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
 }
 

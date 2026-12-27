@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import type { MessageSearch } from "@/lib/team/direct/directConversations";
+import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { changeRow, noChoices, organizeWorkRows, withGroupFolded } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -10,7 +13,17 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
-const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], every: [] as WorkRow[] }));
+const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], every: [] as WorkRow[], sources: [] as object[] }));
+const messages = vi.hoisted(() => ({ search: vi.fn(), stop: vi.fn(), searches: true }));
+vi.mock("@/lib/team/direct/appDirectConversations", async (original) => ({
+	...(await original<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	useDirectConversations: () => ({ sources: listed.sources }),
+	directConversations: () => ({
+		search: messages.search,
+		searches: () => messages.searches,
+		workspaceOf: (profile: string) => ({ organization: `org-${profile}` }),
+	}),
+}));
 vi.mock("@/components/work/useWorkConversations", async (original) => ({
 	...(await original<typeof import("@/components/work/useWorkConversations")>()),
 	useWorkConversations: () => {
@@ -23,10 +36,26 @@ vi.mock("@/components/work/useWorkConversations", async (original) => ({
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 
 const initial = useStore.getState();
+/** What the backends answer a search. */
+let answers: MessageSearch;
+beforeEach(() => {
+	vi.useFakeTimers();
+	answers = { hits: [], missed: [], more: false, pending: false };
+	messages.searches = true;
+	listed.sources = [{ profile: "local", state: "ready", notSent: [] }];
+	messages.search.mockReset().mockImplementation((_text: string, told: (found: MessageSearch) => void) => {
+		told(answers);
+		return messages.stop;
+	});
+});
+/** The pause after which the messages are searched. */
+const paused = () => act(() => vi.advanceTimersByTime(250));
 afterEach(() => {
 	cleanup();
 	useStore.setState(initial, true);
 	useWorkConversationStore.setState({ query: null, all: false });
+	useChannelsView.setState({ messageJump: null });
+	vi.useRealTimers();
 });
 
 /** A row of one of the app's agents, named `name`, in the project `project`;
@@ -96,8 +125,9 @@ describe("search in the Work list (#2651)", () => {
 		expect(names()).toHaveLength(2);
 	});
 
-	it("finds by name, project and the newest words, also an agent the list leaves out", () => {
+	it("finds by name, project and, where messages can't be searched, the newest words, also an agent the list leaves out", () => {
 		seed();
+		messages.searches = false;
 		render(<WorkConversationList />);
 		fireEvent.click(icon());
 		search("qa");
@@ -129,6 +159,7 @@ describe("search in the Work list (#2651)", () => {
 		fireEvent.click(icon());
 		search("no such agent");
 		expect(names()).toEqual([]);
+		paused();
 		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
 	});
 
@@ -151,5 +182,112 @@ describe("search in the Work list (#2651)", () => {
 		search("qa");
 		fireEvent.click(screen.getByRole("button", { name: /QA runner/ }));
 		expect(useWorkConversationStore.getState().selected).toBe("local\nworker");
+	});
+});
+
+describe("messages in the Work list's search (#3270)", () => {
+	const hit = (profile: string, conversation: string, seq: number, body: string) => ({
+		key: `${profile} ${conversation}`,
+		message: { conversation, seq, body, createdAtMs: Date.now() } as TeamMessage,
+	});
+	const found = () => within(screen.getByRole("region", { name: t("work.search.messages") }));
+	const open = () => {
+		render(<WorkConversationList />);
+		fireEvent.click(icon());
+	};
+
+	it("shows an older reply no row says, and opens its conversation there with the search left as it is", () => {
+		seed();
+		answers.hits = [hit("local", "dm-docs", 7, "Moved the **redirects** to the edge.")];
+		open();
+		search("redirects");
+		expect(messages.search).not.toHaveBeenCalled();
+		paused();
+		expect(messages.search).toHaveBeenCalledTimes(1);
+		const item = found().getByRole("button");
+		expect(item.textContent).toContain("Docs site");
+		expect(item.textContent).toContain("Moved the redirects to the edge.");
+		expect(within(item).getByText("one")).toBeTruthy();
+		expect(item.querySelector("mark")?.textContent).toBe("redirects");
+		fireEvent.click(item);
+		expect(useWorkConversationStore.getState()).toMatchObject({ selected: "local\ndocs", query: "redirects" });
+		expect(useChannelsView.getState().messageJump).toMatchObject({
+			conversation: conversationKey("org-local", "dm-docs"),
+			seq: 7,
+		});
+		expect(found().getByRole("button")).toBeTruthy();
+	});
+
+	it("says the newest message once, among the messages, and which words are the person's own", () => {
+		seed();
+		const own = hit("local", "dm-docs", 1, "Published.");
+		answers.hits = [{ ...own, message: { ...own.message, shownAs: "local" } }];
+		open();
+		search("published");
+		paused();
+		expect(names()).toHaveLength(1);
+		expect(found().getByRole("button").textContent).toContain(t("work.conversations.yours", { text: "Published." }));
+	});
+
+	it("tells agents of one name apart, by computer and else by id", () => {
+		const one = row("one", "Fixer", "p-dure", "a");
+		const two = row("two", "Fixer", "p-dure", "b");
+		const far = row("far", "Fixer", "p-dure", "c");
+		if (far.direct) far.direct = { ...far.direct, key: "ssh-build dm-far", source: { profile: "ssh-build", server: "Build box" } };
+		seed();
+		listed.rows = listed.every = [one, two, far];
+		listed.sources = [
+			{ profile: "local", state: "ready", notSent: [] },
+			{ profile: "ssh-build", server: "Build box", state: "ready", notSent: [] },
+		];
+		answers.hits = [
+			hit("local", "dm-one", 1, "the pool"),
+			hit("local", "dm-two", 1, "the pool"),
+			hit("ssh-build", "dm-far", 1, "the pool"),
+		];
+		open();
+		search("pool");
+		paused();
+		const shown = found()
+			.getAllByRole("button")
+			.map((item) => item.textContent ?? "");
+		expect(new Set(shown).size).toBe(3);
+		expect(shown[2]).toContain("Build box");
+		expect(shown[0]).toContain(t("common.backend.thisComputer"));
+		// Also where only one of them said it.
+		answers.hits = [hit("local", "dm-one", 1, "the pool")];
+		search("the pool");
+		paused();
+		expect(found().getByRole("button").textContent).toContain(shown[0].split(" · ").slice(-1)[0]);
+	});
+
+	it("says which computers were not searched, and shows nothing of a conversation that is gone", () => {
+		seed();
+		answers = {
+			hits: [hit("local", "dm-of-another-account", 1, "secret plan")],
+			missed: [
+				{ source: { profile: "ssh-a", server: "Attic" }, why: "unreachable" },
+				{ source: { profile: "ssh-b", server: "Barn" }, why: "old" },
+			],
+			more: false,
+			pending: false,
+		};
+		open();
+		search("plan");
+		paused();
+		expect(screen.queryByText(/secret/)).toBeNull();
+		expect(screen.getByText(t("work.search.unreachable", { computer: "Attic" }))).toBeTruthy();
+		expect(screen.getByText(t("work.search.old", { computer: "Barn" }))).toBeTruthy();
+	});
+
+	it("stops the search the person typed on from", () => {
+		seed();
+		open();
+		search("red");
+		paused();
+		search("redirects");
+		expect(messages.stop).toHaveBeenCalled();
+		paused();
+		expect(messages.search.mock.calls.map(([text]) => text)).toEqual(["red", "redirects"]);
 	});
 });

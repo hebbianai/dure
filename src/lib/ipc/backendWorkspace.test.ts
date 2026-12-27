@@ -88,6 +88,14 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("answers");
 	});
 
+	it("says whether what was said there can be searched, on this computer and on a server (#3270)", async () => {
+		says({ ...OPEN, features: [...KEEPS, "search.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open", search: true });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", search: true });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("search");
+	});
+
 	it("says whether the person can keep an answer as decided, on this computer only (#2846)", async () => {
 		says({ ...OPEN, features: [...KEEPS, "conversations.decisions.v1"] });
 		expect(await backendWorkspace("local")).toMatchObject({ says: "open", decisions: true });

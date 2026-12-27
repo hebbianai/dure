@@ -29,7 +29,7 @@ import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { firstMessageTime, newestIsReaders } from "@/lib/team/recentConversations";
-import type { TeamRecentConversation, SecretSupport } from "@/lib/team/teamModel";
+import type { TeamMessage, TeamRecentConversation, SecretSupport } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
@@ -96,6 +96,23 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	decisions?: ProjectDecisions;
 	/** A value for one command of an agent's can be given there. */
 	secrets?: SecretSupport;
+	/** What was said there can be searched. */
+	search?: true;
+}
+
+/** Why a backend's messages were not searched: it can't be reached, or it is
+ * from before it could. */
+type NotSearched = "unreachable" | "old";
+
+/** What a search found so far (#3270). */
+export interface MessageSearch {
+	/** Newest first, each with the `key` of its conversation in the list. */
+	hits: readonly { key: string; message: TeamMessage }[];
+	missed: readonly { source: DirectSource; why: NotSearched }[];
+	/** Older messages match too, or may. */
+	more: boolean;
+	/** A backend has not answered yet. */
+	pending: boolean;
 }
 
 export interface DirectConversationsOptions {
@@ -118,6 +135,9 @@ export interface DirectConversationsOptions {
 	/** Whether the window is seen: nothing is asked while nobody sees it. */
 	visibility?: PageVisibility;
 }
+
+/** Names a conversation among all backends'. */
+const directKey = (profile: string, conversation: string) => `${profile} ${conversation}`;
 
 /** One backend's conversations. */
 function createBackendList(profile: string, options: DirectConversationsOptions, changed: () => void) {
@@ -198,6 +218,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		answers,
 		decisions,
 		secrets,
+		search,
 	}: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
 		const { organization, person } = facts;
 		const calls = options.calls(profile, person);
@@ -209,6 +230,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			workspace.answers = answers;
 			workspace.decisions = decided(workspace.decisions);
 			workspace.secrets = secrets;
+			workspace.search = search;
 			return workspace;
 		}
 		// Another workspace than before: nothing read of that one is in it.
@@ -238,7 +260,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 						files: () => workspace?.files !== undefined,
 					});
 		asks = { client: personal, relist: "relist" in shown ? shown.relist : undefined };
-		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided(), secrets };
+		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided(), secrets, search };
 		return workspace;
 	};
 	function open(reason?: "afterMiss" | "afterOpen"): Promise<void> {
@@ -359,6 +381,36 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		});
 		await mine.turn;
 	};
+	/** Reads the page after the last one, when there is one. */
+	const more = async () => {
+		const mine = run;
+		const cursor = next;
+		if (!mine || !cursor || !hasMore()) return;
+		mine.turn = mine.turn.then(async () => {
+			// Several columns can ask for the same page before the first read completes.
+			if (run !== mine || next !== cursor || state !== "ready") return;
+			const page = await ask(cursor);
+			if (!page) return;
+			const held = new Set(rows.map((row) => row.conversation));
+			rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))].slice(0, MOST);
+			next = page.next?.conversation === cursor.conversation || rows.length === held.size ? undefined : page.next;
+			changed();
+			// Each of them can be picked: the view lists them too.
+			if (rows.length > held.size) asks?.relist?.();
+		});
+		await mine.turn;
+	};
+	/** Reads older conversations until each that `hits` are in is listed: only
+	 * those say who they are with, and open. Whether all are. */
+	const listAll = async (hits: readonly TeamMessage[]) => {
+		for (;;) {
+			const listed = new Set(rows.map((row) => row.conversation));
+			if (hits.every((hit) => listed.has(hit.conversation))) return true;
+			const cursor = next;
+			await more();
+			if (next === cursor) return false;
+		}
+	};
 	return {
 		start() {
 			run = { turn: Promise.resolve() };
@@ -374,24 +426,22 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			failures = 0;
 			since = undefined;
 		},
-		/** Reads the page after the last one, when there is one. */
-		async more() {
-			const mine = run;
-			const cursor = next;
-			if (!mine || !cursor || !hasMore()) return;
-			mine.turn = mine.turn.then(async () => {
-				// Several columns can ask for the same page before the first read completes.
-				if (run !== mine || next !== cursor || state !== "ready") return;
-				const page = await ask(cursor);
-				if (!page) return;
-				const held = new Set(rows.map((row) => row.conversation));
-				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))].slice(0, MOST);
-				next = page.next?.conversation === cursor.conversation || rows.length === held.size ? undefined : page.next;
-				changed();
-				// Each of them can be picked: the view lists them too.
-				if (rows.length > held.size) asks?.relist?.();
-			});
-			await mine.turn;
+		more,
+		/** What was said there can be searched now. */
+		searches: () => state !== "old" && state !== "unreachable" && workspace?.search === true,
+		/** The newest messages there that hold `text`, or why it was not
+		 * searched; `reading` before the backend said what it has. */
+		async search(text: string): Promise<{ hits: readonly TeamMessage[]; more: boolean } | NotSearched | "reading"> {
+			if (state === "old" || state === "unreachable") return state;
+			const asked = workspace;
+			// Nobody said anything there yet.
+			if (!asked || !asks) return state === "ready" ? { hits: [], more: false } : "reading";
+			if (!asked.search) return "old";
+			const answer = await asks.client.query(asked.organization, { read: "search", text, limit: PAGE });
+			if (asked !== workspace || !("answer" in answer) || answer.answer !== "found") return "unreachable";
+			const all = await listAll(answer.hits);
+			if (asked !== workspace) return "unreachable";
+			return { hits: answer.hits, more: answer.more || !all };
 		},
 		read: () => ({ state, rows, next: hasMore() ? next : undefined }),
 		workspace: () => workspace,
@@ -449,7 +499,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			return own.map(
 				(row): DirectConversation => ({
 					...row,
-					key: `${source.profile} ${row.conversation}`,
+					key: directKey(source.profile, row.conversation),
 					source,
 					notSent: notSent.has(row.conversation),
 				}),
@@ -546,6 +596,38 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		async more(profile?: string) {
 			if (profile !== undefined) return lists.get(profile)?.list.more();
 			await Promise.all([...lists.values()].map(({ list }) => list.more()));
+		},
+		/** `profile`'s backend can search what was said there now. */
+		searches: (profile: string) => lists.get(profile)?.list.searches() === true,
+		/** Searches what was said on every backend for `text`, and tells what
+		 * was found each time one answers, until the returned function is
+		 * called: a slow one holds up no other. */
+		search(text: string, told: (found: MessageSearch) => void): () => void {
+			let over = false;
+			let found: MessageSearch = { hits: [], missed: [], more: false, pending: lists.size > 0 };
+			let left = lists.size;
+			let reading = false;
+			for (const { source, list } of lists.values())
+				void list.search(text).then((answer) => {
+					if (over) return;
+					left -= 1;
+					reading ||= answer === "reading";
+					if (typeof answer === "object") {
+						const hits = answer.hits.map((message) => ({ key: directKey(source.profile, message.conversation), message }));
+						found = {
+							...found,
+							hits: [...found.hits, ...hits].sort((a, b) => b.message.createdAtMs - a.message.createdAtMs),
+							more: found.more || answer.more,
+						};
+					} else if (answer !== "reading") found = { ...found, missed: [...found.missed, { source, why: answer }] };
+					// One still reading is searched once it is there.
+					found = { ...found, pending: left > 0 || reading };
+					told(found);
+				});
+			if (left === 0) told(found);
+			return () => {
+				over = true;
+			};
 		},
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),

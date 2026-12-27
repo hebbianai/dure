@@ -26,6 +26,21 @@ pub const MAX_SEARCHED: usize = 1_000;
 /// where they have no place.
 const MAX_SEARCH_LOOKED: usize = 4 * MAX_SEARCHED;
 
+/// What one search looks for: a text matches that holds every word of it, in
+/// any case and anywhere. Every store asks this, so all find the same.
+pub struct Sought(Vec<String>);
+
+impl Sought {
+    pub fn new(text: &str) -> Self {
+        Self(text.split_whitespace().map(str::to_lowercase).collect())
+    }
+
+    pub fn is_in(&self, body: &str) -> bool {
+        let body = body.to_lowercase();
+        self.0.iter().all(|word| body.contains(word))
+    }
+}
+
 /// Where a page of hits ended: the place of its last hit in the one order
 /// hits come in, newest first by time, then by conversation and sequence
 /// number.

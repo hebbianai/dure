@@ -27,6 +27,8 @@ const KEEPS_ANSWERS = "conversations.ask.v1";
  * its project (#2846). Only this computer's: a server's backend owns what its
  * projects allow, so a decision kept here holds for none of them. */
 const KEEPS_DECISIONS = "conversations.decisions.v1";
+/** What a backend lists once what was said there can be searched (#3270). */
+const SEARCHES = "search.v1";
 
 /** What this computer's backend lists while it holds a value the person
  * gives one command of an agent's (#2843). A server's is never given one. */
@@ -51,6 +53,8 @@ export type WorkspaceStatus =
 			answers?: true;
 			/** The person can keep an answer as decided for its project. */
 			decisions?: true;
+			/** What was said there can be searched. */
+			search?: true;
 			/** A value the person gives one command of an agent's can be
 			 * given there: this computer's backend only. */
 			secrets?: SecretSupport;
@@ -94,6 +98,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 			files: offered.includes(KEEPS_FILES),
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),
+			...(offered.includes(SEARCHES) ? { search: true as const } : {}),
 			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: release } : {}),
 		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };

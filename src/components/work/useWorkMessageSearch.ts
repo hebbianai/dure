@@ -1,0 +1,44 @@
+import { useEffect, useRef, useState } from "react";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversationsState, MessageSearch } from "@/lib/team/direct/directConversations";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+
+/** How long the person pauses before their words are looked for. */
+const PAUSE_MS = 250;
+
+/** What the agents and the person said that holds what they search the Work
+ * list for (#3270), with the words it was found by: while they type on, what
+ * was found before stays. Undefined while there is nothing to search for or
+ * nothing was found yet. */
+export function useWorkMessageSearch(
+	sources: DirectConversationsState["sources"],
+): (MessageSearch & { text: string }) | undefined {
+	const text = useWorkConversationStore((state) => state.query)?.trim() ?? "";
+	const [found, setFound] = useState<MessageSearch & { text: string }>();
+	const shown = useRef(found);
+	shown.current = found;
+	// Searched again once a backend comes or goes. A short break is neither.
+	const there = sources
+		.map(({ profile, state }) => `${profile} ${state === "waiting" || state === "busy" ? "ready" : state}`)
+		.join("\n");
+	useEffect(() => {
+		void there;
+		if (!text) return setFound(undefined);
+		// The same words again: what is on screen stays until all answered.
+		const again = shown.current?.text === text;
+		let stop = () => {};
+		const timer = setTimeout(
+			() => {
+				stop = directConversations().search(text, (now) => {
+					if (!again || !now.pending) setFound({ ...now, text });
+				});
+			},
+			again ? 0 : PAUSE_MS,
+		);
+		return () => {
+			clearTimeout(timer);
+			stop();
+		};
+	}, [text, there]);
+	return text ? found : undefined;
+}

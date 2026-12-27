@@ -182,10 +182,14 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 export interface RowAgentWords {
 	name?: string;
 	project?: string;
+	/** What was said in its conversation is searched by itself (#3270), so
+	 * its newest words find no row. */
+	messagesSearched?: boolean;
 }
 
 /** The rows that hold `query`, in their order: in the agent's name or
- * project, the name its conversation gives it, or the newest words said.
+ * project, the name its conversation gives it, or the newest words said
+ * where messages are not searched by themselves.
  * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
  * for finds every row. */
 export function findWorkConversations<A extends ListAgent, D extends ListDirect>(
@@ -196,9 +200,9 @@ export function findWorkConversations<A extends ListAgent, D extends ListDirect>
 	const normalized = normalizeSpacesQuery(query);
 	if (!normalized) return every;
 	return every.filter((each) => {
-		const { name, project } = wordsOf(each);
+		const { name, project, messagesSearched } = wordsOf(each);
 		const party = each.direct?.with.find((one) => one.kind === "agent");
-		return matchesSpacesQuery(normalized, [name, project, party?.name, each.direct?.newest.text]);
+		return matchesSpacesQuery(normalized, [name, project, party?.name, messagesSearched ? undefined : each.direct?.newest.text]);
 	});
 }
 

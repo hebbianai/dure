@@ -14,6 +14,7 @@ import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
 import { WorkStarts } from "@/components/work/WorkStarts";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
@@ -90,9 +91,8 @@ export function WorkConversationList({ className }: { className?: string }) {
 		projected.visibleCount === 0 &&
 		projected.totalBeforeFilter > 0;
 	const hasHidden = !found && projected.hidden.length > 0;
-	const isTrulyEmpty = found
-		? found.length === 0
-		: projected.visibleCount === 0 && !hasHidden && !isFilteredEmpty;
+	const isTrulyEmpty =
+		!found && projected.visibleCount === 0 && !hasHidden && !isFilteredEmpty;
 
 	// A row dropped on a group: into a section, or out of one on its own
 	// project's group. Connection/Pinned/Recents groups ignore drops.
@@ -201,10 +201,8 @@ export function WorkConversationList({ className }: { className?: string }) {
 					</Button>
 				</div>
 			) : isTrulyEmpty ? (
-				starts.length === 0 || found ? (
-					<p className="px-3 py-2 text-meta text-muted-foreground">
-						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
-					</p>
+				starts.length === 0 ? (
+					<p className="px-3 py-2 text-meta text-muted-foreground">{t("work.list.empty")}</p>
 				) : null
 			) : (
 				<SidebarScrollArea
@@ -213,9 +211,21 @@ export function WorkConversationList({ className }: { className?: string }) {
 					viewportClassName="pt-1.5 pb-3"
 				>
 					{found ? (
-						<ul className="flex flex-col gap-px px-1.5">
-							{found.map((row) => renderRow(row))}
-						</ul>
+						<>
+							{found.length > 0 && (
+								<ul className="flex flex-col gap-px px-1.5">
+									{found.map((row) => renderRow(row))}
+								</ul>
+							)}
+							<WorkMessageMatches
+								every={list.every}
+								nameOf={nameOf}
+								projectOf={projectOf}
+								shortId={shortId}
+								noAgents={found.length === 0}
+								onSelectRow={handleSelectRow}
+							/>
+						</>
 					) : (
 						<>
 							{projected.urgent.length > 0 && (

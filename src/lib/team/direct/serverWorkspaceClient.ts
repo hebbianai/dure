@@ -1,7 +1,7 @@
 // A server's workspace, as the view of a conversation reads it (#2825).
 //
-// A window may ask a server two things: the person's conversations with its
-// agents, and the messages of one. It may send their words, their files, what
+// A window may ask a server three things: the person's conversations with its
+// agents, the messages of one, and the messages that hold some words. It may send their words, their files, what
 // they chose or filled in for a question, and how far they read
 // (`hub_personal`). The view asks more than that of a
 // workspace: its list of conversations and what the person may do there.
@@ -97,6 +97,7 @@ export function serverWorkspaceClient(
 					// What a server is asked, and who is in, which is not asked of it.
 					case "recent":
 					case "timeline":
+					case "search":
 					case "people":
 						return client.query(organization, query);
 					default:
