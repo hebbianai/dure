@@ -1450,12 +1450,12 @@ describe("public CI workflow wiring", () => {
     }
   });
 
-  it("checks the process sampler on Linux with its gate's commands, and tests it on macOS in the desktop checks", () => {
+  it("checks the process sampler on Linux and Windows with its gate's commands, and tests it on macOS in the desktop checks", () => {
     const job = workflow.jobs.sampler;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
-    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
-    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
+    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04", "windows-2025"]);
+    for (const os of job.strategy.matrix.os) expect(hostedRunner(job, os)).toBe(os);
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
       "bash scripts/fetch-pinned-node.sh",
