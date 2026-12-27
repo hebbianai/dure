@@ -88,7 +88,7 @@ interface ChatTurnFailureSurface {
 	/** The message whose delivery Dure could not confirm that the session
 	 * can send again now (`unconfirmedToSendAgain`), and the send. */
 	readonly sendAgainFor: string | undefined;
-	readonly sendAgain: (() => void) | undefined;
+	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -121,7 +121,7 @@ export function ChatTurnFailureSurfaceProvider({
 	openModelPicker?: () => void;
 	resend?: () => void;
 	sendAgainFor?: string;
-	sendAgain?: () => void;
+	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
@@ -145,8 +145,9 @@ export function useSendUnconfirmedAgain(
 	clientMessageId: string | null | undefined,
 ): (() => void) | undefined {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
-	return clientMessageId && surface?.sendAgainFor === clientMessageId
-		? surface.sendAgain
+	const sendAgain = surface?.sendAgain;
+	return sendAgain && clientMessageId && surface.sendAgainFor === clientMessageId
+		? () => sendAgain(clientMessageId)
 		: undefined;
 }
 

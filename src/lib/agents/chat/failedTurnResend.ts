@@ -7,6 +7,7 @@ import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionErro
 import type { AgentChatSessionPort } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
+import { parseSlashCommandDraft } from "@/lib/agents/chat/slashCommands";
 import {
 	isDeliveryUnconfirmedRow,
 	isPersonMessageRow,
@@ -89,11 +90,14 @@ export async function resendFailedTurn(
 /** A person's own message whose delivery Dure could not confirm (#4301), as
  * they wrote it, to send again as a new one. None for a message another
  * agent sent with `dure send`, which is its sender's to send again; none for
- * one written in Work, which Work sends under its own identity; and none
- * where one notice of Dure's gave several messages (`failedMessage`). */
+ * a provider command, which `dure send` gives without its sender's line;
+ * none for one written in Work, which Work sends under its own identity; and
+ * none where one notice of Dure's gave several messages (`failedMessage`). */
 function unconfirmedMessage(markdown: string): string | undefined {
 	if (splitDureSendHeader(withoutCutNotice(markdown))) return undefined;
-	if (openWorkMessage(markdown)) return undefined;
+	if (parseSlashCommandDraft(markdown) || openWorkMessage(markdown)) {
+		return undefined;
+	}
 	const message = failedMessage(markdown);
 	return message?.trim() ? message : undefined;
 }
@@ -121,6 +125,8 @@ export function unconfirmedToSendAgain(
 	for (let at = page.rows.length - 1; at >= 0; at -= 1) {
 		const row = page.rows[at]!;
 		const { clientMessageId, body } = row.item;
+		// Past a gap the provider's own history can show a newer message.
+		if (body.type === "history_boundary") return undefined;
 		if (isDeliveryUnconfirmedRow(row)) unconfirmed.add(clientMessageId ?? "");
 		if (!isPersonMessageRow(row) || body.type !== "message") continue;
 		if (!clientMessageId || !unconfirmed.has(clientMessageId)) return undefined;
@@ -131,15 +137,17 @@ export function unconfirmedToSendAgain(
 	return undefined;
 }
 
-/** Sends that message again as a new one, as the composer's send does. The
- * session records it before it sends, for every surface of the window that
- * shows the message, so a second press sends nothing: also after the send,
- * until a read shows the new message. */
+/** Sends that message again as a new one, as the composer's send does, when
+ * it is still the message `clientMessageId` the press was under. The session
+ * records it before it sends, for every surface of the window that shows the
+ * message, so a second press sends nothing: also after the send, until a
+ * read shows the new message. */
 export async function sendUnconfirmedAgain(
 	session: AgentChatSessionPort,
+	clientMessageId: string,
 ): Promise<void> {
 	const again = unconfirmedToSendAgain(session.snapshot());
-	if (!again) return;
+	if (again?.clientMessageId !== clientMessageId) return;
 	session.update({ sentAgainMessageId: again.clientMessageId });
 	await session.send(again.message, (_input, error) => {
 		// Nothing was sent or retained: the line offers it again.

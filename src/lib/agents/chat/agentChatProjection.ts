@@ -63,9 +63,6 @@ export interface AgentChatProjectedRow {
 	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
 	 * messages were. */
 	queuedAgain?: number;
-	/** Dure could not confirm this message's delivery, or this row says so
-	 * alone (`joinUnconfirmedDeliveries`). */
-	deliveryUnconfirmed?: true;
 }
 
 export type AgentChatRowSegment =

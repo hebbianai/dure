@@ -195,9 +195,10 @@ describe("a message whose delivery could not be confirmed", () => {
 		).toBeUndefined();
 	});
 
-	it("is not the person's to send again when another agent sent it, when it was written in Work, when one notice gave several, or when it holds no words", () => {
+	it("is not the person's to send again when another agent sent it, when it is a provider command, when it was written in Work, when one notice gave several, or when it holds no words", () => {
 		const notTheirs = [
 			fromAgent,
+			"/compact",
 			workMessages.messages[0]!.prompt,
 			cutNoticeWithAll(["and run clippy", "then the docs"]),
 			"  ",
@@ -207,6 +208,19 @@ describe("a message whose delivery could not be confirmed", () => {
 				unconfirmedToSendAgain(holding(joined(markdown))),
 				markdown.slice(0, 40),
 			).toBeUndefined();
+	});
+
+	it("is not offered before a gap in the page, where the provider's own history can show a newer message", () => {
+		const gap = row(
+			{
+				type: "history_boundary",
+				reason: "provider_history",
+				requestedAfterProviderSequence: 1,
+				droppedThroughProviderSequence: 2,
+			},
+			null,
+		);
+		expect(unconfirmedToSendAgain(holding([...joined(), gap]))).toBeUndefined();
 	});
 
 	it("is not sent as new in a cloud: its cloud may hold what the conversation does not show", () => {
@@ -267,28 +281,35 @@ describe("a message whose delivery could not be confirmed", () => {
 
 	it("goes as a new message through the composer's send", async () => {
 		const { session, sent } = port();
-		await sendUnconfirmedAgain(session);
+		await sendUnconfirmedAgain(session, "second");
 		expect(sent).toEqual(["and run clippy"]);
+	});
+
+	it("sends nothing for a press under another message than the one the session offers", async () => {
+		const { session, sent, snapshot } = port();
+		await sendUnconfirmedAgain(session, "first");
+		expect(sent).toEqual([]);
+		expect(snapshot().sentAgainMessageId).toBeUndefined();
 	});
 
 	it("goes once: a second press sends nothing, also before a read shows the new message", async () => {
 		const { session, sent, snapshot } = port();
-		await sendUnconfirmedAgain(session);
-		await sendUnconfirmedAgain(session);
+		await sendUnconfirmedAgain(session, "second");
+		await sendUnconfirmedAgain(session, "second");
 		expect(sent).toEqual(["and run clippy"]);
 		expect(snapshot().sentAgainMessageId).toBe("second");
 	});
 
 	it("sends nothing where the page offers nothing: the press reads the session, not the view", async () => {
 		const { session, sent, snapshot } = port(joined(fromAgent));
-		await sendUnconfirmedAgain(session);
+		await sendUnconfirmedAgain(session, "second");
 		expect(sent).toEqual([]);
 		expect(snapshot().sentAgainMessageId).toBeUndefined();
 	});
 
 	it("says why above the composer when nothing was sent, and offers it again", async () => {
 		const { session, snapshot } = port(joined(), "nothing sent");
-		await sendUnconfirmedAgain(session);
+		await sendUnconfirmedAgain(session, "second");
 		expect(snapshot().actionError).toBe("backend unreachable");
 		expect(snapshot().sentAgainMessageId).toBeUndefined();
 		expect(unconfirmedToSendAgain(snapshot())).toEqual(again);

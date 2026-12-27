@@ -10,6 +10,7 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import type {
 	AgentConversationInvalidationV1,
 	DureAgentConversationClient,
@@ -4812,12 +4813,12 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		const controller = await started(fixture);
 		// Two surfaces press it at once; reads still show the same message.
 		await Promise.all([
-			controller.sendUnconfirmedAgain(),
-			controller.sendUnconfirmedAgain(),
+			controller.sendUnconfirmedAgain("message-1"),
+			controller.sendUnconfirmedAgain("message-1"),
 		]);
 		await vi.waitFor(() => expect(fixture.transport.read).toHaveBeenCalled());
 		await settle();
-		await controller.sendUnconfirmedAgain();
+		await controller.sendUnconfirmedAgain("message-1");
 		const sent = asked(fixture);
 		expect(sent).toMatchObject([{ input: "and run clippy", origin: "person" }]);
 		expect(sent[0]?.clientMessageId).not.toBe("message-1");
@@ -4833,12 +4834,15 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		body.markdown = "x".repeat(256 * 1024 + 1);
 		const fixture = client(value);
 		const controller = await started(fixture);
-		await expect(controller.sendUnconfirmedAgain()).rejects.toThrow();
+		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow();
 		expect(asked(fixture)).toEqual([]);
 		const { actionError, sentAgainMessageId, sending } = controller.getSnapshot();
 		expect(actionError).toBeTruthy();
 		expect(sentAgainMessageId).toBeUndefined();
 		expect(sending).toBe(false);
+		expect(unconfirmedToSendAgain(controller.getSnapshot())).toMatchObject({
+			clientMessageId: "message-1",
+		});
 		controller.stop();
 	});
 

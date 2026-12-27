@@ -105,7 +105,7 @@ const joined = [
 function show(
 	bodies: readonly [Body, string | null][],
 	sendAgainFor?: string,
-	sendAgain: () => void = () => {},
+	sendAgain: (clientMessageId: string) => void = () => {},
 ) {
 	render(
 		<ChatTurnFailureSurfaceProvider
@@ -136,6 +136,8 @@ describe("a message whose delivery could not be confirmed", () => {
 			document.querySelectorAll('[data-slot="delivery-unconfirmed"]'),
 		).toHaveLength(1);
 		expect(screen.queryByRole("alert")).toBeNull();
+		// The conversation is a log already: the line announces nothing twice.
+		expect(screen.queryByRole("status")).toBeNull();
 		const bubble = screen.getByText("and run clippy").closest("article");
 		expect(bubble?.parentElement?.nextElementSibling?.contains(line())).toBe(
 			true,
@@ -147,7 +149,7 @@ describe("a message whose delivery could not be confirmed", () => {
 		const send = vi.fn();
 		show(joined, "second", send);
 		fireEvent.click(retry()!);
-		expect(send).toHaveBeenCalledOnce();
+		expect(send.mock.calls).toEqual([["second"]]);
 	});
 
 	it("offers nothing under a message that is not that one", () => {
@@ -195,7 +197,9 @@ describe("the conversation's surface", () => {
 		const value = session();
 		render(<AgentChatTranscript session={value} />);
 		fireEvent.click(retry()!);
-		expect(value.sendUnconfirmedAgain).toHaveBeenCalledOnce();
+		expect(vi.mocked(value.sendUnconfirmedAgain).mock.calls).toEqual([
+			["second"],
+		]);
 	});
 
 	it("offers nothing while the session cannot send, where the composer is closed, or once it sent the message again", () => {

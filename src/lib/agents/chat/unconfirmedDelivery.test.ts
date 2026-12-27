@@ -42,20 +42,23 @@ const unconfirmed = (id: string | null) =>
 	failedWith("agent_conversation_turn_unconfirmed", id);
 
 /** Each block's rows in order: a message as its words, any other row as its
- * kind, and a row that carries the mark says so. */
+ * kind, and a row the line stands under says so. */
 function shown(
 	rows: AgentTimelineRowV1[],
 	place?: { kind: "cloud" },
 ): string[][] {
-	return joinUnconfirmedDeliveries(projectAgentChatTranscript(rows), place).map(
-		(block) =>
-			(block.kind === "turn" ? block.rows : [block.row]).map(
-				({ timeline, deliveryUnconfirmed }) => {
-					const { body } = timeline.item;
-					const words = body.type === "message" ? body.markdown : body.type;
-					return deliveryUnconfirmed ? `${words} (unconfirmed)` : words;
-				},
-			),
+	const { blocks, under } = joinUnconfirmedDeliveries(
+		projectAgentChatTranscript(rows),
+		place,
+	);
+	return blocks.map((block) =>
+		(block.kind === "turn" ? block.rows : [block.row]).map(
+			({ key, timeline }) => {
+				const { body } = timeline.item;
+				const words = body.type === "message" ? body.markdown : body.type;
+				return under.has(key) ? `${words} (unconfirmed)` : words;
+			},
+		),
 	);
 }
 
@@ -86,7 +89,7 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 		).toEqual([["fix the build", "and run clippy (unconfirmed)", "Done."]]);
 	});
 
-	it("shows under a message that began no turn: one handed over as a turn of its own and never answered", () => {
+	it("shows under a message that stands in no turn", () => {
 		sequence = 10;
 		const alone = (body: Body, id: string): AgentTimelineRowV1 => ({
 			...row(body, id),
@@ -183,7 +186,7 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 			unconfirmed("second"),
 		];
 		const before = projectAgentChatTranscript(rows);
-		const after = joinUnconfirmedDeliveries(before);
+		const after = joinUnconfirmedDeliveries(before).blocks;
 		expect(transcriptTailFacts(after).lastUserKey).toBe(
 			transcriptTailFacts(before).lastUserKey,
 		);
@@ -194,6 +197,6 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 		expect(keys(after)).toEqual(keys(before).slice(0, -1));
 		// A page the word is not in comes back as it was given.
 		const plain = projectAgentChatTranscript(rows.slice(0, 4));
-		expect(joinUnconfirmedDeliveries(plain)).toBe(plain);
+		expect(joinUnconfirmedDeliveries(plain).blocks).toBe(plain);
 	});
 });

@@ -3,6 +3,7 @@ import { useSendUnconfirmedAgain } from "@/components/agents/chat/ChatTurnFailur
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
+import { cn } from "@/lib/utils";
 
 /** Dure's word, under a person's message, that its delivery could not be
  * confirmed (#4301): the sentence and the act the composer's own unconfirmed
@@ -19,7 +20,7 @@ export function ChatDeliveryUnconfirmed({
 }) {
 	const send = useSendUnconfirmedAgain(clientMessageId);
 	return (
-		<div className="mt-2 flex justify-end">
+		<div className={cn("flex justify-end", clientMessageId && "mt-2")}>
 			<ChatAlert
 				tone="warn"
 				surface="strip"

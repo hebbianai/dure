@@ -161,7 +161,8 @@ export function AgentChatTranscript({
 	const sendAgainRef = useRef(sendUnconfirmedAgain);
 	sendAgainRef.current = sendUnconfirmedAgain;
 	const sendAgain = useCallback(
-		() => void sendAgainRef.current().catch(() => {}),
+		(clientMessageId: string) =>
+			void sendAgainRef.current(clientMessageId).catch(() => {}),
 		[],
 	);
 	const cloudQuestion = useCloudQuestion(

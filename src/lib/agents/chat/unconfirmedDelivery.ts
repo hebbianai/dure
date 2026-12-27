@@ -2,8 +2,8 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationType
 
 /** What the join reads of a projected row (`AgentChatProjectedRow`). */
 interface Row {
+	key: string;
 	timeline: AgentTimelineRowV1;
-	deliveryUnconfirmed?: true;
 }
 
 /** What it reads of a transcript block (`AgentChatTranscriptBlock`). */
@@ -15,8 +15,7 @@ const DELIVERY_UNCONFIRMED_CODE = "agent_conversation_turn_unconfirmed";
 
 /** Whether `row` is Dure's word that the delivery of the message it names
  * could not be confirmed (#4301): that message waited in the queue, and its
- * provider never answered when Dure handed it over, to a running turn or as
- * a turn of its own. */
+ * provider never answered when Dure handed it over. */
 export function isDeliveryUnconfirmedRow({ item }: AgentTimelineRowV1): boolean {
 	return (
 		item.body.type === "error" &&
@@ -30,11 +29,14 @@ export function isPersonMessageRow({ item }: AgentTimelineRowV1): boolean {
 	return item.body.type === "message" && item.body.role === "user";
 }
 
+const NOWHERE: ReadonlySet<string> = new Set();
+
 /** Puts Dure's word that a message's delivery could not be confirmed under
  * that message: the row leaves its place, wherever in the page the missing
- * answer became known, and the message carries the mark. Where the page does
- * not hold the message, or holds it as something other than a person's
- * bubble, the row stays and carries the mark itself: it says so alone.
+ * answer became known, and `under` holds the key of the message's row. Where
+ * the page does not hold the message, or holds it as something other than a
+ * person's bubble, the row stays and `under` holds its own key: it says so
+ * alone.
  *
  * A conversation in a cloud (`place`) keeps the row as its backend wrote
  * it: its cloud may hold what this conversation does not show, so the
@@ -42,8 +44,8 @@ export function isPersonMessageRow({ item }: AgentTimelineRowV1): boolean {
 export function joinUnconfirmedDeliveries<B extends Block>(
 	blocks: B[],
 	place?: { kind: string } | null,
-): B[] {
-	if (place?.kind === "cloud") return blocks;
+): { blocks: B[]; under: ReadonlySet<string> } {
+	if (place?.kind === "cloud") return { blocks, under: NOWHERE };
 	const named = new Set<string>();
 	const shown = new Set<string>();
 	for (const block of blocks) {
@@ -54,31 +56,22 @@ export function joinUnconfirmedDeliveries<B extends Block>(
 			else if (isPersonMessageRow(timeline)) shown.add(id);
 		}
 	}
-	if (named.size === 0) return blocks;
-	const isWord = ({ timeline }: Row) => isDeliveryUnconfirmedRow(timeline);
-	const isNamed = ({ timeline }: Row) =>
-		timeline.item.clientMessageId !== null &&
-		named.has(timeline.item.clientMessageId) &&
-		isPersonMessageRow(timeline);
-	const join = (row: Row): Row[] => {
-		if (isWord(row)) {
-			return shown.has(row.timeline.item.clientMessageId ?? "")
-				? []
-				: [{ ...row, deliveryUnconfirmed: true }];
-		}
-		return isNamed(row) ? [{ ...row, deliveryUnconfirmed: true }] : [row];
+	if (named.size === 0) return { blocks, under: NOWHERE };
+	const under = new Set<string>();
+	/** Whether the row stays where it is; a row the line stands under is noted. */
+	const stays = ({ key, timeline }: Row): boolean => {
+		const id = timeline.item.clientMessageId;
+		if (id === null || !named.has(id)) return true;
+		if (isDeliveryUnconfirmedRow(timeline)) {
+			if (shown.has(id)) return false;
+			under.add(key);
+		} else if (isPersonMessageRow(timeline)) under.add(key);
+		return true;
 	};
-	const touched = (row: Row) => isWord(row) || isNamed(row);
-	return blocks.flatMap((block): B[] => {
-		if (block.kind === "row") {
-			return touched(block.row)
-				? join(block.row).map((row) => ({ ...block, row }))
-				: [block];
-		}
-		return [
-			block.rows.some(touched)
-				? { ...block, rows: block.rows.flatMap(join) }
-				: block,
-		];
+	const joined = blocks.flatMap((block): B[] => {
+		if (block.kind === "row") return stays(block.row) ? [block] : [];
+		const rows = block.rows.filter(stays);
+		return [rows.length === block.rows.length ? block : { ...block, rows }];
 	});
+	return { blocks: joined, under };
 }
