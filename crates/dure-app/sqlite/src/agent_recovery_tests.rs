@@ -70,6 +70,16 @@ async fn initialized_with(
     policy: ProviderRecoveryPolicyPutV1,
     failure: Vec<dure_app::AgentTimelineMutationV1>,
 ) -> SqliteDomainStore {
+    let store = started(path, policy).await;
+    store
+        .apply_agent_provider_event(&provider_event(1, failure))
+        .await
+        .unwrap();
+    store
+}
+
+/// A store whose agent runs its first turn under `policy`.
+async fn started(path: &std::path::Path, policy: ProviderRecoveryPolicyPutV1) -> SqliteDomainStore {
     let store = provision(path).await;
     let binding = interaction_binding();
     store
@@ -94,10 +104,6 @@ async fn initialized_with(
         .unwrap();
     store
         .record_agent_turn_intent(&start_turn(), None)
-        .await
-        .unwrap();
-    store
-        .apply_agent_provider_event(&provider_event(1, failure))
         .await
         .unwrap();
     store
@@ -303,6 +309,34 @@ async fn queued_human_direction_wins_after_the_account_transition() {
         .unwrap();
     assert_eq!(queued.intent.input, human.input);
     assert_eq!(queued.intent.runtime, runtime(2));
+}
+
+/// After a limit nobody presses anything: the recovery gives the agent the
+/// message its failed turn took. A follow-up that the turn's provider refused
+/// as a steer, and that the person has since taken back, is not that message
+/// (#3633).
+#[tokio::test]
+async fn a_recovery_resends_no_follow_up_the_failed_turns_provider_refused() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("refused-follow-up.sqlite"), policy()).await;
+    let follow_up = super::failure::refused_follow_up(&store).await;
+    super::failure::take_back(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![super::failure::failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, start_turn().input);
+    switch(&store, &record, &record.attempt_id).await;
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, 400)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
 }
 
 #[tokio::test]

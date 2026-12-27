@@ -1,5 +1,8 @@
 use super::*;
-use dure_app::{AgentTimelineMessageRoleV1, AgentTurnFailureReasonV1};
+use dure_app::{
+    AgentCancelQueuedTurnV1, AgentCompleteTurnEffectV1, AgentQueuedTurnStore,
+    AgentTimelineMessageRoleV1, AgentTurnFailureReasonV1,
+};
 
 pub(super) fn failure_row(sequence: i64, detail: Option<&str>) -> AgentTimelineMutationV1 {
     AgentTimelineMutationV1::Append {
@@ -215,6 +218,110 @@ async fn unknown_failures_and_unrelated_input_never_resurrect_old_recovery() {
         .await
         .unwrap();
     assert_eq!(tail(&store).await.latest_failure, Some(projected));
+}
+
+/// A follow-up of the person's that waited in the queue, was given to the
+/// running turn as a steer and refused by its provider: its row stands under
+/// that turn's ID, and it waits again under its second ID.
+pub(super) async fn refused_follow_up(store: &SqliteDomainStore) -> AgentStartTurnIntentV1 {
+    let follow_up = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("follow-up-turn").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("follow-up").unwrap(),
+        input: "Also run lint".into(),
+        requested_at_ms: 150,
+        ..start_turn()
+    };
+    store.enqueue_agent_turn(&follow_up, None).await.unwrap();
+    store
+        .prepare_queued_agent_steer(&follow_up.interaction_session_id, &follow_up.runtime, 160)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: follow_up.interaction_session_id.clone(),
+            runtime: follow_up.runtime.clone(),
+            client_message_id: follow_up.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"errorCode": "steer_refused"})),
+            updated_at_ms: 161,
+        })
+        .await
+        .unwrap();
+    follow_up
+}
+
+/// The person takes back the copy of `follow_up` that waits again.
+pub(super) async fn take_back(store: &SqliteDomainStore, follow_up: &AgentStartTurnIntentV1) {
+    store
+        .cancel_queued_agent_turn(
+            &AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: follow_up.interaction_session_id.clone(),
+                client_message_id: AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+                    follow_up.client_message_id.as_str(),
+                ))
+                .unwrap(),
+                notice_revision: None,
+            },
+            170,
+        )
+        .await
+        .unwrap();
+}
+
+/// The failed turn never took a follow-up that its provider refused as a
+/// steer, so the failure's message is the one that opened the turn: while the
+/// follow-up waits again, and once the person has taken it back (#3633).
+#[tokio::test]
+async fn a_failure_names_no_follow_up_its_provider_refused_as_a_steer() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("refused-follow-up.sqlite")).await;
+    let intent = start_turn();
+    store.record_agent_turn_intent(&intent, None).await.unwrap();
+    let follow_up = refused_follow_up(&store).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let named = || async { tail(&store).await.latest_failure.unwrap().user_input };
+    assert_eq!(named().await, Some(intent.input.clone()));
+    take_back(&store, &follow_up).await;
+    assert_eq!(named().await, Some(intent.input));
+}
+
+/// A message steered into the turn that the turn took is the newest it was
+/// given, and the failure names it, as before.
+#[tokio::test]
+async fn a_failure_names_the_newest_message_its_turn_took() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("taken-follow-up.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new("follow-up").unwrap(),
+        input: "Also run lint".into(),
+        requested_at_ms: 150,
+        ..start_turn()
+    };
+    store.record_agent_steer_intent(&steer, None).await.unwrap();
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        tail(&store).await.latest_failure.unwrap().user_input,
+        Some(steer.input)
+    );
 }
 
 /// A provider session start as the Claude bridge writes it: not again while
