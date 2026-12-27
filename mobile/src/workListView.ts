@@ -194,8 +194,8 @@ function limitSaid(item: WorkItem, now: number): boolean {
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
  * can't be reached, where that changes what the person should expect; and
- * that its turn failed (#4550). Where the row's state words say why it stopped
- * or that it goes on by itself, they stand alone. */
+ * that its turn failed (#4550) or was stopped (#4436). Where the row's state
+ * words say why it stopped or that it goes on by itself, they stand alone. */
 function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };

@@ -104,9 +104,11 @@ export interface SessionPresentation
 	 * the earlier of its `activityAt` and `restingSinceMs`.
 	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
 	readonly settledAtMs?: number;
-	/** The same time where Work read that the last turn was stopped before it
-	 * was done: the row stays for a week of rest and says so. Absent otherwise
-	 * and from older desktops. */
+	/** Where Work read that the last turn was stopped before it was done,
+	 * instead of `settledAtMs`: the row stays for a week of rest and says so.
+	 * Not when it was stopped, but the time `settledAtMs` would have: the
+	 * newest direct message, or since when the agent was quiet. Absent
+	 * otherwise and from older desktops. */
 	readonly stoppedAtMs?: number;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its

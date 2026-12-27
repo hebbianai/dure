@@ -403,6 +403,8 @@ describe("a Work row whose agent works (#2651)", () => {
 			recoveryWaits: { continues: now + 60 * MINUTE },
 			switchingAccount: { moves: true },
 		});
+		// Whatever was read of its last turn, what its agent does now comes first.
+		listed.stopped.add("limited").add("continues").add("moves");
 		render(<WorkConversationList />);
 		const resets = clockTimeLabel(now + 60 * MINUTE, currentLang(), now);
 		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));

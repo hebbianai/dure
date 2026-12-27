@@ -386,10 +386,12 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub settled_at_ms: Option<u64>,
-    /// The same time where desktop Work read that the last turn was stopped
-    /// before it was done, instead of `settled_at_ms`: the row stays for a
-    /// week of rest and says so. Absent otherwise and from older desktops; an
-    /// older phone ignores it and shows the row without the reason.
+    /// Where desktop Work read that the last turn was stopped before it was
+    /// done, instead of `settled_at_ms`: the row stays for a week of rest and
+    /// says so. Not when it was stopped, but the time `settled_at_ms` would
+    /// have: the newest direct message, or since when the agent was quiet.
+    /// Absent otherwise and from older desktops; an older phone ignores it and
+    /// shows the row without the reason.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
