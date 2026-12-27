@@ -1,20 +1,21 @@
 // What the smokes of the Windows installer share: the installed app, its window
 // through WebView2's debugging port, and its terminals (#1954). Importing this
 // changes a machine policy, so it refuses to load anywhere but on a GitHub-hosted
-// Windows machine. DURE_HOME and HMUX_DISCOVERY_ROOT name folders that don't
-// exist yet.
+// Windows machine. The app uses its default folders, as a person's does: after an
+// update Windows starts it without this process's variables.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "@playwright/test";
 
-const { APPDATA, DURE_HOME, HMUX_DISCOVERY_ROOT, LOCALAPPDATA } = process.env;
+const { APPDATA, DURE_HOME, HMUX_DISCOVERY_ROOT, LOCALAPPDATA, USERPROFILE } = process.env;
 if (process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted") {
   throw new Error("This installs and removes Dure and sets a machine policy: it runs only on GitHub-hosted Windows.");
 }
-if (!DURE_HOME || !HMUX_DISCOVERY_ROOT || fs.existsSync(DURE_HOME) || fs.existsSync(HMUX_DISCOVERY_ROOT)) {
-  throw new Error("Set DURE_HOME and HMUX_DISCOVERY_ROOT to folders that don't exist yet.");
+const dureHome = path.join(USERPROFILE, ".dure");
+if (DURE_HOME || HMUX_DISCOVERY_ROOT || fs.existsSync(dureHome)) {
+  throw new Error(`Unset DURE_HOME and HMUX_DISCOVERY_ROOT, and start without ${dureHome}.`);
 }
 
 /** The one installer in `folder`, and the version its name says it installs. */
@@ -165,7 +166,7 @@ export async function newTerminal({ page, screen }) {
 
 export async function uninstall() {
   // What the person made and what the app remembers.
-  const kept = [DURE_HOME, path.join(LOCALAPPDATA, "io.hebbian.ade")];
+  const kept = [dureHome, path.join(LOCALAPPDATA, "io.hebbian.ade")];
   for (const folder of kept) expect(filesIn(folder).length > 0, `The app kept nothing in ${folder}`);
   run(path.join(installFolder, "uninstall.exe"), ["/S"]);
   // The uninstaller goes on from a copy of itself after this returns.

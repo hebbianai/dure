@@ -146,11 +146,6 @@ jobs:
           path: ${{ runner.temp }}/windows-installer
       - name: Install, use and uninstall the app
         timeout-minutes: 15
-        env:
-          # The app makes both folders itself. One this step made would belong to
-          # the Administrators group, and Hmux opens no terminal in it.
-          DURE_HOME: ${{ runner.temp }}/dure-windows-home
-          HMUX_DISCOVERY_ROOT: ${{ runner.temp }}/hmux-windows-discovery
         run: node scripts/qa/windows-desktop-smoke.mjs "${{ runner.temp }}/windows-installer"
 
   update:
@@ -192,7 +187,4 @@ jobs:
       - name: Update the app through its own updater
         # The feed is this machine's own; the public one is never read.
         timeout-minutes: 15
-        env:
-          DURE_HOME: ${{ runner.temp }}/dure-windows-home
-          HMUX_DISCOVERY_ROOT: ${{ runner.temp }}/hmux-windows-discovery
         run: node scripts/qa/windows-update-smoke.mjs "${{ runner.temp }}/kept-installer" "${{ runner.temp }}/windows-installer"

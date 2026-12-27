@@ -5,9 +5,8 @@
 //
 //   node scripts/qa/windows-desktop-smoke.mjs <folder with one *-setup.exe>
 //
-// DURE_HOME and HMUX_DISCOVERY_ROOT name folders that don't exist yet. It
-// changes a machine policy and the account's installed app, so it runs only on a
-// GitHub-hosted machine.
+// It changes a machine policy and the account's installed app, so it runs only on
+// a GitHub-hosted machine (./lib/windows-desktop.mjs).
 //
 // Nothing else opens a terminal on Windows (#2515): a compile check and a cold
 // launch both pass while none opens. The app's own window is driven through
