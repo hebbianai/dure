@@ -13,7 +13,8 @@ use crate::trust_ledger::TrustLedger;
 use crate::trust_made::MadeFolder;
 use crate::{
     WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, account_folders, claude_shared_state,
-    prepare_provider_default_profile_state, prune_worktree_trust, takes_folder_trust,
+    prepare_provider_default_profile_state, prune_worktree_trust, shared_accounts,
+    takes_folder_trust,
 };
 
 /// Where the person answered. Versions up to 0.3.31 read nothing but `window`
@@ -65,9 +66,11 @@ pub fn grant_folder_trust(
     grant: &FolderTrustGrant,
     may_answer: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
+    let grant = grant.normalized();
+    let grant = grant.as_ref();
     let (record, settings) = grant.target(dure_home, platform_home)?;
     let folder = Path::new(&grant.folder);
-    if folder.canonicalize().ok().as_deref() != Some(folder) {
+    if !crate::trust_file::is_canonical(folder) {
         return Err("the folder is gone or is a link now".into());
     }
     let ledger = TrustLedger::open(dure_home)?;
@@ -115,9 +118,26 @@ fn project_homes(
         .collect())
 }
 
-/// Whether a provider would still ask about `folder`, a canonical path the
-/// person may trust as a project.
-pub fn project_asks(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<bool, String> {
+/// What the providers here have on record about a project's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectTrust {
+    /// One would still ask about it.
+    Asked,
+    /// Each that has a record trusts it.
+    Trusted,
+    /// None would ask, and one the person refused or that can't be read is no
+    /// trust. Nor is it where no provider has a record.
+    Unknown,
+}
+
+/// The [`ProjectTrust`] of `folder`, a canonical path the person may trust as a
+/// project.
+pub fn project_trust(
+    dure_home: &Path,
+    platform_home: &Path,
+    folder: &Path,
+) -> Result<ProjectTrust, String> {
+    let mut answers = Vec::new();
     for record in WORKSPACE_TRUST_RECORDS {
         for account in project_homes(dure_home, platform_home, record)? {
             let (record, settings) = target(
@@ -126,13 +146,16 @@ pub fn project_asks(dure_home: &Path, platform_home: &Path, folder: &Path) -> Re
                 record.provider,
                 account.as_deref(),
             )?;
-            // One the person refused, or that can't be read, is not asked about.
-            if (record.read)(&settings, folder) == Ok(false) {
-                return Ok(true);
-            }
+            answers.push((record.read)(&settings, folder));
         }
     }
-    Ok(false)
+    Ok(if answers.contains(&Ok(false)) {
+        ProjectTrust::Asked
+    } else if !answers.is_empty() && answers.iter().all(|answer| *answer == Ok(true)) {
+        ProjectTrust::Trusted
+    } else {
+        ProjectTrust::Unknown
+    })
 }
 
 /// Records that the person trusts `folder`, a canonical path, as a project:
@@ -223,6 +246,8 @@ pub fn take_back_folder_trust(
     platform_home: &Path,
     grant: &FolderTrustGrant,
 ) -> Result<(), String> {
+    let grant = grant.normalized();
+    let grant = grant.as_ref();
     let (record, settings) = grant.target(dure_home, platform_home)?;
     {
         let Some(ledger) = TrustLedger::existing(dure_home)? else {
@@ -243,6 +268,17 @@ pub fn take_back_folder_trust(
 }
 
 impl FolderTrustGrant {
+    fn normalized(&self) -> std::borrow::Cow<'_, Self> {
+        let folder = crate::trust_file::folder_key(&self.folder);
+        if folder == self.folder {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(Self {
+            folder: folder.into(),
+            ..self.clone()
+        })
+    }
+
     fn target(
         &self,
         dure_home: &Path,
@@ -279,6 +315,7 @@ pub(crate) fn target(
             if !named {
                 return Err("this is not an account of the provider".into());
             }
+            crate::require_multiple_accounts()?;
             dure_home.join("accounts").join(account)
         }
     };
@@ -291,7 +328,7 @@ pub(crate) fn claude_lock(
     record: &WorkspaceTrustRecord,
 ) -> Result<Option<crate::ProfileLock>, String> {
     let account_root = dure_home.join("accounts");
-    if record.provider != "claude" || account_folders(&account_root)?.is_empty() {
+    if record.provider != "claude" || shared_accounts(dure_home)?.is_empty() {
         return Ok(None);
     }
     claude_shared_state::lock(&account_root).map(Some)

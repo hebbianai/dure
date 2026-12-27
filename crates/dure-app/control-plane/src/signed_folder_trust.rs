@@ -24,7 +24,7 @@ use dure_app::{AgentSpawnJournalStore, OperationIdV1};
 use dure_phone_hub::signed_answers::{
     TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
 };
-use dure_provider_profile::{FolderTrustGrant, TrustAnsweredOn};
+use dure_provider_profile::{FolderTrustGrant, ProjectTrust, TrustAnsweredOn};
 use dure_team::identity::{PublicKey, Signature};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -41,7 +41,8 @@ use crate::{BackendDispatchError, ServiceState, now_ms, private_record, team};
 pub(crate) const GIVE: &str = "folder_trust.give";
 /// Trusts the projects the person added.
 pub(crate) const GIVE_PROJECTS: &str = "folder_trust.give_projects";
-/// Which of some projects a provider here would still ask about.
+/// Which of some projects a provider here would still ask about, and which each
+/// trusts.
 pub(crate) const UNTRUSTED_PROJECTS: &str = "folder_trust.untrusted_projects";
 /// The answers whose trust still stands, for the person's Settings.
 pub(crate) const GIVEN: &str = "folder_trust.given";
@@ -75,6 +76,14 @@ const NOT_GIVEN: &str = "folder_trust_not_given";
 const CHANGED: &str = "folder_trust_folder_changed";
 /// The provider's record couldn't be changed; the message says why.
 const NOT_WRITTEN: &str = "folder_trust_not_written";
+/// Why a project's folder is never trusted, and the code where that is all that
+/// kept the projects from it.
+const OTHERS_WRITE: &str = "others can write to the folder";
+const HOME_OR_ABOVE: &str = "the home folder and those above it are not trusted";
+const NEVER_TRUSTED: [(&str, &str); 2] = [
+    (OTHERS_WRITE, "folder_trust_folder_shared"),
+    (HOME_OR_ABOVE, "folder_trust_home_folder"),
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -329,8 +338,7 @@ fn project_folders(
         return Err("this is no project's folder".into());
     }
     let chosen = Path::new(chosen);
-    let main = dure_git_checkout::project_folder_to_trust(home, chosen)?
-        .ok_or("the home folder and those above it are not trusted")?;
+    let main = dure_git_checkout::project_folder_to_trust(home, chosen)?.ok_or(HOME_OR_ABOVE)?;
     let own = chosen.canonicalize().map_err(|error| error.to_string())?;
     let mut folders = vec![main];
     if own != folders[0] {
@@ -338,7 +346,7 @@ fn project_folders(
     }
     let named = folders.into_iter().map(|folder| {
         if !only_the_user_writes(&folder, accounts) {
-            return Err("others can write to the folder".to_string());
+            return Err(OTHERS_WRITE.to_string());
         }
         let path = folder.into_os_string().into_string();
         path.map_err(|_| "the folder's path is not valid Unicode".to_string())
@@ -388,7 +396,7 @@ pub(crate) async fn give_projects(
             };
             let refused = folders.iter().filter_map(|chosen| {
                 let why = trust(chosen).err()?;
-                Some(format!("{chosen}: {why}"))
+                Some((chosen.clone(), why))
             });
             Ok(refused.collect::<Vec<_>>())
         })
@@ -397,11 +405,22 @@ pub(crate) async fn give_projects(
     if refused.is_empty() {
         return Ok(json!({ "schemaVersion": 1 }));
     }
-    Err(not_written(refused.join("; ")))
+    let never = NEVER_TRUSTED
+        .iter()
+        .find(|(never, _)| refused.iter().all(|(_, why)| why == never));
+    let named = refused
+        .iter()
+        .map(|(folder, why)| format!("{folder}: {why}"));
+    let named = named.collect::<Vec<_>>().join("; ");
+    Err(match never {
+        Some((_, code)) => self::refused(code, &named),
+        None => not_written(named),
+    })
 }
 
 /// Of the projects it is asked about, those a provider here would still ask
-/// about and the person may trust, each with the folder that means.
+/// about and the person may trust, each with the folder that means, and those
+/// every provider here trusts already. The others are in neither.
 pub(crate) async fn untrusted_projects(
     state: &ServiceState,
     body: &Value,
@@ -409,25 +428,30 @@ pub(crate) async fn untrusted_projects(
     let UntrustedProjectsBody { folders, .. } =
         parse(body, |body: &UntrustedProjectsBody| body.schema_version)?;
     some_projects(&folders)?;
-    let projects = state
+    let (projects, trusted) = state
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
-            let asked = folders.into_iter().filter_map(|chosen| {
-                let folders = project_folders(home, &chosen, &SystemAccounts).ok()?;
-                let asks = |folder: &String| {
-                    dure_provider_profile::project_asks(dure_home, home, Path::new(folder))
-                        .is_ok_and(|asks| asks)
+            let (mut asked, mut trusted) = (Vec::new(), Vec::new());
+            for chosen in folders {
+                let Ok(folders) = project_folders(home, &chosen, &SystemAccounts) else {
+                    continue;
                 };
-                folders
-                    .iter()
-                    .any(asks)
-                    .then(|| json!({ "project": chosen, "folder": folders[0] }))
-            });
-            Ok(asked.collect::<Vec<_>>())
+                let on_record = folders.iter().map(|folder| {
+                    dure_provider_profile::project_trust(dure_home, home, Path::new(folder))
+                        .unwrap_or(ProjectTrust::Unknown)
+                });
+                let on_record: Vec<_> = on_record.collect();
+                if on_record.contains(&ProjectTrust::Asked) {
+                    asked.push(json!({ "project": chosen, "folder": folders[0] }));
+                } else if on_record.iter().all(|it| *it == ProjectTrust::Trusted) {
+                    trusted.push(chosen);
+                }
+            }
+            Ok((asked, trusted))
         })
         .await
         .map_err(storage_failure)?;
-    Ok(json!({ "schemaVersion": 1, "projects": projects }))
+    Ok(json!({ "schemaVersion": 1, "projects": projects, "trusted": trusted }))
 }
 
 pub(crate) async fn given(

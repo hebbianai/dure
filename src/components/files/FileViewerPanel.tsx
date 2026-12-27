@@ -17,7 +17,7 @@ import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { HtmlFileBody } from "@/components/files/HtmlFileBody";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { MarkdownFileImage } from "@/components/files/MarkdownFileImage";
-import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
+import { MarkdownFileCodeBlock } from "@/components/files/MarkdownFileCodeBlock";
 import { OpenExternallyButton } from "@/components/files/OpenExternallyButton";
 import { PdfFileBody } from "@/components/files/PdfFileBody";
 import { hasRenderedView, isHtmlFileName } from "@/lib/files/htmlPreview";
@@ -265,7 +265,7 @@ function MarkdownFileBody({ content, document }: { content: string; document: Fi
   // Renderer functions are React component types; keep them stable so loaded images survive re-renders.
   const components = useMemo<Components>(
     () => ({
-      pre: MarkdownCodeBlock,
+      pre: MarkdownFileCodeBlock,
       img: ({ src, alt, title }) => (
         <MarkdownFileImage
           document={{ path, source, hostId, sessionId }}

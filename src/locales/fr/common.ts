@@ -89,6 +89,7 @@ export const common: Record<string, string> = {
 	"common.opening": "Ouverture en cours…",
 	"common.paneAccount": "Compte pour ce pane",
 	"common.plugin": "Extensions",
+	"common.resizePanel": "Faites glisser pour ajuster la largeur. Double-cliquez ou appuyez sur Entrée pour la rétablir.",
 	"common.preview": "Aperçu",
 	"common.projectMissing": "Projet introuvable : {project}",
 	"common.projectNotFound": "Projet introuvable",

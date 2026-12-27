@@ -161,7 +161,7 @@ pub(super) async fn serve(
                             page.items = kept;
                         }
                         if personal {
-                            super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                            super::personal_delivery::annotate_recent(state, &opened, page).await;
                         }
                     }
                 }

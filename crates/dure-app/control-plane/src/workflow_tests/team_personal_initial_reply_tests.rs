@@ -582,6 +582,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     assert_eq!(start.delivery().await, DeliveryState::Taken);
 
     crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+    let told = start.state.phone_hub.personal_progress.changes();
     let conversation =
         serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
     let next = dure_team::host::Command::Post {
@@ -604,7 +605,10 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         .path()
         .join("accounts/claude-start/projects/project");
     fs::remove_file(project.join("first-conversation.jsonl")).unwrap();
+    assert!(!told.has_changed().unwrap());
     assert!(start.pass_with(&mut route).await.waiting);
+    // An open Work list reads its row again now that the agent has ended.
+    assert!(told.has_changed().unwrap());
 
     start.turns(&[("Write release notes", Some("Done"))]);
     start.pass_with(&mut route).await;
@@ -616,6 +620,8 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     // The new message waits for the agent to run again, and the route rests.
     start.pass_with(&mut route).await;
     assert!(!start.pass_with(&mut route).await.waiting);
+    let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+    assert!(row.get("messagesReceived").is_none(), "{row}");
 }
 
 #[tokio::test]
@@ -636,6 +642,8 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         let page = start.page().await;
         assert_eq!(page.len(), 1);
         assert!(page[0].get("notDelivered").is_none());
+        let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+        assert!(row.get("messagesReceived").is_none(), "{row}");
     }
 }
 
@@ -750,14 +758,18 @@ async fn a_taken_note_survives_reopening_without_the_original_terminal() {
             .join("current-session.json"),
     )
     .unwrap();
-    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    tokio::time::timeout(std::time::Duration::from_millis(500), async {
-        assert!(start.page().await[0].get("notDelivered").is_none());
-        assert!(start.posted().await.get("notDelivered").is_none());
-        assert_eq!(start.delivery().await, DeliveryState::Taken);
-    })
-    .await
-    .expect("a settled start never queries its Host again");
+    crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            0,
+            Duration::ZERO,
+            "a settled start queried its Host again",
+            async {
+                assert!(start.page().await[0].get("notDelivered").is_none());
+                assert!(start.posted().await.get("notDelivered").is_none());
+                assert_eq!(start.delivery().await, DeliveryState::Taken);
+            },
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -815,7 +827,6 @@ async fn a_startup_question_only_settles_a_prompt_the_provider_submitted() {
 
 #[tokio::test]
 async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
-    use tokio::time::{Duration, timeout};
     let start = start_with(
         "claude",
         DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
@@ -834,20 +845,20 @@ async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
     else {
         panic!("watch refused")
     };
-    // SQLite and the workspace use real I/O. Give the same watch annotation
-    // a shorter budget here and block all Host queries until it returns.
-    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    timeout(
-        Duration::from_millis(450),
-        crate::phone_hub::personal_delivery::annotate(
-            &start.state,
-            &opened,
-            &mut answer,
-            Duration::from_millis(150),
-        ),
-    )
-    .await
-    .expect("four blocked Hosts must share one budget");
+    let budget = Duration::from_millis(150);
+    crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            4,
+            budget,
+            "four blocked Hosts must share one budget",
+            crate::phone_hub::personal_delivery::annotate(
+                &start.state,
+                &opened,
+                &mut answer,
+                budget,
+            ),
+        )
+        .await;
     let feed = &json!(answer)["with"];
     let posted: Vec<_> = feed["events"]
         .as_array()

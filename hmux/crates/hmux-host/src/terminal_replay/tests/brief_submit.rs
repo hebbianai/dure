@@ -352,8 +352,7 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
 
 /// The wait is bounded: from the brief while the program has not come to
 /// rest, and from its rest after, so a program that never comes to its
-/// prompt, or a Host that writes no Enter of its own, keeps no sender out
-/// for long.
+/// prompt keeps no sender out for long.
 #[test]
 fn a_send_waits_behind_an_unread_enter_only_so_long() {
     let mut replay = reported_ready();

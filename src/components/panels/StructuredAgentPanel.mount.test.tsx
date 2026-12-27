@@ -2161,6 +2161,35 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         pane.unmount();
     });
 
+	it("says a limit of one model from the provider's own words, where no reading tells (#4493)", async () => {
+		const failedRow = failedTurnPage.latestFailure.itemId;
+		const item = { turnId: null, clientMessageId: "message-1", providerMessageId: null, createdAtMs: 1 };
+		const row = (sequence: number, itemId: string, body: unknown) => ({ cursor: { epoch: "e", sequence }, item: { ...item, itemId, body } });
+		mocks.chatHook.mockReturnValue({
+			phase: "ready", reconnecting: false, sending: false, interrupting: false, activeTurn: undefined, interrupt: vi.fn(),
+			page: {
+				...failedTurnPage,
+				binding: { interactionSessionId: "interaction", providerId: "codex", runtime: { runtimeGeneration: "1", providerEpoch: "1" } },
+				rows: [
+					row(1, "words", { type: "error", code: "provider_assistant_error", message: "You've hit your Sol limit · resets 6pm" }),
+					row(2, failedRow, { type: "lifecycle", state: "turn_failed", detail: "usage_limit" }),
+				],
+			},
+		});
+		render(
+			<StructuredAgentPanel
+				agent={{ ...pinnedAgent, id: "agent-model-limit" }}
+				profile={profile}
+				panelProps={{ ...panelProps, api: { ...panelProps.api, id: "agent:agent-model-limit" } } as AgentPanelDockProps}
+				launchSelection={{ ...launchSelection, loaded: true, model: "gpt-5.6-sol" }}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={switchCredentialMock()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		await waitFor(() => expect(mocks.chatProps?.recovery).toMatchObject({ limitedModel: "Sol" }));
+	});
+
     it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {
         const id = `backend-resume-${outcome}`;
         observedRecovery(outcome);
@@ -2182,6 +2211,34 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff"));
 		expect(untold).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
 		expect(answered()).toBeFalsy();
+	});
+
+	// A switch from the pane names where it goes, so the failure it answers
+	// reads as answered once the agent runs there, though the switch came back
+	// under way (#2662).
+	it.each(["handoff", "switch_account:acc-b"])("answers the failure once a switch through %s that came back under way gets there", async (action) => {
+		const id = `handoff-arrives-${action}`;
+		const underWay = switchCredentialMock().mockRejectedValue(
+			new AccountSwitchFailure("account_switch_under_way", "It finishes by itself."),
+		);
+		const view = renderPinned(underWay, id);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
+		await act(async () => { await invokePaneAction(`agent:${id}`, action).catch(() => undefined); });
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.error).toBeTruthy());
+		view.rerender(
+			<StructuredAgentPanel
+				agent={{ ...pinnedAgent, id, credentialId: "acc-b" }}
+				profile={profile}
+				panelProps={{ ...panelProps, api: { ...panelProps.api, id: `agent:${id}` } } as AgentPanelDockProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={underWay}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.error).toBeUndefined());
+		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff");
+		expect(underWay).toHaveBeenCalledOnce();
 	});
 
 	it("hands the pane off once on request to the account with the lowest fresh usage", async () => {

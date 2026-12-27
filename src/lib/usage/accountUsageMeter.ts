@@ -1,5 +1,6 @@
 import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
+import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
@@ -216,9 +217,9 @@ export function withCodexCheck(
 }
 
 /** A login's limits beside the two over every model that are current at
- * `nowSec`, 0% included: each model's own weekly window, then windows Dure
- * does not know, with no name to show (the provider's identifier is not
- * one). */
+ * `nowSec`, 0% included: each model's own weekly window, then the others: a
+ * monthly one by that name, and those Dure does not know with no name to show
+ * (the provider's identifier is not one). */
 export function loginSeparateMeters(
 	usage: RegisteredLoginUsage,
 	nowSec: number,
@@ -238,7 +239,13 @@ export function loginSeparateMeters(
 		...usage.otherWindows
 			.filter((window) => current(window, nowSec))
 			.map((window, index) =>
-				limitMeter(window, `other:${index}`, null, null, nowSec),
+				limitMeter(
+					window,
+					`other:${index}`,
+					window.name === "monthly" ? t("usage.window.monthly") : null,
+					null,
+					nowSec,
+				),
 			),
 	];
 }
@@ -332,6 +339,12 @@ const ACCOUNT_METER_RESOLVERS: Partial<
 			nowSec,
 			model,
 		),
+	grok: (report, credentialId, _dir, nowSec, model) => {
+		const usage = accountLoginUsage(report.grokLogins, credentialId);
+		const meter = registeredLoginMeter(usage, nowSec, model);
+		// The plan is the login's one limit, so it is kept at 0% too.
+		return usage && meter && { ...meter, separate: loginSeparateMeters(usage, nowSec) };
+	},
 };
 
 export function supportsProviderAccountMeter(provider: Provider): boolean {
