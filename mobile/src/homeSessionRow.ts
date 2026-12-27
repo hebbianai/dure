@@ -3,7 +3,7 @@ import { recoveryText } from "./agentRowText";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph } from "./dom";
-import { type HomeRow, type HubComputer, homeRowDisplayState, restsAfterFailure } from "./homeProjection";
+import { type HomeRow, type HubComputer, goesOnAfterFault, homeRowDisplayState, restsAfterFailure } from "./homeProjection";
 import { t } from "./i18n";
 
 /** Reachable computer, session that cannot be attached. */
@@ -94,7 +94,8 @@ export function rowStateWords(
 	// Its lead may still answer what it asks (#4149).
 	if (view.asksLead) fields.push(infoText(t("work.row.waitsForLead"), false, "session-row__field"));
 	const agent = withoutRest && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
-	const recovery = agent && recoveryText(agent, now);
+	const goesOn = goesOnAfterFault(view, now);
+	const recovery = goesOn && goesOn.atMs === undefined ? t("agents.row.waitsForProvider") : agent && recoveryText(agent, now);
 	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
 	return { fields, namesState: namesState || view.asksLead !== undefined };
 }

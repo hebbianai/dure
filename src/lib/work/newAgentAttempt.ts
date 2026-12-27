@@ -10,7 +10,8 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
-import { cloudProblem, sameCloudPlace, type CloudPlace } from "./cloudPlace";
+import type { ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
+import { cloudProblem, keptPlace, sameCloudPlace, startCloud, type CloudPlace } from "./cloudPlace";
 import { validCheckouts, withCheckout } from "./newAgentCheckout";
 import { t } from "@/lib/i18n";
 import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
@@ -30,6 +31,8 @@ export interface PreparedNewAgent {
 	route: DureBackendRouteAuthorityV1;
 	body: AgentStartRequestV1;
 	accountNotice?: AccountNotice;
+	/** Dure's one decision for a start that asked for the cloud if possible. */
+	chosenPlace?: ChosenPlace;
 }
 export interface NewAgentAttempt {
 	schemaVersion: 1;
@@ -89,6 +92,7 @@ export function readNewAgentAttempt(
 		const body = asRecord(prepared?.body);
 		const place = asRecord(body?.place);
 		const route = parseDureBackendRouteAuthority(prepared?.route);
+		const chosenPlace = keptPlace(prepared?.chosenPlace);
 		const nullableString = (value: unknown) =>
 			value === null || typeof value === "string";
 		if (
@@ -141,7 +145,10 @@ export function readNewAgentAttempt(
 			body.idempotencyKey !== request.requestId ||
 			body.note !== request.body ||
 			body.providerId !== request.provider ||
-			!sameCloudPlace(body.worktree, request.cloud as CloudPlace | undefined) ||
+			(request.cloudIfPossible !== undefined && request.cloudIfPossible !== true) ||
+			(prepared?.chosenPlace !== undefined &&
+				(!request.cloudIfPossible || !chosenPlace)) ||
+			!sameCloudPlace(body.worktree, startCloud(request as { cloud?: CloudPlace }, chosenPlace)) ||
 			(request.cloud !== undefined &&
 				(asRecord(request.cloud)?.kind !== "cloud" ||
 					request.hostId !== null ||
@@ -169,7 +176,7 @@ export function readNewAgentAttempt(
 			Object.assign(request, withCheckout(request as unknown as StartNewAgentRequest, { kind: "own" }));
 		return {
 			...value,
-			prepared: { route, body, accountNotice: prepared?.accountNotice },
+			prepared: { route, body, accountNotice: prepared?.accountNotice, chosenPlace },
 		} as unknown as NewAgentAttempt;
 	} catch {
 		// Never discard an unreadable pending key and silently admit a new one.

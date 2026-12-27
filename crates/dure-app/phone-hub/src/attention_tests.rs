@@ -12,10 +12,13 @@ struct Vectors {
 #[serde(rename_all = "camelCase")]
 struct Case {
     name: String,
-    /// Recovery's move of a sign-out: such a case pins only what a row
-    /// shows, since the alert watch reads recovery itself.
+    /// Recovery's move of a sign-out, or its record of a passing fault: such
+    /// a case pins only what a row shows, since the alert watch reads recovery
+    /// itself.
     #[serde(default)]
     sign_out_move: Option<serde_json::Value>,
+    #[serde(default)]
+    fault: Option<serde_json::Value>,
     steps: Vec<Step>,
 }
 
@@ -43,7 +46,7 @@ fn the_rule_tells_what_the_shared_table_says() {
     for case in vectors
         .cases
         .into_iter()
-        .filter(|case| case.sign_out_move.is_none())
+        .filter(|case| case.sign_out_move.is_none() && case.fault.is_none())
     {
         let mut heard = None;
         for (number, step) in case.steps.iter().enumerate() {
@@ -76,6 +79,7 @@ fn waiting(id: Option<&str>) -> Reading {
         background_work: false,
         input_reason: None,
         held_prompts: None,
+        turn_failure: None,
     }
 }
 

@@ -12,7 +12,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         // A preview must not prepare shared files in the account.
         let login = self
             .credential_profiles
-            .resolve(provider_id, execution_profile)
+            .inspect_launch_profile(provider_id, execution_profile)
             .await
             .map_err(map_credential_error)?;
         let env = native_provider_state_environment(provider_id, login.as_ref())
