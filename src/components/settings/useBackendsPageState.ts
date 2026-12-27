@@ -14,6 +14,7 @@ import {
 	backendHostRows,
 	hostsCanHaveBackends,
 } from "@/lib/platform/backendHostRows";
+import { useBackendRemovalStore } from "@/lib/platform/backendRemoval";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 
@@ -90,7 +91,8 @@ export function useAgentNameBySession() {
 }
 
 /** Whether Settings lists Backends: while a backend is configured, a Host
- * could have one set up, or an older backend is in this computer's way. */
+ * could have one set up, an older backend is in this computer's way, or a
+ * removal has just taken the last one and says what stays on its server. */
 export function useBackendsPageShown(): boolean {
 	const backends = useBackendCompatibilityStore(
 		(state) => state.backends.length > 0,
@@ -99,5 +101,8 @@ export function useBackendsPageShown(): boolean {
 	const previous = usePreviousBackendStore(
 		(state) => state.shown.backend !== null || state.shown.updatingData,
 	);
-	return backends || hosts || previous;
+	const removed = useBackendRemovalStore((state) =>
+		Object.values(state.runs).some(({ phase }) => phase === "done"),
+	);
+	return backends || hosts || previous || removed;
 }

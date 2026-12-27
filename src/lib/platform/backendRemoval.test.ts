@@ -234,7 +234,13 @@ describe("a removal", () => {
 	});
 
 	it("keeps where it stopped and what the backend has lost, over every try", async () => {
-		await run(failed({ step: "service", lost: [SERVICE, SETTINGS] }));
+		await run(
+			failed({
+				step: "service",
+				reason: "backend_remove_failed",
+				lost: [SERVICE, SETTINGS],
+			}),
+		);
 		expect(runOf()).toMatchObject({
 			phase: "stopped",
 			stage: "service",
@@ -294,6 +300,27 @@ describe("a removal", () => {
 		await run(failed({ step: "files", reason: "backend_remove_files_left" }));
 		there("gone");
 		expect(runOf()).toMatchObject({ phase: "stopped", goesOn: false });
+	});
+
+	it("is through also when the connection ended before the files, once the backend is gone", async () => {
+		there("current");
+		await run(failed({ step: "backend", lost: [SETTINGS] }), ["backend"]);
+		expect(runOf()).toMatchObject({ phase: "stopped", stage: "backend" });
+		there("gone");
+		expect(runOf()).toMatchObject({
+			phase: "done",
+			maybeUntoldPhones: ["Pixel"],
+		});
+	});
+
+	it.each([
+		["the server's files", "files"],
+		["no step at all", null],
+	] as const)("proves nothing by a backend that was gone before the try reached %s", async (_what, step) => {
+		there("gone");
+		await run(failed({ step }));
+		there("gone");
+		expect(runOf()).toMatchObject({ phase: "stopped", stage: step });
 	});
 
 	it.each([
@@ -380,11 +407,13 @@ describe("a removal", () => {
 		there("current");
 		expect(runOf()).toBeUndefined();
 
-		await run({ ...DONE, profilesLeft: ["build"] });
-		there("gone");
-		expect(runOf()).toMatchObject({ phase: "done" });
-		there("current");
-		expect(runOf()).toBeUndefined();
+		for (const again of ["current", "waiting", "replaced"]) {
+			await run({ ...DONE, profilesLeft: ["build"] });
+			there("gone");
+			expect(runOf()).toMatchObject({ phase: "done" });
+			there(again);
+			expect(runOf()).toBeUndefined();
+		}
 
 		// Stopped in its files, and set up again.
 		there("gone");

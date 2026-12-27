@@ -157,7 +157,9 @@ export type BackendRemovalRun =
 	| {
 			readonly phase: "stopped";
 			readonly stage: BackendRemovalStage | null;
-			/** The connection ended at a step the server may finish by itself. */
+			/** The server never said why, so it may have gone on by itself: a backend
+			 * that turns out to be gone since then says that it finished. Never when
+			 * it was gone before this try, as that would prove nothing. */
 			readonly goesOn: boolean;
 			readonly lost: readonly RemovalLoss[];
 			readonly detail: string;
@@ -262,31 +264,35 @@ function keep(profileId: string, lost: readonly RemovalLoss[]) {
 const withoutService = (lost: readonly RemovalLoss[]) =>
 	lost.filter(({ what }) => what !== "service");
 
-/** Whether a backend answers, whatever it lacks. */
-const ANSWERS: ReadonlySet<BackendStatus["kind"]> = new Set([
+/** Whether a backend is there, whatever it lacks. */
+const IS_THERE: ReadonlySet<BackendStatus["kind"]> = new Set([
 	"current",
 	"behind",
 	"outdated",
+	"waiting",
+	"replaced",
 ]);
+
+const kindIn = (
+	backends: readonly BackendStatus[],
+	profileId: string,
+): BackendStatus["kind"] | undefined =>
+	backends.find((backend) => backend.profileId === profileId)?.kind;
 
 useBackendCompatibilityStore.subscribe(({ backends }, previous) => {
 	if (backends === previous.backends) return;
 	for (const { profileId, kind } of backends) {
 		const run = runOf(profileId);
 		if (!run || run.phase === "running") continue;
-		const was = previous.backends.find(
-			(backend) => backend.profileId === profileId,
-		)?.kind;
-		if (ANSWERS.has(kind) && !(was && ANSWERS.has(was))) {
-			// It was set up again, or started, or the way to it is back.
-			if (run.phase === "done") put("runs", profileId, null);
+		const was = kindIn(previous.backends, profileId);
+		if (IS_THERE.has(kind) && !(was && IS_THERE.has(was))) {
+			// It was set up again, or started, or the way to it is back. Another
+			// backend in its place never had what this one lost.
+			if (run.phase === "done" || kind === "replaced")
+				put("runs", profileId, null);
 			else
 				keep(profileId, was === "gone" ? withoutService(run.lost) : run.lost);
-		} else if (
-			kind === "gone" &&
-			run.phase === "stopped" &&
-			(run.goesOn || run.stage === null)
-		) {
+		} else if (kind === "gone" && run.phase === "stopped" && run.goesOn) {
 			// The server finished by itself; its answer never came.
 			const { hostId, keptPath, phones, stays } = run.confirmed;
 			put("runs", profileId, {
@@ -376,6 +382,9 @@ async function remove(
 	const at = (stage: BackendRemovalStage | null) =>
 		put("runs", profileId, { phase: "running", stage, lost: lostBefore });
 	put("notBegun", profileId, null);
+	const wasGone =
+		kindIn(useBackendCompatibilityStore.getState().backends, profileId) ===
+		"gone";
 	at(null);
 	const outcome = await removeDureBackend(profileId, plan.token, (stage) => {
 		if (ended) return;
@@ -396,7 +405,7 @@ async function remove(
 		put("runs", profileId, {
 			phase: "stopped",
 			stage,
-			goesOn: stage === "files" && outcome.reason === null,
+			goesOn: outcome.reason === null && !wasGone,
 			// From that step on there is no backend left to keep.
 			lost: stage === "files" ? [] : bothLost(lostBefore, outcome.lost),
 			detail: outcome.message,

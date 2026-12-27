@@ -753,11 +753,11 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       expect(shown.className).not.toContain("line-clamp");
 
       // Its backend can go first: Settings asks about that, and this question is over.
-      const opened = vi.fn();
-      const stop = onOpenSettings(opened);
+      const opened: (string | undefined)[] = [];
+      const stop = onOpenSettings((page) => opened.push(page));
       fireEvent.click(screen.getByRole("button", { name: t("ssh.removeHost.backendFirst") }));
       stop();
-      expect(opened).toHaveBeenCalledWith("backends");
+      expect(opened).toEqual(["backends"]);
       expect(useBackendHostRequestStore.getState().request).toEqual({
         ask: "remove",
         hostId: host.id,

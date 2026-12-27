@@ -5,6 +5,7 @@ import {
 	cleanup,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	within,
 } from "@testing-library/react";
@@ -42,6 +43,7 @@ import {
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
+import { useBackendsPageShown } from "./useBackendsPageState";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
@@ -1327,6 +1329,11 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(
 				document.querySelector('[data-backend-removed="build"]')?.textContent,
 			).toContain("Sign-ins and history are still in ~/.dure there.");
+			// Settings keeps the page for it, though nothing else is on it.
+			const shown = renderHook(() => useBackendsPageShown());
+			expect(shown.result.current).toBe(true);
+			act(() => useBackendRemovalStore.setState({ runs: {} }));
+			expect(shown.result.current).toBe(false);
 		});
 
 		it("offers to forget a profile that its removal couldn't take out, and says when that fails too", async () => {
