@@ -295,6 +295,52 @@ describe("recovery waits", () => {
 		});
 	});
 
+	it("keeps a Chat Agent's limit apart, only from the Agent's own backend", () => {
+		const limit = (agentId: string, resetsAtMs: number) => ({
+			agentId,
+			terminalEpoch: `timeline-${agentId}`,
+			attentionId: "failed-1",
+			resetsAtMs,
+		});
+		const state = { agents: [chat("a", "local"), chat("b", "team")], projects: [project] };
+		const chatLimitsReached = [limit("a", 50), limit("b", 60)];
+		const reports = new Map([
+			["local", report({ ...lists([]), chatLimitsReached }, ["a"])],
+			["team", report(lists([]), ["b"])],
+		]);
+		const facts = mergeRecoveryWaits(state, reports);
+		expect(facts.chatLimits).toEqual({ a: 50 });
+		expect(facts).not.toHaveProperty("limitsReached");
+	});
+
+	it("says which wait follows a passing fault, and which error is over (#4529)", () => {
+		const fault = { agentId: "a", attemptId: "attempt-1", cause: "overloaded" as const };
+		const over = { agentId: "b", terminalEpoch: "terminal-b", attentionId: "cut-1", outcome: "lasts" as const };
+		const state = { agents: [terminal("a"), terminal("b"), terminal("c", "team")], projects: [project] };
+		const facts = mergeRecoveryWaits(
+			state,
+			new Map([
+				[
+					"local",
+					report(
+						{
+							...lists([]),
+							waits: [{ agentId: "a", attemptId: "attempt-1", resumeAtMs: 9 }],
+							faults: [fault],
+							faultsOver: [over],
+							faultProviders: ["claude"],
+						},
+						["a", "b"],
+					),
+				],
+				// This backend goes on after no fault.
+				["team", report(lists([]), ["c"])],
+			]),
+		);
+		expect(facts).toMatchObject({ waits: { a: 9 }, faults: { a: fault } });
+		expect(facts.faultsOver).toEqual({ a: null, b: over });
+	});
+
 	it("knows nothing yet for an Agent its backend has not answered for", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],
@@ -442,6 +488,22 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			unknown: {},
 		});
 		expect(run.readWaits).toHaveBeenCalledTimes(RECOVERY_FAILED_READS_KEPT + 2);
+		stop();
+	});
+
+	it("does not count reads asked for between two refreshes as failures in a row", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)]));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		await settle();
+		run.readWaits.mockRejectedValue(new Error("reconnecting"));
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT + 2; read += 1) {
+			run.refresh("local");
+			await settle();
+		}
+		expect(run.readWaits).toHaveBeenCalledTimes(RECOVERY_FAILED_READS_KEPT + 3);
+		expect(last(run.published)?.waits).toEqual({ a: 10 });
 		stop();
 	});
 

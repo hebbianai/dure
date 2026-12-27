@@ -493,11 +493,37 @@ describe("what waits on the Work list", () => {
 		// It says which error it was, so the row doesn't also say there was one.
 		expect(words("limited")).toBe(recoveryText({ limitResetsAtMs: future }, Date.now()));
 		expect(state?.classList).not.toContain("work-row__state--leads");
+		// Such a row wraps, so that the time is never cut.
+		expect(row("limited").classList).toContain("work-row--stopped");
 
 		// Once the reset time has passed, the row keeps no stale limit line.
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
 		expect(row("limited").querySelector(".work-row__state")).toBeNull();
 		expect(words("limited")).toBe(t("home.needsYou.error"));
+	});
+
+	it("says it on a Chat agent's row as well, resting or not", () => {
+		const limitResetsAtMs = Date.now() + 600_000;
+		const chat = { agent_chat: true, session_class: "chat_owned" };
+		const resting = { restingSinceMs: Date.now() - 60_000 };
+		const continuesAtMs = Date.now() + 1_200_000;
+		draw([
+			session("limited", "error", { ...chat, presentation: { limitResetsAtMs } }),
+			session("rests", "error", { ...chat, presentation: { limitResetsAtMs, ...resting } }),
+			session("older", "error", chat),
+			session("goes-on", "working", { ...chat, presentation: { limitResetsAtMs } }),
+			session("continues", "error", { ...chat, presentation: { limitResetsAtMs, continuesAtMs } }),
+		]);
+		const reached = recoveryText({ limitResetsAtMs }, Date.now());
+		expect(words("limited")).toBe(reached);
+		expect(words("rests")).toBe(reached);
+		expect(words("older")).toBe(t("home.needsYou.error"));
+		expect(row("goes-on").textContent).not.toContain(reached);
+		// Going on by itself is what the person needs to know.
+		const continues = recoveryText({ continuesAtMs }, Date.now()) ?? "";
+		expect(continues).not.toBe("");
+		expect(row("continues").textContent).toContain(continues);
+		expect(row("continues").textContent).not.toContain(reached);
 	});
 
 	it("takes no press meant for the card that stood there before", () => {

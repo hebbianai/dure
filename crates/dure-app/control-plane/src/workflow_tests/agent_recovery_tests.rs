@@ -1,3 +1,4 @@
+mod chat_limits;
 mod parent_account;
 mod provider_choice;
 
@@ -3209,7 +3210,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // and its limit is a wait, not a limit nothing continues.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude"] })
     );
     // It stays awake for that (#3928), and rests once nothing continues it.
     use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
@@ -4833,6 +4834,151 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
     assert_eq!(fs::read(&candidate).unwrap(), before);
     trust(&candidate);
     assert_eq!(alternative().await.unwrap().reference_id(), Some("home"));
+}
+
+/// Nobody named the model of a task Dure itself sends to the cloud, so a login
+/// with any used-up window is passed over for the next one, not taken or
+/// answered with "no room".
+#[tokio::test]
+async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
+    let now = now_ms().unwrap();
+    let accounts = ["used", "roomy"];
+    let (_root, state, _, _) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &accounts,
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            let window = |id: &str, kind: &str, used: f64, hours: i64| {
+                json!({"id":id, "kind":kind, "usedPercent":used, "resetsAt":now/1000+hours*3600,
+                    "model":(kind == "modelWeekly").then_some("Opus")})
+            };
+            let snapshot = |id: &str, windows: Value| {
+                json!({"credentialId":id, "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
+                    "error":null, "windows":windows})
+            };
+            let path = home.join("claude-usage-snapshots.json");
+            let snapshots = json!([
+                snapshot(
+                    "used",
+                    json!([
+                        window("week", "weekly", 20.0, 2),
+                        window("opus", "modelWeekly", 100.0, 2),
+                    ])
+                ),
+                snapshot("roomy", json!([window("week", "weekly", 40.0, 100)])),
+            ]);
+            fs::write(
+                &path,
+                json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            for id in accounts {
+                let account = home.join(format!("accounts/claude-{id}"));
+                fs::write(account.join(".credentials.json"), b"{}").unwrap();
+            }
+            false
+        },
+        None,
+    )
+    .await;
+    let home = state.descriptor.database_path.parent().unwrap();
+    let folder = home.join("checkout");
+    fs::create_dir(&folder).unwrap();
+    for id in accounts {
+        let path = home.join(format!("accounts/claude-{id}/.claude.json"));
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        fs::write(path, record.to_string()).unwrap();
+    }
+    let policy = state
+        .store
+        .provider_recovery_policy(&ProviderIdV1::new("claude").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let request = |login: Option<&ProviderRecoveryAccountV1>| {
+        let mut request = json!({
+            "schemaVersion":1, "idempotencyKey":"cloud", "projectId":"project-a",
+            "providerId":"claude", "agentName":"cloud", "worktree":{"kind":"cloud"}
+        });
+        if let Some(login) = login {
+            request["executionProfile"] = json!(login.execution_profile());
+        }
+        serde_json::from_value::<dure_app::AgentSpawnPreviewIntentV1>(request).unwrap()
+    };
+    let own = request(None);
+    let usual = crate::agent_spawn_preview::alternative(&state, &own, None, now, &folder).await;
+    assert_eq!(usual.unwrap().reference_id(), Some("used"));
+    let chosen =
+        crate::agent_spawn_preview::for_cloud(&state, &own, now, &folder, false, 15.0).await;
+    assert_eq!(chosen.unwrap().reference_id(), Some("roomy"));
+    // The selected login with room stays, though the other's week ends first.
+    let selected = request(Some(&policy.accounts[1]));
+    let chosen =
+        crate::agent_spawn_preview::for_cloud(&state, &selected, now, &folder, true, 15.0).await;
+    assert_eq!(chosen, None);
+}
+
+/// An environment belongs to its login, so Codex takes another account only
+/// where an earlier cloud task of the same project ran with it.
+#[tokio::test]
+async fn codex_cloud_takes_another_account_only_where_the_project_ran_before() {
+    let now = now_ms().unwrap();
+    let (_root, state, _, _) = recovery_pool_fixture(&["fresh", "used-before"], &[], |_, home| {
+        let snapshot = |id: &str, used: f64, days: i64| {
+            json!({"credentialId":id, "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
+                "error":null, "rateLimits":[{"limitId":"codex", "usedPercent":used,
+                    "resetsAt":now/1000+600, "usedPercentWeekly":used,
+                    "weeklyResetsAt":now/1000+days*86_400}]})
+        };
+        let path = home.join("codex-usage-snapshots.json");
+        let snapshots = [snapshot("fresh", 5.0, 1), snapshot("used-before", 40.0, 5)];
+        fs::write(
+            &path,
+            json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        false
+    })
+    .await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let used = policy.accounts[1].execution_profile();
+    let intent = |key: &str, project: &str| -> dure_app::AgentSpawnPreviewIntentV1 {
+        serde_json::from_value(json!({
+            "schemaVersion":1, "idempotencyKey":key, "projectId":project, "providerId":"codex",
+            "agentName":key, "worktree":{"kind":"cloud"}
+        }))
+        .unwrap()
+    };
+    let choose = async |project: &str| {
+        let request = intent("choose", project);
+        crate::agent_spawn_preview::for_cloud(&state, &request, now, Path::new("/"), false, 15.0)
+            .await
+    };
+    assert_eq!(choose("dure").await, None, "nothing ran there yet");
+
+    let mut run = intent("ran-before", "dure");
+    run.execution_profile = used.clone();
+    run.prompt_digest = Some(dure_app::AgentSpawnPromptDigestV1::sha256("private prompt"));
+    run.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: Some("ws~asenvcfg_saved".into()),
+    };
+    crate::agent_spawn_apply::tests::apply_chat(&state.store, run, now).await;
+    assert_eq!(choose("dure").await, Some(used.clone()));
+    assert_eq!(choose("another").await, None, "another project's proof");
+    let environment =
+        crate::agent_start::proven_environment(&state, &provider, &used, "dure").await;
+    assert_eq!(environment, Some(Some("ws~asenvcfg_saved".into())));
 }
 
 async fn pending_login_switch(

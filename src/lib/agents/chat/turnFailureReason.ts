@@ -1,4 +1,5 @@
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
  * carried by every provider bridge as the `turn_failed` lifecycle detail.
@@ -265,8 +266,16 @@ export function presentTurnFailure(
  * resets. */
 export interface FailureLimit {
 	readonly model?: string;
+	/** `model` names a group of models, one of these (#4621). */
+	readonly groups?: ModelGroups;
 	readonly resetsAtMs?: number;
 }
+
+/** When a limit resets, as the desktop's card and the phone's say it. */
+export const limitResets = (resetsAtMs: number, language: string, nowMs: number) => ({
+	key: "agents.chat.turnFailure.resets",
+	vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
+});
 
 /** A turn that `limit` stopped, as its sentence, when it resets in the
  * reader's language, and its ways on. */
@@ -276,22 +285,22 @@ export function stoppedByLimit(
 	language: string,
 	nowMs: number = Date.now(),
 ): TurnFailurePresentation {
-	const { model, resetsAtMs } = limit;
+	const { model, groups, resetsAtMs } = limit;
 	return {
 		...failure,
 		...(model === undefined
 			? // The provider spoke of the model that ran: a reset says no more (#1925).
 				failure.copy !== THIS_MODEL_LIMIT.copy && { copy: REASON_COPY.usage_limit.copy }
 			: {
-					copy: "agents.chat.turnFailure.modelLimit",
+					copy: groups ? "agents.chat.turnFailure.groupLimit" : "agents.chat.turnFailure.modelLimit",
 					vars: { model },
-					recoveries: [...failure.recoveries, "choose_model"],
+					// With every other group used up too, no other model goes on.
+					...((!groups || groups.withRoom.some((group) => group !== model)) && {
+						recoveries: [...failure.recoveries, "choose_model" as const],
+					}),
 				}),
 		...(resetsAtMs !== undefined && {
-			detail: {
-				key: "agents.chat.turnFailure.resets",
-				vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
-			},
+			detail: limitResets(resetsAtMs, language, nowMs),
 			...(failure.detail && { said: failure.detail }),
 		}),
 	};
