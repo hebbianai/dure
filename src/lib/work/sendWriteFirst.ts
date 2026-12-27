@@ -10,7 +10,7 @@ import type { ComposerSent } from "@/lib/team/composerSend";
 
 /** A post the person's device keeps and sends again: it goes from the box,
  * as one sent does, and its conversation shows once it is in. */
-const NOT_SENT = "not_sent";
+export const NOT_SENT = "not_sent";
 
 /** Where the first words to an agent are kept, as the conversations' boxes
  * keep theirs: they stay while another row shows. */

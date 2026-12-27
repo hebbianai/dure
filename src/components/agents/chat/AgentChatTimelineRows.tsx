@@ -1,11 +1,12 @@
-import { Copy, Info } from "lucide-react";
-import { memo, type ReactNode, useMemo } from "react";
+import { Cloud, Copy, Info } from "lucide-react";
+import { createContext, memo, type ReactNode, useContext, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow";
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
+import { ChatDeliveryUnconfirmed } from "@/components/agents/chat/ChatDeliveryUnconfirmed";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
@@ -73,7 +74,10 @@ import {
 	readCloudPushRequest,
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
+import { useCloudStep } from "@/lib/agents/chat/cloudStep";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
+import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -234,11 +238,15 @@ function TimelineRow({
 	projected,
 	dimmed = false,
 	queued = false,
+	unconfirmed = false,
 }: {
 	projected: AgentChatProjectedRow;
 	dimmed?: boolean;
 	/** A person's message its agent has not taken up yet. */
 	queued?: boolean;
+	/** Dure's word that a delivery could not be confirmed stands under this
+	 * row (`joinUnconfirmedDeliveries`). */
+	unconfirmed?: boolean;
 }) {
 	const { body } = projected.timeline.item;
 	switch (body.type) {
@@ -250,13 +258,22 @@ function TimelineRow({
 					</div>
 				);
 			}
-			return (
+			const bubble = (
 				<UserBubble
 					markdown={body.markdown}
 					images={body.images}
 					dimmed={dimmed}
 					queued={queued}
 				/>
+			);
+			if (!unconfirmed) return bubble;
+			return (
+				<div>
+					{bubble}
+					<ChatDeliveryUnconfirmed
+						clientMessageId={projected.timeline.item.clientMessageId}
+					/>
+				</div>
 			);
 		}
 		case "goal_continuation":
@@ -337,6 +354,8 @@ function TimelineRow({
 		case "plan":
 			return <PlanRow body={body} rowKey={projected.key} />;
 		case "error":
+			// No bubble on the page to stand under: it says so alone.
+			if (unconfirmed) return <ChatDeliveryUnconfirmed />;
 			return (
 				<ChatAlert>
 					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>
@@ -454,6 +473,11 @@ const TRANSCRIPT_GAP = {
 	turn: "pb-chat-turn",
 } as const;
 
+/** Whose missing cloud step the conversation asks for (`useCloudStepOwner`). None
+ * on a surface that can't ask, or once the cloud has the task: a later failure
+ * isn't about its start. */
+export const ChatCloudStepOwner = createContext<string | null>(null);
+
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
 // canceled outcome; success is never announced. A failure leads with Dure's
@@ -476,6 +500,10 @@ function TurnFooter({
 	const move = useChatRecoveryMove(failed?.itemId);
 	const latest = useLatestTurnFailure(failed);
 	const failure = actionable ? latest : failed;
+	const step = useCloudStep(
+		useContext(ChatCloudStepOwner),
+		actionable ? failure?.asks : undefined,
+	);
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say.
 	const outcome =
@@ -488,6 +516,35 @@ function TurnFooter({
 			: null;
 	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
+	if (step && failure?.asks) {
+		// An agent the cloud never started can't move to another account.
+		const recoveries = failure.recoveries.filter((kind) => kind !== "switch_account");
+		return (
+			<div
+				data-agent-turn-footer
+				className="flex items-start gap-1.5 text-[0.92em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5"
+			>
+				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0 text-status-warn" />
+				<div className="min-w-0">
+					<p data-selectable className="break-words text-pretty">
+						{t(failure.asks)}
+					</p>
+					<ChatTurnFailureActions failure={{ ...failure, recoveries }}>
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							wrap
+							className={CHAT_QUIET_ACTION}
+							onClick={step.notNow}
+						>
+							{t("agents.chat.cloudQuestion.notNow")}
+						</Button>
+					</ChatTurnFailureActions>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			data-agent-turn-footer
@@ -550,12 +607,14 @@ function isUserMessageRow(row: AgentChatProjectedRow): boolean {
 const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
+	unconfirmed,
 	shimmerTarget,
 	heldPrompts,
 	actionableFailureItemId,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
+	unconfirmed: ReadonlySet<string>;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
@@ -597,6 +656,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 						isUserMessageRow(segment.row) &&
 						heldPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
 					}
+					unconfirmed={unconfirmed.has(segment.row.key)}
 				/>
 			)}
 			{closesTurn && turn && (
@@ -638,9 +698,13 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => conversationPictures(rows, waiting, filesHost),
 		[rows, waiting, filesHost],
 	);
-	const transcript = useMemo(
-		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
-		[rows, page.queuedInputs?.inputs],
+	const { blocks: transcript, under: unconfirmed } = useMemo(
+		() =>
+			joinUnconfirmedDeliveries(
+				projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+				page.place,
+			),
+		[rows, page.queuedInputs?.inputs, page.place],
 	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
@@ -673,6 +737,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					<TimelineHistoryItem
 						item={item}
 						lastUserKey={lastUserKey}
+						unconfirmed={unconfirmed}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
 						actionableFailureItemId={actionableFailureItemId}
@@ -682,6 +747,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		[
 			transcript,
 			lastUserKey,
+			unconfirmed,
 			activeTurnRunningTool,
 			heldPrompts,
 			actionableFailureItemId,

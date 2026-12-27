@@ -222,6 +222,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 folder: id(),
                 provider_id: id(),
                 account: None,
+                server: None,
                 trust: true,
             },
         },

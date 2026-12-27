@@ -17,6 +17,13 @@ describe("rowAgentNow (#3407)", () => {
 		expect(rowAgentNow(agentNow("exited"), { ...idle, messageWaits: true, unreachable: true })).toMatchObject({ kind: "notRunning" });
 	});
 
+	it("says only that it isn't running where it received the person's message and never answered (#4436)", () => {
+		const received = { ...idle, unanswered: true };
+		expect(rowAgentNow(agentNow("exited"), received)).toEqual({ kind: "notRunning", messageWaits: false, inPlace: true });
+		// Its work on that message shows, whatever else is unread.
+		expect(rowAgentNow(agentNow("working"), { ...received, wordsWait: true })).toMatchObject({ kind: "responding" });
+	});
+
 	it("keeps an ended agent's own last words, and says it in their place only where the row has none", () => {
 		expect(rowAgentNow(agentNow("exited"), idle)).toEqual({ kind: "notRunning", messageWaits: false, inPlace: false });
 		expect(rowAgentNow(agentNow("exited"), { ...idle, wordsWait: true })).toEqual({ kind: "notRunning", messageWaits: false, inPlace: false });
@@ -71,10 +78,25 @@ describe("rowAgentNow (#3407)", () => {
 	it("says a working agent works unless its own words wait for the person, and nothing for a wait its mark names, a turn at rest or an agent this app doesn't run", () => {
 		expect(rowAgentNow(agentNow("working", { askedAtMs: 1_000 }), idle)).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
 		expect(rowAgentNow(agentNow("working"), { ...idle, wordsWait: true })).toBeUndefined();
-		for (const display of ["blocked", "input", "error", "signedOut", "waiting"] as const) {
+		for (const display of ["blocked", "input", "signedOut", "waiting"] as const) {
 			expect(rowAgentNow(agentNow(display), idle)).toBeUndefined();
 		}
 		expect(rowAgentNow(null, idle)).toBeUndefined();
 		expect(rowAgentNow(undefined, { ...idle, messageWaits: true })).toBeUndefined();
+	});
+
+	it("says a failed turn even over unread words, but never over a question of the agent's or an exit on its own (#4550)", () => {
+		const failed = agentNow("error", { error: { sinceMs: 5 } });
+		expect(rowAgentNow(failed, idle)).toEqual({ kind: "stopped", sinceMs: 5 });
+		expect(rowAgentNow(failed, { ...idle, wordsWait: true })).toEqual({ kind: "stopped", sinceMs: 5 });
+		expect(rowAgentNow(failed, { ...idle, wordsWait: true, asks: true })).toBeUndefined();
+		expect(rowAgentNow(failed, { ...idle, exitedAlone: true })).toMatchObject({ kind: "exitedUnexpectedly" });
+	});
+
+	it("says when an agent continues by itself unless its own words wait for the person (#4550)", () => {
+		const continues = agentNow("waiting", { error: {}, recovery: { continuesAtMs: 9 } });
+		expect(rowAgentNow(continues, idle)).toEqual({ kind: "continues", atMs: 9 });
+		expect(rowAgentNow(continues, { ...idle, wordsWait: true })).toBeUndefined();
+		expect(rowAgentNow(continues, { ...idle, wordsWait: true, messageWaits: true })).toEqual({ kind: "continues", atMs: 9 });
 	});
 });

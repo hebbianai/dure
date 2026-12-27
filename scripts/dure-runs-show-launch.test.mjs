@@ -83,9 +83,9 @@ describe("dure runs show says how far a launch got", () => {
     const report = await shown(waiting).collect();
     const { message } = report.launch.error;
     expect(message).toMatch(/^The agent has not started: Dure is asking the person whether to trust its folder, /u);
-    // A server takes no answer from a phone (#4448).
+    // A phone hears of a server's folder from that app (#4448).
     expect(message).toMatch(/for a server in the app on the computer that added it, once that app is connected, /u);
-    expect(message).toMatch(/only they can answer\. They answer in .* paired phone too\. Once they trust it, the agent starts by itself\./u);
+    expect(message).toMatch(/only they can answer\. They answer in .* or on the phone paired with that computer\. Once they trust it, the agent starts by itself\./u);
     // Its account may have gone by the time someone looks: the app then offers only to end it.
     expect(message).toMatch(/they can only end this start there\.$/u);
     // A schedule or a workflow may have started it, and this is runs show already.

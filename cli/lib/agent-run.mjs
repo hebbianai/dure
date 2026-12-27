@@ -23,6 +23,7 @@ import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
@@ -252,6 +253,11 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   const { reason, alternative, limit } = accountNotice;
   if (reason === "planned") {
     return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
+  }
+  if (reason === "first") {
+    const left = `${accountNotice.leftPercent}% left`;
+    const why = accountNotice.resetsAtMs === undefined ? left : `${left}, its week ends ${limitResetTime(accountNotice.resetsAtMs)}`;
+    return { code: "account_used_first", cause, message: `Using ${chosen} for this Run: ${why}.` };
   }
   const window = limit.window === "5h" ? "5-hour" : limit.window;
   const scope = limit.scope ? ` for ${limit.scope}` : "";
@@ -494,7 +500,14 @@ async function startAgentRun({
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }
 
-export const agentRunExitCode = agentSpawnQueryExitCode;
+/** `dure run` exits 4 when the start was made but waits, mostly for a person.
+ * A caller must not take it for a start that failed and make another. */
+export const RUN_WAITS_EXIT_CODE = 4;
+
+export function agentRunExitCode(report) {
+  const exitCode = agentSpawnQueryExitCode(report);
+  return exitCode === 1 && startWaits(report.receipt) ? RUN_WAITS_EXIT_CODE : exitCode;
+}
 
 /** A Run's report as `dure run` prints it: its receipt, what to do about a
  * login or first-run question that stopped it, then where its pane opened

@@ -17,6 +17,9 @@ const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
 /// The questions about folders (#3460). A server is asked for them only once it
 /// can take the person's answer, so one that can't isn't missing them.
 const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
+/// Which projects a server's providers trust (#4448). One that can't say is only
+/// not asked about those added before.
+const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
@@ -379,7 +382,12 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY | CONVERSATION_HOLDER
+                ONLY_HERE
+                    | CLOUD
+                    | FOLDER_QUESTIONS
+                    | PROJECT_TRUST
+                    | MOVE_AVAILABILITY
+                    | CONVERSATION_HOLDER
             ) && enabled_in_build(capability)
         })
 }
@@ -711,6 +719,7 @@ mod tests {
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
             super::FOLDER_QUESTIONS,
+            super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
             super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
@@ -937,6 +946,11 @@ mod tests {
         body["executionProfile"]["kind"] = json!("credential_reference");
         body["worktree"] = json!({"kind":"cloud"});
         assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        body["accountChoice"] = json!("automatic");
+        assert_eq!(
+            dure_backend_client::launch_account_capability(&body),
+            "agent_spawn.account_choice.v3"
+        );
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
         assert!(operation

@@ -20,12 +20,14 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
+import { EarlierProjectsCorner } from "@/components/ssh/EarlierProjectsCard";
 import {
   SshKeyAskCorner,
   useWaitingSshKeyAsks,
 } from "@/components/ssh/SshKeyAskCorner";
 import { SshKeyAskPhones } from "@/components/ssh/SshKeyAskPhones";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
+import { useEarlierProjects } from "@/components/ssh/useEarlierProjects";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useFolderQuestions } from "@/lib/agents/folderQuestions";
@@ -192,8 +194,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const agentWaits = keyAsk || folderQuestions.length > 0;
   // Then a phone that may not answer for the person yet.
   const phonesToAllow = usePhonesToAllow(mainWindow);
-  const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length);
-  const personAsked = agentWaits || phonesToAllow.phones.length > 0 || !!interruption;
+  // Then the projects on a server from before Dure recorded trust there (#4448).
+  const earlierProjects = useEarlierProjects(mainWindow);
+  const trustAsked = phonesToAllow.phones.length > 0 || earlierProjects.waiting.length > 0;
+  const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !trustAsked);
+  const personAsked = agentWaits || trustAsked || !!interruption;
   const updateCard = updates.open && !modalOpen && !personAsked;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
@@ -252,6 +257,14 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           hidden={modalOpen || agentWaits}
           onAnswered={phonesToAllow.answered}
           onFailed={phonesToAllow.failed}
+        />
+      ) : null}
+      {mainWindow ? (
+        <EarlierProjectsCorner
+          waiting={earlierProjects.waiting}
+          hidden={modalOpen || agentWaits || phonesToAllow.phones.length > 0}
+          onAnswered={earlierProjects.answered}
+          onFailed={earlierProjects.read}
         />
       ) : null}
       {mainWindow ? (

@@ -326,7 +326,11 @@ impl HubLink {
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
                 FromScreen::AlertRules { rules } => self.published.alert_rules(rules),
                 FromScreen::SshKeyAsks { asks } => self.published.ssh_key_asks(asks),
-                FromScreen::FolderQuestions { questions } => {
+                FromScreen::FolderQuestions {
+                    mut questions,
+                    on_servers,
+                } => {
+                    questions.extend(on_servers);
                     self.published.folder_questions(questions);
                 }
                 FromScreen::RemoteRows { id, rows, account } => {

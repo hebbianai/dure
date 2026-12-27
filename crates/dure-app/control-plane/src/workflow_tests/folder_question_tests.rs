@@ -892,6 +892,71 @@ async fn ran(state: &ServiceState, at_ms: i64) -> Vec<dure_app::ScheduleOccurren
     state.store.schedule_occurrences(None, 10).await.unwrap()
 }
 
+#[tokio::test]
+async fn trusting_a_folder_after_an_automatic_pause_starts_only_the_waiting_run() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let asked = questions(state).await;
+    ran(state, 180_000).await;
+    ran(state, 240_000).await;
+    // Skips use the launcher clock. Put them on the fixture clock.
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE schedule_occurrences SET updated_at_ms = created_at_ms")
+        .execute(&db)
+        .await
+        .unwrap();
+    let due = 240_000 + 600_000;
+    ran(state, due).await;
+    let schedule = || async {
+        state
+            .store
+            .schedule(&run.schedule_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let paused = schedule().await;
+    assert!(!paused.enabled);
+    assert!(paused.auto_pause.is_some());
+    on.given.store(true, Ordering::SeqCst);
+    settle(state, &asked[0], "go_on").await.unwrap();
+    ran(state, due + 60_000).await;
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert_eq!(schedule().await, paused);
+}
+
+async fn check_scheduled_folder_hold(after_ms: i64) {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    ran(state, run.created_at_ms + after_ms).await;
+    let form = schedule_runtime::ScheduleForm::of(&["schedule.progress_v1".into()]);
+    let body = json!({"schemaVersion":1,"idempotencyKey":run.idempotency_key});
+    let shown = schedule_runtime::invoke(state, form, "schedule.inspect", &body)
+        .await
+        .unwrap();
+    assert_eq!(shown["occurrence"]["launchState"], "pending");
+    assert_eq!(shown["occurrence"]["blockedReason"], "folder_trust");
+    assert!(on.launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
+    check_scheduled_folder_hold(600_000).await;
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waiting_over_a_day_still_names_folder_trust() {
+    check_scheduled_folder_hold(2 * 86_400_000).await;
+}
+
 /// The answer may come long after the minute it was due.
 #[tokio::test]
 async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {

@@ -3,7 +3,7 @@
 
 use super::accepted::Said;
 use super::known_hosts;
-use super::route::{saved_alias, saved_host, Local};
+use super::route::{saved_alias, saved_host, ConfigError, Local};
 use super::{ExecResult, SshOptions};
 use crate::{secrets, shell_words};
 use hmux_client::transport::FrameReader as _;
@@ -68,11 +68,11 @@ pub(crate) fn config(
     opts: &SshOptions,
     pins: &[String],
     local: &Local,
-) -> Result<SshExecConfig, String> {
+) -> Result<SshExecConfig, ConfigError> {
     let alias = opts.ssh_config_alias.as_deref();
     let saved = saved_alias(&opts.known_hosts_name, &opts.route_digest);
     let route = SshRoute::for_config_alias(alias, saved, &local.openssh)
-        .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
+        .map_err(|error| ConfigError::Route(format!("remote_hmux_target_invalid: {error}")))?;
     let authentication = authentication(opts)?;
     let endpoint = endpoint(opts);
     let known_types = known_hosts::types_of(pins, || {
@@ -102,7 +102,7 @@ fn endpoint(opts: &SshOptions) -> SshEndpoint {
     }
 }
 
-fn authentication(opts: &SshOptions) -> Result<SshAuthentication, String> {
+fn authentication(opts: &SshOptions) -> Result<SshAuthentication, ConfigError> {
     let named = opts.key_path.as_deref().map(str::trim);
     let named = named.filter(|path| !path.is_empty());
     match opts.auth.as_deref().unwrap_or("auto") {
@@ -110,21 +110,23 @@ fn authentication(opts: &SshOptions) -> Result<SshAuthentication, String> {
             if let Some(password) = &opts.password {
                 return Ok(SshAuthentication::Password(password.clone()));
             }
-            let secret_id = opts.secret_id.as_deref().ok_or_else(|| {
-                "remote_hmux_password_unavailable: no credential reference is configured"
-                    .to_string()
-            })?;
+            let unavailable = |reason: &str| {
+                ConfigError::Password(format!("remote_hmux_password_unavailable: {reason}"))
+            };
+            let secret_id = opts
+                .secret_id
+                .as_deref()
+                .ok_or_else(|| unavailable("no credential reference is configured"))?;
             let password = secrets::get_ssh_secret(secret_id)
-                .map_err(|error| format!("remote_hmux_password_unavailable: {error}"))?
-                .ok_or_else(|| {
-                    "remote_hmux_password_unavailable: the stored SSH password is missing"
-                        .to_string()
-                })?;
+                .map_err(|error| unavailable(&error))?
+                .ok_or_else(|| unavailable("the stored SSH password is missing"))?;
             Ok(SshAuthentication::Password(password))
         }
         "key" => Ok(SshAuthentication::PrivateKey {
             openssh_pem: read_key_file(named.ok_or_else(|| {
-                "remote_hmux_key_unavailable: no private key path is configured".to_string()
+                ConfigError::KeyFile(
+                    "remote_hmux_key_unavailable: no private key path is configured".into(),
+                )
             })?)?,
             passphrase: None,
         }),
@@ -132,7 +134,9 @@ fn authentication(opts: &SshOptions) -> Result<SshAuthentication, String> {
             let named = named.map(read_key_file).transpose()?;
             Ok(automatic_login(named, &default_private_keys()))
         }
-        _ => Err("remote_hmux_auth_invalid: unsupported SSH authentication mode".into()),
+        _ => Err(ConfigError::Invalid(
+            "remote_hmux_auth_invalid: unsupported SSH authentication mode".into(),
+        )),
     }
 }
 
@@ -147,9 +151,11 @@ fn automatic_login(named: Option<String>, usual: &[PathBuf]) -> SshAuthenticatio
     }
 }
 
-fn read_key_file(path: &str) -> Result<String, String> {
+fn read_key_file(path: &str) -> Result<String, ConfigError> {
     fs::read_to_string(expand_path(path)).map_err(|error| {
-        format!("remote_hmux_key_unavailable: could not read private key: {error}")
+        ConfigError::KeyFile(format!(
+            "remote_hmux_key_unavailable: could not read private key: {error}"
+        ))
     })
 }
 
@@ -258,7 +264,7 @@ fn config_for(opts: &SshOptions) -> Result<SshExecConfig, String> {
             trusted
         }
     };
-    config(opts, &trusted, &local)
+    config(opts, &trusted, &local).map_err(Into::into)
 }
 
 fn connected<T>(
@@ -357,7 +363,7 @@ pub(super) fn run_with(
 /// [`config_for`] with the client `local` instead of the person's own.
 #[cfg(all(test, unix))]
 pub(super) fn config_from(opts: &SshOptions, local: &Local) -> Result<SshExecConfig, String> {
-    config(opts, &trusted_pins(opts, local)?, local)
+    config(opts, &trusted_pins(opts, local)?, local).map_err(Into::into)
 }
 
 /// One command with that client.

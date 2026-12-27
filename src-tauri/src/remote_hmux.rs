@@ -47,7 +47,7 @@ use crate::hmux_input_contract::{
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
 use crate::ssh::known_hosts;
-use crate::ssh::route::{saved_alias, Local as SshLocal};
+use crate::ssh::route::{saved_alias, ConfigError, Local as SshLocal};
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1000,7 +1000,7 @@ pub(crate) fn hub_remote_file_diff(
 pub(crate) fn hub_remote_gateway_config(
     host: &dure_phone_hub::layout::RemoteHost,
     writable: bool,
-) -> Result<SshExecConfig, String> {
+) -> Result<SshExecConfig, ConfigError> {
     let config = hub_config(host)?;
     Ok(if writable {
         config.with_controller_gateway()
@@ -1010,8 +1010,8 @@ pub(crate) fn hub_remote_gateway_config(
 }
 
 /// What this app's phone hub opens on `host` for a phone ([`hub_config_from`]).
-fn hub_config(host: &dure_phone_hub::layout::RemoteHost) -> Result<SshExecConfig, String> {
-    hub_config_from(&hub_remote_target(host)?, &SshLocal::of_user())
+fn hub_config(host: &dure_phone_hub::layout::RemoteHost) -> Result<SshExecConfig, ConfigError> {
+    hub_config_from(&hub_target(host)?, &SshLocal::of_user())
 }
 
 /// What this app's phone hub opens on `target` for a phone, with the OpenSSH
@@ -1023,18 +1023,24 @@ fn hub_config(host: &dure_phone_hub::layout::RemoteHost) -> Result<SshExecConfig
 pub(crate) fn hub_config_from(
     target: &RemoteHmuxTargetRequest,
     local: &SshLocal,
-) -> Result<SshExecConfig, String> {
+) -> Result<SshExecConfig, ConfigError> {
     Ok(build_config_from(target, local)?.opened_for(GatewayLogin::Phone))
 }
 
 pub(crate) fn hub_remote_target(
     host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
+    hub_target(host).map_err(Into::into)
+}
+
+fn hub_target(
+    host: &dure_phone_hub::layout::RemoteHost,
+) -> Result<RemoteHmuxTargetRequest, ConfigError> {
     let Some(ssh) = &host.ssh else {
-        return Err(format!(
+        return Err(ConfigError::Route(format!(
             "This computer has no SSH address for {}",
             host.name
-        ));
+        )));
     };
     let endpoint = SshEndpoint {
         host: ssh.host.clone(),
@@ -1996,6 +2002,7 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
             ssh_config_alias.as_deref(),
             saved_alias(&known_hosts_name, &route_digest),
         )
+        .map_err(String::from)
     })
     .await
     .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
@@ -2074,15 +2081,15 @@ fn remote_departure_preserve_reason(error: &str) -> &'static str {
 }
 
 pub(crate) fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, String> {
-    build_config_from(request, &SshLocal::of_user())
+    build_config_from(request, &SshLocal::of_user()).map_err(Into::into)
 }
 
 /// [`build_config`] with the OpenSSH client `local` trusts and follows.
 pub(crate) fn build_config_from(
     request: &RemoteHmuxTargetRequest,
     local: &SshLocal,
-) -> Result<SshExecConfig, String> {
-    request.validate()?;
+) -> Result<SshExecConfig, ConfigError> {
+    request.validate().map_err(ConfigError::Invalid)?;
     let options = request.ssh_options();
     ssh::command::config(&options, &options.host_key_fingerprints, local)
 }

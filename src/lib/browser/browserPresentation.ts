@@ -18,7 +18,11 @@ import { isRecord } from "@/lib/payloadGuards";
 import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { dockPanelParameters } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { openOrFocusPanel } from "@/lib/workspace/dock/openOrFocusPanel";
+import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
+import {
+	type OpenOrFocusPanelOptions,
+	openOrFocusPanel,
+} from "@/lib/workspace/dock/openOrFocusPanel";
 import { createPaneId } from "@/lib/workspace/pane/paneIdentity";
 import { spaceWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
@@ -102,7 +106,25 @@ interface Dependencies {
 	client: typeof createDureBrowserClient;
 	dockview(spaceId: string): DockviewApi | undefined;
 	mountSpace(spaceId: string): Promise<DockviewApi | undefined>;
-	open: typeof openOrFocusPanel;
+	open(options: OpenOrFocusPanelOptions, spaceId: string): void;
+}
+
+/** Opens the page and saves the Space's layout at once: an agent's page mostly
+ * opens in a Space that is not in front, and only the one in front saves its
+ * own changes. */
+export function openAndSaveBrowserPage(
+	options: OpenOrFocusPanelOptions,
+	spaceId: string,
+): void {
+	commitExplicitDockviewMutation({
+		desktopId: spaceId,
+		api: options.api,
+		mutate: () => openOrFocusPanel(options),
+		targetChangedError: () =>
+			Object.assign(new Error("The Space's mounted workspace has changed."), {
+				code: "browser_presentation_workspace_changed",
+			}),
+	});
 }
 
 const dependencies: Dependencies = {
@@ -123,7 +145,7 @@ const dependencies: Dependencies = {
 	client: createDureBrowserClient,
 	dockview: getDockview,
 	mountSpace: (spaceId) => mountSpace(spaceId),
-	open: openOrFocusPanel,
+	open: openAndSaveBrowserPage,
 };
 
 /** Show an existing Host page. This transaction owns only pane presentation;
@@ -211,14 +233,17 @@ export async function presentBrowserPage(
 			followCurrent: false,
 		},
 	};
-	runtime.open({
-		api,
-		panelId,
-		component: "browser",
-		title: t("workspace.paneKind.browser"),
-		params: existing ? params : { ...params, browserPurpose: "resource" },
-		onExisting: (panel) => panel.api.updateParameters(params),
-	});
+	runtime.open(
+		{
+			api,
+			panelId,
+			component: "browser",
+			title: t("workspace.paneKind.browser"),
+			params: existing ? params : { ...params, browserPurpose: "resource" },
+			onExisting: (panel) => panel.api.updateParameters(params),
+		},
+		request.spaceId,
+	);
 	return {
 		state: "requested" as const,
 		spaceId: request.spaceId,
