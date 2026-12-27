@@ -5,12 +5,11 @@ import AppKit
 import Darwin
 
 let sessions = 3
-/// Known only to the window that started it; it ends by itself after an hour.
-var todaySession: pid_t = 0
 let labels = (1...sessions).map { "io.hebbian.ade.permission-test.session-\($0)" }
 let home = FileManager.default.homeDirectoryForCurrentUser
 let folder = home.appendingPathComponent("Library/Application Support/Dure permission test")
 let results = folder.appendingPathComponent("results.txt")
+let todayProcess = folder.appendingPathComponent("today.pid")
 let app = Bundle.main.bundleURL
 let program = app.appendingPathComponent("Contents/Resources/Dure.app/Contents/MacOS/Dure")
 let today = app.appendingPathComponent("Contents/Resources/session-today")
@@ -104,7 +103,7 @@ final class Window: NSObject, NSApplicationDelegate {
 		var child: pid_t = 0
 		var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(today.path), nil]
 		let failed = posix_spawn(&child, today.path, nil, &attributes, &arguments, [nil])
-		if failed == 0 { todaySession = child }
+		if failed == 0 { try? "\(child)".write(to: todayProcess, atomically: true, encoding: .utf8) }
 		note(failed == 0 ? "started one session as Dure does today" : "the session as of today did not start (\(failed))")
 	}
 
@@ -132,9 +131,17 @@ final class Window: NSObject, NSApplicationDelegate {
 		NSPasteboard.general.setString(shown, forType: .string)
 	}
 
+	/// Ends the process this test recorded, and only while it still is that program.
+	func endTodaysSession() {
+		guard let text = try? String(contentsOf: todayProcess, encoding: .utf8), let process = pid_t(text), process > 1 else { return }
+		var path = [CChar](repeating: 0, count: 4096)
+		guard proc_pidpath(process, &path, UInt32(path.count)) > 0, String(cString: path).hasSuffix("/session-today") else { return }
+		kill(process, SIGTERM)
+	}
+
 	@objc func cleanUp() {
 		for label in labels { run("/bin/launchctl", ["bootout", "gui/\(getuid())/\(label)"]) }
-		if todaySession > 0 { kill(todaySession, SIGTERM) }
+		endTodaysSession()
 		let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 		// Otherwise macOS could open this copy when something asks for Dure.
 		for place in [app, folder.appendingPathComponent("replaced.app")] {
