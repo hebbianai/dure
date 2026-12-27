@@ -255,8 +255,8 @@ function StructuredAgentViewContent({
 					: {}),
 				manageAccounts: () => setAccountsOpen(true),
 				...(presentation.recovery.answered ? { answered: true } : {}),
-				...(presentation.recovery.limitedModel
-					? { limitedModel: presentation.recovery.limitedModel }
+				...(presentation.recovery.limit
+					? { limit: presentation.recovery.limit }
 					: {}),
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }

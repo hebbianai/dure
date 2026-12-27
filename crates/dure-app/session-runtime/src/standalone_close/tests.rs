@@ -6,7 +6,7 @@ mod native;
 
 async fn fixture() -> (tempfile::TempDir, PathBuf, SqliteDomainStore) {
     let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(temporary.path()).unwrap();
     let store = SqliteDomainStore::open(root.join("application-state.sqlite3"))
         .await
         .unwrap();
@@ -29,15 +29,8 @@ async fn close_absent(store: SqliteDomainStore, root: PathBuf) -> StandaloneClos
 #[tokio::test]
 async fn absent_standalone_close_replays_with_an_explicit_reopened_store() {
     let (_temporary, root, store) = fixture().await;
-    let mut directory = tempfile::Builder::new();
-    directory.prefix("discovery-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        directory.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let discovery = directory.tempdir_in(&root).unwrap();
-    let path = discovery.path().to_path_buf();
+    let path = root.join("discovery");
+    hmux_local_platform::private_storage::create_directory(&path).unwrap();
     assert_eq!(
         close_absent(store, path.clone()).await,
         StandaloneCloseOutcome::AlreadyExited

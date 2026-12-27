@@ -65,7 +65,7 @@ describe("where a view can open", () => {
 
 	it("folds Automations in Basic and keeps the views without a tier", () => {
 		expect(railViewOpens(view("automations"), { ...pro, mode: "basic" })).toBe(false);
-		expect(railViewOpens(view("ssh"), { ...pro, mode: "basic" })).toBe(true);
+		expect(railViewOpens(view("files"), { ...pro, mode: "basic" })).toBe(true);
 		expect(railViewOpens(view("automations"), pro)).toBe(true);
 	});
 
@@ -95,31 +95,46 @@ describe("where a view can open", () => {
 
 describe("withRailViewMark", () => {
 	it("marks one view and keeps the others", () => {
-		expect(withRailViewMark({ ssh: "shown" }, "work", "hidden")).toEqual({
-			ssh: "shown",
+		expect(withRailViewMark({ files: "shown" }, "work", "hidden")).toEqual({
+			files: "shown",
 			work: "hidden",
 		});
 	});
 });
 
 describe("normalizeRailViewMarks", () => {
-	it("drops legacy auto-shown marks before the explicit rail version while preserving hidden marks", () => {
+	it("drops legacy auto-shown marks before the explicit rail version and strips retired ssh/recovery/extension marks", () => {
 		expect(
 			normalizeRailViewMarks(
-				{ work: "shown", spaces: "shown", ssh: "hidden", recovery: "shown" },
+				{
+					work: "shown",
+					spaces: "shown",
+					files: "hidden",
+					ssh: "hidden",
+					recovery: "hidden",
+					extension: "hidden",
+				},
 				undefined,
 			),
-		).toEqual({ ssh: "hidden" });
+		).toEqual({ files: "hidden" });
 		expect(normalizeRailViewMarks(undefined, undefined)).toEqual({});
 	});
 
-	it("keeps explicit shown and hidden marks at the explicit version and drops invalid values", () => {
+	it("keeps explicit shown and hidden marks at the explicit version and drops retired or invalid entries", () => {
 		expect(
 			normalizeRailViewMarks(
-				{ ssh: "hidden", spaces: "shown", work: "pinned", files: 1 },
+				{
+					files: "hidden",
+					spaces: "shown",
+					ssh: "shown",
+					recovery: "shown",
+					extension: "shown",
+					work: "pinned",
+					github: 1,
+				},
 				RAIL_VIEWS_EXPLICIT_VERSION,
 			),
-		).toEqual({ ssh: "hidden", spaces: "shown" });
+		).toEqual({ files: "hidden", spaces: "shown" });
 		expect(
 			normalizeRailViewMarks(["ssh"], RAIL_VIEWS_EXPLICIT_VERSION),
 		).toEqual({});

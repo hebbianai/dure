@@ -4,7 +4,7 @@
 //! says so, and once the script runs out it repeats its last answer.
 
 use super::*;
-use crate::host::remote_box_tests::{REMOTE_BOX, remote_account, rows_of};
+use crate::host::remote_box_fixtures::{REMOTE_BOX, remote_account, rows_of};
 use crate::layout::SshAccess;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};

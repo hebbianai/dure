@@ -369,6 +369,26 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(open).toHaveBeenCalledTimes(1);
 	});
 
+	it("switches the account of an agent a limit stopped, where a computer offers that", () => {
+		const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+		const { card } = draw(chatAgent(), limit);
+		if (!card) throw new Error("no card");
+		const run = vi.fn();
+		const labels = (switchAccount?: () => (() => void) | undefined) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, retryTurn, switchAccount });
+			expect(node?.classList).toContain("talk-ask--limit");
+			return [...(node?.querySelectorAll("button") ?? [])];
+		};
+		const buttons = labels(() => run);
+		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("talk.openChat")]);
+		open.mockClear();
+		buttons[0]?.click();
+		expect(run).toHaveBeenCalledOnce();
+		expect(open).not.toHaveBeenCalled();
+		// An older computer, or one that is away, offers no switch.
+		expect(labels(() => undefined).map((each) => each.textContent)).toEqual([t("talk.openChat")]);
+	});
+
 	it("adds Dure's own words on a cloud's failure", () => {
 		const detail = { key: "work.cloud.signIn", vars: { name: "Codex Cloud", provider: "Codex", version: "1" } };
 		const { says } = draw(chatAgent(), { ...lost, copy: "agents.chat.turnFailure.providerError", detail, recoveries: [] });

@@ -20,7 +20,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use tauri::ipc::{CommandArg, CommandItem, InvokeBody, InvokeError, Response};
-use tauri::{Manager, Runtime, State, WebviewWindow};
+use tauri::{Manager, Runtime, State, WebviewWindow, Window, WindowEvent};
 
 use crate::hmux::wire::retirement::{
     preserved_receipt, project_receipt, PaneAttachmentStatus, PaneDepartureReceipt,
@@ -403,6 +403,24 @@ impl Default for WindowsHmuxState {
             pages_ended: Mutex::new(HashMap::new()),
             pending_standalone: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+/// Keeps the terminals that the app's windows attach, until they detach them
+/// or close.
+pub(crate) fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder
+        .manage(Arc::new(WindowsHmuxState::default()))
+        .on_window_event(end_closed_window)
+}
+
+/// A window that closes need not detach its terminals first. One left attached
+/// would hold the terminal at that window's size in every other window.
+fn end_closed_window<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Destroyed) {
+        window
+            .state::<Arc<WindowsHmuxState>>()
+            .end_page(window.label());
     }
 }
 
@@ -1865,6 +1883,21 @@ mod tests {
         assert_eq!(state.pages_ended("main"), asked.pages_ended + 1);
         let next_page = state.asking_page("main", "page-2".to_string());
         assert_eq!(next_page.pages_ended, asked.pages_ended + 1);
+    }
+
+    #[test]
+    fn a_window_that_closes_ends_what_its_page_attached() {
+        use crate::full_window::test_support;
+        let app = test_support::app(configure(tauri::test::mock_builder()));
+        let torn_out = test_support::window(&app, "win-1-0");
+        let torn_out = torn_out.as_ref().window();
+        let state = app.state::<Arc<WindowsHmuxState>>();
+
+        end_closed_window(&torn_out, &WindowEvent::Focused(false));
+        assert_eq!(state.pages_ended("win-1-0"), 0);
+        end_closed_window(&torn_out, &WindowEvent::Destroyed);
+        assert_eq!(state.pages_ended("win-1-0"), 1);
+        assert_eq!(state.pages_ended("main"), 0);
     }
 
     #[test]
