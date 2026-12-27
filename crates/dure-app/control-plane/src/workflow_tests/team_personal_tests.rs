@@ -12,6 +12,61 @@ use super::*;
 
 const TEAM: &str = "team.v1";
 
+/// Neither a running provider on its own nor this process's claim on its
+/// own means that a reply can still arrive. Reading never settles the row.
+pub(super) async fn check_prepared_wait(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+    id: &dure_app::AgentClientMessageIdV1,
+    read: impl AsyncFn() -> Value,
+) {
+    let runtimes = &state.agent_conversation_runtimes;
+    let commands = runtimes.resolve(binding).unwrap();
+    let session = &binding.interaction_session_id;
+    assert!(runtimes.retire(session, &binding.runtime).unwrap());
+    let retired = read().await;
+    runtimes.register(binding.clone(), commands).unwrap();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let original: String = sqlx::query_scalar(
+        "SELECT provider_receipt_json FROM agent_turn_effects
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
+    )
+    .bind(session.as_str())
+    .bind(id.as_str())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let change = async |receipt: &str| {
+        let changed = sqlx::query(
+            "UPDATE agent_turn_effects SET provider_receipt_json = ?3
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
+        )
+        .bind(session.as_str())
+        .bind(id.as_str())
+        .bind(receipt)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    };
+    change(r#"{"owner":"earlier"}"#).await;
+    let abandoned = read().await;
+    change(&original).await;
+    let running = read().await;
+    assert_eq!(
+        [retired, abandoned, running],
+        [
+            json!("delivery.unconfirmed"),
+            json!("delivery.unconfirmed"),
+            json!("delivery.waiting")
+        ]
+    );
+}
+
 /// One request over the backend wire, as a client sends it.
 pub(super) async fn request(
     state: &ServiceState,
@@ -128,6 +183,7 @@ pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
         client_id: client(id),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

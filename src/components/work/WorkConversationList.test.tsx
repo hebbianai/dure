@@ -9,10 +9,12 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { restingText } from "@/lib/agents/restingWords";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -25,6 +27,11 @@ const listed = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
 	resume: vi.fn(() => Promise.resolve()),
 	needs: new Map<string, NeedsPerson>(),
+	stopped: new Set<string>(),
+}));
+vi.mock("@/lib/work/workTurnReads", async (original) => ({
+	...(await original<typeof import("@/lib/work/workTurnReads")>()),
+	turnWasStopped: (key: string) => listed.stopped.has(key),
 }));
 vi.mock("@/components/agents/useNeedsPerson", () => ({ useNeedsPerson: () => listed.needs }));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: listed.resume }));
@@ -46,6 +53,7 @@ afterEach(() => {
 	useAgentAttention.setState({ displayStates: {}, recoveryLimits: {}, recoveryWaits: {}, switchingAccount: {} });
 	useStore.setState({ accounts: [] });
 	listed.needs.clear();
+	listed.stopped.clear();
 });
 
 /** A row's button, by the words it shows. */
@@ -145,7 +153,17 @@ describe("the account on a Work row (#3901)", () => {
 
 	it("names it by its label at its usage limit: in the accent when the limit stopped it, quietly while it waits for the reset", () => {
 		listed.rows = [onWork("stopped", "error"), onWork("waits", "error")];
-		useAgentAttention.setState({ recoveryLimits: { stopped: RESET }, recoveryWaits: { waits: RESET } });
+		useAgentAttention.setState({
+			recoveryLimits: {
+				stopped: {
+					agentId: "stopped",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: RESET,
+				},
+			},
+			recoveryWaits: { waits: RESET },
+		});
 		render(<WorkConversationList />);
 		expect(account("stopped")?.textContent).toBe("Work");
 		expect(named("stopped").textContent).toContain(`Work · ${agentRecoveryText({ limitResetsAtMs: RESET })}`);
@@ -336,6 +354,30 @@ describe("a Work row whose agent works (#2651)", () => {
 		});
 	}
 
+	it("shows a working dot during manual compaction without starting a turn", () => {
+		runsHere(["manual"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-manual"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-manual": { ...runtime, activity: "waiting", compactingSinceUnixMs: Date.now() },
+		} });
+		listed.rows = [agentRow("manual", 0, "waiting")];
+		render(<WorkConversationList />);
+		expect(words("manual")).toBe(t("common.compacting"));
+		expect(screen.getByText("manual").closest("button")?.querySelector("[data-agent-tone]")?.getAttribute("data-agent-tone")).toBe("live");
+		expect(useAgentAttention.getState().displayStates.manual).toBe("waiting");
+	});
+
+	it("dates the working row from this compaction", () => {
+		runsHere(["busy"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-busy"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-busy": { ...runtime, compactingSinceUnixMs: Date.now() - 2 * MINUTE },
+		} });
+		listed.rows = [agentRow("busy", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(`${t("common.compacting")} · ${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says so in place of its newest words, with how long the person's message waits", () => {
 		runsHere(["busy"], 3 * MINUTE);
 		listed.rows = [{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(12 * MINUTE + 5_000) } as DirectConversation }];
@@ -361,16 +403,58 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("wrote")).toBe(`${t("agents.progress.unconfirmed")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
-	it("keeps the newest words while they wait for the person, at rest, and for any wait", () => {
-		runsHere(["unread", "rests", "approval", "failed"], 3 * MINUTE);
+	it("keeps the newest words while they wait for the person, at rest, and for a wait its mark names", () => {
+		runsHere(["unread", "rests", "approval"], 3 * MINUTE);
 		listed.rows = [
 			agentRow("unread", 1, "working"),
 			agentRow("rests", 0, "waiting"),
 			agentRow("approval", 0, "blocked"),
-			agentRow("failed", 0, "error"),
 		];
 		render(<WorkConversationList />);
-		for (const key of ["unread", "rests", "approval", "failed"]) expect(words(key)).toBe(`${key} says`);
+		for (const key of ["unread", "rests", "approval"]) expect(words(key)).toBe(`${key} says`);
+	});
+
+	it("says why its agent stopped, or when it continues, until it works again (#4550)", () => {
+		const now = Date.now();
+		runsHere(["failed", "limited", "continues", "moves", "asks"], 3 * MINUTE);
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				Object.entries(sessions).map(([id, runtime]) => [id, { ...runtime, attention: "error", attentionSinceUnixMs: now }]),
+			) as typeof sessions,
+		}));
+		listed.rows = [
+			agentRow("failed", 1, "error"),
+			agentRow("limited", 0, "error"),
+			agentRow("continues", 0, "waiting"),
+			agentRow("moves", 0, "connecting"),
+			agentRow("asks", 0, "error"),
+		];
+		listed.rows = listed.rows.map((each) =>
+			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
+		);
+		useAgentAttention.setState({
+			recoveryLimits: {
+				limited: {
+					agentId: "limited",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: now + 60 * MINUTE,
+				},
+			},
+			recoveryWaits: { continues: now + 60 * MINUTE },
+			switchingAccount: { moves: true },
+		});
+		// Whatever was read of its last turn, what its agent does now comes first.
+		listed.stopped.add("limited").add("continues").add("moves");
+		render(<WorkConversationList />);
+		const resets = clockTimeLabel(now + 60 * MINUTE, currentLang(), now);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limited")).toBe(t("agents.row.limitReached", { time: resets }));
+		expect(words("continues")).toBe(t("agents.row.continuesAt", { time: resets }));
+		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
+		expect(words("asks")).toBe("asks says");
+		act(() => useAgentAttention.setState((state) => ({ displayStates: { ...state.displayStates, failed: "waiting" } })));
+		expect(words("failed")).toBe("failed says");
 	});
 
 	it("keeps them for an agent this app doesn't run", () => {
@@ -441,6 +525,46 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("rests")).toBe(t("work.conversations.restingMessageWaits"));
 		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
+	});
+
+	it("says why an agent whose last turn was stopped stays, awake or at rest (#4436)", () => {
+		const received = { ...mine, messagesReceived: true as const };
+		rows([
+			["idle", "waiting", 0, received],
+			["rests", "exited", 0, received],
+		]);
+		useAgentAttention.setState({ restingSince: { rests: 5 } });
+		listed.stopped.add("idle").add("rests");
+		render(<WorkConversationList />);
+		expect(words("idle")).toBe(t("work.conversations.stopped"));
+		expect(words("rests")).toBe(t("work.conversations.stopped"));
+		expect(said("rests")).toContain(restingText(5, Date.now()));
+		// Nothing failed: its mark is a resting one's.
+		expect(screen.getByText("rests").closest("li")?.querySelector("[data-agent-tone]")).toBeNull();
+	});
+
+	it("says that the turn failed for one put to rest after it, and still offers Resume (#4550)", () => {
+		rows([["failed", "exited", 0, {}], ["rests", "exited", 0, {}]]);
+		useAgentAttention.setState({ restingSince: { failed: 5, rests: 5 }, restingAfterFailure: { failed: true } });
+		render(<WorkConversationList />);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("rests")).toBe("rests says");
+		const failedRow = screen.getByText("failed").closest("li");
+		expect(failedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		expect(dotTone("rests")).toBeUndefined();
+		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(2);
+	});
+
+	it("says only that it isn't running once its agent received the message (#4436)", () => {
+		const received = { ...mine, messagesReceived: true as const };
+		rows([
+			["ended", "exited", 0, received],
+			["crashed", "exited", 0, received],
+		]);
+		listed.needs.set("crashed", { reason: "unexpected_exit" });
+		render(<WorkConversationList />);
+		expect(words("ended")).toBe(t("work.conversations.notRunning"));
+		expect(words("crashed")).toBe(t("agents.row.unexpectedExit"));
 	});
 
 	it("keeps authorship but drops the wait after a queue withdrawal", () => {
@@ -721,6 +845,22 @@ describe("memoized Work row day rollover and language changes", () => {
 			vi.useRealTimers();
 			setLang(previousLang);
 			useStore.setState({ language: previousStoreLang });
+		}
+	});
+});
+
+describe("WorkConversationList empty state", () => {
+	it("shows clear empty-list copy that does not assume the user already has a project", () => {
+		const previousLang = currentLang();
+		setLang("en");
+		listed.rows = [];
+		try {
+			render(<WorkConversationList />);
+			const empty = screen.getByText("No agents yet. Agents you start appear here.");
+			expect(empty).toBeTruthy();
+			expect(empty.textContent).not.toContain("in any project");
+		} finally {
+			setLang(previousLang);
 		}
 	});
 });

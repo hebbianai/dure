@@ -96,7 +96,7 @@ fn failure(code: &str) -> CommandError {
 fn unconfirmed() -> CommandError {
     // Claude queues each send separately even when its receipt is lost.
     CommandError::new(
-        "agent_conversation_turn_unconfirmed",
+        AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
         "Claude did not confirm delivery. Check Claude before sending again.",
     )
 }
@@ -285,7 +285,7 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
         let mut monitor = Monitor::new(journal, context.cwd, Forge::on_path(), &binding);
-        monitor.restore().await.map_err(|_| unavailable())?;
+        monitor.restore(&binding).await.map_err(|_| unavailable())?;
         let commands = ClaudeCloud {
             profiles: self.credential_profiles.clone(),
             first_message,
@@ -294,8 +294,12 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         };
         self.host
             .runtime_registry
-            .register(binding.clone(), Arc::new(commands))
-            .map_err(|_| conflict())?;
+            .register_attached(&self.conversation_service, &binding, Arc::new(commands))
+            .await
+            .map_err(|error| match error {
+                crate::agent_conversation_api::AgentConversationApiErrorV1::Conflict => conflict(),
+                _ => unavailable(),
+            })?;
         Ok(binding)
     }
 
@@ -388,6 +392,7 @@ impl ClaudeCloud {
         &self,
         binding: &AgentInteractionBindingV1,
         intent: &AgentStartTurnIntentV1,
+        starting: bool,
     ) -> Result<Value, CommandError> {
         let mut monitor = self.monitor.lock().await;
         let _sending = monitor.gate.clone().lock_owned().await;
@@ -419,6 +424,9 @@ impl ClaudeCloud {
             }
             Some(id) if cli::valid_session(id) => {
                 let watch = monitor.before_followup().await?;
+                if starting {
+                    monitor.watching(intent, &watch).await?;
+                }
                 cli::send(command, id, &intent.input).await?;
                 (id.to_owned(), watch, "queued")
             }
@@ -440,9 +448,12 @@ impl AgentProviderCommands for ClaudeCloud {
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(self.deliver(binding, intent))
+        Box::pin(self.deliver(binding, intent, true))
     }
     fn steers(&self) -> bool {
+        true
+    }
+    fn queues_steers(&self) -> bool {
         true
     }
     fn steer_turn<'a>(
@@ -450,7 +461,7 @@ impl AgentProviderCommands for ClaudeCloud {
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(self.deliver(binding, intent))
+        Box::pin(self.deliver(binding, intent, false))
     }
     fn answer_pending<'a>(
         &'a self,

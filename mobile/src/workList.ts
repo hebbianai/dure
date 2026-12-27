@@ -19,6 +19,7 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
+	readerMessageUnanswered,
 	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
@@ -34,9 +35,10 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
-import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
+import type { AgentNow } from "@/lib/work/agentNow";
+import { type RowAgentAway, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
-import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
+import { needsPersonOnWork, unansweredBy } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, quietSince, type WorkFinishFacts } from "@/lib/work/finishedAgents";
 import { changeRow, leadsFirst, noChoices, organizeWorkRows, rowChoices, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
@@ -58,10 +60,11 @@ import {
 
 export const FINISHED_GROUP = "finished";
 
-/** The phone only moves live (including resting) rows with a confirmed
- * turn. Ended and unlisted agents keep their existing places. A worker's
- * deadline will also reconsider its lead, even through nested teams. */
-export function quietWorkRows<R extends WorkConversationRow>(
+/** The rows that stand under Finished, by the desktop's rule: agents that
+ * ended or were removed at once, and live (including resting) ones with a
+ * confirmed turn from their deadline on. A worker's deadline will also
+ * reconsider its lead, even through nested teams. */
+export function finishedWorkRows<R extends WorkConversationRow>(
 	rows: readonly R[],
 	choices: WorkListChoices,
 	states: Readonly<Record<string, AgentDisplayState | undefined>>,
@@ -72,12 +75,11 @@ export function quietWorkRows<R extends WorkConversationRow>(
 	const active = collectActiveLeadKeys(rows, choices, states, facts);
 	const afterDeadlines = { ...facts, nowMs: Infinity };
 	for (const row of rows) {
-		const at = quietAt(row);
-		if (!Number.isFinite(at) || facts.turns.get(row.key) !== true) continue;
 		// Check all the same exclusions before arming a future deadline.
 		if (!isFinishedWorkRow(row, choices, states, active, afterDeadlines)) continue;
+		const at = row.agent?.session === "live" ? quietAt(row) : facts.nowMs;
 		if (at <= facts.nowMs) finished.push(row);
-		else if (nextFinish === undefined || at < nextFinish) nextFinish = at;
+		else if (at < (nextFinish ?? Infinity)) nextFinish = at;
 	}
 	return { finished, nextFinish };
 }
@@ -114,6 +116,9 @@ export interface WorkItem {
 	/** Something waits for the person: words not read, a question with no
 	 * answer, or a wait only they can end. */
 	readonly waits: boolean;
+	/** Its agent's last turn was stopped before it was done, as its computer
+	 * read it: why the row still stands here. */
+	readonly stopped?: boolean;
 	/** When its newest word came, else when its agent was last active. */
 	readonly atMs?: number;
 	readonly pinned: boolean;
@@ -211,7 +216,7 @@ function workList(
 	}
 	const projectOfAgent = new Map<string, string>();
 	const talked = recentList(said);
-	const messageWaits = messageWaitsOn(talked.map((talk) => talk.row));
+	const unanswered = unansweredBy(talked.map((talk) => talk.row));
 	const agents = listed.map(({ view, id, profile }): WorkAgent => {
 		const manager = managerNodeOf(view);
 		const lead = manager === undefined ? undefined : localLead.get(agentKey(profile, manager)) ?? anyLead.get(manager);
@@ -225,7 +230,7 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === agentKey(profile, id) ? {} : { lead }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
+			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, unanswered.has(id)),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			...(view.restingSinceMs === undefined ? {} : { restingSince: view.restingSinceMs }),
@@ -275,13 +280,17 @@ function workList(
 		const talk = direct && talks.get(direct.key);
 		// A lifecycle alone can look idle. A request for a lead and a
 		// recovering error also wear a waiting mark on the phone.
-		const at = view?.settledAtMs;
-		if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
-			moment(at) && at > 0 && at === quietSince(row) &&
-			!view.need && !view.asksLead && !view.switchingAccount && !view.heldPrompts && !view.terminalDialog &&
+		const at = view?.settledAtMs ?? view?.stoppedAtMs;
+		let stopped = false;
+		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog)) {
+			settled.set(row.key, false);
+		} else if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
+			moment(at) && at > 0 && at === quietSince(row) && !view.need &&
 			(view.displayState === "waiting" || view.restingSinceMs !== undefined) && workRowState(view) === "waiting") {
 			states[agent.id] = "waiting";
-			settled.set(row.key, true);
+			settled.set(row.key, view.settledAtMs !== undefined);
+			// Words that wait for the person come before why the row stays.
+			stopped = view.settledAtMs === undefined && !row.waits && !rowChoices(row, choices).markedUnread;
 		}
 		if (view) shown.add(view.row.key);
 		// Two conversations with one agent, from two computers, keep a row
@@ -290,7 +299,7 @@ function workList(
 		keys.add(key);
 		itemOf.set(
 			row,
-			item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs),
+			{ ...item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs), ...(stopped ? { stopped } : {}) },
 		);
 	}
 	const items = (group: readonly WorkRow[]) => group.flatMap((row) => itemOf.get(row) ?? []);
@@ -301,13 +310,11 @@ function workList(
 		const name = row.agent?.view.projectName ?? (talkedTo === undefined ? undefined : projectOfAgent.get(talkedTo));
 		return name ? { id: name, name } : undefined;
 	};
-	const { finished, nextFinish } = settled.size
-		? quietWorkRows(list.rows, choices, states, { nowMs: now, turns: settled })
-		: { finished: [], nextFinish: undefined };
-	const quiet = new Set(finished);
-	const organized = organizeWorkRows(quiet.size ? {
-		rows: list.rows.filter((row) => !quiet.has(row)),
-		every: list.every.filter((row) => !quiet.has(row)),
+	const { finished, nextFinish } = finishedWorkRows(list.rows, choices, states, { nowMs: now, turns: settled });
+	const folded = new Set(finished);
+	const organized = organizeWorkRows(folded.size ? {
+		rows: list.rows.filter((row) => !folded.has(row)),
+		every: list.every.filter((row) => !folded.has(row)),
 	} : list, choices, projectOf);
 	for (const row of organized.hidden) itemOf.delete(row);
 	if (finished.length) organized.groups.push({ key: FINISHED_GROUP, section: false, ...leadsFirst(finished) });
@@ -388,7 +395,7 @@ export function workRowState(view: HomeRow): AgentDisplayState {
  * agent no listing names, as an unreachable computer's names none, the
  * computer that keeps it. A row with no conversation says what ended it as
  * before. */
-export function workItemAway(item: WorkItem): WorkItemAway | undefined {
+export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 	const talk = item.talk;
 	if (!talk) return undefined;
 	const view = item.view;
@@ -407,16 +414,46 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 		{
 			words: true,
 			messageWaits,
+			unanswered: readerMessageUnanswered(talk.row),
 			wordsWait: waitsForPerson(talk.row),
 			unreachable: !(view ? view.row.source.reachable : talk.source.reachable),
 			exitedAlone: exitedOnItsOwn(view?.need),
 		},
 	);
-	return now?.kind === "responding" ? undefined : now;
+	return now && "messageWaits" in now ? now : undefined;
 }
 
-/** An agent that isn't running or can't be reached, as its row says it. */
-export type WorkItemAway = Exclude<RowAgentNow, { kind: "responding" }>;
+/** That a row's conversation gives way to why its agent stopped, or that its
+ * computer moves it on by itself, by the desktop row's rule (`rowAgentNow`,
+ * #4550). `continues`: the row's state words say when, or that it switches
+ * account (`rowStateWords`). Only a computer that answers says either, and
+ * an ended agent's row says that instead (`workItemAway`). */
+export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
+	const { talk, view } = item;
+	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
+	// A computer's open app sends an agent it continues as waiting, and its
+	// hub alone sends the error.
+	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
+	const now: AgentNow | undefined =
+		view.need?.reason === "error"
+			? { kind: "waits", display: "error" }
+			: view.need !== undefined
+				? undefined
+				: view.switchingAccount
+					? { kind: "responding", display: "connecting", switchingAccount: true }
+					: continues !== undefined && continues > nowMs
+						? { kind: "continues", atMs: continues }
+						: undefined;
+	const said = rowAgentNow(now, {
+		words: true,
+		messageWaits: readerMessageWaits(talk.row),
+		unanswered: readerMessageUnanswered(talk.row),
+		wordsWait: waitsForPerson(talk.row),
+		asks: (talk.row.asking ?? 0) > 0,
+		unreachable: false,
+	});
+	return said && (said.kind === "stopped" ? "stopped" : "continues");
+}
 
 /** The paired computer whose list or conversations hold the row. */
 export function workItemComputer(item: WorkItem): string | undefined {

@@ -73,6 +73,8 @@ mod refused_source_stop;
 mod replacement_recovery;
 #[path = "managed_create_reconcile/replacement_target_exit.rs"]
 mod replacement_target_exit;
+#[path = "managed_create_reconcile/resume_launch.rs"]
+mod resume_launch;
 #[path = "../../hmux-client/src/state_wait.rs"]
 mod state_wait;
 use state_wait::STATE_WAIT;

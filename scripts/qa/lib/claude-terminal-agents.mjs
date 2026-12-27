@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { withoutLocalGitOverrides } from "../../lib/git-environment.mjs";
+import { executeAtTerminal } from "./at-terminal.mjs";
 import { startClaudeLoginStandin } from "./claude-login-standin.mjs";
 import { replyClaudeMessage } from "./claude-messages-reply.mjs";
 import { until } from "./until.mjs";
@@ -18,7 +19,8 @@ const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
  * outside Dure, with shared history. `projects` are Git folders in the home,
  * registered under their own names once `start` resolves.
  *
- * Each main request of a conversation is kept in `requests`; `answer` may take
+ * Each main request of a conversation is kept in `requests`, with whether
+ * Claude was in Code Mode; `answer` may take
  * one by returning true, and every other request gets one short answer. */
 export async function claudeTerminalAgents({ name, logins, projects, features, answer = () => false }) {
   const stateRoot = fs.realpathSync(process.env.DURE_HMUX_TEST_STATE_ROOT);
@@ -45,8 +47,11 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     features,
     answer(body, login, response) {
       const last = JSON.stringify(body.messages?.findLast((message) => message.role === "user") ?? "");
-      const main = body.tools?.some((tool) => tool.name === "Read") === true;
-      if (main) requests.push({ login, last });
+      const tools = body.tools?.map((tool) => tool.name) ?? [];
+      // In Code Mode Claude has one tool, which runs its code.
+      const codeMode = tools.includes("REPL");
+      const main = codeMode || tools.includes("Read");
+      if (main) requests.push({ login, last, codeMode });
       const reply = () => {
         const id = `msg_${randomUUID()}`;
         const content = [{ type: "text", text: "Noted." }];
@@ -109,7 +114,7 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
   // Claude waits for the stand-in in this process, so nothing here blocks it.
   const execute = promisify(execFile);
   const cli = path.join(repository, "cli/dure.mjs");
-  const runDure = (args) => execute(process.execPath, [cli, ...args, "--json"],
+  const runDure = (args, runs = execute) => runs(process.execPath, [cli, ...args, "--json"],
     { env: environment, cwd: project, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
   async function dure(...args) {
     const { stdout } = await runDure(args)
@@ -153,6 +158,15 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     /** A `dure` command that may be refused: its JSON either way. */
     async attempt(...args) {
       return JSON.parse((await runDure(args).catch((error) => error)).stdout);
+    },
+
+    /** The same of a person at a terminal, whose agent may wait for them. */
+    async byPerson(...args) {
+      const { stdout } = await runDure(args, executeAtTerminal).catch((error) => {
+        if (error.stdout) return error;
+        throw error;
+      });
+      return JSON.parse(stdout);
     },
 
     /** Claude itself, on `login`'s account folder. */

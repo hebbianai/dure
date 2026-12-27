@@ -1,3 +1,5 @@
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
+
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
  * carried by every provider bridge as the `turn_failed` lifecycle detail.
  * Parsed once here; every surface keys copy and recovery on the parsed
@@ -63,8 +65,13 @@ export type TurnFailureRecovery =
 	| "sign_in"
 	| "choose_model"
 	| "check_updates"
+	/** Publish an environment on Codex's own page. */
+	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
-	| "retry";
+	| "retry"
+	/** Tell the agent to go on from where it stopped (#4550), offered only
+	 * where nothing else can be pressed. */
+	| "go_on";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
  * provider's own words beneath it, and the recoveries it justifies. */
@@ -73,10 +80,31 @@ export interface TurnFailurePresentation {
 	/** What the sentence names. */
 	readonly vars?: Record<string, string>;
 	readonly detail: TurnFailureDetail | null;
+	/** The provider's own words, where Dure's took their place in `detail`. */
+	readonly said?: TurnFailureDetail;
+	/** A limit stopped the turn: it waits for the person's choice, so it takes
+	 * the colour of what needs them, and red stays with real failures. */
+	readonly atLimit?: true;
 	readonly recoveries: readonly TurnFailureRecovery[];
+	/** The step only the person can do that a cloud start waits for, as the
+	 * question that leads in place of `copy` and `detail` (an i18n key). */
+	readonly asks?: string;
 }
 
 type FailureCopy = Omit<TurnFailurePresentation, "detail">;
+
+/** What a cloud needs of the person first, by the sentence that says so
+ * (`cloudTurnFailure`). */
+const CLOUD_STEPS: Readonly<Record<string, Pick<TurnFailurePresentation, "asks" | "recoveries">>> = {
+	"work.cloud.signIn": {
+		asks: "agents.chat.cloudStep.signIn",
+		recoveries: ["sign_in", "switch_account", "retry"],
+	},
+	"work.cloud.publish": {
+		asks: "agents.chat.cloudStep.environment",
+		recoveries: ["set_up_environment", "retry"],
+	},
+};
 
 /** i18n keys use lowerCamel segments: snake_case segments fall out of the
  * semantic-ID pattern and would bypass the catalogs. Only credential-class
@@ -84,10 +112,12 @@ type FailureCopy = Omit<TurnFailurePresentation, "detail">;
 const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 	usage_limit: {
 		copy: "agents.chat.turnFailure.usageLimit",
+		atLimit: true,
 		recoveries: ["switch_account"],
 	},
 	rate_limit: {
 		copy: "agents.chat.turnFailure.rateLimit",
+		atLimit: true,
 		recoveries: ["switch_account"],
 	},
 	authentication_failed: {
@@ -178,6 +208,22 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	},
 ];
 
+/** The provider says the quota of the model that ran is used up, and nothing
+ * of its others (dure_app::AGENT_MODEL_QUOTA_CAUSE_V1). */
+const MODEL_QUOTA_CAUSE = "model_quota_exhausted";
+const THIS_MODEL_LIMIT: FailureCopy = {
+	...REASON_COPY.usage_limit,
+	copy: "agents.chat.turnFailure.thisModelLimit",
+};
+
+/** Whether the provider reported the limit as the one of the model that ran. */
+export function limitedThisModelOnly(failure: {
+	readonly reason: TurnFailureReason;
+	readonly cause?: TurnFailureCause;
+}): boolean {
+	return failure.reason === "usage_limit" && failure.cause?.error === MODEL_QUOTA_CAUSE;
+}
+
 function causeDetail(
 	cause: TurnFailureCause | undefined,
 	reason: TurnFailureReason,
@@ -200,23 +246,63 @@ export function presentTurnFailure(
 	const refined =
 		reason === "provider_error" && cause
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
-			: undefined;
-	const { copy, recoveries } = refined ?? REASON_COPY[reason];
-	return { copy, detail: causeDetail(cause, reason, copy), recoveries };
+			: limitedThisModelOnly({ reason, cause })
+				? THIS_MODEL_LIMIT
+				: undefined;
+	const { copy, atLimit, recoveries } = refined ?? REASON_COPY[reason];
+	const words = cause?.words;
+	return {
+		copy,
+		detail: causeDetail(cause, reason, copy),
+		...(atLimit && { atLimit }),
+		recoveries,
+		...(words && typeof words !== "string" ? CLOUD_STEPS[words.key] : undefined),
+	};
 }
 
-/** A limit of one model, as its sentence and ways on: another model goes on
- * with the same account (#4493). */
-export function limitedToModel(
+/** The limit that stopped a turn, as Dure knows it: `model` for one model's
+ * own, where another model goes on with the same account (#4493), and when it
+ * resets. */
+export interface FailureLimit {
+	readonly model?: string;
+	readonly resetsAtMs?: number;
+}
+
+/** A turn that `limit` stopped, as its sentence, when it resets in the
+ * reader's language, and its ways on. */
+export function stoppedByLimit(
 	failure: TurnFailurePresentation,
-	model: string,
+	limit: FailureLimit,
+	language: string,
+	nowMs: number = Date.now(),
 ): TurnFailurePresentation {
+	const { model, resetsAtMs } = limit;
 	return {
 		...failure,
-		copy: "agents.chat.turnFailure.modelLimit",
-		vars: { model },
-		recoveries: [...failure.recoveries, "choose_model"],
+		...(model === undefined
+			? // The provider spoke of the model that ran: a reset says no more (#1925).
+				failure.copy !== THIS_MODEL_LIMIT.copy && { copy: REASON_COPY.usage_limit.copy }
+			: {
+					copy: "agents.chat.turnFailure.modelLimit",
+					vars: { model },
+					recoveries: [...failure.recoveries, "choose_model"],
+				}),
+		...(resetsAtMs !== undefined && {
+			detail: {
+				key: "agents.chat.turnFailure.resets",
+				vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
+			},
+			...(failure.detail && { said: failure.detail }),
+		}),
 	};
+}
+
+/** The login a failed turn ran on, as its backend says it: the agent may run
+ * on another by now. */
+export interface FailedTurnLogin {
+	readonly provider: string;
+	/** None for the provider's own default login. */
+	readonly credentialId?: string;
 }
 
 /** Store-derived current failure, independent of the displayed row window. */
@@ -225,4 +311,6 @@ export interface AgentTimelineFailureV1 {
 	readonly createdAtMs: number;
 	readonly reason: TurnFailureReason;
 	readonly userInput: string | null;
+	/** Absent for a failure no account answers, and from an older backend. */
+	readonly login?: FailedTurnLogin;
 }

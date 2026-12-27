@@ -17,9 +17,13 @@ const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
 /// The questions about folders (#3460). A server is asked for them only once it
 /// can take the person's answer, so one that can't isn't missing them.
 const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
+/// Which projects a server's providers trust (#4448). One that can't say is only
+/// not asked about those added before.
+const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+const AGENT_LOAD: &str = "agent_runtime.load.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
@@ -140,6 +144,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["provider_recovery.get"],
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
+    },
+    // A backend that suggests an account also has account recovery; an older
+    // one refuses the field (#4509).
+    BodyCapability {
+        operations: &["agent_recovery.read"],
+        applies: |body| body.get("suggest").is_some(),
+        capability: "account_recovery.suggestion.v1",
     },
     // A restart of an agent whose session already ended, on the conversation
     // the app recorded or on a new one (#4047); an older backend refuses the
@@ -379,7 +390,13 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY | CONVERSATION_HOLDER
+                ONLY_HERE
+                    | CLOUD
+                    | FOLDER_QUESTIONS
+                    | PROJECT_TRUST
+                    | MOVE_AVAILABILITY
+                    | AGENT_LOAD
+                    | CONVERSATION_HOLDER
             ) && enabled_in_build(capability)
         })
 }
@@ -396,8 +413,12 @@ const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
     // The activity feed's records say what a prompt waiting on a person
-    // waits on (#3475) and when an open request began (#4149); the app's
-    // parser reads `wait` and `attentionSinceUnixMs`.
+    // waits on (#3475), when an open request began (#4149), and when the
+    // current compaction began (#4421). Each form includes the earlier ones.
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.compaction.v1",
+    ),
     (
         "agent_conversation.activity.v1",
         "agent_conversation.activity.since.v1",
@@ -700,6 +721,10 @@ mod tests {
         for operation in listed.app.keys() {
             assert!(!operation.contains(".servers."), "{operation}");
         }
+        assert_eq!(
+            super::window_operation_capability("agent_runtime.load.v1", false),
+            Some(super::AGENT_LOAD)
+        );
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
@@ -711,7 +736,9 @@ mod tests {
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
             super::FOLDER_QUESTIONS,
+            super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
+            super::AGENT_LOAD,
             super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
@@ -937,6 +964,11 @@ mod tests {
         body["executionProfile"]["kind"] = json!("credential_reference");
         body["worktree"] = json!({"kind":"cloud"});
         assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        body["accountChoice"] = json!("automatic");
+        assert_eq!(
+            dure_backend_client::launch_account_capability(&body),
+            "agent_spawn.account_choice.v3"
+        );
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
         assert!(operation
@@ -1198,6 +1230,23 @@ mod tests {
                 operation_body_capability(operation, &serde_json::json!({})),
                 Some("account_recovery.boundary.v1"),
                 "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_suggested_account_requires_its_capability_but_a_plain_read_stays_compatible() {
+        use super::operation_body_capability;
+        for (body, capability) in [
+            (serde_json::json!({"agentId": "a"}), "account_recovery.v1"),
+            (
+                serde_json::json!({"agentId": "a", "suggest": true}),
+                "account_recovery.suggestion.v1",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_recovery.read", &body),
+                Some(capability)
             );
         }
     }

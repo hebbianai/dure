@@ -973,7 +973,7 @@ describe("Spaces and their panes", () => {
 
 	it("orders Spaces with their windows, stable pins and every pane kind in layout order", () => {
 		seedStore();
-		const tools = ["fileviewer", "git", "github", "githubissue", "diff", "mobileSimulator", "mockup", "tokeninspector", "launcher", "onboarding"];
+		const tools = ["fileviewer", "git", "diff", "mobileSimulator", "mockup", "tokeninspector", "launcher", "onboarding"];
 		const windows = [
 			{ id: "orphan", name: "Orphan", kind: "popout" as const, originSpaceId: "gone" },
 			...DESKTOPS,

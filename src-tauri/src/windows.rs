@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::full_window;
+
 const APP_PROTOCOL_VERSION: u32 = 1;
 const WINDOWS_FEATURES: &[&str] = &[
     "app.runtime-fingerprint-v1",
@@ -338,6 +340,11 @@ fn hebbian_read(name: String) -> Result<String, String> {
     Ok(std::fs::read_to_string(control_file(&name)?).unwrap_or_default())
 }
 
+#[tauri::command(async)]
+fn read_clipboard_files() -> Result<Vec<crate::dropped_files::DroppedFilePayload>, String> {
+    Ok(Vec::new())
+}
+
 pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
@@ -357,14 +364,12 @@ pub fn run() {
     crate::dropped_files::tidy_attachment_folders();
     // As on the other desktops: main is a full window, and the quick message
     // box is the app's own.
-    let builder = crate::full_window::configure(tauri::Builder::default());
+    let builder = full_window::configure(tauri::Builder::default());
     let builder = crate::dictation::configure(builder);
+    let builder = crate::windows_hmux::configure(builder);
     // And a window whose web process ended loads its page again.
     let builder = crate::webview_recovery::configure(builder);
     let app = crate::quick_message::configure(builder)
-        .manage(std::sync::Arc::new(
-            crate::windows_hmux::WindowsHmuxState::default(),
-        ))
         .manage(crate::durable_writes::DurableWrites::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -373,10 +378,10 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             // Tauri has built the configured windows by now.
-            crate::full_window::main_opened(app.handle());
+            full_window::main_opened(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(full_window::for_listed_windows(tauri::generate_handler![
             app_caps,
             crate::app_update::app_update_check,
             crate::app_update::app_update_download,
@@ -386,6 +391,8 @@ pub fn run() {
             crate::file_drafts::file_draft_write,
             crate::file_drafts::file_draft_remove,
             crate::file_drafts::file_drafts_remove_under,
+            crate::webview_storage::webview_storage_options,
+            full_window::open_desktop_window,
             home_dir,
             codex_sign_in_warning,
             crate::durable_writes::durable_write_take,
@@ -492,6 +499,7 @@ pub fn run() {
             crate::quick_message::capture::quick_message_capture_ask,
             crate::quick_message::capture::quick_message_capture_settings,
             crate::quick_message::capture::quick_message_capture_target,
+            read_clipboard_files,
             crate::dictation::dictation_status,
             crate::dictation::dictation_model_download,
             crate::dictation::dictation_start,
@@ -516,7 +524,7 @@ pub fn run() {
             crate::notification_withdrawal::notification_withdraw,
             crate::desktop_notification::notification_activation_take,
             crate::desktop_notification::notification_open_settings,
-        ])
+        ]))
         .build(context)
         .expect("failed to build the Dure Windows desktop app");
     crate::ssh::accepted::tell_windows_of_changes(app.handle());

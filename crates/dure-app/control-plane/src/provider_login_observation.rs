@@ -169,6 +169,24 @@ impl ProviderLoginObservationV1 {
         })
     }
 
+    /// How much is left of the week for an agent that runs `model`, in percent,
+    /// and when that week ends. Its model's own weekly limit counts when it is
+    /// the fuller one. `None` without a week.
+    pub(crate) fn week_left(&self, model: Option<&str>, now: i64) -> Option<(u8, Option<i64>)> {
+        self.week(&[model], now)?;
+        let fullest = self
+            .usage
+            .weekly
+            .into_iter()
+            .chain(self.model_windows(model).map(|limited| limited.window))
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent));
+        let used = fullest.map_or(0.0, |window| window.used_percent);
+        Some((
+            (100.0 - used).clamp(0.0, 100.0).floor() as u8,
+            fullest.and_then(|window| window.resets_at_ms),
+        ))
+    }
+
     /// A general reading cannot stand in for a missing model or group
     /// reading. Rank the fullest applicable window by the oldest evidence.
     pub(crate) fn move_window(
@@ -240,16 +258,23 @@ pub(crate) struct LaunchLimit {
     pub(crate) resets_at_ms: i64,
 }
 
+/// The provider's name for a limit's model or group of models, where a client
+/// can show it.
+pub(crate) fn shown_limit_scope(name: String) -> Option<String> {
+    dure_provider_profile::login_usage::shown_model_name(&name).then_some(name)
+}
+
 impl LaunchLimit {
+    /// The model or group of models it is for, by a name a client can show.
+    /// `None` for a limit of every model.
+    pub(crate) fn models(self) -> Option<String> {
+        self.identity.and_then(|(_, name)| shown_limit_scope(name))
+    }
+
     fn new(window: &'static str, scope: Option<(&'static str, String)>, resets_at_ms: i64) -> Self {
         let identity = scope.clone();
-        let scope = scope.map(|(_, name)| {
-            if dure_provider_profile::login_usage::shown_model_name(&name) {
-                name
-            } else {
-                "this model".into()
-            }
-        });
+        let scope =
+            scope.map(|(_, name)| shown_limit_scope(name).unwrap_or_else(|| "this model".into()));
         Self {
             window,
             identity,

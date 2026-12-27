@@ -19,6 +19,7 @@ mod backend_page;
 mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
+pub mod compaction;
 mod conversation_summary;
 pub mod final_turn;
 pub use final_turn::provider_final_response;
@@ -34,8 +35,8 @@ pub mod prompt_attachments;
 mod tools;
 mod transcript_file;
 pub use accounts::{
-    MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
-    newest_conversation_file, read_newest,
+    CONVERSATION_NOT_FOUND, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES,
+    account_profile_directories, newest_conversation_file, read_newest,
 };
 pub use antigravity::{AntigravityWorkInputs, antigravity_turn, find_antigravity_conversation};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
@@ -671,11 +672,14 @@ pub fn activity_page_from_file(
 /// name (one renamed over it). Its device and inode, or its volume and file
 /// index on Windows; comparable within one process.
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
+    Ok(handle_identity(&same_file::Handle::from_path(path)?))
+}
+
+fn handle_identity(handle: &same_file::Handle) -> String {
     use std::hash::{Hash, Hasher};
-    let handle = same_file::Handle::from_path(path)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     handle.hash(&mut hasher);
-    Ok(format!("{:016x}", hasher.finish()))
+    format!("{:016x}", hasher.finish())
 }
 
 fn activity_window(
@@ -757,6 +761,8 @@ fn follows_branch(provider: &str) -> bool {
 struct Limits {
     live: bool,
     initial_prompt_at: Option<u64>,
+    /// How a Work message Dure typed is known among the inputs.
+    typed: Option<final_turn::TypedMessage>,
     source: u64,
     output: usize,
     entries: usize,
@@ -768,6 +774,7 @@ impl Limits {
     const DEFAULT: Self = Self {
         live: false,
         initial_prompt_at: None,
+        typed: None,
         source: MAX_TRANSCRIPT_SOURCE_BYTES,
         output: MAX_TRANSCRIPT_OUTPUT_BYTES,
         entries: MAX_TRANSCRIPT_ENTRIES,
@@ -889,6 +896,7 @@ fn read_window(
     Limits {
         live,
         initial_prompt_at,
+        typed,
         source: source_limit,
         output: output_limit,
         entries: entry_limit,
@@ -944,7 +952,8 @@ fn read_window(
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
     let mut final_turn =
-        final_turn::Collector::new(records_start == 0 && lossless, initial_prompt_at);
+        final_turn::Collector::new(records_start == 0 && lossless, initial_prompt_at)
+            .reading(typed);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
@@ -1344,7 +1353,7 @@ fn conversation_path(
         "antigravity" => find_antigravity_conversation(&roots.antigravity_brain, conversation_id),
         _ => return Err("provider transcript export is unsupported".to_string()),
     };
-    path.ok_or_else(|| "provider conversation was not found".to_string())
+    path.ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())
 }
 
 /// The rollout of a Codex conversation: the newest written of its active and
@@ -1383,7 +1392,7 @@ pub fn codex_turn_start_cursor(
         return Err("provider conversation id is invalid".to_string());
     }
     let path = codex_rollout(codex_sessions, conversation_id)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let read_error = |error| format!("read provider transcript: {error}");
     TranscriptFile::open(&path)
         .and_then(|mut file| {
@@ -1414,7 +1423,7 @@ pub fn codex_turn_end_cursor(
         return Err("provider conversation id is invalid".to_string());
     }
     let path = codex_rollout(codex_sessions, conversation_id)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let read_error = |error| format!("read provider transcript: {error}");
     let mut file = TranscriptFile::open(&path).map_err(read_error)?;
     if before > file.len().map_err(read_error)? {
@@ -1475,7 +1484,7 @@ pub fn claude_message_end_cursor(
     }
     let path = find_claude_conversation(claude_projects, conversation_id)
         .map(|(_, path)| path)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let read_error = |error| format!("read provider transcript: {error}");
     let mut file = TranscriptFile::open(&path).map_err(read_error)?;
     if before > file.len().map_err(read_error)? {
@@ -1511,7 +1520,7 @@ pub fn claude_assistant_message_texts(
     }
     let path = find_claude_conversation(claude_projects, conversation_id)
         .map(|(_, path)| path)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
         .ok_or_else(|| "read provider transcript".to_string())?;
     let mut texts = Vec::new();
@@ -1577,9 +1586,19 @@ pub fn read_session_settings_roots(
     conversation_id: &str,
     written_since_ms: Option<u64>,
 ) -> Result<ProviderSessionSettings, String> {
-    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let path = conversation_path(roots, provider, conversation_id)?;
-    Ok(read_newest_records(&path, |newest_first| {
+    read_session_settings(&path, provider, written_since_ms)
+}
+
+/// [`read_session_settings_roots`] of the conversation in `path`.
+pub fn read_session_settings(
+    path: &Path,
+    provider: &str,
+    written_since_ms: Option<u64>,
+) -> Result<ProviderSessionSettings, String> {
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    Ok(read_newest_records(path, |newest_first| {
         written_since(newest_first, written_since_ms)
             .find_map(|value| turn(&value).map(Found::Settled))
     })?
@@ -1778,10 +1797,21 @@ pub struct LimitMessage {
     pub model: Option<String>,
 }
 
-/// Whether the provider writes a message of its own where a usage limit
-/// stopped a turn, as Claude does, which [`read_limit_message_roots`] reads.
-pub fn writes_limit_messages(provider: &str) -> bool {
+/// Whether the provider writes a message of its own where an API error, a
+/// usage limit among them, stopped a turn, as Claude does, which
+/// [`read_limit_message_roots`] and [`read_api_error_roots`] read.
+pub fn writes_api_errors(provider: &str) -> bool {
     provider == "claude"
+}
+
+/// Claude's message that an API error ended the conversation's turn: its own
+/// class for the error and the HTTP status of the request that failed, each
+/// `None` where Claude names none, as for a connection that was lost.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApiError {
+    pub error: Option<String>,
+    pub status: Option<u16>,
+    pub written_at_ms: Option<u64>,
 }
 
 /// Claude's limit message, where it is the conversation's latest word since
@@ -1797,7 +1827,64 @@ pub fn read_limit_message_roots(
     conversation_id: &str,
     written_since_ms: Option<u64>,
 ) -> Result<Option<LimitMessage>, String> {
-    if !writes_limit_messages(provider) {
+    read_latest_error(
+        roots,
+        provider,
+        conversation_id,
+        written_since_ms,
+        |value| {
+            claude_limit_name(value).map(|name| {
+                let model = name.starts_with(char::is_uppercase).then_some(name);
+                let uuid = recorded_setting(value.get("uuid"));
+                uuid.map(|uuid| LimitMessage { uuid, model })
+            })
+        },
+    )
+}
+
+/// Claude's message that an API error ended the conversation's latest
+/// main-thread turn, where nothing ran and nobody wrote since, as
+/// [`read_limit_message_roots`] reads its limit's (#4529).
+pub fn read_api_error_roots(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation_id: &str,
+    written_since_ms: Option<u64>,
+) -> Result<Option<ApiError>, String> {
+    read_latest_error(
+        roots,
+        provider,
+        conversation_id,
+        written_since_ms,
+        |value| {
+            claude_main_thread_error(value).then(|| {
+                Some(ApiError {
+                    error: recorded_setting(value.get("error")),
+                    status: value
+                        .get("apiErrorStatus")
+                        .and_then(Value::as_u64)
+                        .and_then(|status| u16::try_from(status).ok()),
+                    written_at_ms: value
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .and_then(unix_ms),
+                })
+            })
+        },
+    )
+}
+
+/// What `error` reads of the message that is the conversation's latest word
+/// since its latest main-thread turn. `error` answers `None` for a record
+/// that is no such message.
+fn read_latest_error<T>(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation_id: &str,
+    written_since_ms: Option<u64>,
+    error: impl Fn(&Value) -> Option<Option<T>>,
+) -> Result<Option<T>, String> {
+    if !writes_api_errors(provider) {
         return Ok(None);
     }
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
@@ -1805,12 +1892,7 @@ pub fn read_limit_message_roots(
         if claude_main_thread_input(&value) {
             return Some(None);
         }
-        if let Some(name) = claude_limit_name(&value) {
-            let model = name.starts_with(char::is_uppercase).then_some(name);
-            let uuid = recorded_setting(value.get("uuid"));
-            return Some(uuid.map(|uuid| LimitMessage { uuid, model }));
-        }
-        turn(&value).map(|_| None)
+        error(&value).or_else(|| turn(&value).map(|_| None))
     };
     let path = conversation_path(roots, provider, conversation_id)?;
     let latest = read_newest_records(&path, |newest_first| {
@@ -1929,12 +2011,17 @@ fn claude_main_thread_input(value: &Value) -> bool {
         && value.get("isMeta").and_then(Value::as_bool) != Some(true)
 }
 
+/// Claude's own message that an API error stopped a main-thread turn.
+fn claude_main_thread_error(value: &Value) -> bool {
+    value.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
+        && value.get("isSidechain").and_then(Value::as_bool) != Some(true)
+}
+
 /// The name Claude's limit message gives the window a main-thread turn ran
 /// out of: a model's own (`Fable`), or one over every model (`weekly`).
 fn claude_limit_name(value: &Value) -> Option<String> {
-    if value.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true)
+    if !claude_main_thread_error(value)
         || value.get("error").and_then(Value::as_str) != Some("rate_limit")
-        || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
     {
         return None;
     }

@@ -3,6 +3,7 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationType
 import {
 	latestTurnFailure,
 	turnFailureCause,
+	withChosenLogin,
 } from "@/lib/agents/chat/turnFailureCause";
 
 function row(
@@ -58,6 +59,19 @@ describe("turnFailureCause", () => {
 		expect(turnFailureCause(failedTurn, null)).toBeUndefined();
 	});
 
+	it.each(["provider_error", "usage_limit", "codex_app_server_error"])(
+		"takes a %s error row as the failure's words",
+		(code) => {
+			const said = row(2, "message-1", { type: "error", code, message: "The quota is used up." });
+			expect(turnFailureCause([said], "message-1")?.words).toBe("The quota is used up.");
+		},
+	);
+
+	it.each(["approval_closed", "input_unconfirmed"])("leaves a %s row where it stands", (code) => {
+		const other = row(2, "message-1", { type: "error", code, message: "Something else." });
+		expect(turnFailureCause([other], "message-1")).toBeUndefined();
+	});
+
 	it("keeps the words of a failure whose provider reported no class", () => {
 		expect(turnFailureCause(failedTurn.slice(1), "message-1")).toEqual({
 			error: null,
@@ -91,6 +105,21 @@ describe("latestTurnFailure", () => {
 				requiredRuntimeVersion: "2.1.290",
 			},
 		});
+	});
+
+	it("names the failure's login by the ID its account is listed under", () => {
+		const failure = latestTurnFailure({
+			itemId: "failed-1",
+			createdAtMs: 10,
+			reason: "usage_limit",
+			userInput: null,
+			login: { provider: "claude", credentialId: "folder-name" },
+		});
+		const choiceOf = (id: string) => (id === "folder-name" ? { id: "account-1" } : undefined);
+		expect(withChosenLogin(failure, "claude", choiceOf)?.login?.credentialId).toBe("account-1");
+		// Another provider's accounts, and a login that is listed no more.
+		expect(withChosenLogin(failure, "codex", choiceOf)).toBe(failure);
+		expect(withChosenLogin(failure, "claude", () => undefined)?.login?.credentialId).toBe("folder-name");
 	});
 
 	it("does not invent a cause or a failure the store and page lack", () => {

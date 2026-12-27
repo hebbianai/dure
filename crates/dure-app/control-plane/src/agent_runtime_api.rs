@@ -50,6 +50,9 @@ pub(super) async fn dispatch(
         agent_runtime_resting::OPERATION => {
             Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
         }
+        agent_compaction::OPERATION => {
+            boxed_operation(|| agent_compaction::read(state, &request.body)).await
+        }
         agent_turn_model::OPERATION => {
             Ok(boxed_operation(|| agent_turn_model::list(state, &request.body)).await?)
         }
@@ -123,6 +126,15 @@ pub(super) async fn dispatch(
                     .await?;
             serde_json::to_value(observation)
                 .map_err(|_| "agent_runtime_projection_inspect_response_invalid".into())
+        }
+        "agent_runtime.at_rest.inspect" => {
+            let body: agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_runtime_projection_inspect_request_invalid".to_string())?;
+            Ok(
+                boxed_operation(|| agent_runtime_transition_apply::at_rest_holding(state, body))
+                    .await?,
+            )
         }
         "agent_runtime.conversation_account.inspect" => {
             let body: ConversationAccountInspectBodyV1 =

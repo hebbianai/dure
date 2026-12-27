@@ -860,33 +860,7 @@ async fn account_recovery_worker_starts_without_any_mounted_client() {
 #[tokio::test]
 async fn reopened_backend_resumes_after_committed_switch_without_launching_again() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
-    let record = state
-        .store
-        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
-        .await
-        .unwrap()
-        .and_then(AgentRecoveryAttemptV1::into_conversation)
-        .unwrap();
-    agent_runtime_transition_apply::apply(
-        &state,
-        &record.attempt_id,
-        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-            schema_version: 1,
-            agent_id: agent_id.clone(),
-            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-            expected_source_revision: Some(record.source_selection_revision),
-            expected_operation_id: None,
-            expected_journal_revision: None,
-            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-            only_if_ended: false,
-            share_conversations: false,
-            target_execution_profile: Some(record.target.as_ref().unwrap().execution_profile()),
-            target_launch_selection: None,
-            target_provider_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    let record = switched(&state, &agent_id).await;
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
     state.store.close().await;
     let reopened = reopen_goal_runtime_fixture(&state, state.store.database_path()).await;
@@ -2714,6 +2688,64 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     assert_eq!(selected_reference(&state, &agent_id).await, "fable-full");
 }
 
+/// The chat's own suggestion needs a reading of the window the agent stopped
+/// at: an account read for all models only can be full for this one.
+#[tokio::test]
+async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
+    let now = now_ms().unwrap() / 1000;
+    for (read, expected) in [(false, "working"), (true, "first")] {
+        let (_root, state, _, agent_id) = recovery_pool_fixture_on(
+            "claude",
+            Some("claude-fable-5-2"),
+            &["first", "working"],
+            &[],
+            |state, home| {
+                logins_signed_in(state, home);
+                let reading = |id: Option<&str>, used: f64, model: Option<f64>, hours: i64| {
+                    let window = |kind: &str, model: Option<&str>, used: f64| {
+                        json!({"id": "window", "kind": kind, "model": model, "usedPercent": used,
+                            "resetsAt": now + hours * 3600})
+                    };
+                    let mut windows = vec![window("weekly", None, used)];
+                    windows.extend(model.map(|used| window("modelWeekly", Some("Fable"), used)));
+                    json!({"credentialId": id, "capturedAt": now - 10, "attemptedAt": now - 10,
+                        "error": null, "windows": windows})
+                };
+                let path = home.join("claude-usage-snapshots.json");
+                fs::write(
+                    &path,
+                    json!({"schemaVersion": 1, "snapshots": [
+                        reading(None, 50.0, Some(100.0), 60),
+                        reading(Some("first"), 20.0, read.then_some(20.0), 22),
+                        reading(Some("working"), 5.0, Some(0.0), 160),
+                    ]})
+                    .to_string(),
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                for id in ["first", "working"] {
+                    let login = home.join(format!("accounts/claude-{id}/.credentials.json"));
+                    fs::write(login, b"{}").unwrap();
+                }
+                false
+            },
+            None,
+        )
+        .await;
+        let answer = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.read",
+            "account_recovery.suggestion.v1",
+            json!({"schemaVersion": 1, "agentId": agent_id, "suggest": true}),
+        )
+        .await;
+        assert_eq!(
+            answer["result"]["suggestion"]["referenceId"], expected,
+            "{answer}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn recovery_skips_a_login_its_provider_reports_signed_out() {
     let (_root, state, runtime, agent_id) =
@@ -4140,6 +4172,159 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     );
 }
 
+/// Nobody picked the account: the week that would be lost first is used
+/// first, though the selected account has room. A picked account stays, and
+/// so does the selected one for a client that can't say why it changed.
+#[tokio::test]
+async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
+    let now = now_ms().unwrap() / 1000;
+    let accounts = ["work", "home", "unread"];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
+        logins_signed_in(state, home);
+        // The short window is the fuller one, and the line is about the week.
+        let reading = |id: &str, weekly: f64, hours: i64| {
+            json!({"credentialId":id, "capturedAt":now-60, "attemptedAt":now-60, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":30.0, "resetsAt":now+600,
+                    "usedPercentWeekly":weekly, "weeklyResetsAt":now+hours*3600}]})
+        };
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[
+                reading("work", 5.0, 160), reading("home", 20.0, 22)
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let login = |id: &str| {
+        let account = policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id);
+        json!(account.unwrap().execution_profile())
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let version = if choice == "automatic" { "v3" } else { "v1" };
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            format!("agent_spawn.account_choice.{version}"),
+        ];
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+            "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+            "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "executionProfile":login(id), "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    for choice in ["fixed", "app_selected"] {
+        assert_eq!(
+            preview(choice, "work", choice).await,
+            (login("work"), Value::Null)
+        );
+    }
+    assert_eq!(
+        preview("unpicked", "work", "automatic").await,
+        (
+            login("home"),
+            json!({"reason":"first", "leftPercent":80, "resetsAtMs":(now+22*3600)*1000})
+        )
+    );
+    assert_eq!(
+        preview("unpicked", "work", "automatic").await,
+        (login("home"), json!({"reason":"planned"}))
+    );
+    // The selected account can be the first one itself, and one that nobody
+    // read lately can't be weighed: both stay.
+    for id in ["home", "unread"] {
+        assert_eq!(
+            preview(&format!("stays-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
+    // A start from the phone that names no account has none to weigh against
+    // the list, and one that names the system login keeps it.
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let system = json!({"kind":"provider_default"});
+    let from_phone = async |key: &str, named: Option<&Value>| {
+        let mut body = json!({"schemaVersion":1, "idempotencyKey":key, "providerId":"codex",
+            "note":"Describe the changes", "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "place":{"kind":"project", "projectId":"child-result-project"}});
+        if let Some(named) = named {
+            body["executionProfile"] = named.clone();
+        }
+        let phone = crate::agent_start::Source::Phone;
+        let result = crate::agent_start::start(&state, &authority, phone, &body)
+            .await
+            .unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"]["reason"].clone(),
+            result["accountNotice"]["name"].clone(),
+        )
+    };
+    assert_eq!(
+        from_phone("phone", None).await,
+        (login("home"), json!("first"), json!("home"))
+    );
+    assert_eq!(
+        from_phone("phone", None).await,
+        (login("home"), json!("planned"), json!("home"))
+    );
+    // Signed in to the account that comes first, the system login is it.
+    let home = state.descriptor.database_path.parent().unwrap();
+    write_provider_login(home, "codex", None, "personal-home", "plus");
+    assert_eq!(
+        from_phone("phone-own", None).await,
+        (system.clone(), Value::Null, Value::Null)
+    );
+    assert_eq!(
+        from_phone("phone-system", Some(&system)).await,
+        (system.clone(), Value::Null, Value::Null)
+    );
+    // An account taken off the list is never used, nor left by itself.
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider,
+                expected_revision: policy.revision,
+                idempotency_key: "only-work".into(),
+                enabled: true,
+                accounts: policy.accounts[..1].to_vec(),
+                continue_after_reset: false,
+                groups: vec![],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    for id in ["work", "home"] {
+        assert_eq!(
+            preview(&format!("listed-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
+}
+
 #[tokio::test]
 async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     let now = now_ms().unwrap() / 1000;
@@ -4227,6 +4412,18 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
             .cloned()
             .unwrap_or_default()
     };
+    // The person's own move from the chat goes to the same account.
+    let suggested = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.read",
+        "account_recovery.suggestion.v1",
+        json!({"schemaVersion":1, "agentId":agent, "suggest":true}),
+    )
+    .await;
+    assert_eq!(
+        suggested["result"]["suggestion"],
+        json!(policy.accounts[0].profile)
+    );
     moves.observe_failed_chats(&state, &agents).await;
     assert!(read().await.is_empty(), "no automatic start");
     for id in &agents {
@@ -4413,6 +4610,175 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
         preview("automatic", "app_selected", local).await,
         (chosen, json!({"reason":"planned"}))
     );
+}
+
+/// One press moves the whole group to the account it named, though each agent
+/// that arrives there leaves less room for the next one. A busy one is offered
+/// the same account again.
+#[tokio::test]
+async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
+    let now = now_ms().unwrap() / 1000;
+    for one_busy in [false, true] {
+        let (_root, state, runtime, first) =
+            recovery_pool_fixture(&["home", "studio"], &[], |state, home| {
+                logins_signed_in(state, home);
+                let usage = |id: Option<&str>, used: f64| {
+                    json!({
+                        "credentialId": id, "capturedAt": now-10, "attemptedAt": now-10,
+                        "error": null, "rateLimits": [{"limitId":"codex", "usedPercent":used,
+                            "resetsAt":now+600, "usedPercentWeekly":used.min(40.0),
+                            "weeklyResetsAt":now+22*3600}]
+                    })
+                };
+                fs::write(
+                    home.join("codex-usage-snapshots.json"),
+                    json!({"schemaVersion":1, "snapshots":[
+                        usage(None, 100.0), usage(Some("home"), 30.0), usage(Some("studio"), 32.0)
+                    ]})
+                    .to_string(),
+                )
+                .unwrap();
+                false
+            })
+            .await;
+        let mut agents = vec![first];
+        for id in ["second", "third"] {
+            let agent = AgentIdV1::new(id).unwrap();
+            let provider_id = ProviderIdV1::new("codex").unwrap();
+            state
+                .store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent.clone(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: provider_id.clone(),
+                    display_name: id.into(),
+                    created_at_ms: 2,
+                    updated_at_ms: 2,
+                })
+                .await
+                .unwrap();
+            let (_, binding) = initialize_structured_source_as(
+                &state,
+                agent.clone(),
+                provider_id,
+                Some(id),
+                None,
+                AgentExecutionProfileV1::ProviderDefault,
+                &format!("{id}-conversation"),
+            )
+            .await;
+            runtime
+                .registry
+                .register(binding.clone(), runtime.commands.clone())
+                .unwrap();
+            fail_chat(&state, binding, None, now_ms().unwrap()).await;
+            agents.push(agent);
+        }
+        let moves = &state.limit_moves;
+        for agent in &agents {
+            moves.remember(agent, &AgentExecutionProfileV1::ProviderDefault);
+        }
+        moves.observe_failed_chats(&state, &agents).await;
+        let offers = moves.list(&state, now_ms().unwrap()).await;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0]["limit"]["count"], 3);
+        assert_eq!(offers[0]["target"], "Shared account home");
+        let busy = if one_busy {
+            Some(state.agent_operations.acquire(&agents[2]).await)
+        } else {
+            None
+        };
+        let press = json!({"schemaVersion":1, "limitMove":offers[0]["id"]});
+        let result = moves.apply(&state, &press).await.unwrap();
+        let moved = if one_busy { 2 } else { 3 };
+        assert_eq!(result["moved"], moved, "{result}");
+        for agent in &agents[..moved] {
+            assert_eq!(selected_reference(&state, agent).await, "home");
+        }
+        if one_busy {
+            drop(busy);
+            let again = moves.list(&state, now_ms().unwrap()).await;
+            assert_eq!(again[0]["id"], result["retryOfferId"]);
+            assert_eq!(again[0]["target"], "Shared account home");
+            let press = json!({"schemaVersion":1, "limitMove":again[0]["id"]});
+            let result = moves.apply(&state, &press).await.unwrap();
+            assert_eq!(result["moved"], 1, "{result}");
+            assert_eq!(selected_reference(&state, &agents[2]).await, "home");
+        }
+    }
+}
+
+/// A group that names the default login doesn't say whose login that is. While
+/// it has room, a start from the phone leaves it only when its plan is known.
+#[tokio::test]
+async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |state, home| {
+        logins_signed_in(state, home);
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[{
+                "credentialId":"home", "capturedAt":now-60, "attemptedAt":now-60, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":10.0, "resetsAt":now+600,
+                    "usedPercentWeekly":20.0, "weeklyResetsAt":now+22*3600}]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider,
+                expected_revision: policy.revision,
+                idempotency_key: "group-default-and-home".into(),
+                enabled: true,
+                accounts: policy.accounts,
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Both".into(),
+                    accounts: vec!["default".into(), "home".into()],
+                }],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let home = state.descriptor.database_path.parent().unwrap();
+    for (plan, kind, reason) in [
+        ("unrecognized", "provider_default", Value::Null),
+        ("plus", "credential_reference", json!("first")),
+    ] {
+        write_provider_login(home, "codex", None, "personal-source", plan);
+        let body = json!({"schemaVersion":1, "idempotencyKey":plan, "providerId":"codex",
+            "note":"Describe the changes", "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "place":{"kind":"project", "projectId":"child-result-project"}});
+        let phone = crate::agent_start::Source::Phone;
+        let result = crate::agent_start::start(&state, &authority, phone, &body)
+            .await
+            .unwrap();
+        assert_eq!(
+            result["receipt"]["plan"]["request"]["executionProfile"]["kind"], kind,
+            "{plan}"
+        );
+        assert_eq!(result["accountNotice"]["reason"], reason, "{plan}");
+    }
 }
 
 #[tokio::test]
@@ -4668,6 +5034,152 @@ async fn keeping_the_login_replays_without_stopping_or_launching() {
     );
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
+async fn switched(state: &Arc<ServiceState>, agent_id: &AgentIdV1) -> AgentRecoveryRecordV1 {
+    let record = state
+        .store
+        .prepare_agent_recovery(agent_id, now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    agent_runtime_transition_apply::apply(
+        state,
+        &record.attempt_id,
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            expected_source_revision: Some(record.source_selection_revision),
+            expected_operation_id: None,
+            expected_journal_revision: None,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_execution_profile: Some(record.target.as_ref().unwrap().execution_profile()),
+            target_launch_selection: None,
+            target_provider_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    record
+}
+
+#[tokio::test]
+async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
+    use dure_app::{AgentGoalStatusV1, AgentGoalStore};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let (root, state, runtime, agent_id) = recovery_fixture(false).await;
+    let goal = state
+        .store
+        .put_agent_goal(
+            &dure_app::AgentGoalPutRequestV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                expected_revision: 0,
+                idempotency_key: "goal".into(),
+                objective: "Finish the draft".into(),
+                status: AgentGoalStatusV1::Active,
+                detail: None,
+            },
+            dure_app::AgentGoalWriter::Person,
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let record = switched(&state, &agent_id).await;
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .registry
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    let path = root.path().join("late.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let request: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(request["method"], "turn/start");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        released.await.unwrap();
+        socket
+            .send(Message::Text(
+                json!({"id":request["id"],"result":{"turn":{"id":"running"}}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        socket.next().await
+    });
+    let (client, incoming) =
+        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
+            .await
+            .unwrap();
+    let bridge = Arc::new(
+        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            binding.provider_conversation_ref.clone().unwrap(),
+            root.path().into(),
+            None,
+            crate::provider_turn_settings::ProviderTurnSettings::new(
+                ProviderPermissionModeV1::Default,
+                None,
+                None,
+            ),
+            Arc::new(AgentConversationService::new(state.store.clone())),
+        )
+        .await
+        .unwrap(),
+    );
+    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+        early: vec![],
+        incoming,
+    });
+    runtime.registry.register(binding, bridge).unwrap();
+    let step =
+        crate::agent_conversation::continuation::advance(&state, &agent_id, Some(&goal)).await;
+    assert!(step.is_ok(), "a failed continuation would end the goal");
+    assert_eq!(
+        state
+            .store
+            .agent_goal(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        AgentGoalStatusV1::Active
+    );
+    let replay = || state.agent_conversations.start_recovery_turn(&record);
+    assert_eq!(
+        replay().await.unwrap().unwrap().state,
+        dure_app::AgentTurnEffectStateV1::Uncertain
+    );
+    release.send(()).unwrap();
+    tokio::time::timeout(HANG_DEADLINE, async {
+        while replay().await.unwrap().unwrap().state != dure_app::AgentTurnEffectStateV1::Accepted {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!peer.is_finished());
+    handler.abort();
+    peer.abort();
 }
 
 #[tokio::test]

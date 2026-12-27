@@ -6,6 +6,8 @@ import {
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { AGENT_SPAWN_UNATTENDED_CAPABILITY } from "./agent-start-query.mjs";
+import { TERMINAL_ONLY_REFUSALS } from "./refusal-records.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -23,7 +25,9 @@ import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
+import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
@@ -133,11 +137,6 @@ export async function resolveAgentRunInterface(
       (!presenting || descriptor?.capabilities?.includes("agent.launch_preference_v1") === true),
   };
 }
-
-/** Refusals of a terminal plan that the provider's chat runtime does not
- * share: the host's managed terminal integration, and the provider CLI the
- * terminal runs, which the chat runtime does not use. */
-const TERMINAL_ONLY_REFUSALS = new Set(["provider_runtime_integration_unavailable", "provider_executable_unavailable"]);
 
 /** What `dure run` says when a Terminal default started in chat instead. */
 export function interactionFallbackNotice(fallback, providerId) {
@@ -253,6 +252,11 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   if (reason === "planned") {
     return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
   }
+  if (reason === "first") {
+    const left = `${accountNotice.leftPercent}% left`;
+    const why = accountNotice.resetsAtMs === undefined ? left : `${left}, its week ends ${limitResetTime(accountNotice.resetsAtMs)}`;
+    return { code: "account_used_first", cause, message: `Using ${chosen} for this Run: ${why}.` };
+  }
   const window = limit.window === "5h" ? "5-hour" : limit.window;
   const scope = limit.scope ? ` for ${limit.scope}` : "";
   const reset = limitResetTime(limit.resetsAtMs);
@@ -273,6 +277,9 @@ export function collectAgentRun(options = {}) {
 
 async function startAgentRun({
   newAgent = false,
+  unattended: nobodyThere = nobodyAtTerminal(),
+  issue,
+  registry,
   appSelected = false,
   implicitProject = false,
   projectId,
@@ -364,11 +371,15 @@ async function startAgentRun({
       { disposition: "terminal", message: choice.error }), presentationProject: null };
     worktree = { kind: "cloud", ...choice };
   }
+  // An older backend can't be told, and starts the agent as a person's.
+  const unattended = nobodyThere && newAgent &&
+    backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
   const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     previewWait,
     newAgent,
+    unattended,
     implicitProject,
     projectId: project.projectId,
     projectPath,
@@ -386,7 +397,7 @@ async function startAgentRun({
     parent,
     sendDelivery,
     setupCommand,
-    includePresentationProject,
+    includePresentationProject: includePresentationProject || Boolean(issue && backend.profile?.transport.kind === "local"),
     prompt,
     idempotencyKey,
     backend,
@@ -468,8 +479,11 @@ async function startAgentRun({
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
     accountWarning: checkLead ? accountWarning : undefined });
+  const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
+    issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,
+  });
   if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
@@ -486,6 +500,7 @@ async function startAgentRun({
     verbose,
   });
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
+  if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
@@ -494,7 +509,14 @@ async function startAgentRun({
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }
 
-export const agentRunExitCode = agentSpawnQueryExitCode;
+/** `dure run` exits 4 when the start was made but waits, mostly for a person.
+ * A caller must not take it for a start that failed and make another. */
+const RUN_WAITS_EXIT_CODE = 4;
+
+export function agentRunExitCode(report) {
+  const exitCode = agentSpawnQueryExitCode(report);
+  return exitCode === 1 && startWaits(report.receipt) ? RUN_WAITS_EXIT_CODE : exitCode;
+}
 
 /** A Run's report as `dure run` prints it: its receipt, what to do about a
  * login or first-run question that stopped it, then where its pane opened

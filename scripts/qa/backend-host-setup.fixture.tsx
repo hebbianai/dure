@@ -34,9 +34,9 @@
 import { createRoot } from "react-dom/client";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { BackendsPage } from "@/components/settings/BackendsPage";
+import { SshHostsSection } from "@/components/settings/SshHostsSection";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshKeyAskCorner } from "@/components/ssh/SshKeyAskCorner";
-import { SshPane } from "@/components/ssh/SshPane";
 import { WorkPane } from "@/components/work/WorkPane";
 import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
@@ -598,12 +598,13 @@ async function render() {
 		) : scene === "add-host" ? (
 			<AddSshHostDialog onClose={() => {}} />
 		) : scene === "remove-host" || scene === "remove-shared" ? (
-			<aside
-				className="bg-sidebar text-sidebar-foreground"
-				style={{ width: 300, height: 640, display: "flex" }}
+			<main
+				className="text-foreground"
+				style={{ width: WIDTH, margin: "24px auto", padding: "0 24px" }}
+				data-fixture-scene={scene}
 			>
-				<SshPane />
-			</aside>
+				<SshHostsSection onClose={() => {}} />
+			</main>
 		) : scene === "agents-gone" ? (
 			<aside
 				className="bg-sidebar text-sidebar-foreground"

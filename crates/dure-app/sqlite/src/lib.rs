@@ -41,6 +41,7 @@ mod agent_manager_choices;
 mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;
+pub use agent_person_inputs::DeliveredInput;
 mod agent_queue;
 mod agent_queued_steer;
 mod agent_read_marks;
@@ -85,6 +86,7 @@ mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
+pub use provider_recovery_usage::Run as AccountRun;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;
@@ -864,13 +866,36 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
+    fn recover_agent_turn_effects<'a>(
+        &'a self,
+        binding: &'a dure_app::AgentInteractionBindingV1,
+        at_ms: i64,
+        queues_steers: bool,
+    ) -> DomainStoreFuture<'a, ()> {
+        Box::pin(agent_timeline::recover_turn_effects(
+            &self.pool,
+            binding,
+            at_ms,
+            queues_steers,
+        ))
+    }
+
+    fn complete_agent_background_steer<'a>(
+        &'a self,
+        completion: &'a dure_app::AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, None, true,
+        ))
+    }
+
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
         deferred: Option<dure_app::AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::complete_turn_effect(
-            &self.pool, completion, deferred,
+            &self.pool, completion, deferred, false,
         ))
     }
 

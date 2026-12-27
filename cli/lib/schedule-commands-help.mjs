@@ -78,6 +78,16 @@ export const SCHEDULE_COMMANDS = Object.freeze({
   ],
   notes: [
     {
+      about: ["list", "show", "set", "runs", "inspect"],
+      text: `A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run dure schedule set ID --enabled --expected-revision N with the revision from show.`,
+    },
+    {
       text: `All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
 The local or SSH control plane must be running; the IDE can be closed.`,
     },
@@ -91,7 +101,7 @@ worktree is removed only if it is clean and every commit is on the default branc
 Runs start on the provider's chat runtime when the host has one, like a new agent in the app;
 read them with dure runs show. Otherwise they are terminal runs, which need the Dure app there.
 Hibernation and worktree removal apply on both runtimes; a chat run's idle time is its conversation's.
-A schedule saved in the app under Default agent pane: Terminal starts terminal runs.
+A schedule saved in the app with “New agents open in” set to Terminal starts terminal runs.
 --no-worktree runs in the registered project root, including non-Git directories.
 It requires backend capability schedule.worktree_project_root_v1; shared files are not isolated.
 --agent takes an agent's ID or name and none of the options that describe a new agent. Its prompt
@@ -102,7 +112,7 @@ another agent, is not sent. Once the agent was ended or removed, the schedule tu
 A run whose provider doesn't trust its folder waits for the person's answer in Dure while the app
 is open on the backend's computer; runs of its schedule that come due meanwhile are skipped. Only
 the person can answer, and Don't trust pauses the schedule. Without the app, a Claude run fails with schedule_claude_project_trust_required:
-run it again while the app is open, and Dure asks. Bypass approvals does not grant folder trust.`,
+run it again while the app is open, and Dure asks. Choosing “Don't ask” does not grant folder trust.`,
     },
     {
       about: ["set"],

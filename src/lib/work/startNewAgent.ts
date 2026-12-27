@@ -1,11 +1,15 @@
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
-import { accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
+import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
 import { describeLaunchAccount } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { newAgentFolder, startWorktree } from "./newAgentCheckout";
+import {
+	newAgentFolder,
+	separateStartedWorktreePath,
+	startWorktree,
+} from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -385,10 +389,13 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 		: undefined;
 	let preview: DureBackendResponse | undefined;
 	if (choice) {
-		try {
-			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
-		} catch (cause) {
-			if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud))) throw cause;
+		for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : [choice]) {
+			try {
+				preview = await client.start({ ...body, prepareOnly: true, accountChoice: wanted }, route);
+				break;
+			} catch (cause) {
+				if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud, wanted))) throw cause;
+			}
 		}
 		if (preview) {
 			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
@@ -428,6 +435,29 @@ function placeOf(
 		(place.kind === "project" || place.kind === "no_project")
 		? place.path
 		: undefined;
+}
+
+function startedWorktreePath(
+	receipt: Record<string, unknown> | undefined,
+	planned: Record<string, unknown> | undefined,
+	place: string,
+	cloud: boolean,
+): string | undefined {
+	if (cloud) return undefined;
+	const worktree = asRecord(planned?.worktree);
+	if (worktree?.kind === "project_root" || worktree?.kind === "cloud") {
+		return undefined;
+	}
+	const registration = asRecord(receipt?.checkoutRegistration);
+	const regInstance = asRecord(registration?.instance);
+	const worktreeInstance = asRecord(worktree?.instance);
+	const candidate =
+		(typeof regInstance?.canonicalPath === "string" && regInstance.canonicalPath) ||
+		(typeof worktree?.checkoutPath === "string" && worktree.checkoutPath) ||
+		(typeof worktreeInstance?.canonicalPath === "string" &&
+			worktreeInstance.canonicalPath) ||
+		undefined;
+	return separateStartedWorktreePath({ place, worktreePath: candidate, cloud });
 }
 
 async function completeStart(
@@ -505,6 +535,12 @@ async function completeStart(
 	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
+	const worktreePath = startedWorktreePath(
+		receipt,
+		planned,
+		place,
+		Boolean(request.cloud),
+	);
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
@@ -521,6 +557,8 @@ async function completeStart(
 		place: request.cloud
 			? cloudProvider(request.provider)?.name ?? request.provider
 			: place,
+		...(request.cloud ? { cloud: true as const } : {}),
+		...(worktreePath ? { worktreePath } : {}),
 	};
 }
 

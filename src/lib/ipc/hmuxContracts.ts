@@ -7,6 +7,7 @@ import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
+import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { ManagedCreateChainStopReceiptV2 } from "@/lib/hmux/managed/managedCreateChainStopReceipt";
 import type { ManagedCreateAdvanceResolution } from "@/lib/hmux/managed/managedCreateResolution";
@@ -72,6 +73,7 @@ export interface HmuxAgentRuntimeState {
 	/** When that attention began, on the Host's clock (Unix ms). Older Hosts
 	 * omit it. */
 	attentionSinceUnixMs?: number;
+	compactingSinceUnixMs?: number;
 	source:
 		| "provider_event"
 		| "orchestration_event"
@@ -107,6 +109,9 @@ export interface HmuxAgentRuntimeState {
 	 * held long enough (beside `heldPrompts`). Only beside `input_required`; a reason this client does not know is
 	 * omitted, a plain input wait. Older Hosts omit it. */
 	inputReason?: AgentInputReason;
+	/** Why the provider's turn ended on an API error, when its adapter said.
+	 * Only beside a running `error`; older Hosts omit it. */
+	turnFailure?: TerminalTurnFailure;
 }
 
 /** How many distinct messages the person's input holds back, and when the
@@ -670,7 +675,7 @@ export interface ProviderPreflight {
 	ready: boolean;
 	status: ProviderPreflightStatus;
 	/** The native side's English diagnostic, its credentials redacted and its
-	 *  length bounded where it is serialized. Settings › Agent CLI and desktop
+	 *  length bounded where it is serialized. Settings › Agents and desktop
 	 *  launch refusals lead with `status` in the app's language and show this
 	 *  beneath it (preflightDisplay). */
 	message: string;

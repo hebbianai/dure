@@ -98,8 +98,9 @@ after that, so don't send it again.
 ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
 code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
 until the account says yes. Only a person answers it, in the agent's terminal. An
-agent that goes on after a move, a resume or an update is not asked: where the
-account has not said yes, it goes on without Code Mode.
+agent that another agent (also dure run --parent), a schedule or a workflow starts is
+not asked, nor is one that goes on after a move, a resume or an update: where the
+account has not said yes, it works without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt,
 held_prompts or start_held. start_held is an agent that has reported nothing for 30
@@ -114,10 +115,14 @@ starts. On such a row, ACTIVITY is what the Agent's conversation says, as the
 backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
-reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
-backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
+reasonCode, limitResetsAtMs, limitModels, turnCompletedSequence, accountReference,
+backgroundWork, compactingSinceMs, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
+During compaction ACTIVITY shows compacting and its age. In --json activity stays
+working during a turn or waiting between turns. The optional field
+runtime.agentRuntimeState.compactingSinceMs (chatRuntime.compactingSinceMs
+for Chat) gives the start of this compaction in Unix milliseconds when known.
 After a turn, ACTIVITY shows waiting+background, activity working and
 backgroundWork true while work its provider started, such as a shell or a
 subagent, still runs, as on a terminal row. backgroundWork is false when the
@@ -128,8 +133,9 @@ error: in ACTIVITY: the reasons above, authentication_failed,
 context_window_exceeded or runtime_replaced. limitResetsAtMs is when the limit
 it stopped at resets, as its provider or that machine's usage readings say; it
 is null while recovery may still move the Agent and once the Agent runs on
-another account. Both are null while the Agent isn't in error, when nothing says
-and from backends that predate them. reasonCode names the Agent's own login
+another account. limitModels is the model or group of models that limit is for, null
+for a limit of every model. All three are null while the Agent isn't in error, when
+nothing says and from backends that predate them. reasonCode names the Agent's own login
 that its backend could not start it on while a prompt waits for it, by a code
 dure runs resume names for that login: ACTIVITY then shows signed_out, and a
 line below the table says why. It is null otherwise and from backends that
@@ -139,7 +145,8 @@ predate it.`,
       about: ["list", "show"],
       text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
-since when. They wait until that text is sent or cleared in the terminal; Dure
+since when. A sent message that no Enter submitted is such text, and counts as
+one of them. They wait until that text is sent or cleared in the terminal; Dure
 never sends it. With openedByEnter: true, what a person's Enter opened there,
 such as a /status panel, holds them instead, until it is closed. After 5
 minutes or 5 messages the row needs input, with inputReason held_prompts for
@@ -159,9 +166,14 @@ that stopped them resets (see dure recovery --help), read from the backend
 that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
-cannot say. For a Chat agent stopped at a limit that recovery does not continue,
-CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
-reset alone starts nothing, so send the agent a message after it.`,
+cannot say. For an agent stopped at a limit that recovery does not continue,
+CONTINUES says no and when that limit resets, and limitStop ({models, resetsAtMs})
+has both: the reset alone starts nothing, so send the agent a message after it.
+models names the model or group of models whose limit it is, such as Gemini Models,
+and is null when it isn't known to be one's. The login's other models still run:
+dure runtime switch AGENT_ID chat|terminal --model MODEL goes on with one of them.
+limitStop is null for an agent recovery continues, and where the reset isn't known:
+always for a Codex terminal, whose ACTIVITY alone says error:usage_limit.`,
     },
     {
       about: ["list", "show"],
@@ -211,8 +223,12 @@ for, they name the Chat runtime's Agent, by the name its backend records, and
 the account it was started on (chatRuntime), or for a terminal Session, such
 as a Run started without a window, they come from this machine's backend when
 it already runs (backendProjection, null otherwise; a backend reached over SSH
-is not asked, and dure runs show <session-id> names the Agent there). ACCOUNT
-shows unknown when no Agent is bound to the Session's exact runtime.`,
+is not asked, and dure runs show <session-id> names the Agent there). An Agent
+goes by the name its backend keeps for it, such as one dure runs rename gave
+(givenName on the Agent in --json), where the backend that owns the listing
+says it; that is asked once, for all rows. A command that takes an Agent's name
+takes that name, and no longer one the Agent had before. ACCOUNT shows unknown
+when no Agent is bound to the Session's exact runtime.`,
     },
     {
       about: ["list"],

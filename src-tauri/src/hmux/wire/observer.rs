@@ -40,6 +40,10 @@ pub struct ObserverAgentRuntimeState {
     /// without one and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
+    /// This compaction's start on the Host clock, even between turns.
+    /// Older Hosts omit it and older readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting_since_unix_ms: Option<u64>,
     pub source: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<hmux_client::AgentProgressProjection>,
@@ -82,6 +86,10 @@ pub struct ObserverAgentRuntimeState {
     /// Only beside `input_required`; omitted otherwise and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<&'static str>,
+    /// Why the provider's turn ended on an API error. Only beside `error`;
+    /// omitted otherwise and by older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_failure: Option<&'static str>,
 }
 
 /// The distinct messages the Host could not hand over because unsent text, or
@@ -321,6 +329,7 @@ pub(crate) fn project_agent_runtime_state(
         },
         attention_id: state.attention_id,
         attention_since_unix_ms: state.attention_since_unix_ms,
+        compacting_since_unix_ms: state.compacting_since_unix_ms,
         source: match state.source {
             AgentRuntimeStateSource::ProviderEvent => "provider_event",
             AgentRuntimeStateSource::OrchestrationEvent => "orchestration_event",
@@ -369,6 +378,9 @@ pub(crate) fn project_agent_runtime_state(
             .input_reason
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
             .map(hmux_session_protocol::AgentInputReason::as_str),
+        turn_failure: state
+            .turn_failure
+            .map(hmux_session_protocol::AgentTurnFailure::as_str),
     }
 }
 

@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
-import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
+import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
-import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { type LatestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { credentialSwitcherLabel } from "@/lib/agents/credentialSwitcherLabel";
 import type { Agent } from "@/types";
@@ -20,33 +21,38 @@ export function useWorkFailedTurnSwitch(
 	observed: RecoveryObservation | null | undefined,
 	/** The model the agent runs, none while it isn't known. */
 	model: string | null,
+	/** Reset time the backend already reported for this episode (#4592). */
+	fallbackResetAtMs?: number,
 ): {
-	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limitedModel">;
+	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limit">;
 	/** Why the last press didn't move it, or that its switch waits. */
 	readonly note?: string;
 	/** What the switch asks before it goes on. */
 	readonly confirmation?: ReactNode;
 	readonly dialog: ReactNode;
 } {
-	const { switcher, transitioning, confirmation, dialog } = useWorkAccountSwitch(
+	const { switcher, transitioning, confirmation, dialog, choiceOf } = useWorkAccountSwitch(
 		agent,
 		failure?.createdAtMs,
 	);
 	const accounts = switcher?.accounts ?? [];
-	const limitedModel = useFailureModelLimit({
+	const failedTurn = withChosenLogin(failure, agent.provider, choiceOf);
+	const limit = useFailureLimit({
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
 		model,
 		pool: accounts,
-		failure,
+		failure: failedTurn,
+		fallbackResetAtMs,
 	});
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
+		backendProfileId: agentManagerBackendProfileId(agent),
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
-		model: model ?? limitedModel,
+		model: model ?? limit?.model,
 		pool: accounts,
-		failure,
+		failure: failedTurn,
 	});
 	const answer = episode?.result;
 	// A switch from any other place that answered the failure since outdates
@@ -85,7 +91,7 @@ export function useWorkFailedTurnSwitch(
 				},
 			}),
 			...(transitioning && { answered: true }),
-			...(limitedModel && { limitedModel }),
+			...(limit && { limit }),
 		},
 		...(note && !confirmation && !transitioning && { note }),
 		confirmation,

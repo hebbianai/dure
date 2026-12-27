@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { EventEmitter, once } from "node:events";
 
+import { isEndpoint, ownedSocket, privateDirectory, privateMode } from "./program-launch.mjs";
 import { HostFrameDecoder, encodeHostFrame, hostProtocolError } from "./sdk-host-protocol.mjs";
 
 const MAX_PENDING_REQUESTS = 128;
@@ -17,29 +18,21 @@ function configuration(value) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) {
 		throw clientError("configuration_invalid");
 	}
-	if (typeof value.endpoint !== "string" || !path.isAbsolute(value.endpoint)) {
-		throw clientError("endpoint_invalid");
-	}
-	const endpoint = path.resolve(value.endpoint);
-	let parent;
-	let socket;
-	try {
-		parent = fs.lstatSync(path.dirname(endpoint));
-		socket = fs.lstatSync(endpoint);
-	} catch {
-		throw clientError("endpoint_unavailable");
-	}
-	if (
-		!parent.isDirectory() ||
-		parent.isSymbolicLink() ||
-		(parent.mode & 0o077) !== 0 ||
-		!socket.isSocket() ||
-		socket.isSymbolicLink() ||
-		(socket.mode & 0o077) !== 0 ||
-		(typeof process.geteuid === "function" &&
-			(parent.uid !== process.geteuid() || socket.uid !== process.geteuid()))
-	) {
-		throw clientError("endpoint_unsafe");
+	if (!isEndpoint(value.endpoint)) throw clientError("endpoint_invalid");
+	let { endpoint } = value;
+	if (process.platform !== "win32") {
+		endpoint = path.resolve(endpoint);
+		let parent;
+		let socket;
+		try {
+			parent = fs.lstatSync(path.dirname(endpoint));
+			socket = fs.lstatSync(endpoint);
+		} catch {
+			throw clientError("endpoint_unavailable");
+		}
+		if (!privateDirectory(parent) || !ownedSocket(socket) || !privateMode(socket)) {
+			throw clientError("endpoint_unsafe");
+		}
 	}
 	if (
 		typeof value.capability !== "string" ||

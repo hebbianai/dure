@@ -6,6 +6,7 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { sentences, t } from "@/lib/i18n";
+import { timeUntil } from "@/lib/ui/moment";
 import { accountLimitMessage } from "@/lib/agents/accountLimitNotice";
 import type { AccountProfile, Provider } from "@/types";
 import type { CloudPlace } from "./cloudPlace";
@@ -61,11 +62,21 @@ export function launchAccountNote(account: LaunchAccountNotice, replied: boolean
 	if (expired) return { text: t("work.new.accountSwitched", { chosen: chosen ?? t("work.new.defaultAccount") }) };
 	return {
 		text: launchAccountMessage(account),
+		/** The parts a line break must not cut: the account's name and the time. */
+		whole: notice.reason === "first"
+			? [chosen ?? "", ...(notice.resetsAtMs === undefined ? [] : [timeUntil(notice.resetsAtMs)])]
+			: undefined,
 		suggestion,
 		warning: !replied && notice.reason === "limit" && selected === chosen && !suggestion
 			? t("work.new.accountFirstReply")
 			: undefined,
 	};
+}
+
+/** When the note's reason ends, if it says a time. */
+export function launchAccountReset({ notice }: LaunchAccountNotice): number | undefined {
+	return notice.reason === "limit" ? notice.limit.resetsAtMs
+		: notice.reason === "first" ? notice.resetsAtMs : undefined;
 }
 
 function launchAccountMessage(account: LaunchAccountNotice): string {
@@ -74,6 +85,12 @@ function launchAccountMessage(account: LaunchAccountNotice): string {
 	const chosen = account.chosen ?? t("work.new.defaultAccount");
 	if (notice.reason === "planned")
 		return t("work.new.accountReplay", { chosen });
+	if (notice.reason === "first") {
+		const vars = { chosen, left: notice.leftPercent };
+		return notice.resetsAtMs === undefined
+			? t("work.new.accountFirst", vars)
+			: t("work.new.accountFirstWeek", { ...vars, time: timeUntil(notice.resetsAtMs) });
+	}
 	return sentences([accountLimitMessage(selected, notice.limit), launchOutcome(account, chosen)]);
 }
 

@@ -51,7 +51,7 @@ vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
 	navigateToPanel: mocks.navigateToPanel,
 }));
 
-import { SessionsPane } from "@/components/sessions/SessionsPane";
+import { WorkImportSessionDialog } from "@/components/work/WorkImportSessionDialog";
 import { resetRecentSessionHistoryForTests } from "@/lib/sessions/recentSessionHistoryResource";
 import { useRecentSessionVisibilityStore } from "@/lib/sessions/recentSessionVisibilityStore";
 import { useStore } from "@/store";
@@ -98,9 +98,9 @@ function searchSessions(value: string) {
 	fireEvent.change(screen.getByRole("textbox"), { target: { value } });
 }
 
-describe("RecentWorkSection in the Sessions pane", () => {
+describe("RecentWorkSection in the Work past CLI session importer", () => {
 	it("labels the section even when refresh belongs to the parent pane", async () => {
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const card = await screen.findByRole("article", { name: /Existing provider work/ });
 		// The label is a section label on the files tab's "Recent files" tier,
@@ -118,21 +118,21 @@ describe("RecentWorkSection in the Sessions pane", () => {
 
 	it("reuses the last successful provider snapshot across panel remounts", async () => {
 		const firstMount = render(
-			<SessionsPane />,
+			<WorkImportSessionDialog open onOpenChange={() => {}} />,
 		);
 
 		await screen.findByRole("article", { name: /Existing provider work/ });
 		expect(mocks.listProviderConversations).toHaveBeenCalledTimes(1);
 		firstMount.unmount();
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		expect(screen.getByRole("article", { name: /Existing provider work/ })).toBeTruthy();
 		expect(mocks.listProviderConversations).toHaveBeenCalledTimes(1);
 	});
 
 	it("rescans and replaces the warm snapshot on explicit refresh", async () => {
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 		await screen.findByRole("article", { name: /Existing provider work/ });
 		mocks.listProviderConversations.mockResolvedValueOnce([
 			{
@@ -174,7 +174,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 				],
 			},
 		]);
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const preview = await screen.findByText(
 			"Click this lower preview to inspect it.",
@@ -227,7 +227,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			},
 		]);
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const repoGroup = await screen.findByRole("button", { name: /^repo$/i });
 		const docsGroup = screen.getByRole("button", { name: /^docs$/i });
@@ -273,7 +273,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			},
 		]);
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 		searchSessions("shared");
 
 		expect(await screen.findByRole("article", { name: /Shared search result/ })).toBeTruthy();
@@ -345,7 +345,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			],
 		});
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const group = await screen.findByRole("button", { name: /^repo$/i });
 		expect(group.getAttribute("aria-expanded")).toBe("true");
@@ -411,7 +411,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 	it("offers Dure-native session actions from the row context menu", async () => {
 		mocks.copyTextToClipboard.mockResolvedValue(true);
 		mocks.openPath.mockResolvedValue(undefined);
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const card = await screen.findByRole("article", { name: /Existing provider work/ });
 		fireEvent.contextMenu(card);
@@ -452,7 +452,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 	});
 
 	it("dismisses the row menu on the first outside pointer gesture", async () => {
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		fireEvent.contextMenu(await screen.findByRole("article", { name: /Existing provider work/ }));
 		expect(await screen.findByRole("menu")).toBeTruthy();
@@ -462,7 +462,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 	});
 
 	it("removes one exact record without touching provider data and restores it", async () => {
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const card = await screen.findByRole("article", { name: /Existing provider work/ });
 		fireEvent.contextMenu(card);
@@ -501,7 +501,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 	});
 
 	it("starts pane placement only from an explicit row drag", async () => {
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		const card = await screen.findByRole("article", { name: /Existing provider work/ });
 		const dataTransfer = {
@@ -575,7 +575,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			],
 		});
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		fireEvent.click(
 			await screen.findByRole("button", {
@@ -615,7 +615,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			},
 		]);
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 		const remoteCard = await screen.findByRole("article", { name: /Remote provider work/ });
 		expect(remoteCard.getAttribute("draggable")).toBe("false");
 		fireEvent.contextMenu(remoteCard);
@@ -666,7 +666,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 				},
 			},
 		});
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		await waitFor(() =>
 			expect(screen.getByText(/pane에 표시 중|Shown in a pane/)).toBeTruthy(),
@@ -710,7 +710,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			agents: [liveAgent],
 			agentActivity: { "agent-without-pane": "working" },
 		});
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		expect(screen.queryByText(/pane에 표시 중|Shown in a pane/)).toBeNull();
 		fireEvent.click(
@@ -746,7 +746,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			useStore.setState({ agents: [exactOwner] });
 			return exactOwner;
 		});
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 
 		fireEvent.click(
 			await screen.findByRole("button", {
@@ -844,7 +844,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 		});
 		mocks.launchDiscovered.mockResolvedValueOnce(stale);
 
-		render(<SessionsPane />);
+		render(<WorkImportSessionDialog open onOpenChange={() => {}} />);
 		searchSessions("design-labs");
 		expect(await screen.findByText(/pane에 표시 중|Shown in a pane/)).toBeTruthy();
 		fireEvent.click(

@@ -99,6 +99,7 @@ use crate::CliError;
 use clap::Args;
 mod caller;
 mod conversation;
+pub(crate) use conversation::this_users_transcript;
 mod downstream;
 mod fenced;
 mod session_paste;
@@ -5250,6 +5251,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 2,
@@ -5440,6 +5442,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -8231,6 +8234,7 @@ mod tests {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 }),
                 false
             ),

@@ -11,7 +11,7 @@ export const sessions: Record<string, string> = {
 	"sessions.actions.openInNewPane": "新しいペインで開く",
 	"sessions.actions.openPaneInDesktop": "{desktop} の pane を開く",
 	"sessions.actions.openWorkingDirectory": "作業フォルダを開く",
-	"sessions.credentials.remoteRuntimeUpdateRequired": "リモート Hmux runtime の reconcile 契約を確認できませんでした。runtime を更新してから再試行してください。結果が不確実なため、pane 接続は現在の binding のまま維持されます。",
+	"sessions.credentials.remoteRuntimeUpdateRequired": "リモートランタイムのバージョンを確認できませんでした。リモートサーバーの Dure を更新してから再試行してください。結果が不確実なため、ペインは現在のセッションのまま維持されます。",
 	"sessions.exactResume.conversationPickerLabel": "復旧する正確な会話",
 	"sessions.exactResume.failureReason": "復旧失敗の理由",
 	"sessions.exactResume.noRecoverableConversations": "この作業パスで復旧可能な会話が見つかりませんでした。",

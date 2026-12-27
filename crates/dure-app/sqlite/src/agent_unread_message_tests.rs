@@ -126,6 +126,50 @@ async fn waiting(store: &SqliteDomainStore) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn a_late_refused_steer_does_not_count_as_work_on_the_unread_prompt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread-refusal.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    let steer = AgentStartTurnIntentV1 {
+        client_message_id: id("refused"),
+        input: "and run clippy".into(),
+        ..start_turn()
+    };
+    store.record_agent_steer_intent(&steer, None).await.unwrap();
+    store
+        .complete_agent_turn_effect_with_admission(
+            &dure_app::AgentCompleteTurnEffectV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: session(),
+                runtime: runtime(1),
+                client_message_id: steer.client_message_id,
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({"errorCode":"refused"})),
+                updated_at_ms: 120,
+            },
+            Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![AgentTimelineItemBodyV1::Error {
+                    code: "agent_conversation_provider_failed".into(),
+                    message: "refused".into(),
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
+}
+
 /// The frozen provider had taken the person's message and was killed. The
 /// replacement closes its turn and queues the message again in one write,
 /// ahead of the input queued behind it. Asked again, the replacement queues
@@ -138,13 +182,19 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("unread.sqlite")).await;
     let message = start_turn();
+    let agent = tail(&store).await.binding.agent_id;
+    let taken = async |of: &str| store.agent_input_taken(&agent, &id(of)).await.unwrap();
+    assert_eq!(taken("client-message-1").await, None);
     store
         .record_agent_turn_intent(&message, None)
         .await
         .unwrap();
+    assert_eq!(taken("client-message-1").await, Some(false));
     acknowledge(&store, 1, "client-message-1").await;
+    assert_eq!(taken("client-message-1").await, Some(true));
     host_records(&store, 1, 1, exited(KILLED)).await;
     store.enqueue_agent_turn(&later(), None).await.unwrap();
+    assert_eq!(taken("client-message-later").await, Some(false));
 
     store
         .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
@@ -155,6 +205,8 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
         waiting(&store).await,
         ["client-message-1-queued", "client-message-later"]
     );
+    // Its provider took it once, but it waits again.
+    assert_eq!(taken("client-message-1").await, Some(false));
     let replaced = tail(&store).await;
     assert!(replaced.active_turn.is_none());
     let newest: Vec<_> = replaced.rows.iter().rev().take(2).collect();
@@ -217,6 +269,7 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
 
     // That provider is killed on the message too.
     acknowledge(&store, 3, "client-message-1-queued").await;
+    assert_eq!(taken("client-message-1").await, Some(true));
     host_records(&store, 3, 2, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(3, 4, 3, 180))
@@ -991,4 +1044,65 @@ async fn a_session_dure_lost_does_not_close_the_start() {
         .record_agent_turn_intent(&start_turn(), None)
         .await
         .expect("a turn starts after a session Dure lost");
+}
+
+#[tokio::test]
+async fn a_client_drain_after_a_cut_does_not_get_a_third_copy_on_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cut-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    let input = later();
+    store
+        .queue_agent_input(&input, None, dure_app::AgentQueuedInputRouteV1::Sent)
+        .await
+        .unwrap();
+    let first = store
+        .claim_queued_agent_steer(&session(), &runtime(1), 130)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first.sent);
+    acknowledge(&store, 1, input.client_message_id.as_str()).await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    let binding = store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later-queued"]
+    );
+    provider_is_up(&store, 2, 1).await;
+    store
+        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .await
+        .unwrap()
+        .unwrap();
+    let copy = store
+        .prepare_queued_agent_steer(&session(), &runtime(2), 171)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = &copy.intent.client_message_id;
+    assert_eq!(*message, id("client-message-later-queued"));
+    sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json = json_object('owner', 'previous', 'background', 0) WHERE client_message_id = ?1")
+        .bind(message.as_str()).execute(&store.pool).await.unwrap();
+    store
+        .recover_agent_turn_effects(&binding, 180, false)
+        .await
+        .unwrap();
+    assert!(waiting(&store).await.is_empty());
+    let effect = store
+        .agent_input_effect(&session(), message)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(dure_app::agent_input_is_unconfirmed(
+        effect.provider_receipt.as_ref()
+    ));
 }

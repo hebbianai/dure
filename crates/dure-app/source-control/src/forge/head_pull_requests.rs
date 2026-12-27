@@ -3,8 +3,10 @@
 //!
 //! Asking `gh pr list --head` once per branch spends a request per branch on
 //! every pass, out of the hourly budget the person's own `gh` shares. One
-//! GraphQL request with an alias per branch answers for all of them and
-//! reports the remaining budget. A full query of 40 branches costs 2 points.
+//! GraphQL request with one alias per branch answers for all of them and
+//! reports the remaining budget. In five measurements per query at 40 branches,
+//! the timeline cost 2 points with or without the head and check rollup in
+//! the same alias. A separate checks alias raised the cost to 3 points.
 //!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
@@ -18,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{
-    Forge, ForgeRefusal, ForgeUnavailable, answer, is_argv_safe_branch, remaining, unavailable,
+    Forge, ForgeRefusal, ForgeUnavailable, is_argv_safe_branch, refusal, remaining, unavailable,
 };
 use crate::Budget;
 
@@ -110,8 +112,16 @@ impl Forge {
         {
             return Err(ForgeUnavailable::NotAuthenticated.into());
         }
-        answer(&output)?;
-        query.parse(body).map_err(ForgeRefusal::from)
+        if output.exceeded_limit {
+            return Err(ForgeUnavailable::Failed.into());
+        }
+        if output.status.success() {
+            return query.parse(body).map_err(ForgeRefusal::from);
+        }
+        // gh exits nonzero even if GraphQL denied only the check rollups.
+        query
+            .parse_body(body, true)
+            .map_err(|_| refusal(&output.stderr))
     }
 }
 
@@ -181,7 +191,7 @@ impl HeadPullRequestQuery {
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
-                 mergedAt closedAt isCrossRepository \
+                 mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{{state}} \
                  timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
                  ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
             ));
@@ -195,6 +205,14 @@ impl HeadPullRequestQuery {
     /// Read `gh`'s answer. An answer without the repository or without one
     /// of the asked branches is [`ForgeUnavailable::Failed`].
     pub fn parse(&self, answer: &str) -> Result<HeadPullRequests, ForgeUnavailable> {
+        self.parse_body(answer, false)
+    }
+
+    fn parse_body(
+        &self,
+        answer: &str,
+        gh_failed: bool,
+    ) -> Result<HeadPullRequests, ForgeUnavailable> {
         let answer: Value = serde_json::from_str(answer).map_err(|_| ForgeUnavailable::Failed)?;
         let data = &answer["data"];
         if data["rateLimit"]["limit"].as_u64() == Some(0) {
@@ -205,11 +223,46 @@ impl HeadPullRequestQuery {
             .as_str()
             .ok_or(ForgeUnavailable::Failed)?
             .to_owned();
+        let errors = match answer.get("errors") {
+            None => &[][..],
+            Some(Value::Array(errors)) => errors.as_slice(),
+            _ => return Err(ForgeUnavailable::Failed),
+        };
+        if gh_failed && errors.is_empty() {
+            return Err(ForgeUnavailable::Failed);
+        }
+        // A partial response is usable only when every error identifies
+        // a rollup. Ignore that field even if the host supplied partial data.
+        let mut denied = std::collections::BTreeSet::new();
+        for error in errors {
+            let Some([root, alias, nodes, index, field, ..]) =
+                error["path"].as_array().map(Vec::as_slice)
+            else {
+                return Err(ForgeUnavailable::Failed);
+            };
+            if root != "repository" || nodes != "nodes" || field != "statusCheckRollup" {
+                return Err(ForgeUnavailable::Failed);
+            }
+            denied.insert((
+                alias.as_str().ok_or(ForgeUnavailable::Failed)?,
+                index.as_u64().ok_or(ForgeUnavailable::Failed)?,
+            ));
+        }
         let mut branches = Vec::with_capacity(self.branches.len());
         for (index, branch) in self.branches.iter().enumerate() {
-            let nodes = repository[format!("b{index}").as_str()]["nodes"].clone();
-            let pull_requests: Vec<HeadPullRequest> =
-                serde_json::from_value(nodes).map_err(|_| ForgeUnavailable::Failed)?;
+            let alias = format!("b{index}");
+            let nodes = repository[&alias]["nodes"]
+                .as_array()
+                .ok_or(ForgeUnavailable::Failed)?;
+            let mut pull_requests = Vec::with_capacity(nodes.len());
+            for (position, node) in nodes.iter().enumerate() {
+                let mut pull =
+                    HeadPullRequest::deserialize(node).map_err(|_| ForgeUnavailable::Failed)?;
+                if pull.state == "OPEN" && !denied.contains(&(alias.as_str(), position as u64)) {
+                    pull.checks = HeadPullRequestChecks::from_node(node);
+                }
+                pull_requests.push(pull);
+            }
             branches.push((branch.clone(), pull_requests));
         }
         Ok(HeadPullRequests {
@@ -256,6 +309,24 @@ pub struct HeadPullRequest {
     /// The head lives in a fork that only shares the branch name.
     #[serde(default)]
     pub is_cross_repository: bool,
+    #[serde(skip)]
+    pub checks: Option<HeadPullRequestChecks>,
+}
+
+/// The host can add rollup states without invalidating the rest of a batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeadPullRequestChecks {
+    pub head_commit: String,
+    pub state: String,
+}
+
+impl HeadPullRequestChecks {
+    fn from_node(node: &Value) -> Option<Self> {
+        Some(Self {
+            head_commit: node["headRefOid"].as_str()?.to_owned(),
+            state: node["statusCheckRollup"]["state"].as_str()?.to_owned(),
+        })
+    }
 }
 
 /// The latest close and reopen events, including cycles between polls.
@@ -326,6 +397,18 @@ mod tests {
     }
 
     #[test]
+    fn each_branch_asks_for_only_the_head_and_check_rollup_with_the_timeline() {
+        let text = HeadPullRequestQuery::new(["a", "b"]).text();
+        assert_eq!(
+            text.matches("headRefOid statusCheckRollup{state}").count(),
+            2
+        );
+        assert_eq!(text.matches(":pullRequests(").count(), 2);
+        assert!(!text.contains("states:[OPEN]"));
+        assert!(!text.contains("contexts"));
+    }
+
+    #[test]
     fn each_alias_asks_for_bounded_close_and_reopen_times() {
         let text = HeadPullRequestQuery::new(["a", "b"]).text();
         assert_eq!(
@@ -335,6 +418,56 @@ mod tests {
         );
         assert!(text.contains("... on ClosedEvent{createdAt}"));
         assert!(text.contains("... on ReopenedEvent{createdAt}"));
+    }
+
+    #[test]
+    fn only_open_pulls_have_rollups_and_unknown_states_do_not_break_a_batch() {
+        let query = HeadPullRequestQuery::new(["agent/a"]);
+        let response = serde_json::json!({"data":{"repository":{
+            "nameWithOwner":"example/app",
+            "b0":{"nodes":[
+                {"number":13,"state":"CLOSED","createdAt":"now","url":"closed",
+                 "headRefOid":"aaa","statusCheckRollup":{"state":"SUCCESS"}},
+                {"number":12,"state":"OPEN","createdAt":"now","url":"open",
+                 "headRefOid":"abc","statusCheckRollup":{"state":"FUTURE"}},
+                {"number":11,"state":"OPEN","createdAt":"now","url":"none",
+                 "headRefOid":"def","statusCheckRollup":null},
+                {"number":10,"state":"MERGED","createdAt":"now","url":"merged",
+                 "headRefOid":"bbb","statusCheckRollup":{"state":"PENDING"}}
+            ]}
+        }}});
+        let answer = query.parse(&response.to_string()).unwrap();
+        let pulls = &answer.branches[0].1;
+        assert!(pulls[0].checks.is_none());
+        assert_eq!(pulls[1].checks.as_ref().unwrap().state, "FUTURE");
+        assert_eq!(pulls[1].checks.as_ref().unwrap().head_commit, "abc");
+        assert!(pulls[2].checks.is_none());
+        assert!(pulls[3].checks.is_none());
+    }
+
+    #[test]
+    fn only_rollup_errors_can_leave_a_usable_answer() {
+        use serde_json::json;
+        let query = HeadPullRequestQuery::new(["agent/a"]);
+        let mut answer = json!({
+            "data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
+                {"number":12,"state":"OPEN","createdAt":"now","url":"open",
+                 "headRefOid":"abc","statusCheckRollup":{"state":"FAILURE"}}
+            ]}}},
+            "errors":[{"path":["repository","b0","nodes",0,"statusCheckRollup","state"]}]
+        });
+        let parsed = query.parse(&answer.to_string()).unwrap();
+        assert!(parsed.branches[0].1[0].checks.is_none());
+        for error in [
+            json!({"path":["repository","b0","nodes",0,"timelineItems"]}),
+            json!({"message":"access denied"}),
+        ] {
+            answer["errors"] = json!([answer["errors"][0], error]);
+            assert_eq!(
+                query.parse(&answer.to_string()),
+                Err(ForgeUnavailable::Failed)
+            );
+        }
     }
 
     #[test]
@@ -365,6 +498,7 @@ mod tests {
                             closed_at: Some("2026-12-06T06:52:28Z".into()),
                             timeline_items: Default::default(),
                             is_cross_repository: false,
+                            checks: None,
                         }]
                     ),
                     ("agent/none".into(), vec![]),

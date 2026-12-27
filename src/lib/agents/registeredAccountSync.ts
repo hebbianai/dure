@@ -49,9 +49,7 @@ function syncAccountNames(
  * provider the backend cannot answer for is left out, and every one when
  * there is no local backend.
  */
-export async function syncRegisteredAccounts(): Promise<
-	RecoverySettingsSnapshot[]
-> {
+export async function syncRegisteredAccounts(root?: string): Promise<RecoverySettingsSnapshot[]> {
 	const local = (await listDureBackendProfiles()).find(
 		(profile) => profile.kind === "local",
 	);
@@ -60,7 +58,7 @@ export async function syncRegisteredAccounts(): Promise<
 	const namesAtRead = new Map(
 		useStore.getState().accounts.map(({ id, name }) => [id, name]),
 	);
-	const [read, home] = await Promise.all([
+	const [read, accountsRoot] = await Promise.all([
 		// A client fences its reads to answer in order. Each provider's
 		// registry is its own read, so one answering after another's must
 		// not be refused as stale: each gets its own client.
@@ -71,9 +69,8 @@ export async function syncRegisteredAccounts(): Promise<
 					.catch(() => undefined),
 			),
 		),
-		appHomeInfo(),
+		root ?? appHomeInfo().then((home) => `${home.appRoot}/accounts`),
 	]);
-	const accountsRoot = `${home.appRoot}/accounts`;
 	const snapshots: RecoverySettingsSnapshot[] = [];
 	read.forEach((snapshot, index) => {
 		if (!snapshot) return;
@@ -95,12 +92,13 @@ export async function syncRegisteredAccounts(): Promise<
  * Returns the latest snapshots, undefined until the first read. */
 export function useRegisteredAccountSync(
 	active = true,
+	root?: string,
 ): readonly RecoverySettingsSnapshot[] | undefined {
 	const [snapshots, setSnapshots] = useState<RecoverySettingsSnapshot[]>();
 	useEffect(() => {
 		if (!active) return;
 		let current = true;
-		void syncRegisteredAccounts().then(
+		void syncRegisteredAccounts(root).then(
 			(next) => {
 				if (current) setSnapshots(next);
 			},
@@ -109,6 +107,6 @@ export function useRegisteredAccountSync(
 		return () => {
 			current = false;
 		};
-	}, [active]);
+	}, [active, root]);
 	return snapshots;
 }

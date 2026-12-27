@@ -141,6 +141,7 @@ impl Mentioned {
             client_id: client(id),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         };
         let posted = command(&self.state, None, &post).await.unwrap();
@@ -1206,6 +1207,7 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         client_id: client("c-direct"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();
@@ -1224,6 +1226,7 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     // It names the form for each kind of answer (#4479).
     for form in [
         "end your response with a fenced code block marked `dure`",
+        "`file: <path>`",
         "`dure notify --permission --option A --option B -- <question>`",
         "`dure notify --file PATH -- <text>`",
         "`dure notify --progress -- <one line>`",
@@ -1296,6 +1299,7 @@ impl<'a> Direct<'a> {
             client_id: client(&format!("c-direct-{}", self.sent)),
             ask: ask.map(Box::new),
             answers: answers.map(Box::new),
+            replaces: None,
             signed: None,
         };
         let posted = command(&self.mentioned.state, agent, &post).await.unwrap();
@@ -1494,6 +1498,7 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
         client_id: client("c-direct"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let posted = command(&mentioned.state, None, &post).await.unwrap();
@@ -1573,6 +1578,7 @@ async fn a_file_that_cant_be_put_here_holds_back_no_words() {
         client_id: client("c-plan"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();

@@ -229,7 +229,11 @@ impl TerminalReplay {
         now: Instant,
     ) -> Option<SubmitNote> {
         let brief = write == Some(SubmitWrite::Brief);
-        let unread = brief || (write == Some(SubmitWrite::Admitted) && self.program_still_starts());
+        let senders = matches!(
+            write,
+            Some(SubmitWrite::Admitted | SubmitWrite::AdmittedEnter)
+        );
+        let unread = brief || (senders && self.program_still_starts());
         let standing = if self.program_rests() {
             Some(Standing::Rested {
                 pressed_at,
@@ -278,6 +282,9 @@ impl TerminalReplay {
     /// empty, or one that answered a dialog once a turn it began had to be
     /// reported.
     pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
+        if self.compacting_since().is_some() {
+            return;
+        }
         if let Some(SubmitNote {
             standing: Standing::InDialog {
                 left_at: Some(left_at),

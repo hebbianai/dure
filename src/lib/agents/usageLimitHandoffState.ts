@@ -11,9 +11,16 @@ type HandoffResult =
 	/** `passes`: the same move may work a moment later. */
 	| { readonly kind: "failed"; readonly error: string; readonly passes?: true };
 
+/** Where an attempt asked to move the agent: its provider and login. */
+export interface HandoffTarget {
+	readonly provider: string;
+	readonly credentialId: string;
+}
+
 interface HandoffAttempt {
 	readonly agentId: string;
 	readonly failureAtMs: number;
+	readonly target?: HandoffTarget;
 }
 
 interface HandoffEpisode {
@@ -46,9 +53,14 @@ export const usageLimitHandoffState = {
 			? episode
 			: undefined;
 	},
+	/** `target`: where the attempt asks to move the agent, so that its
+	 * arrival there can answer the failure when the attempt can't. An attempt
+	 * that names none, such as one that keeps the login, leaves the last
+	 * one's: that move may still get there. */
 	begin(
 		agentId: string,
 		failureAtMs: number,
+		target?: HandoffTarget,
 	): HandoffAttempt | undefined {
 		const prior = episodes.get(agentId);
 		if (
@@ -58,7 +70,16 @@ export const usageLimitHandoffState = {
 					prior.result.kind !== "failed"))
 		)
 			return undefined;
-		const attempt = { agentId, failureAtMs };
+		const goesTo =
+			target ??
+			(prior?.attempt.failureAtMs === failureAtMs
+				? prior.attempt.target
+				: undefined);
+		const attempt = {
+			agentId,
+			failureAtMs,
+			...(goesTo && { target: goesTo }),
+		};
 		episodes.set(agentId, { attempt, result: { kind: "pending" } });
 		publish();
 		return attempt;
@@ -69,12 +90,35 @@ export const usageLimitHandoffState = {
 		episodes.set(attempt.agentId, { attempt, result });
 		publish();
 	},
+	/** The agent runs on `at`, where its latest attempt asked, though that
+	 * attempt ended in an error: under way or not learnt of in time, it got
+	 * there by itself, or the person took it there. Its failure is answered,
+	 * as a receipt would have said, with no word of the turn going on
+	 * (#2662). */
+	arrived(agentId: string, at: HandoffTarget): void {
+		const episode = episodes.get(agentId);
+		const target = episode?.attempt.target;
+		if (
+			episode?.result.kind !== "failed" ||
+			target?.provider !== at.provider ||
+			target.credentialId !== at.credentialId
+		)
+			return;
+		episodes.set(agentId, {
+			attempt: episode.attempt,
+			result: { kind: "completed", continues: false },
+		});
+		publish();
+	},
 	/** Takes up the failure whose last move failed, for a move that names
 	 * none, such as the account menu's. */
-	beginAgain(agentId: string): HandoffAttempt | undefined {
+	beginAgain(
+		agentId: string,
+		target?: HandoffTarget,
+	): HandoffAttempt | undefined {
 		const prior = episodes.get(agentId);
 		return prior?.result.kind === "failed"
-			? this.begin(agentId, prior.attempt.failureAtMs)
+			? this.begin(agentId, prior.attempt.failureAtMs, target)
 			: undefined;
 	},
 	/** Runs an account move and records how it answered the attempt. One that

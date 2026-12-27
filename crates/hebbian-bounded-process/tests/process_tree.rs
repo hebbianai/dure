@@ -62,6 +62,35 @@ fn wait_until_process_is_gone(pid: u32) {
     }
 }
 
+/// On Windows a service has no way to leave the command's Job by itself.
+#[cfg(windows)]
+#[test]
+fn a_command_that_ends_can_leave_a_service_and_a_stopped_one_cannot() {
+    let directory = tempfile::tempdir().unwrap();
+    for (ending, stays) in [("exit", true), ("hold", false)] {
+        let pid_file = directory.path().join(ending);
+        let mut command = fixture();
+        command
+            .arg("spawn-descendant")
+            .arg(&pid_file)
+            .args([ending, "null"])
+            .leaves_a_service(true);
+        let ended = run(&command, Duration::from_secs(2), 16);
+        assert_eq!(ended.is_ok(), stays, "{ended:?}");
+        let service = read_pid(&pid_file);
+        if stays {
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(process_exists(service));
+            let end = std::process::Command::new("taskkill")
+                .args(["/F", "/PID", &service.to_string()])
+                .output()
+                .unwrap();
+            assert!(end.status.success());
+        }
+        wait_until_process_is_gone(service);
+    }
+}
+
 #[test]
 fn spawn_failure_is_classified() {
     let command = CommandSpec::new("hebbian-command-that-does-not-exist");

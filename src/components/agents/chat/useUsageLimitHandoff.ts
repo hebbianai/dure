@@ -10,13 +10,17 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import {
 	isSwitchNotFailed,
+	isSwitchUnconfirmed,
 	switchMayWorkAgain,
 } from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import type { UsageLimitHandoffDecision } from "@/lib/agents/usageLimitHandoffPolicy";
-import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
+import {
+	type HandoffTarget,
+	usageLimitHandoffState,
+} from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
 import type { Provider } from "@/types";
 
@@ -66,6 +70,7 @@ interface ProviderMovePress {
  * Mounting a conversation never changes its account or sends retained input. */
 export function useUsageLimitHandoff({
 	agentId,
+	backendProfileId,
 	provider,
 	recovery,
 	accountMovesLocked,
@@ -78,6 +83,7 @@ export function useUsageLimitHandoff({
 	moveTo,
 }: {
 	readonly agentId: string;
+	readonly backendProfileId?: string;
 	readonly provider: Provider;
 	readonly recovery?: RecoveryObservation | null;
 	/** Why the backend's recovery keeps the conversation on its own account,
@@ -133,6 +139,7 @@ export function useUsageLimitHandoff({
 	const { credentialFailure, episode, decision, move, clear } =
 		useUsageLimitDecision({
 			agentId,
+			backendProfileId,
 			provider,
 			currentCredentialId,
 			model,
@@ -142,13 +149,22 @@ export function useUsageLimitHandoff({
 		});
 	const handled = episode !== undefined && episode.result.kind !== "failed";
 
-	/** Answers the latest failure once, by `perform`: the episode records
-	 * how, so no other move answers it again. */
+	/** Answers the latest failure once, by `perform`, which takes the agent
+	 * to `target`: the episode records how, so no other move answers it
+	 * again, and where, so that the agent's arrival there answers it when
+	 * `perform`'s own answer can't (#2662). */
 	const answerOnce = useCallback(
-		async (perform: () => Promise<AgentCredentialTransitionResult>) => {
+		async (
+			perform: () => Promise<AgentCredentialTransitionResult>,
+			target: HandoffTarget,
+		) => {
 			const latest = failureRef.current;
 			if (!latest) throw new Error("handoff_undecided");
-			const attempt = usageLimitHandoffState.begin(agentId, latest.createdAtMs);
+			const attempt = usageLimitHandoffState.begin(
+				agentId,
+				latest.createdAtMs,
+				target,
+			);
 			if (!attempt) {
 				throw new Error("handoff_already_performed");
 			}
@@ -165,8 +181,11 @@ export function useUsageLimitHandoff({
 				`handoff_refused:${decision.code}: ${decision.nextAction}`,
 			);
 		}
-		await answerOnce(() => switchRef.current(decision.targetCredentialId));
-	}, [answerOnce, decision, accountMovesLocked]);
+		await answerOnce(() => switchRef.current(decision.targetCredentialId), {
+			provider,
+			credentialId: decision.targetCredentialId,
+		});
+	}, [answerOnce, decision, accountMovesLocked, provider]);
 
 	const requestProviderMove = useCallback(async () => {
 		const other = moveToRef.current;
@@ -180,7 +199,10 @@ export function useUsageLimitHandoff({
 			throw new Error("handoff_undecided");
 		setPress({ offer: move, failureAtMs });
 		try {
-			await answerOnce(() => other.perform(move.targetCredentialId));
+			await answerOnce(() => other.perform(move.targetCredentialId), {
+				provider: move.provider,
+				credentialId: move.targetCredentialId,
+			});
 			setPress(undefined);
 		} catch (error) {
 			setPress({
@@ -188,9 +210,11 @@ export function useUsageLimitHandoff({
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
 				failed: !isSwitchNotFailed(error),
-				// A switch under way finishes by itself, and one Dure couldn't
-				// learn of in time may have gone ahead: nothing to press again.
-				final: !switchMayWorkAgain(error),
+				// A switch under way finishes by itself: nothing to press again.
+				// One Dure couldn't learn of in time is offered again, since a
+				// press reads the agent first and one that finds it there moves
+				// nothing (#2662).
+				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
 			});
 			throw error;
 		}
@@ -199,8 +223,9 @@ export function useUsageLimitHandoff({
 		press && press.failureAtMs === credentialFailure?.createdAtMs
 			? press
 			: undefined;
+	// Its line goes once the failure is answered.
 	const providerMoveFailure =
-		pressed?.error === undefined
+		pressed?.error === undefined || handled
 			? undefined
 			: {
 					provider: pressed.offer.provider,
@@ -212,8 +237,8 @@ export function useUsageLimitHandoff({
 		pressed && pressed.error === undefined
 			? { ...pressed.offer, moving: true }
 			: undefined;
-	// Only a failure another press may get past (no answer, a busy backend)
-	// offers the move again.
+	// Only a failure another press may get past (no answer, a busy backend,
+	// a move Dure couldn't learn of) offers the move again.
 	const offer = pressed?.final ? undefined : move;
 
 	const view: UsageLimitHandoffView = !credentialFailure

@@ -60,15 +60,16 @@ function recoveryField(text: string, pinned: boolean): HTMLElement {
  * line; the lifecycle word of a session that cannot be attached yet; the
  * words an unknown state is named by; and what the agent's recovery does on
  * its own. `namesState` says the words name the state, so its mark is not
- * named again. The open row (`current`) is not called unattachable. While the
- * person's message waits (`messageWaits`), the row's other words say that its
- * agent rests, so these don't.
+ * named again. The open row (`current`) is not called unattachable.
+ * `withoutRest` leaves out that its agent rests: the row's other words say it
+ * while the person's message waits, or say that its last turn was stopped,
+ * which matters more (#4436).
  */
 export function rowStateWords(
 	view: HomeRow,
 	now: number,
 	current = false,
-	messageWaits = false,
+	withoutRest = false,
 ): { readonly fields: HTMLElement[]; readonly namesState: boolean } {
 	const fields: HTMLElement[] = [];
 	// One whose provider exited on its own ended, whatever its last state read.
@@ -92,7 +93,7 @@ export function rowStateWords(
 		fields.push(infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"));
 	// Its lead may still answer what it asks (#4149).
 	if (view.asksLead) fields.push(infoText(t("work.row.waitsForLead"), false, "session-row__field"));
-	const agent = messageWaits && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
+	const agent = withoutRest && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
 	const recovery = agent && recoveryText(agent, now);
 	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
 	return { fields, namesState: namesState || view.asksLead !== undefined };

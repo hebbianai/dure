@@ -24,36 +24,64 @@ use crate::provider_login_observation::UsageCheckStampV1;
 /// One Host error episode: the Agent, its terminal epoch and attention.
 pub(crate) type Episode = (AgentIdV1, String, String);
 
-/// What the readings decided about one error episode.
+/// How a reached limit refreshes while recovery does not continue its agent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReachedRefreshV1 {
+    /// Re-check on a newer usage reading (`read_at_ms`) or a change in active
+    /// recovery policy (`policy_revision`), as when recovery is off or did
+    /// not take the episode.
+    OnChange {
+        read_at_ms: i64,
+        policy_revision: Option<u64>,
+    },
+    /// A stopped recovery attempt already closed this episode; keep the
+    /// display fact until the episode ends without re-waking the pass.
+    UntilEpisodeEnds,
+}
+
+/// What the readings decided about one error episode.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LimitDecisionV1 {
     /// No reading made it a limit: the reading captured at `read_at_ms`
     /// (`None`: there was none) said nothing, and only a newer one decides
     /// again.
     Undecided { read_at_ms: Option<i64> },
-    /// Claude's dialog showed, but no look since `first_looked_at_ms` found
-    /// its limit message, or could read its records: Claude writes the
-    /// message apart from the dialog, so each pass asks the owner again
+    /// Claude's dialog, or a provider error, showed, but no look since `first_looked_at_ms` found
+    /// its message about it, or could read its records: Claude writes the
+    /// message apart from what its Host shows, so each pass asks the owner again
     /// until a look long enough after the first decides.
     Unread { first_looked_at_ms: i64 },
     /// No reading makes the episode a limit: agy's model has no family word,
     /// so it belongs to no group, or Claude's dialog follows no limit
-    /// message of its own (#2662).
+    /// message of its own (#2662), or its provider error does not pass by
+    /// itself (#4529).
     NeverALimit,
-    /// The model's group ran out and recovery does not continue the agent:
-    /// the reading captured at `read_at_ms` says it runs again at
-    /// `resets_at_ms`, until a newer one says otherwise.
-    Reached { resets_at_ms: i64, read_at_ms: i64 },
+    /// A limit ran out and recovery does not continue the agent: it resets at
+    /// `resets_at_ms`, refreshed according to `refresh`. `models` is the model
+    /// or group of models it is for, where a client can show its name.
+    Reached {
+        models: Option<String>,
+        resets_at_ms: i64,
+        refresh: ReachedRefreshV1,
+    },
 }
 
 impl LimitDecisionV1 {
     /// The capture time of the reading it was decided on, when a newer
     /// reading may decide it again.
-    fn read_at_ms(self) -> Option<Option<i64>> {
+    fn read_at_ms(&self) -> Option<Option<i64>> {
         match self {
-            Self::Undecided { read_at_ms } => Some(read_at_ms),
-            Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
-            Self::NeverALimit | Self::Unread { .. } => None,
+            Self::Undecided { read_at_ms } => Some(*read_at_ms),
+            Self::Reached {
+                refresh: ReachedRefreshV1::OnChange { read_at_ms, .. },
+                ..
+            } => Some(Some(*read_at_ms)),
+            Self::Reached {
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
+                ..
+            }
+            | Self::NeverALimit
+            | Self::Unread { .. } => None,
         }
     }
 }
@@ -67,6 +95,11 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) terminal_epoch: String,
     pub(crate) attention_id: String,
+    /// The model or group of models whose limit it is, as the provider names
+    /// it. Absent for a limit of every model, and when that name can't be
+    /// shown. Clients that predate it ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) models: Option<String>,
     pub(crate) resets_at_ms: i64,
 }
 
@@ -188,8 +221,9 @@ impl LimitEpisodes {
     }
 
     /// Whether the Agent's episode stands decided as the latest reading,
-    /// captured at `read_at_ms`, would decide it: decided for good, or on
-    /// that very reading. The episode is the one the pass last saw open; one
+    /// captured at `read_at_ms`, and active recovery policy revision
+    /// `policy_revision` would decide it: decided for good, or on that very
+    /// reading and policy. The episode is the one the pass last saw open; one
     /// that ended is forgotten as the pass sees it. A decision that stands
     /// takes `stamp`, taken before that reading, so the pass waits for the
     /// app to write again.
@@ -197,17 +231,32 @@ impl LimitEpisodes {
         &self,
         agent_id: &AgentIdV1,
         read_at_ms: Option<i64>,
+        policy_revision: Option<u64>,
         stamp: Option<UsageCheckStampV1>,
     ) -> bool {
         let mut decided = self.decided();
         let Some(decided) = decided.get_mut(agent_id) else {
             return false;
         };
-        let unchanged = !matches!(decided.decision, LimitDecisionV1::Unread { .. })
-            && decided
-                .decision
-                .read_at_ms()
-                .is_none_or(|decided_on| decided_on == read_at_ms);
+        let unchanged = match decided.decision {
+            LimitDecisionV1::Unread { .. }
+            | LimitDecisionV1::Reached {
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
+                ..
+            } => false,
+            LimitDecisionV1::Reached {
+                refresh:
+                    ReachedRefreshV1::OnChange {
+                        read_at_ms: decided_on,
+                        policy_revision: decided_policy,
+                    },
+                ..
+            } => decided_policy == policy_revision && Some(decided_on) == read_at_ms,
+            LimitDecisionV1::Undecided {
+                read_at_ms: decided_on,
+            } => decided_on == read_at_ms,
+            LimitDecisionV1::NeverALimit => true,
+        };
         if unchanged {
             decided.stamp = stamp;
         }
@@ -301,15 +350,18 @@ impl LimitEpisodes {
     pub(crate) fn reached(&self, now_ms: i64) -> Vec<AgentLimitReachedV1> {
         self.decided()
             .iter()
-            .filter_map(|(agent_id, decided)| match decided.decision {
-                LimitDecisionV1::Reached { resets_at_ms, .. } if resets_at_ms > now_ms => {
-                    Some(AgentLimitReachedV1 {
-                        agent_id: agent_id.clone(),
-                        terminal_epoch: decided.terminal_epoch.clone(),
-                        attention_id: decided.attention_id.clone(),
-                        resets_at_ms,
-                    })
-                }
+            .filter_map(|(agent_id, decided)| match &decided.decision {
+                LimitDecisionV1::Reached {
+                    models,
+                    resets_at_ms,
+                    ..
+                } if *resets_at_ms > now_ms => Some(AgentLimitReachedV1 {
+                    agent_id: agent_id.clone(),
+                    terminal_epoch: decided.terminal_epoch.clone(),
+                    attention_id: decided.attention_id.clone(),
+                    models: models.clone(),
+                    resets_at_ms: *resets_at_ms,
+                }),
                 _ => None,
             })
             .collect()
@@ -330,8 +382,12 @@ mod tests {
 
     fn reached(resets_at_ms: i64) -> LimitDecisionV1 {
         LimitDecisionV1::Reached {
+            models: Some("Gemini Models".into()),
             resets_at_ms,
-            read_at_ms: 1_000,
+            refresh: ReachedRefreshV1::OnChange {
+                read_at_ms: 1_000,
+                policy_revision: None,
+            },
         }
     }
 
@@ -339,7 +395,7 @@ mod tests {
     fn a_decision_waits_only_for_a_newer_reading() {
         let limits = LimitEpisodes::default();
         let a = agent("a");
-        assert!(!limits.unchanged(&a, None, None));
+        assert!(!limits.unchanged(&a, None, None, None));
         for decision in [
             LimitDecisionV1::Undecided {
                 read_at_ms: Some(1_000),
@@ -347,13 +403,29 @@ mod tests {
             reached(9_000),
         ] {
             limits.decide(&a, "terminal-1", "attention-1", decision, None);
-            assert!(limits.unchanged(&a, Some(1_000), None));
-            assert!(!limits.unchanged(&a, Some(2_000), None));
-            assert!(!limits.unchanged(&a, None, None));
+            assert!(limits.unchanged(&a, Some(1_000), None, None));
+            assert!(!limits.unchanged(&a, Some(2_000), None, None));
+            assert!(!limits.unchanged(&a, None, None, None));
             // Without a stamp, each pass asks the owner to compare.
             assert!(limits.awaits_reading(&episode("a", "attention-1")));
             assert!(!limits.awaits_reading(&episode("a", "attention-2")));
         }
+        // Enabling recovery invalidates a reached decision taken with it off.
+        assert!(!limits.unchanged(&a, Some(1_000), Some(1), None));
+        // A reached limit left by a stopped attempt needs no pass re-read.
+        limits.decide(
+            &a,
+            "terminal-1",
+            "attention-1",
+            LimitDecisionV1::Reached {
+                models: None,
+                resets_at_ms: 9_000,
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
+            },
+            None,
+        );
+        assert!(!limits.awaits_reading(&episode("a", "attention-1")));
+        assert!(!limits.unchanged(&a, Some(1_000), Some(1), None));
         // No reading at all is decided again once one arrives.
         limits.decide(
             &a,
@@ -362,8 +434,8 @@ mod tests {
             LimitDecisionV1::Undecided { read_at_ms: None },
             None,
         );
-        assert!(limits.unchanged(&a, None, None));
-        assert!(!limits.unchanged(&a, Some(1_000), None));
+        assert!(limits.unchanged(&a, None, None, None));
+        assert!(!limits.unchanged(&a, Some(1_000), None, None));
         // A model with no family word needs no reading again, and the pass
         // stops asking for one.
         limits.decide(
@@ -373,10 +445,10 @@ mod tests {
             LimitDecisionV1::NeverALimit,
             None,
         );
-        assert!(limits.unchanged(&a, Some(5_000), None));
+        assert!(limits.unchanged(&a, Some(5_000), None, None));
         assert!(!limits.awaits_reading(&episode("a", "attention-1")));
         limits.forget(&a);
-        assert!(!limits.unchanged(&a, Some(5_000), None));
+        assert!(!limits.unchanged(&a, Some(5_000), None, None));
     }
 
     /// The pass wakes the owner once the app wrote its readings since the
@@ -397,7 +469,7 @@ mod tests {
         std::fs::write(&file, b"{}").unwrap();
         assert!(limits.awaits_reading(&open));
         // Another account's reading changed; this one's did not.
-        assert!(limits.unchanged(&a, None, stamp()));
+        assert!(limits.unchanged(&a, None, None, stamp()));
         assert!(!limits.awaits_reading(&open));
         std::fs::write(&file, b"{\"schemaVersion\":1}").unwrap();
         assert!(limits.awaits_reading(&open));
@@ -444,6 +516,7 @@ mod tests {
                 agent_id: agent("a"),
                 terminal_epoch: "terminal-1".into(),
                 attention_id: "attention-1".into(),
+                models: Some("Gemini Models".into()),
                 resets_at_ms: 5_000,
             }
         );
@@ -475,6 +548,6 @@ mod tests {
         );
         limits.retain_open(&BTreeSet::from([episode("a", "attention-1")]));
         assert_eq!(listed(1_000), [("a".to_owned(), 5_000)]);
-        assert!(!limits.unchanged(&agent("c"), None, None));
+        assert!(!limits.unchanged(&agent("c"), None, None, None));
     }
 }

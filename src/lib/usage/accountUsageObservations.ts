@@ -2,11 +2,11 @@
  * usage-limit handoff policy consumes. Claude and Codex accounts' limits
  * come by credential id as the backend reads them (Claude's account usage
  * check, with the statusLine collector's reading when that one is newer;
- * Codex's App Server check), and this is the one place that mapping lives. A reading that is absent, has no
+ * Codex's App Server check; Antigravity's quota groups), and this is the one place that mapping lives. A reading that is absent, has no
  * capture time, or is not fresh comes back with observedAtSec null, so the
  * policy can distinguish observed headroom from an unobserved account. */
 
-import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import { fullAccountWindow, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
 import {
@@ -48,7 +48,7 @@ const UNREAD: AccountReading = {
 
 /** A login's limits as a reader of its host's usage caches served them: a
  * remote backend for one of its logins, or this computer's usage report for
- * one of its Claude or Codex accounts. */
+ * one of its accounts. */
 function loginReading(
 	usage: RegisteredLoginUsage | null | undefined,
 	nowSec: number,
@@ -56,22 +56,49 @@ function loginReading(
 ): AccountReading {
 	if (!usage) return UNREAD;
 	const nowMs = nowSec * 1000;
-	const limit = fullAccountWindow(usage, model, nowMs);
 	// A full window over every model stops the account, whatever its model.
-	const limitedModel = fullAccountWindow(usage, null, nowMs) ? undefined : limit?.scope;
+	const limit =
+		fullAccountWindow(usage, null, nowMs) ?? fullAccountWindow(usage, model, nowMs);
+	const groups = (usage.groupWindows ?? []).filter(
+		// A window that reset since the reading says nothing now.
+		({ resetsAtMs }) => resetsAtMs == null || resetsAtMs > nowMs,
+	);
+	const quotaGroups = [
+		...new Set([...(usage.quotaGroups ?? []), ...(usage.groupWindows ?? []).map((window) => window.group)]),
+	];
+	const group = quotaGroupForModel(model, quotaGroups);
+	// The account's room for this model is its group's fullest window.
+	const groupUsed = groups
+		.filter((window) => window.group === group)
+		.reduce<number | null>((used, window) => Math.max(used ?? 0, window.usedPercent), null);
+	const full = new Set(groups.filter((window) => window.usedPercent >= 100).map((window) => window.group));
+	// A full quota group is only its models' limit where another group is
+	// known to have room.
+	const limitedModel =
+		limit?.scope !== undefined &&
+		full.has(limit.scope) &&
+		groups.every((window) => full.has(window.group))
+			? undefined
+			: limit?.scope;
 	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
 	return {
-		usedPercent: usage.fiveHour?.usedPercent ?? null,
+		usedPercent: usage.fiveHour?.usedPercent ?? groupUsed,
 		usedPercentWeekly: usage.weekly?.usedPercent ?? null,
 		resetsAtSec: earliestReset(
 			seconds(usage.fiveHour?.resetsAtMs),
 			seconds(usage.weekly?.resetsAtMs),
 		),
 		observedAtSec: seconds(usage.capturedAtMs),
-		...(limit && { full: limitedModel === undefined ? {} : { model: limitedModel } }),
+		...(limit && {
+			full: {
+				...(limitedModel !== undefined && { model: limitedModel }),
+				resetsAtMs: limit.resetsAtMs,
+			},
+		}),
 		...(modelWindows.length > 0 && { modelWindows }),
+		...(quotaGroups.length > 0 && { quotaGroups }),
 	};
 }
 
@@ -99,6 +126,8 @@ const READINGS: Partial<
 			? reading
 			: { ...reading, observedAtSec: null };
 	},
+	antigravity: (report, account, nowSec, model) =>
+		loginReading(accountLoginUsage(report.antigravityLogins, account.id), nowSec, model),
 };
 
 export function accountUsageObservations(

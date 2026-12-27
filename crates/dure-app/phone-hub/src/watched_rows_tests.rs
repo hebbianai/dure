@@ -2,7 +2,7 @@
 //! S4, #1993).
 
 use super::*;
-use crate::host::remote_box_tests::{REMOTE_BOX, rows_of, sessions_reaching};
+use crate::host::remote_box_fixtures::{REMOTE_BOX, rows_of, sessions_reaching};
 use crate::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
 use crate::layout::{RemoteHost, SessionPlacement, SidebarLayout};
 use crate::server::{CatalogSource as _, LocalSessions};
@@ -167,11 +167,28 @@ fn a_reading_fills_the_rows_state_and_activity_with_no_screen() {
     let served = rows.served("a", T0).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("waiting"));
     assert_eq!(served.activity_at, None, "a first reading dates nothing");
+    let mut manual = idle(0);
+    manual.compacting_since_unix_ms = Some(T0);
+    rows.read("b", 1, manual, T0);
+    let served = rows.served("b", T0).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.compacting_since_ms, Some(T0));
 
     rows.read("a", 2, working(0), T0 + 5_000);
     let served = rows.served("a", T0 + 5_000).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, Some(T0 + 5_000));
+    let mut compacting = working(0);
+    compacting.compacting_since_unix_ms = Some(T0 + 6_000);
+    rows.read("a", 3, compacting, T0 + 6_000);
+    let served = rows.served("a", T0 + 6_000).unwrap();
+    assert_eq!(served.compacting_since_ms, Some(T0 + 6_000));
+    assert_eq!(served.activity_at, Some(T0 + 5_000));
+    rows.read("a", 4, working(0), T0 + 7_000);
+    assert_eq!(
+        rows.served("a", T0 + 7_000).unwrap().compacting_since_ms,
+        None
+    );
 }
 
 /// The flags beside the state are the rule's, as a screen would publish
@@ -1466,6 +1483,7 @@ fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession
 fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
     row_state::ChatActivity {
         attention_since_ms: None,
+        compacting_since_ms: None,
         interaction_session_id: "conversation-1".into(),
         timeline_epoch: "epoch-1".into(),
         lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
@@ -1581,6 +1599,14 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
         .unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, Some(T0));
+
+    let mut compacting = chat_activity("working", "none");
+    compacting.compacting_since_ms = Some(T0 + 1_000);
+    rows.rows.chat_read("chat-a", &compacting, Some(T0));
+    let served = rows
+        .chat_served("chat-a", true, &Recovery::default())
+        .unwrap();
+    assert_eq!(served.compacting_since_ms, Some(T0 + 1_000));
 
     rows.rows.chat_read(
         "chat-a",

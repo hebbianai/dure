@@ -138,7 +138,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `presentation.error.message` gives the
-`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
+`dure runs open` command that opens its pane. Exit 4: the start was made but waits,
+mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Don't start
+another agent beside it; `summary.error` (and `startWait`) says what it waited for
+and what to do. The receipt keeps that answer: follow the agent with
+`dure runs show AGENT_ID`, and send the task or run the command again only where
+`summary.error` says so. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
@@ -164,7 +169,7 @@ full `capabilities` list (also on `dure projects … --json`).
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -290,7 +295,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
+In the desktop app, first add an unregistered account under **Settings → Agents**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -337,16 +342,23 @@ In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
 The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
-restarts its provider process, so background work it started (shells, subagents,
-workflows) ends with it and is not resumed. Not every session reports that work
+restarts its provider process, so it loses background work it started (shells,
+subagents, workflows), though a script may run on by itself. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
-It waits only for work the session reports, and it is refused inside the Agent it
-would switch. A preview says what already waits for the Agent; naming the account
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout. Background work that still holds it after ten minutes comes with the
+command that goes on without it (`--without-background-work` and its IDs). The session
+loses that work, though a script it started may run on by itself, so run it only when
+the person, or the agent whose work it is, agrees.
+It waits only for work the session reports; run inside the Agent's own session,
+`--when-idle` schedules the switch for when the current turn ends and returns at
+once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:
@@ -372,11 +384,16 @@ over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
-weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
-not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
-2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
-readings say. Do not send it work before the limit resets, unless it moved to
-another account since: that message starts a turn that stops the same way. On
+weekly and per-model limits as `rate_limit`). For a chat agent, or a
+Claude or Antigravity terminal, that recovery does not continue, `CONTINUES` also says when
+that limit resets (`no, limit resets in 2d 3h`, `limitStop.resetsAtMs`), when its
+provider or this machine's usage readings say. Do not send it work before the
+limit resets, unless it moved to another account or model since: that message
+starts a turn that stops the same way. Where the limit is one group of models',
+as with Antigravity, `CONTINUES` names the group (`no, Gemini Models limit resets
+in 2h 10m`, `limitStop.models`). The login's other models still run: `dure runtime
+switch AGENT_ID chat|terminal --model MODEL` keeps the conversation and goes on
+with one of them, then `dure send` it a message. On
 current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which

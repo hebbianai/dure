@@ -10,6 +10,10 @@
  *   read; `files-failed`: each reason why one did not open; `text-files`: a
  *   long Markdown note, a code file and a log over 64 KB, as their first
  *   lines, under a message with emphasis and a link (#3114);
+ * - `versions`: a picture sent three times as newer versions of one (#4573),
+ *   the earlier two folded; `versions-open`: and opened; `versions-answered`:
+ *   one the person answered, which stays; `versions-older`: the first is on a
+ *   page not read yet;
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
  *   its table scrolled to the end;
@@ -24,7 +28,11 @@
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
  * - `waiting`, `waiting-two`: the agent's terminal has not taken one or two messages;
  * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
+ * - `missed`: a message its agent never got, with Send again under the longest
+ *   reason (#4416); `missed-again`: after a tap; `missed-refused`: the computer
+ *   didn't take it;
  * - `empty`: nothing was read yet and the computer can't be reached.
+ * - `account`: a new agent whose account Dure chose, with a long name for `&long`;
  * - `receipts`: answered, read and sent messages beside a delivery wait;
  * - `asks-approval`: the agent asks for an approval the phone answers, above
  *   the box (#3113); `asks-terminal`: one only its terminal answers;
@@ -33,7 +41,8 @@
  *   computer took the answer and the agent works again.
  * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
  *   which the phone can send again; `asks-failed-refused`: that did not go;
- *   `asks-failed-signin`: on a sign-in; `asks-failed-cloud`: in Codex Cloud,
+ *   `asks-failed-signin`: on a sign-in; `asks-failed-limit`: on a usage
+ *   limit, with the account switch the computer offers; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
  *   terminal agent's.
@@ -199,6 +208,30 @@ const ASKED: Record<string, () => object[]> = {
 			values: [{ id: "branch", value: "release/0.3" }, { id: "when", value: "after 18:00" }],
 		}),
 };
+/** One picture sent three times, each with what changed: all three in a row,
+ * and with the person's words after the first. */
+const versions = async () => {
+	/** The number of the first version, after the person's request. */
+	const first = seq + 2;
+	const send = async (minutesAgo: number, words: string, index: number, more: object = {}) =>
+		agent(minutesAgo, words, { attachments: [await shot(index, "pricing.png", 1200, 800)], ...more });
+	if (scene === "versions-answered") {
+		const answered = [
+			me(52, "Send me a picture of the new pricing page."),
+			await send(31, "A first draft.", 0, { replacedBy: first + 2 }),
+			me(28, "Make the middle plan stand out more."),
+			await send(24, "The middle plan stands out now.", 1, { replaces: { first } }),
+		];
+		return { folded: [], answered };
+	}
+	const folded = [
+		me(52, "Send me a picture of the new pricing page."),
+		await send(31, "A first draft.", 0, { replacedBy: first + 1 }),
+		await send(24, "The middle plan stands out now.", 1, { replaces: { first }, replacedBy: first + 2 }),
+		await send(13, "Added yearly prices and lined up the buttons.", 2, { replaces: { first } }),
+	];
+	return { folded, answered: [] };
+};
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	working: () => [
 		me(14, "What changed in the sign-in flow?"),
@@ -211,6 +244,7 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		held(3, "Can you check why the login test fails on main?"),
 		held(1, "Try signing in from two windows at once."),
 	],
+	account: () => [me(1, "Describe the changes since the last release."), agent(0, "I am reading them.")],
 	receipts: () => [
 		me(8, "Please check the phone layout."),
 		me(7, "Use the narrow screen too."),
@@ -224,6 +258,15 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
 		}),
 	],
+	missed: () => [
+		agent(9, "I am checking the build."),
+		said("me", 4, "Please check the phone layout too, on the smallest screen.", {
+			clientId: "first",
+			notDelivered: [{ agent: "agent", limit: "delivery.person_prompt" }],
+		}),
+	],
+	"missed-again": () => SCENES.missed(),
+	"missed-refused": () => SCENES.missed(),
 	delivery: () => [
 		agent(4, "I am running the checks."),
 		...["step", "approval", "question", "future"].map((reason, index) =>
@@ -251,6 +294,23 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		me(4, "Can I see it move?"),
 		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "application/octet-stream", 5 * 1024 * 1024)] }),
 	],
+	versions: async () => (await versions()).folded,
+	"versions-open": async () => (await versions()).folded,
+	"versions-answered": async () => (await versions()).answered,
+	"versions-older": async () => {
+		const first = seq + 2;
+		const steps = (from: number, count: number) =>
+			Array.from({ length: count }, (_, index) => agent(from - index, `Checked page ${from - index} of the site.`));
+		return [
+			me(60, "Send me a picture of the new pricing page."),
+			agent(59, "A first draft.", { attachments: [await shot(0, "pricing.png", 1200, 800)], replacedBy: first + 21 }),
+			...steps(58, 20),
+			agent(30, "The middle plan stands out now.", { attachments: [await shot(1, "pricing.png", 1200, 800)], replaces: { first }, replacedBy: first + 26 }),
+			...steps(29, 4),
+			agent(20, "Added yearly prices.", { attachments: [await shot(2, "pricing.png", 1200, 800)], replaces: { first } }),
+			...steps(19, 8),
+		];
+	},
 	"files-failed": async () => [
 		agent(31, "The report, the build log and the whole trace:", {
 			attachments: [
@@ -379,6 +439,9 @@ const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	if (asked.do === "post" && asked.answers) {
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
+	if (scene === "missed-refused" && asked.do === "post") return reached({ failed: "unavailable" });
+	if (scene === "missed-again" && asked.do === "post")
+		messages.push(said("me", 0, asked.body, { clientId: asked.clientId }));
 	if (asked.do === "upload_begin") return reached({ result: { upload: asked.name } });
 	if (asked.do === "upload_end") return reached({ result: { reply: { reply: "uploaded", attachment: asked.upload } } });
 	if (asked.do !== "upload_part") return reached({ result: { reply: { reply: "done" } } });
@@ -410,6 +473,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed": ["error", true],
 	"asks-failed-refused": ["error", true],
 	"asks-failed-signin": ["error", true],
+	"asks-failed-limit": ["error", true],
 	"asks-failed-cloud": ["error", true],
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
@@ -420,6 +484,7 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed": { reason: "provider_error", error: "server_error", words: "socket hang up" },
 	"asks-failed-refused": { reason: "provider_error", error: "server_error", words: "socket hang up" },
 	"asks-failed-signin": { reason: "authentication_failed", error: "authentication_failed", words: "API Error: 401" },
+	"asks-failed-limit": { reason: "usage_limit", words: "You've hit your weekly limit" },
 	"asks-failed-cloud": { reason: "provider_error", code: "cloud_sign_in", words: "Sign in to Codex." },
 	"asks-failed-unknown": { reason: "provider_error", error: "unknown", words: "exit 1" },
 	"asks-failed-resting": { reason: "usage_limit", words: "You've hit your limit" },
@@ -514,6 +579,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
+				...(scene === "asks-failed-limit" ? { switchAccount: () => () => {} } : {}),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));
@@ -533,11 +599,22 @@ const view = createTalkView({
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),
 	...(asks ? { asks } : {}),
+	...(scene === "account" ? { launch: { seq: seq - 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
+		name: query.has("long") ? "client-project-shared-account" : "Home" } } } : {}),
 	computer,
 	...(scene === "server" ? { files: false } : {}),
 	...(scene === "choice-update" ? { unanswered: () => ({ why: "talk.question.update" }) } : {}),
 	...(scene === "choice-server" ? { unanswered: () => ({ why: "talk.question.server" }) } : {}),
-	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
+	query: async (asked) => {
+		if (asked.read === "file") return fileAnswer(asked);
+		if (scene !== "versions-older" || asked.read !== "timeline") return reached({ result: { answer } });
+		// Fourteen a page, each a moment later than it was asked for.
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		const { range } = asked;
+		const before = typeof range === "object" && "before" in range ? range.before : Number.POSITIVE_INFINITY;
+		const held = (messages as { seq: number }[]).filter((each) => each.seq < before);
+		return reached({ result: { answer: { answer: "messages", with: { messages: held.slice(-14), more: held.length > 14 } } } });
+	},
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
@@ -580,6 +657,10 @@ if (scene === "secret-refused" || scene === "secret-unknown") {
 	while (!document.querySelector(".talk-question button")) await soon();
 	document.querySelector<HTMLButtonElement>(".talk-question button")!.click();
 }
+if (scene === "missed-again" || scene === "missed-refused") {
+	while (!document.querySelector(".talk__again")) await soon();
+	document.querySelector<HTMLButtonElement>(".talk__again")!.click();
+}
 if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 	const refused = t("talk.refused.update", { computer });
@@ -611,4 +692,8 @@ if (scene === "files-opening" || scene === "files-failed") {
 			while (chip.getAttribute("aria-busy") === "true") await soon();
 		}
 	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "versions-open") {
+	while (!document.querySelector(".talk__versions > summary")) await soon();
+	document.querySelector<HTMLElement>(".talk__versions > summary")!.click();
 }

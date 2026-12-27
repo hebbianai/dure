@@ -4,7 +4,9 @@ import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import { accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice } from "./contracts/launch-account.mjs";
+import {
+  UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice,
+} from "./contracts/launch-account.mjs";
 
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
@@ -51,17 +53,20 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-export function startSupport(profile, worktree, providerId, choice, executionProfile) {
+export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
   if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
+  if (unattended) required.push(AGENT_SPAWN_UNATTENDED_CAPABILITY);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
-    const capability = accountChoiceCapability(executionProfile, worktree);
-    if (choice && profile.expected.capabilities.includes(capability)) {
-      return { required: [...required, capability], accountChoice: choice };
+    for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : choice ? [choice] : []) {
+      const capability = accountChoiceCapability(executionProfile, worktree, wanted);
+      if (profile.expected.capabilities.includes(capability)) {
+        return { required: [...required, capability], accountChoice: wanted };
+      }
     }
     return { required };
   }
@@ -76,6 +81,10 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   } };
 }
 
+/** The backend takes the caller's word that nobody is at a start to answer its
+ * provider, for a start whose Run doesn't say so itself. */
+export const AGENT_SPAWN_UNATTENDED_CAPABILITY = "agent_spawn.unattended.v1";
+
 export function startPlace({ projectId, projectPath, implicitProject }) {
   return projectId !== undefined ? { kind: "project", projectId }
     : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
@@ -86,11 +95,12 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
  * name in plain words, or from the task when there is no name. */
 export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
-export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice }) {
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     ...(accountChoice ? { accountChoice } : {}),
+    ...(unattended ? { unattended } : {}),
     place: startPlace({ projectId, projectPath, implicitProject }),
     ...(name === undefined ? {} : { name }),
   };

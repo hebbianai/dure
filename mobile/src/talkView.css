@@ -21,6 +21,95 @@
   justify-content: flex-start;
 }
 
+/* The earlier versions of what an agent sent: the log's quiet folded row, as
+   small as the time over it. Its target reaches past it to 44px. */
+.talk__versions {
+  font-size: calc(12 * var(--type));
+}
+
+.talk__versions > summary {
+  align-items: center;
+}
+
+.talk__versions > summary,
+.talk__newer {
+  position: relative;
+}
+
+.talk__versions > summary::after,
+.talk__newer::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+/* Focused by the way to it, which scrolls there. */
+.talk .chat__row:focus {
+  outline: none;
+}
+
+.talk__version + .talk__version {
+  margin-top: 16px;
+}
+
+.talk__version-time {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+}
+
+/* Under a version the person answered: the way to the newest one. */
+.talk__newer {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Why an agent never got a message, then Send again: beside it where it fits,
+   else under it, and what became of the last press under both. */
+.talk__missed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  padding-bottom: 6px;
+}
+
+/* A chip as low as the other actions under a message. Its target reaches past
+   it to 44px, over the room above and below. */
+.talk__again {
+  position: relative;
+}
+
+.talk__again::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+.talk__again:disabled {
+  opacity: 0.5;
+}
+
+.talk__again-note {
+  flex: 1 0 100%;
+}
+
+.talk__again-note:empty {
+  display: none;
+}
+
 /* An agent that was removed takes no message: that, and how old its messages
    are while the computer can't be reached. */
 .talk__closed {
@@ -79,6 +168,16 @@
 
 .talk-ask__why > .needs-you__ask {
   color: var(--error);
+}
+
+/* One a limit stopped waits for the person's choice, as an approval does. */
+.talk__asks > .talk-ask--limit {
+  background: color-mix(in srgb, var(--status-blocked) 8%, transparent);
+  color: var(--foreground);
+}
+
+.talk-ask--limit .talk-ask__why > .needs-you__ask {
+  color: var(--status-blocked);
 }
 
 .talk-ask__why > .talk-ask__more {
