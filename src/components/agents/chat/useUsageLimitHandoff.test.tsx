@@ -29,6 +29,7 @@ vi.mock("@/lib/ipc", () => ({
 	})),
 }));
 afterEach(cleanup);
+type HandoffInput = Parameters<typeof useUsageLimitHandoff>[0];
 let sequence = 0;
 function input(
 	performAccountSwitch = vi.fn().mockResolvedValue({
@@ -355,8 +356,10 @@ it.each([
 		failure: { kind: "operation", disposition: "retry_same" } as const,
 		offeredAgain: true,
 	},
+	// One no read answered after it comes as one Dure couldn't learn of in
+	// time, below.
 	{
-		kind: "no answer from the backend",
+		kind: "a lost answer after which a read answered",
 		failure: { kind: "transport" } as const,
 		offeredAgain: true,
 	},
@@ -473,6 +476,93 @@ it.each([
 	}
 	// Nothing moved by itself.
 	expect(perform).toHaveBeenCalledOnce();
+});
+
+// A press that may still get there leaves its failure open, and its line,
+// only until the agent runs where it asked: then the move answered it, as its
+// receipt would have said (#2662). So does one that failed, once the person
+// takes the agent there.
+it.each([
+	{ kind: "under way", code: "account_switch_under_way" },
+	{ kind: "not learnt of in time", code: "account_switch_unconfirmed" },
+])("answers the failure once a move $kind gets there by itself", async ({
+	code,
+}) => {
+	const said = new AccountSwitchFailure(code, "It may still go ahead.");
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(said));
+	const initialProps: HandoffInput = props;
+	const hook = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({
+		failed: false,
+	});
+
+	// Another login of that provider isn't where it asked.
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-other",
+	});
+	await act(async () => {});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({
+		failed: false,
+	});
+	expect(hook.result.current.view.kind).not.toBe("handled");
+
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	});
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+	expect(hook.result.current.providerMove).toBeUndefined();
+	expect(props.moveTo.perform).toHaveBeenCalledOnce();
+});
+
+it.each([
+	{
+		kind: "under way gets there by itself",
+		error: new AccountSwitchFailure(
+			"account_switch_under_way",
+			"It finishes by itself.",
+		),
+	},
+	{
+		kind: "that failed is taken there by hand",
+		error: new Error("account unavailable"),
+	},
+])("answers the failure once an account switch $kind", async ({ error }) => {
+	const props = input(vi.fn().mockRejectedValue(error));
+	const hook = renderHook((current) => useUsageLimitHandoff(current), {
+		initialProps: props,
+	});
+	await waitFor(() => expect(hook.result.current.view.kind).toBe("decided"));
+	await act(async () => {
+		await hook.result.current.requestHandoff().catch(() => undefined);
+	});
+	expect(hook.result.current.view).toMatchObject({
+		kind: "failed",
+		error: error.message,
+	});
+	hook.rerender({ ...props, currentCredentialId: "account-next" });
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
 });
 
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {

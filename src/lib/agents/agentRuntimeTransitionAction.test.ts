@@ -419,6 +419,24 @@ describe("a change the backend refused, read once after it (#2662)", () => {
 		expect(mocks.transition).toHaveBeenCalledOnce();
 	});
 
+	// A backend that never answers: the change may have gone ahead, so it is
+	// neither refused nor failed, and nothing is asked again.
+	it("says it couldn't learn of a change whose answer was lost when no read answers either", async () => {
+		const lost = new DureBackendRequestError(
+			"backend_transport_unavailable",
+			"the backend response could not be read",
+			{ kind: "transport" },
+		);
+		const error = await toChat(lost, new Error("backend unavailable"));
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeInProgress);
+		expect(error).toMatchObject({
+			code: lost.code,
+			failure: lost.failure,
+			outcome: "unconfirmed",
+		});
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
 	it("says a change the backend still drives is under way, with the stage it reads at", async () => {
 		const answer = refused("agent_runtime_stop_outcome_unknown");
 		const error = await toChat(answer, admitted);

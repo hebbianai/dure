@@ -97,6 +97,13 @@ interface ProviderMovePress {
 	readonly failed?: boolean;
 }
 
+/** Where a press that didn't answer its failure asked to move the agent. */
+interface AwaitedArrival {
+	readonly failureAtMs: number;
+	readonly provider: Provider;
+	readonly credentialId: string;
+}
+
 /** Manual account suggestions and the backend's observed automatic outcome.
  * Mounting a conversation never changes its account or sends retained input. */
 export function useUsageLimitHandoff({
@@ -163,6 +170,7 @@ export function useUsageLimitHandoff({
 	const [decision, setDecision] = useState<UsageLimitHandoffDecision>();
 	const [move, setMove] = useState<ProviderMoveOffer>();
 	const [press, setPress] = useState<ProviderMovePress>();
+	const [awaiting, setAwaiting] = useState<AwaitedArrival>();
 	const switchRef = useRef(performAccountSwitch);
 	switchRef.current = performAccountSwitch;
 	const moveToRef = useRef(moveTo);
@@ -274,10 +282,14 @@ export function useUsageLimitHandoff({
 		movePoolKey,
 	]);
 
-	/** Answers the latest failure once, by `perform`: the episode records
-	 * how, so no other move answers it again. */
+	/** Answers the latest failure once, by `perform`, which moves the agent
+	 * to `target`: the episode records how, so no other move answers it
+	 * again. */
 	const answerOnce = useCallback(
-		async (perform: () => Promise<AgentCredentialTransitionResult>) => {
+		async (
+			perform: () => Promise<AgentCredentialTransitionResult>,
+			target: Omit<AwaitedArrival, "failureAtMs">,
+		) => {
 			const latest = failureRef.current;
 			if (!latest) throw new Error("handoff_undecided");
 			const attempt = usageLimitHandoffState.begin(agentId, latest.createdAtMs);
@@ -298,6 +310,9 @@ export function useUsageLimitHandoff({
 					kind: "failed",
 					error: error instanceof Error ? error.message : String(error),
 				});
+				// Under way, or not learnt of in time, it may still get there by
+				// itself; failed, the person may take it there by hand.
+				setAwaiting({ ...target, failureAtMs: latest.createdAtMs });
 				throw error;
 			}
 		},
@@ -311,8 +326,11 @@ export function useUsageLimitHandoff({
 				`handoff_refused:${decision.code}: ${decision.nextAction}`,
 			);
 		}
-		await answerOnce(() => switchRef.current(decision.targetCredentialId));
-	}, [answerOnce, decision, accountMovesLocked]);
+		await answerOnce(() => switchRef.current(decision.targetCredentialId), {
+			provider,
+			credentialId: decision.targetCredentialId,
+		});
+	}, [answerOnce, decision, accountMovesLocked, provider]);
 
 	const requestProviderMove = useCallback(async () => {
 		const other = moveToRef.current;
@@ -326,7 +344,10 @@ export function useUsageLimitHandoff({
 			throw new Error("handoff_undecided");
 		setPress({ offer: move, failureAtMs });
 		try {
-			await answerOnce(() => other.perform(move.targetCredentialId));
+			await answerOnce(() => other.perform(move.targetCredentialId), {
+				provider: move.provider,
+				credentialId: move.targetCredentialId,
+			});
 			setPress(undefined);
 		} catch (error) {
 			setPress({
@@ -348,6 +369,21 @@ export function useUsageLimitHandoff({
 			throw error;
 		}
 	}, [answerOnce, move, accountMovesLocked]);
+	// A move that didn't answer its failure, and got there after all, answers
+	// it then, and its line goes (#2662).
+	useEffect(() => {
+		if (
+			!awaiting ||
+			awaiting.provider !== provider ||
+			awaiting.credentialId !== currentCredentialId
+		)
+			return;
+		usageLimitHandoffState.arrived(agentId, awaiting.failureAtMs);
+		setAwaiting(undefined);
+		setPress((pressed) =>
+			pressed?.failureAtMs === awaiting.failureAtMs ? undefined : pressed,
+		);
+	}, [agentId, awaiting, provider, currentCredentialId]);
 	const pressed =
 		press && press.failureAtMs === credentialFailure?.createdAtMs
 			? press

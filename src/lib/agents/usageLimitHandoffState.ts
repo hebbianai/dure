@@ -63,4 +63,22 @@ export const usageLimitHandoffState = {
 		episodes.set(attempt.agentId, { attempt, result });
 		publish();
 	},
+	/** The agent now runs where the attempt for `failureAtMs` asked, though
+	 * the attempt ended in an error: under way or not learnt of in time, it
+	 * got there by itself, or the person took it there. The failure is
+	 * answered, as a receipt would have said, with no word of the turn going
+	 * on (#2662). */
+	arrived(agentId: string, failureAtMs: number): void {
+		const episode = episodes.get(agentId);
+		if (
+			episode?.attempt.failureAtMs !== failureAtMs ||
+			episode.result.kind !== "failed"
+		)
+			return;
+		episodes.set(agentId, {
+			attempt: episode.attempt,
+			result: { kind: "completed", continues: false },
+		});
+		publish();
+	},
 };
