@@ -367,7 +367,7 @@ pub(crate) async fn prepare_wake_request(
                     .is_some_and(|bound| bound != &current) =>
         {
             // Refusal harm (access): the Host names a different conversation that would receive the person's private message.
-            return Err("hmux_agent_prompt_runtime_changed");
+            return Err(RUNTIME_CHANGED_WAKE_REASON);
         }
         Some(current) => current,
         None => run_authority
@@ -641,6 +641,10 @@ pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
     provider_id != "cursor"
 }
 
+/// The same refusal whether we observe the changed conversation before
+/// sending the prompt or the Host catches the change during admission.
+const RUNTIME_CHANGED_WAKE_REASON: &str = "hmux_agent_prompt_runtime_changed";
+
 /// The Host held the wake: the provider is stopped at a usage or rate limit
 /// that has not reset (`recorded_limit_reset`), and nobody has typed into
 /// its terminal since.
@@ -657,7 +661,7 @@ const RETRYABLE_WAKE_REASONS: &[&str] = &[
     SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
     OLD_FIRST_TURN_WAKE_REASON,
-    "hmux_agent_prompt_runtime_changed",
+    RUNTIME_CHANGED_WAKE_REASON,
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
     "workflow_prompt_provider_busy",
@@ -674,7 +678,7 @@ const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
     SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
     OLD_FIRST_TURN_WAKE_REASON,
-    "hmux_agent_prompt_runtime_changed",
+    RUNTIME_CHANGED_WAKE_REASON,
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
     "workflow_prompt_provider_busy",
