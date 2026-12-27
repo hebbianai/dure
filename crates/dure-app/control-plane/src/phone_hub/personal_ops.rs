@@ -420,6 +420,7 @@ pub(super) fn features() -> Vec<&'static str> {
             super::personal_secret::SEND_FIRST,
             super::personal_secret::UNTIL,
             super::personal_secret::SEND_FIRST_UNTIL,
+            super::personal_secret::KEPT,
         ]);
     }
     features

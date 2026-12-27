@@ -25,7 +25,10 @@
 //! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
 //! Only a timed offer permits repeated releases. Every value goes on take-back,
-//! at its deadline, or when this backend stops. One timer, running
+//! at its deadline, or when this backend stops. A value the app kept for the
+//! project (#4625) carries its entry's random ID here, in memory only, so that
+//! forgetting the entry ends every release of it. No answer names that ID.
+//! One timer, running
 //! while any value is held, ends each at its time; nothing fetches a value
 //! past its time meanwhile.
 
@@ -67,6 +70,8 @@ pub(crate) const UNTIL: &str = "agent_secret.until.v1";
 pub(crate) const SEND_FIRST_UNTIL: &str = "agent_secret.send_first_until.v1";
 pub(crate) const SEND_FIRST: &str = "agent_secret.send_first.v1";
 pub(crate) const RELEASE_ONCE: &str = "agent_secret.release_once.v1";
+/// Names the agent's project, and ends each value given from one kept entry.
+pub(crate) const KEPT: &str = "agent_secret.kept.v1";
 
 /// How long a given value lasts: an hour from the give (#2843).
 const LASTS_MS: i64 = 60 * 60 * 1000;
@@ -74,6 +79,8 @@ const LASTS_MS: i64 = 60 * 60 * 1000;
 const MOST_KEPT: usize = 64;
 /// Waiting values share this budget across all sources.
 const MOST_PER_AGENT: usize = 8;
+/// The most ended entries remembered, so that a late give of one is refused.
+const MOST_ENDED_ENTRIES: usize = 1024;
 
 /// What the card's message says to whoever cannot draw the card: Dure's
 /// words, which invite nothing to be typed back.
@@ -136,7 +143,24 @@ struct Given {
     given_at_ms: i64,
     deadline: Option<waiting::Deadline>,
     record_end: Option<waiting::OnEnd>,
+    /// The kept entry it was given from.
+    entry: Option<EntryId>,
     state: Holding,
+}
+
+/// The app's random ID of an entry it kept. Replacing a value makes a new one.
+#[derive(Clone, Deserialize, Eq, PartialEq)]
+#[serde(try_from = "String")]
+pub(super) struct EntryId(String);
+
+impl TryFrom<String> for EntryId {
+    type Error = &'static str;
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        (id.len() == 32 && id.bytes().all(hex))
+            .then_some(Self(id))
+            .ok_or("entry")
+    }
 }
 
 enum Purpose {
@@ -288,6 +312,8 @@ struct Held {
     /// Whether [`time_up`] runs: set and cleared only under `kept`'s lock.
     timer: AtomicBool,
     earlier: tokio::sync::Notify,
+    /// Entries forgotten or replaced: read and written only under `kept`'s lock.
+    ended_entries: Mutex<std::collections::VecDeque<EntryId>>,
     #[cfg(test)]
     test: Mutex<TestComputer>,
     #[cfg(test)]
@@ -378,6 +404,7 @@ struct Release {
     value: HeldValue,
     offered_command: Option<String>,
     deadline: Option<waiting::Deadline>,
+    entry: Option<EntryId>,
     at_ms: i64,
 }
 
@@ -422,6 +449,13 @@ impl Secrets {
     fn reserve(&self, mut given: Given) -> Result<Slot, SecretRefusal> {
         let (mut kept, now_ms) = self.0.kept();
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
+            return Err(SecretRefusal::SettledCard);
+        }
+        if given
+            .entry
+            .as_ref()
+            .is_some_and(|entry| self.entry_ended(entry))
+        {
             return Err(SecretRefusal::SettledCard);
         }
         if !Self::room(&kept, &given.agent) {
@@ -610,6 +644,7 @@ impl Secrets {
             message: it.message.clone(),
             offered_command: offered.then(|| run.command.clone()),
             deadline: it.deadline,
+            entry: it.entry.clone(),
             value,
             at_ms,
         }))
@@ -650,6 +685,29 @@ impl Secrets {
         for given in kept.iter_mut().filter(|it| &it.agent == agent) {
             given.end(Ended::TakenBack, now_ms);
         }
+    }
+
+    fn entry_ended(&self, entry: &EntryId) -> bool {
+        lock(&self.0.ended_entries).contains(entry)
+    }
+
+    /// Ends every value given from `entry`, one still being given included, and
+    /// refuses any later give of it.
+    fn end_entry(&self, entry: EntryId) -> Vec<waiting::Receipt> {
+        let (mut kept, now_ms) = self.0.kept();
+        let ended = kept
+            .iter_mut()
+            .filter(|it| it.entry.as_ref() == Some(&entry) && it.active())
+            .map(|it| it.end(Ended::TakenBack, now_ms))
+            .collect();
+        let mut entries = lock(&self.0.ended_entries);
+        if !entries.contains(&entry) {
+            if entries.len() >= MOST_ENDED_ENTRIES {
+                entries.pop_front();
+            }
+            entries.push_back(entry);
+        }
+        ended
     }
 
     fn cards_in(&self, conversation: &ResourceId, seq: Option<u64>) -> Vec<Value> {
@@ -836,6 +894,47 @@ struct Request {
     offer: Option<offer::Read>,
     notices: Option<bool>,
     told: Option<CardRef>,
+    /// Beside a preview, a give or a send first of the app's.
+    kept: Option<Kept>,
+    end_kept: Option<EntryId>,
+}
+
+/// With a preview, `{}` asks for the agent's project. With a value, the give
+/// holds only while the agent is still in `project`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Kept {
+    project: Option<String>,
+    entry: Option<EntryId>,
+}
+
+/// The name and project of `agent`, as this backend has them on record.
+async fn recorded_project(state: &ServiceState, agent: &AgentRef) -> Option<(String, String)> {
+    let claim = CallerAgentClaimV1 {
+        agent_id: Some(AgentIdV1::new(agent.as_str()).ok()?),
+        session: None,
+    };
+    let sender = notices::resolve(state, &claim).await?;
+    let project = notices::project_of(state, &sender).await?;
+    Some((sender.name, project))
+}
+
+/// The entry a value for `agent` comes from, if it is kept. Neither a kept
+/// value nor one the person asked to keep is given to an agent that has left
+/// the project it was meant for.
+async fn kept_entry(
+    state: &ServiceState,
+    agent: &AgentRef,
+    kept: Option<Kept>,
+) -> Result<Option<EntryId>, SecretRefusal> {
+    let Some(kept) = kept else { return Ok(None) };
+    let project = recorded_project(state, agent)
+        .await
+        .map(|(_, project)| project);
+    if kept.project.is_none() || kept.project != project {
+        return Err(SecretRefusal::TargetUnavailable);
+    }
+    Ok(kept.entry)
 }
 
 #[derive(Deserialize)]
@@ -891,9 +990,11 @@ pub(crate) async fn dispatch(
     required: &[String],
 ) -> Result<Value, BackendDispatchError> {
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
-    let timed_offer = required.iter().any(|it| it == SEND_FIRST_UNTIL);
-    let send_first = required.iter().any(|it| it == SEND_FIRST);
-    let timed = required.iter().any(|it| it == UNTIL);
+    // The app names one capability a request. A backend with this one has the rest.
+    let keeps = required.iter().any(|it| it == KEPT);
+    let timed_offer = keeps || required.iter().any(|it| it == SEND_FIRST_UNTIL);
+    let send_first = keeps || required.iter().any(|it| it == SEND_FIRST);
+    let timed = keeps || required.iter().any(|it| it == UNTIL);
     let actions = [
         request.notices.is_some(),
         request.told.is_some(),
@@ -905,8 +1006,15 @@ pub(crate) async fn dispatch(
         request.preview.is_some(),
         request.offer.is_some(),
         request.send_first.is_some(),
+        request.end_kept.is_some(),
     ];
     if request.schema_version != 1 || actions.into_iter().filter(|it| *it).count() != 1 {
+        return Err(invalid("request"));
+    }
+    let takes_kept =
+        request.preview.is_some() || request.give.is_some() || request.send_first.is_some();
+    if (request.kept.is_some() && !(keeps && takes_kept)) || (request.end_kept.is_some() && !keeps)
+    {
         return Err(invalid("request"));
     }
     if !timed
@@ -949,14 +1057,27 @@ pub(crate) async fn dispatch(
             Ok(json!({"schemaVersion":1}))
         }
         Request {
-            preview: Some(check),
+            end_kept: Some(entry),
             ..
-        } if send_first => offer::preview(state, check).await,
+        } => {
+            let ended = secrets(state).end_entry(entry);
+            state.phone_hub.personal_progress.invalidate();
+            for receipt in ended {
+                receipt.saved().await?;
+            }
+            Ok(json!({"schemaVersion":1, "ended":true}))
+        }
+        Request {
+            preview: Some(check),
+            kept,
+            ..
+        } if send_first => offer::preview(state, check, kept.is_some()).await,
         Request {
             send_first: Some(give),
+            kept,
             ..
         } if timed_offer || (send_first && give.deadline_ms.is_none()) => {
-            offer::give(state, give, request_id).await
+            offer::give(state, give, kept, request_id).await
         }
         Request {
             offer: Some(card), ..
@@ -982,8 +1103,10 @@ pub(crate) async fn dispatch(
             Ok(json!({ "schemaVersion": 1, "used": ended }))
         }
         Request {
-            give: Some(give), ..
-        } => answer::give_value(state, give, request_id).await,
+            give: Some(give),
+            kept,
+            ..
+        } => answer::give_value(state, give, kept, request_id).await,
         Request {
             take_back: Some(card),
             ..
@@ -1161,6 +1284,13 @@ async fn run_command(
             // takes so long that delivery must be withheld.
             if let Some(deadline) = release.deadline {
                 deadline.check(&secrets(state).0).map_err(refused)?;
+            }
+            // Its entry was forgotten while the release was recorded.
+            if release
+                .entry
+                .is_some_and(|entry| secrets(state).entry_ended(&entry))
+            {
+                return Err(refused("settled"));
             }
             let card =
                 json!({ "conversation": release.slot.conversation, "seq": release.slot.seq });
@@ -1408,6 +1538,7 @@ mod tests {
             given_at_ms: 0,
             deadline: None,
             record_end: None,
+            entry: None,
             state: Holding::Pending(ClientId::new("pending").unwrap()),
         }
     }
