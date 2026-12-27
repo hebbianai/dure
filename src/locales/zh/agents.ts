@@ -273,6 +273,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.runtimeOutdated": "轮次失败：此模型需要比此版本 Dure 所含更新的 Claude 运行时。",
 	"agents.chat.turnFailure.runtimeReplaced": "轮次失败：会话运行时已被替换。",
 	"agents.chat.recovery.switchTo": "切换到“{name}”…",
+	"agents.chat.recovery.goOn": "继续",
+	"agents.chat.recovery.goOnMessage": "请从停下的地方继续。",
 	"agents.chat.recovery.goOnWith": "用 {provider} 继续",
 	"agents.chat.recovery.goOnWithNote": "{provider} 将接手这段对话。",
 	"agents.chat.recovery.goOnWithMoving": "正在转到 {provider}…",
