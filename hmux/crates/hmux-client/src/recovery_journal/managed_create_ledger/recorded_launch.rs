@@ -7,6 +7,7 @@ use super::*;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedRecordedLaunch {
     pub recipe: Option<ManagedRehostSourceRecipe>,
+    /// When the session that ran last was created.
     pub created_unix_ms: u64,
     /// Whether its session may still start or run: false only on the proof of
     /// its end that also releases its conversation.
@@ -60,7 +61,11 @@ pub fn session_recorded_launch(
         .map(|authority| &authority.successor)
         && let Some(reserved) = read(successor.session_id())?
     {
-        return launch_of(&reserved, true).map(Some);
+        // It has not run yet: turns still count from the launch that has.
+        return Ok(Some(ManagedRecordedLaunch {
+            created_unix_ms: last.created_unix_ms,
+            ..launch_of(&reserved, true)?
+        }));
     }
     let may_run = match may_run {
         Some(may_run) => may_run,

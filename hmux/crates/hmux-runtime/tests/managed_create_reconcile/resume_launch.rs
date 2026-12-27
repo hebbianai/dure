@@ -96,21 +96,20 @@ fn a_reserved_successor_answers_before_its_source_has_ended() {
     let source = fixture.observed_source();
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let resume = on_model(fixture.resume(), "second");
-    // First the source still runs, then its stop is only begun.
-    for fault in [
-        "after_successor_intent_before_source_retirement",
-        "managed_stop:after_stop_receipt_checkpoint",
-    ] {
-        let (cut, _) =
+    let cut = |fault| {
+        let (status, _) =
             run_managed_create_advance(&fixture.discovery_root, &cwd, &resume, Some(fault));
-        assert_eq!(cut.code(), Some(86), "{fault}");
-        assert_eq!(
-            launch(&fixture, &source.session_id, OBSERVED),
-            found("second", true),
-            "{fault}"
-        );
-    }
-    let target = fixture.advance(resume);
+        assert_eq!(status.code(), Some(86), "{fault}");
+    };
+    let own = || launch(&fixture, &source.session_id, OBSERVED);
+    // The source still runs, then ends by itself, then its stop is begun.
+    cut("after_successor_intent_before_source_retirement");
+    assert_eq!(own(), found("second", true));
+    fixture.release(&source);
+    assert_eq!(own(), found("second", true));
+    cut("managed_stop:after_stop_receipt_checkpoint");
+    assert_eq!(own(), found("second", true));
+    let target = fixture.advance(resume.clone());
     fixture.release(&target);
 }
 
