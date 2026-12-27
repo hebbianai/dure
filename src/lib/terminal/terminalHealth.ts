@@ -3,7 +3,8 @@ export type HmuxPaneHealthState =
   | "live"
   | "recovering"
   | "stale"
-  | "error";
+  | "error"
+  | "ended";
 
 export interface HmuxPaneHealth {
   state: HmuxPaneHealthState;
@@ -22,8 +23,7 @@ export function hmuxPaneHealthId(
 }
 
 /** What an attachment says about its connection before a frame proves it.
- * `ended` means no successor follows: the pane's exit presentation speaks for
- * the session from here. */
+ * `ended` means the session is over and no successor follows. */
 export type HmuxPaneConnectionState =
   | "connecting"
   | "recovering"
@@ -55,7 +55,6 @@ export function observeHmuxPaneHealth(
   updatedAt = Date.now(),
 ): HmuxPaneHealth | undefined {
   if (observation.kind === "connection") {
-    if (observation.state === "ended") return undefined;
     const retained = observation.state === "connecting" ? undefined : previous;
     return {
       state: observation.state,
@@ -68,6 +67,8 @@ export function observeHmuxPaneHealth(
   }
 
   const sameEpoch = previous?.terminalEpoch === observation.terminalEpoch;
+  // The last frame can paint after the exit; it brings nothing back.
+  if (sameEpoch && previous.state === "ended") return previous;
   if (observation.kind === "frame_received") {
     return {
       state: "live",

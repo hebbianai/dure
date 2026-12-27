@@ -509,6 +509,19 @@ impl ManagedBackendCoordinatorHandle {
         .await
     }
 
+    /// The backend that took the place of the ready one, whose app was gone. A
+    /// recovery that is under way finds it by itself.
+    fn follow(&self, successor: BackendProfile) {
+        self.update(|tracked| match tracked.phase.clone() {
+            Phase::Ready(Some(current), completed)
+                if current != successor && current.same_profile_id(&successor) =>
+            {
+                tracked.enter(Phase::Ready(Some(successor), completed));
+            }
+            _ => {}
+        });
+    }
+
     fn publish(&self, phase: Phase) {
         self.update(|tracked| tracked.enter(phase));
     }
@@ -772,6 +785,31 @@ async fn clean_up_releases(channel: &'static str) {
     }
 }
 
+/// Replaces a backend that an earlier app process left on this Mac. The app is
+/// open by then and works with that one until the new one is ready, so nobody
+/// waits for it to start. When it fails, the old one goes on.
+async fn replace_backend_of_a_gone_app(
+    handle: ManagedBackendCoordinatorHandle,
+    channel: &'static str,
+) {
+    let replaced = tauri::async_runtime::spawn_blocking(move || {
+        crate::dure_cli_install::replace_backend_of_a_gone_app(channel)
+    })
+    .await;
+    match replaced {
+        Ok(Ok(ready)) => {
+            if let Some(successor) = ready.managed_authority {
+                handle.follow(successor);
+            }
+        }
+        Ok(Err(error)) => eprintln!(
+            "dure: the backend of an earlier app was not replaced: {}: {}",
+            error.code, error.message
+        ),
+        Err(error) => eprintln!("dure: replacing the backend of an earlier app failed: {error}"),
+    }
+}
+
 /// Puts this app's own backend in the place of `authority` when a person
 /// asked for it. Otherwise, or when it could not take over, follows whichever
 /// compatible backend now runs there.
@@ -859,6 +897,12 @@ async fn run(
     let after_failure = |attempt| handle.look(Some(attempt), read_older_backend);
     let mut failures = 0;
     prepare_and_publish_startup(&handle, &mut failures, attempt, after_failure, on_ready).await;
+    if cfg!(target_os = "macos") {
+        tokio::spawn(replace_backend_of_a_gone_app(
+            handle.clone(),
+            &instance.channel().name,
+        ));
+    }
     // The start has worked by now, and no request waits for the cleanup.
     tokio::spawn(clean_up_releases(&instance.channel().name));
     let mut ready_since = Instant::now();
@@ -991,6 +1035,19 @@ mod tests {
         );
         assert!(handle.wait_for_startup().await.is_ok());
         assert_eq!(publications.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_app_follows_the_backend_that_replaced_the_ready_one() {
+        let (old, new) = (local_backend("old.sock"), local_backend("new.sock"));
+        let (handle, _requests) = coordinator_channel(Phase::Ready(Some(old.clone()), 3));
+        handle.follow(new.clone());
+        assert_eq!(handle.tracked().phase, Phase::Ready(Some(new.clone()), 3));
+
+        // A recovery under way answers for itself.
+        let ticket = handle.begin_recovery(&new).unwrap();
+        handle.follow(old);
+        assert_eq!(handle.tracked().phase, Phase::Recovering(ticket));
     }
 
     #[test]

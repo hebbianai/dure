@@ -22,7 +22,7 @@ import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
-import { canSendAgain, sentAgainAs } from "@/lib/team/deliveryWait";
+import { canSendAgain, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
@@ -229,8 +229,7 @@ export function TeamMessageRow({
 		setMode("confirmTakeDown");
 	};
 	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
-	// Its agent never got it, or may not have. "Sent" under it would say the
-	// opposite.
+	// Its agent never got it, or may not have.
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Where its words stand below again for an agent, what became of them is
 	// said there.
@@ -247,6 +246,7 @@ export function TeamMessageRow({
 	const starter = beside.find((each) => each.seq === message.threadRoot)?.author;
 	const reachesOnly = (agent: PrincipalId) =>
 		message.threadRoot === undefined || starter === agent || (starter !== undefined && snapshot.directory.get(starter)?.kind === "person");
+	const receipt = visibleReceipt(message);
 	const content = (
 		<TeamMessageContent
 			body={message.body}
@@ -358,9 +358,9 @@ export function TeamMessageRow({
 					sendsAgain={sendAgain && reachesOnly}
 					onSendAgain={sendAgain && ((agent) => void request(() => sendAgain(conversation, seq, agent)))}
 				/>
-				{!deleted && !sentSecret && !(missed && (message.receipt ?? "sent") === "sent") && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
+				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && receipt && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
-						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
+						{t(`team.message.receipt.${receipt}`)}
 					</p>
 				)}
 				{mode === "confirmDelete" && controls.remove && (

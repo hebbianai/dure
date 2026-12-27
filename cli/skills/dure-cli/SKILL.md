@@ -535,6 +535,12 @@ written, without the header, and refuses `--from`. One that would not run is
 refused with nothing sent (`dure_send_target_unavailable`): to a durable inbox
 (`--track`, `--to-client`, or `--backend` to a terminal agent), to a Chat of a provider other than Claude Code, or to such a
 provider's terminal during a turn; then `dure wait` for the turn and send it again.
+A terminal takes a long command for pasted text, so one over 800 characters (a tab
+counts as 4) or 3 lines to Claude Code, or over 1,000 characters to Codex, is refused
+too (`dure_send_command_too_long`), also with `--no-enter`, and so is text after a
+Codex command that takes none, such as `/compact`. Claude Code takes fewer lines in a
+terminal of under 12 rows, which is not checked. Shorten it, or send the details first
+as a message and then a short command.
 Terminal and chat input stay within 64 KiB including the
 header.
 

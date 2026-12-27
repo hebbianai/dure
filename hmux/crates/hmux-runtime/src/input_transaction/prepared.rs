@@ -29,10 +29,15 @@ impl<'a> PreparedInput<'a> {
         effect: ControllerInputEffect,
         admission: InputAdmission,
     ) -> Result<Self, InputTransactionFailure> {
-        Ok(Self {
-            encoded: input
+        let encoded = match admission {
+            // Answers reach the hook as they are, and the PTY not at all.
+            InputAdmission::QuestionAnswers(_) => Cow::Borrowed(&[][..]),
+            _ => input
                 .encode(host, fence)
                 .map_err(InputTransactionFailure::before_write)?,
+        };
+        Ok(Self {
+            encoded,
             written: 0,
             effect,
             admission,
@@ -70,6 +75,9 @@ impl<'a> PreparedInput<'a> {
         read: ProgramStatusRead,
         write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
     ) -> Result<InputStep, InputTransactionFailure> {
+        if let InputAdmission::QuestionAnswers(given) = &self.admission {
+            return question_answers::hand_over(host, fence, given).map(InputStep::Complete);
+        }
         // The caller holds the serialized PTY input frame here, so no other
         // keystroke can land between this check and the first written byte.
         if self.written == 0 {

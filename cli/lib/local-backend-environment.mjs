@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
+import { APP_IS_OPEN_ENVIRONMENT, APP_PROCESS_ENVIRONMENT } from "./local-backend-app-start.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
 import { POSIX_PROVIDER_INSTALLERS } from "./contracts/provider-installers.mjs";
 
@@ -79,6 +80,7 @@ export function localBackendServiceEnvironment(environment, platform = process.p
       ([name]) => ![
         "DURE_HMUX_BIN", "DURE_HMUX_RUNTIME_BIN", "HEBBIAN_HMUX_RUNTIME",
         "HMUX_DISCOVERY_ROOT", "HMUX_RUNTIME", CALLER_AGENT_ID_ENVIRONMENT,
+        APP_PROCESS_ENVIRONMENT, APP_IS_OPEN_ENVIRONMENT,
       ].includes(name),
     ),
   );

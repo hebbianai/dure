@@ -1499,3 +1499,88 @@ fn a_corrected_refresh_passes_a_successor_whose_host_was_killed() {
 fn a_corrected_refresh_passes_a_successor_that_exited_before_it_was_seen_ready() {
     assert_corrected_refresh_passes_an_exited_successor("exited-successor-unseen", false, false);
 }
+
+/// The same Refresh in a folder that does not exist, so its launch ends while
+/// its generation is only prepared.
+fn with_missing_folder(
+    fixture: &RefreshFixture,
+    request: &ManagedCreateRequest,
+) -> ManagedCreateRequest {
+    let mut request = serde_json::to_value(request).unwrap();
+    request["providerCwd"] = serde_json::json!(fixture.state.path().join("missing-folder"));
+    serde_json::from_value(request).unwrap()
+}
+
+/// The successor of an exited agent was only prepared: its folder was missing.
+/// Nothing of it ran, so the corrected Refresh starts past it, also when
+/// corrections before it fail the same way, one of them the first launch again.
+#[test]
+fn a_corrected_refresh_passes_a_successor_that_was_only_prepared() {
+    let fixture = RefreshFixture::new("prepared-successor");
+    fixture.source();
+    let first = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the first Refresh must start"),
+    );
+    fixture.programs.let_go();
+    fixture.wait_for_exited(&first);
+    fixture.programs.hold();
+    let missing = with_missing_folder(&fixture, &fixture.request);
+    let mut prepared = Vec::new();
+    for failing in [
+        missing.clone(),
+        with_another_permission_mode(&missing),
+        missing,
+    ] {
+        assert_failed(&fixture.creator().replace_current_and_advance(failing));
+        let tip = chain_tip(&fixture, &replacement_root(&fixture.request));
+        assert!(matches!(
+            reconcile_identity(&fixture.discovery_root, &tip).unwrap(),
+            ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(_)
+        ));
+        prepared.push(tip);
+    }
+    prepared.dedup();
+    assert_eq!(prepared.len(), 3, "each correction must be its own launch");
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    let replayed = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the same Refresh answers with the started agent"),
+    );
+    assert_eq!(replayed.host_instance_id, target.host_instance_id);
+    fixture.release(&target);
+}
+
+/// The source is gone, so no replacement is recorded and every correction
+/// follows the target's own chain.
+#[test]
+fn a_refresh_without_a_source_corrected_after_a_missing_folder_starts() {
+    let fixture = RefreshFixture::new("prepared-without-source");
+    let missing = with_missing_folder(&fixture, &fixture.request);
+    for failing in [
+        missing.clone(),
+        with_another_permission_mode(&missing),
+        missing,
+    ] {
+        assert_failed(&fixture.creator().replace_current_and_advance(failing));
+    }
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the second correction must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}

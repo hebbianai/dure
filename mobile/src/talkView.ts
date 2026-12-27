@@ -1,4 +1,4 @@
-import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt, visibleReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -134,14 +134,6 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["delivery.person_prompt", "team.notDelivered.personPrompt"],
 	["delivery.agent_exited", "team.notDelivered.agentExited"],
 	["delivery.write_failed", "team.notDelivered.writeFailed"],
-]);
-
-/** The agent never got it, or may not have: "Sent" would say the opposite. */
-const MISSED: ReadonlySet<string> = new Set([
-	"delivery.unconfirmed",
-	"delivery.person_prompt",
-	"delivery.agent_exited",
-	"delivery.write_failed",
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -338,18 +330,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				row.with.find((party) => party.principal === principal)?.name ?? agentName,
 			),
 		);
+		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
 			next.deletedAtMs === undefined &&
-			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+			visibleReceipt(next) === status;
 		const receipt =
+			status !== undefined &&
 			!others.has(message.author) &&
 			message.deletedAtMs === undefined &&
 			!continues;
 		const stamp = [];
-		const state = message.receipt ?? "sent";
-		const missed = message.notDelivered?.some(({ reason }) => MISSED.has(reason));
-		if (receipt && !(missed && state === "sent")) stamp.push(t(`talk.receipt.${state}`));
+		if (receipt) stamp.push(t(`talk.receipt.${status}`));
 		if (last || receipt)
 			stamp.push(
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
