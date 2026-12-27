@@ -376,7 +376,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             std::io::stdin().lock(),
             std::io::stdout().lock(),
         )?),
-        Command::ResumeSettings(args) => resume_settings::execute(&args, &catalog()?),
+        Command::ResumeSettings(args) => resume_settings::execute(&args, catalog()?.discovery_root()),
         #[cfg(unix)]
         Command::StandaloneCreateOperation => Ok(standalone_create_operation::serve(
             &catalog()?,

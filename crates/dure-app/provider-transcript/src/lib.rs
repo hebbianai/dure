@@ -34,8 +34,8 @@ pub mod prompt_attachments;
 mod tools;
 mod transcript_file;
 pub use accounts::{
-    MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
-    newest_conversation_file, read_newest,
+    CONVERSATION_NOT_FOUND, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES,
+    account_profile_directories, newest_conversation_file, read_newest,
 };
 pub use antigravity::{AntigravityWorkInputs, antigravity_turn, find_antigravity_conversation};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
@@ -1344,7 +1344,7 @@ fn conversation_path(
         "antigravity" => find_antigravity_conversation(&roots.antigravity_brain, conversation_id),
         _ => return Err("provider transcript export is unsupported".to_string()),
     };
-    path.ok_or_else(|| "provider conversation was not found".to_string())
+    path.ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())
 }
 
 /// The rollout of a Codex conversation: the newest written of its active and
@@ -1383,7 +1383,7 @@ pub fn codex_turn_start_cursor(
         return Err("provider conversation id is invalid".to_string());
     }
     let path = codex_rollout(codex_sessions, conversation_id)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let read_error = |error| format!("read provider transcript: {error}");
     TranscriptFile::open(&path)
         .and_then(|mut file| {
@@ -1414,7 +1414,7 @@ pub fn codex_turn_end_cursor(
         return Err("provider conversation id is invalid".to_string());
     }
     let path = codex_rollout(codex_sessions, conversation_id)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let read_error = |error| format!("read provider transcript: {error}");
     let mut file = TranscriptFile::open(&path).map_err(read_error)?;
     if before > file.len().map_err(read_error)? {
@@ -1475,7 +1475,7 @@ pub fn claude_message_end_cursor(
     }
     let path = find_claude_conversation(claude_projects, conversation_id)
         .map(|(_, path)| path)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let read_error = |error| format!("read provider transcript: {error}");
     let mut file = TranscriptFile::open(&path).map_err(read_error)?;
     if before > file.len().map_err(read_error)? {
@@ -1511,7 +1511,7 @@ pub fn claude_assistant_message_texts(
     }
     let path = find_claude_conversation(claude_projects, conversation_id)
         .map(|(_, path)| path)
-        .ok_or_else(|| "provider conversation was not found".to_string())?;
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())?;
     let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
         .ok_or_else(|| "read provider transcript".to_string())?;
     let mut texts = Vec::new();

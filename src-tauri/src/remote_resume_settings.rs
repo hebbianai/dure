@@ -26,7 +26,7 @@ pub(crate) enum Restart {
     Replace,
 }
 
-/// Fails, before anything on the server changed, when the server can't be
+/// Fails, before any session changed, when the server can't be
 /// asked: the agent would otherwise start on another model without a word.
 pub(crate) fn selection(
     opts: &crate::ssh::SshOptions,
@@ -69,9 +69,9 @@ fn selection_with(
 }
 
 fn select(provider: &ProviderIdV1, answer: ResumeSettings, restart: Restart) -> Selection {
-    let (may_run, recorded) = answer
-        .launch
-        .map_or((false, Vec::new()), |launch| (launch.may_run, launch.command));
+    let (may_run, recorded) = answer.launch.map_or((false, Vec::new()), |launch| {
+        (launch.may_run, launch.command)
+    });
     if may_run && restart == Restart::Create {
         return native_provider_resume_command_selection(provider, &recorded);
     }
@@ -128,7 +128,7 @@ mod tests {
     fn answer(may_run: bool, options: &str, since_launch: Option<&str>) -> serde_json::Value {
         let line = format!("exec 'claude'{options} '--resume' '{CONVERSATION}'");
         serde_json::json!({
-            "launch": { "mayRun": may_run, "command": ["/bin/sh", "-lc", line], "createdUnixMs": 1 },
+            "launch": { "mayRun": may_run, "command": ["/bin/sh", "-lc", line] },
             "sinceLaunch": { "model": since_launch, "effort": null },
             "latest": { "model": "claude-fable-5-2", "effort": "low" },
         })

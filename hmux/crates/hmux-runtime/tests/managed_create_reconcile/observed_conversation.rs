@@ -123,7 +123,7 @@ impl FreshFixture {
 
     /// What the Resume button and Refresh send: the same session, resuming
     /// the conversation it observed.
-    fn resume(&self) -> ManagedCreateRequest {
+    pub(super) fn resume(&self) -> ManagedCreateRequest {
         self.request
             .clone()
             .with_conversation_identity(self.conversation())
@@ -155,6 +155,16 @@ impl FreshFixture {
             ))
             .unwrap()
             .lifecycle
+    }
+
+    /// The session that a create of `request` ends up at, held like the first.
+    pub(super) fn advance(&self, request: ManagedCreateRequest) -> SessionDescriptor {
+        self.programs.hold();
+        advanced(
+            self.creator()
+                .create_or_reconcile_and_advance(request)
+                .unwrap(),
+        )
     }
 
     pub(super) fn release(&self, live: &SessionDescriptor) {
