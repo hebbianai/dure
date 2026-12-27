@@ -8,7 +8,7 @@ use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
 use dure_team::host::{Answer, Command, Query};
-use dure_team::id::{AgentRef, ClientId, HomeId};
+use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
@@ -302,14 +302,26 @@ pub(super) async fn finish_with_read_limit(
                     break;
                 }
             }
-            Ok(TurnAnswer::NoText) => result.unanswered = true,
+            Ok(TurnAnswer::NoText) => {
+                // A terminal without an inbox would be typed the reminder,
+                // which names no message its answer could return to.
+                let typed = typed_messages(state, opened, &first.conversation, agent, completed);
+                result.unanswered |= typed.await?.is_empty();
+            }
             Ok(TurnAnswer::Reading) => {
                 result.unanswered = false;
                 result.waiting = true;
                 result.reading = true;
                 return Ok(result);
             }
-            Ok(TurnAnswer::Skipped) => result.skipped.push(completed.key.clone()),
+            Ok(TurnAnswer::Skipped) => {
+                // A typed message that was answered before stays among the
+                // turns while a later one waits: nothing of it was missed.
+                let typed = typed_messages(state, opened, &first.conversation, agent, completed);
+                if typed.await?.is_empty() {
+                    result.skipped.push(completed.key.clone());
+                }
+            }
             Err(_) => return Err(Failure::Post(completed.key.clone())),
         }
     }
@@ -557,6 +569,7 @@ pub(crate) async fn conclude(
             }
         }
     }
+    let typed = typed_messages(state, opened, &conversation, agent, turn).await?;
     let initial = initial_note(state, agent, turn, &candidates, &deliveries).await?;
     let mut received = inputs
         .iter()
@@ -571,7 +584,8 @@ pub(crate) async fn conclude(
             continue;
         }
         let ids = mention_ids(&opened.organization, &delivery.id);
-        let mut taken = wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
+        let mut taken = typed.contains(&delivery.seq)
+            || wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
             || inputs.contains(ids.input_id.as_str())
             || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str())
             || inputs
@@ -747,6 +761,52 @@ fn client_id(agent: &str, turn: &str, received: u64) -> ClientId {
         .expect("the reply ID uses at most 91 ASCII identifier characters")
 }
 
+/// The messages of `conversation` that Dure typed to `agent` and this turn
+/// took. The turn's text only names a number, and anyone can copy it: Work's
+/// delivery of that message to this agent proves that it was handed over, and
+/// an inbox that holds it proves that it was not typed.
+async fn typed_messages(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: &ResourceId,
+    agent: &AgentIdV1,
+    turn: &turn::Completed,
+) -> Result<BTreeSet<u64>, PersonalError> {
+    let named: BTreeSet<u64> = turn
+        .inputs
+        .iter()
+        .filter(|input| input.taken)
+        .filter_map(|input| match input.origin {
+            InputOrigin::WorkMessage(seq) => Some(seq),
+            _ => None,
+        })
+        .collect();
+    let mut typed = BTreeSet::new();
+    if named.is_empty() || !turn.inputs_complete {
+        return Ok(typed);
+    }
+    // The newest that one read of deliveries takes.
+    let named = named.into_iter().rev().take(200).collect();
+    for delivery in opened
+        .message_deliveries(conversation.clone(), named)
+        .await?
+    {
+        if delivery.agent.as_str() != agent.as_str() || delivery.state != DeliveryState::Taken {
+            continue;
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let in_an_inbox = state
+            .store
+            .orchestration_message_progress(&ids.interaction_id)
+            .await
+            .map_err(unavailable)?;
+        if in_an_inbox.is_empty() {
+            typed.insert(delivery.seq);
+        }
+    }
+    Ok(typed)
+}
+
 /// New keeps its first Work note before the Run delivers it. Correlate that
 /// existing accepted input; never send the initial prompt a second time.
 async fn initial_note(
@@ -789,18 +849,21 @@ async fn initial_note(
 
 /// One source rule for automatic replies and answer-only alerts. The initial
 /// Run note stays identifiable after it has been answered. This reads only;
-/// an unreadable source must not authorize an additional alert.
+/// an unreadable source must not authorize an additional alert. A wake or a
+/// typed message only claims its source here: [`conclude`] looks it up.
 pub(crate) async fn answers_a_work_message(
     state: &ServiceState,
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
     if turn.inputs.iter().any(|input| {
-        matches!(&input.origin, InputOrigin::InboxWake(_))
-            || input
-                .client_message_id
-                .as_ref()
-                .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
+        matches!(
+            &input.origin,
+            InputOrigin::InboxWake(_) | InputOrigin::WorkMessage(_)
+        ) || input
+            .client_message_id
+            .as_ref()
+            .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
     }) {
         return Ok(true);
     }

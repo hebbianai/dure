@@ -757,6 +757,8 @@ fn follows_branch(provider: &str) -> bool {
 struct Limits {
     live: bool,
     initial_prompt_at: Option<u64>,
+    /// How a Work message Dure typed is known among the inputs.
+    typed: Option<final_turn::TypedMessage>,
     source: u64,
     output: usize,
     entries: usize,
@@ -768,6 +770,7 @@ impl Limits {
     const DEFAULT: Self = Self {
         live: false,
         initial_prompt_at: None,
+        typed: None,
         source: MAX_TRANSCRIPT_SOURCE_BYTES,
         output: MAX_TRANSCRIPT_OUTPUT_BYTES,
         entries: MAX_TRANSCRIPT_ENTRIES,
@@ -889,6 +892,7 @@ fn read_window(
     Limits {
         live,
         initial_prompt_at,
+        typed,
         source: source_limit,
         output: output_limit,
         entries: entry_limit,
@@ -944,7 +948,8 @@ fn read_window(
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
     let mut final_turn =
-        final_turn::Collector::new(records_start == 0 && lossless, initial_prompt_at);
+        final_turn::Collector::new(records_start == 0 && lossless, initial_prompt_at)
+            .reading(typed);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
