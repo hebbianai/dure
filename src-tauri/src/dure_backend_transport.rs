@@ -99,8 +99,8 @@ pub struct DureBackendTransportState {
     queue_bytes: Arc<Semaphore>,
     connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
-    /// The profile of each backend that a removal has just stopped.
-    removed: broadcast::Sender<String>,
+    /// The profiles of each backend that a removal has just stopped.
+    removed: broadcast::Sender<Arc<[String]>>,
     proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
@@ -220,10 +220,10 @@ impl<'a> SupportedOperation<'a> {
 }
 
 /// Waits until the backend of `profile_id` is one that a removal has stopped.
-async fn backend_removed(notices: &mut broadcast::Receiver<String>, profile_id: &str) {
+async fn backend_removed(notices: &mut broadcast::Receiver<Arc<[String]>>, profile_id: &str) {
     loop {
         match notices.recv().await {
-            Ok(removed) if removed == profile_id => return,
+            Ok(removed) if removed.iter().any(|removed| removed == profile_id) => return,
             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
         }
@@ -264,32 +264,40 @@ impl DureBackendTransportState {
     /// copy without the key refuses.
     pub(crate) async fn end_links_of_withdrawn_profiles(&self, profile_ids: &[String]) {
         subscription::connect_again_without_withdrawn_keys(&self.subscriptions, profile_ids);
-        let cells = {
-            let mut connections = self
-                .connections
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            profile_ids
-                .iter()
-                .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
-                .filter_map(|kept| connections.remove(&kept))
-                .collect::<Vec<_>>()
-        };
-        for cell in cells {
+        for cell in self.take_connection_cells(profile_ids) {
             retire_connection(&mut *cell.lock().await).await;
         }
+    }
+
+    fn take_connection_cells(&self, profile_ids: &[String]) -> Vec<ConnectionCell> {
+        let mut connections = self
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        profile_ids
+            .iter()
+            .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
+            .filter_map(|kept| connections.remove(&kept))
+            .collect()
     }
 
     /// Ends this app's own links to the backend of `profile_id`, which a
     /// removal has just stopped (#2245). What serves them on the server runs
     /// from the release that the removal deletes next, and an older one ends
     /// only with its link. Nothing there answers any more, so a request still
-    /// waiting on one ends too.
-    pub(crate) async fn end_links_of_removed_backend(&self, profile_id: &str) {
+    /// waiting on one ends too. The other profiles under `root` that reach the
+    /// same account go with it, as the removal takes them all.
+    pub(crate) async fn end_links_of_removed_backend(&self, root: &Path, profile_id: &str) {
+        let profile_ids: Arc<[String]> = profiles_of_same_account(root, profile_id).into();
+        // Taken before the notice: a request that has one of these heard it, and
+        // a later one connects anew, to a backend that no longer answers.
+        let cells = self.take_connection_cells(&profile_ids);
         // No receiver: no request waits.
-        let _ = self.removed.send(profile_id.to_owned());
-        self.end_links_of_withdrawn_profiles(&[profile_id.to_owned()])
-            .await;
+        let _ = self.removed.send(Arc::clone(&profile_ids));
+        subscription::connect_again_without_withdrawn_keys(&self.subscriptions, &profile_ids);
+        for cell in cells {
+            retire_connection(&mut *cell.lock().await).await;
+        }
     }
 
     /// The host key each server proved to this app, by its profile, as that
@@ -521,6 +529,8 @@ impl DureBackendTransportState {
         self.prune_connection_cells(&selected.catalog_profile_ids)?;
         self.proven
             .keep_only(selected, &selected.catalog_profile_ids);
+        // Before it has a connection that a removal may end.
+        let mut removed = self.removed.subscribe();
         let connection = self.connection_cell(&selected.profile.id, Line::of(operation.name))?;
         let deadline = Instant::now() + selected.profile.deadline();
         let queue_slot = timeout_at(deadline, Arc::clone(&self.queue_slots).acquire_owned())
@@ -547,7 +557,6 @@ impl DureBackendTransportState {
         {
             retire_connection(&mut cached).await;
         }
-        let mut removed = self.removed.subscribe();
         let mut last_error = None;
         let mut connected_before = false;
         let mut not_proved = false;
@@ -772,6 +781,30 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
                 "the Dure application root is unavailable",
             )
         })
+}
+
+/// `profile_id`, and the other profiles under `root` that reach the same account
+/// on the same server.
+fn profiles_of_same_account(root: &Path, profile_id: &str) -> Vec<String> {
+    let destination = |profile: &BackendProfile| match &profile.transport {
+        ProfileTransport::Ssh {
+            host, port, user, ..
+        } => Some((host.clone(), *port, user.clone())),
+        ProfileTransport::Local { .. } => None,
+    };
+    let profiles = read_catalog(root).map_or_else(|_| Vec::new(), |catalog| catalog.profiles);
+    let removed = profiles
+        .iter()
+        .find(|profile| profile.id() == profile_id)
+        .and_then(destination);
+    let others = profiles
+        .iter()
+        .filter(|profile| profile.id() != profile_id)
+        .filter(|profile| removed.is_some() && destination(profile) == removed)
+        .map(|profile| profile.id().to_owned());
+    std::iter::once(profile_id.to_owned())
+        .chain(others)
+        .collect()
 }
 
 /// Whether the app still has the profile `profile_id`. Also while the list can't

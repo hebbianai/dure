@@ -409,8 +409,13 @@ pub(crate) async fn dure_backend_remove(
                     let (app, removed) = (app.clone(), removed.clone());
                     tauri::async_runtime::spawn(async move {
                         use tauri::Manager as _;
+                        let Ok(root) = crate::dure_backend_transport::app_root() else {
+                            return;
+                        };
                         if let Some(transport) = app.try_state::<DureBackendTransportState>() {
-                            transport.end_links_of_removed_backend(&removed).await;
+                            transport
+                                .end_links_of_removed_backend(&root, &removed)
+                                .await;
                         }
                     });
                 }

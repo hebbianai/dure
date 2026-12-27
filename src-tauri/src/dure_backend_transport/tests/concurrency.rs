@@ -461,7 +461,14 @@ async fn a_removed_backend_ends_a_waiting_request_and_its_connection() {
         true,
     );
     let config = through_gateway(root, &mut profile, gateway);
-    write_catalog(root, profile);
+    // The same server, registered as a second Host.
+    let mut second = profile.clone();
+    second["id"] = json!("second");
+    second["default"] = json!(false);
+    let mut elsewhere = second.clone();
+    elsewhere["id"] = json!("elsewhere");
+    elsewhere["transport"]["host"] = json!("other.example.test");
+    write_catalog_profiles(root, vec![profile, second, elsewhere]);
     let state = DureBackendTransportState {
         config,
         ..DureBackendTransportState::default()
@@ -472,10 +479,12 @@ async fn a_removed_backend_ends_a_waiting_request_and_its_connection() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         // Another backend's removal is none of this one's.
-        state.end_links_of_removed_backend("remote-a").await;
+        state.end_links_of_removed_backend(root, "elsewhere").await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!ended.exists());
-        state.end_links_of_removed_backend("local").await;
+        assert!(!state.connections.lock().unwrap().is_empty());
+        // Its removal, begun from the row of the second Host.
+        state.end_links_of_removed_backend(root, "second").await;
     };
     let watch = state.request(
         root,
