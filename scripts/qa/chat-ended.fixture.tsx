@@ -12,15 +12,18 @@
 // A cloud error code shows that failed turn. `cloud_refused_followup` also
 // gives the message back to the composer. `cloud_result_` and a state show where
 // the changes of a cloud agent's turn are, and `cloud_push_` what Dure asked
-// it to do with them. `cloud_lost` is a cloud turn that lost its connection,
-// whose answer Dure asks for, `cloud_answered` the same Chat once it came
-// and `cloud_unanswered` once Dure took its question back.
-// `-narrow` draws a narrow pane, and `-ko` reads in Korean.
+// it to do with them; `cloud_question_` asks whether to bring them here. `cloud_allowed`
+// draws the repositories in Settings that a lasting yes was given for.
+// `cloud_lost` is a cloud turn that lost its connection, whose answer Dure
+// asks for, `cloud_answered` the same Chat once it came and
+// `cloud_unanswered` once Dure took its question back.
+// `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { CloudPushes } from "@/components/settings/CloudPushes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
@@ -32,19 +35,39 @@ import { useStore } from "@/store";
 import "@/index.css";
 
 const params = new URLSearchParams(location.search);
-const [scene, ...options] = (params.get("scene") ?? "ended").split("-");
-const narrow = options.includes("narrow");
+const [scene, ...variants] = (params.get("scene") ?? "ended").split("-");
+const narrow = variants.includes("narrow");
 const lang = resolveLang(
-	langSettingFrom(params.get("lang") ?? (options.includes("ko") ? "ko" : "en")),
+	langSettingFrom(params.get("lang") ?? (variants.includes("ko") ? "ko" : "en")),
 );
 await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
+if (scene.startsWith("cloud_question_") || scene === "cloud_allowed") {
+	const bridge = (
+		window as unknown as {
+			__TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> };
+		}
+	).__TAURI_INTERNALS__;
+	const original = bridge.invoke.bind(bridge);
+	bridge.invoke = async (command, args) => {
+		if (command === "cloud_push_grants")
+			return ["sample/repo", "sample/another-repository-with-a-long-name"].map((repository) => ({
+				repository,
+				seenBy: repository === "sample/repo" ? "public" : "internal",
+				atMs: 1_798_300_000_000,
+			}));
+		const answer = await original(command, args);
+		if (command !== "app_caps") return answer;
+		const capabilities = answer as { features: string[] };
+		return { ...capabilities, features: [...capabilities.features, "cloud-push.allowed-v1"] };
+	};
+}
 const identity = {
 	agentId: "qa-chat-ended",
-	backendProfileId: "local",
+	backendProfileId: scene === "cloud_question_server" ? "qa-server" : "local",
 	interactionSessionId: "qa-chat-ended-conversation",
 };
 const DRAFT = "Also update the README example.";
@@ -261,7 +284,7 @@ if (cloudResult) {
 		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
 	];
 }
-const cloudPush = scene.match(/^cloud_push_(private|internal|public|unknown)$/)?.[1];
+const cloudPush = scene.match(/^cloud_push_(private|internal|public|unknown|allowed)$/)?.[1];
 if (cloudPush) {
 	SCENES[scene] = [
 		...unread.slice(0, 2),
@@ -271,7 +294,7 @@ if (cloudPush) {
 				type: "provider_evidence",
 				namespace: "dure",
 				kind: "cloud_push_request",
-				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", repository: cloudPush },
+				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", repository: cloudPush === "allowed" ? "public" : cloudPush, allowed: cloudPush === "allowed" },
 			},
 			"qa-message",
 		),
@@ -322,6 +345,31 @@ if (lost) {
 		row(13, { type: "lifecycle", state: "turn_completed", detail: null }, "cloud-answer-qa-6"),
 	];
 }
+const cloudQuestion = scene.match(/^cloud_question_(private|internal|public|unknown|older|server|long)$/)?.[1];
+if (cloudQuestion) {
+	const repository = ["older", "server", "long"].includes(cloudQuestion) ? "public" : cloudQuestion;
+	SCENES[scene] = [
+		...unread.slice(0, 2),
+		row(6, { type: "message", role: "assistant", markdown: "The tests now run on Windows too: 212 pass.\n\nChanges not pushed." }, "qa-message"),
+		row(
+			7,
+			{
+				type: "provider_evidence",
+				namespace: "dure",
+				kind: "cloud_changes_waiting",
+				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", repository, name: cloudQuestion === "long" ? "sample-company/another-repository-with-a-long-name" : "sample/repo" },
+			},
+			"qa-message",
+		),
+		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
+		...(cloudQuestion === "older"
+			? [
+					row(9, { type: "message", role: "user", markdown: "How long do they take now?" }),
+					row(10, { type: "message", role: "assistant", markdown: "Four minutes on Windows." }),
+				]
+			: []),
+	];
+}
 const hasTranscript = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
@@ -333,7 +381,7 @@ const base = qaChatSessionView({
 				? [...talk, ...SCENES[scene]]
 				: [...talk, exit],
 });
-if ((cloud || cloudResult || cloudPush || lost) && base.page) {
+if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
 }
@@ -400,7 +448,13 @@ if (!hasTranscript || followup) {
 }
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
-		<EndedChat />
+		{scene === "cloud_allowed" ? (
+			<div className="p-4" style={{ width: narrow ? 340 : 560 }}>
+				<CloudPushes />
+			</div>
+		) : (
+			<EndedChat />
+		)}
 	</TooltipProvider>,
 );
 

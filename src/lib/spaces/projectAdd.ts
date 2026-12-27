@@ -11,9 +11,11 @@ import {
 	gitStatus,
 	inspectLocalDirectory,
 } from "@/lib/ipc";
+import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
+import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
 import { repositoryKeyFromOrigin } from "@/lib/spaces/repositoryKey";
-import type { Project } from "@/types";
+import type { Project, SshHostConfig } from "@/types";
 
 /** What a repository's `origin` says of it. The address itself goes no
  * further: it can hold a password or token. */
@@ -202,4 +204,22 @@ export async function createLocalProject(path: string): Promise<Project> {
 	const project = await inspectLocalProject(directory);
 	await trustProjectFolder(directory).catch(() => undefined);
 	return project;
+}
+
+/**
+ * The person added `project`, on a server: its backend is told that they trust
+ * the folder, as `createLocalProject` does here. A server without a Dure backend
+ * has none to tell. Best-effort too: where it fails, a start there asks.
+ */
+export async function trustAddedServerProject(
+	project: Project,
+	hosts: readonly SshHostConfig[],
+): Promise<void> {
+	if (project.sshHostId === undefined) return;
+	try {
+		const backend = await resolveSshHostDureBackendRouteAuthority(project.sshHostId, hosts);
+		if (backend) await trustServerProjects(backend.profileId, [project.path]);
+	} catch (error) {
+		console.error("[project trust]", project.sshHostId, error);
+	}
 }

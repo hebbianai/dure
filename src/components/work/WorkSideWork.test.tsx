@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+// The side panel's Work tab keeps the card of a question pinned while its
+// answers are on their way and after (#2359), with one card on the tab.
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useNativeAgentQuestionAnswering } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
+import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
+import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
+import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
+
+const mocks = vi.hoisted(() => ({ answers: vi.fn(), hidden: vi.fn() }));
+vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
+	answerNativeAgentQuestions: (...args: unknown[]) => mocks.answers(...args),
+}));
+vi.mock("@/components/work/WorkBackgroundWork", () => ({
+	WorkBackgroundWork: () => null,
+}));
+vi.mock("@/components/work/WorkConversation", () => ({
+	WorkConversation: (props: { hideRequestCards?: boolean }) => {
+		mocks.hidden(props.hideRequestCards);
+		return null;
+	},
+}));
+
+import { WorkSideWork } from "@/components/work/WorkSideWork";
+
+const agent = managedAgentFixture({
+	id: "helper",
+	sessionId: "s-helper",
+	provider: "claude",
+	conversationId: "conversation-1",
+	runtimeBinding: managedBindingFixture({
+		sessionId: "s-helper",
+		conversationIdentity: {
+			...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+			schemaVersion: 1,
+			sessionId: "s-helper",
+			workspaceId: "workspace-1",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			providerId: "claude",
+			conversationId: "conversation-1",
+		},
+	}),
+});
+const questions = [
+	{ question: "Which database?", options: [{ label: "SQLite" }] },
+	{ question: "Why?", options: [], otherAnswer: true },
+] as const;
+
+function hostSays(questionRequest: AgentQuestionRequest | undefined) {
+	act(() =>
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"s-helper": {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: questionRequest ? "input_required" : "none",
+					source: "provider_event",
+					...(questionRequest
+						? { attentionId: "attention-8", questionRequest }
+						: {}),
+				},
+			},
+		}),
+	);
+}
+const card = () => document.querySelector("[data-slot=work-side-attention-card]");
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	useStore.setState({ agents: [agent], sessionAgentRuntimeState: {} });
+	useAgentAttention.setState({ displayStates: { helper: "input" } });
+	useNativeAgentQuestionAnswering.setState({ byAgent: new Map() });
+	mocks.answers.mockReset().mockResolvedValue({});
+});
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+});
+
+it("keeps the card in its place until the question is over", async () => {
+	hostSays({ questions, takesAnswers: true });
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
+	fireEvent.click(screen.getByLabelText("SQLite"));
+	fireEvent.change(screen.getByRole("textbox"), { target: { value: "Small" } });
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	fireEvent.click(screen.getByRole("button", { name: t("agents.chat.submitAnswer") }));
+	hostSays({ questions });
+	await act(() => vi.advanceTimersByTimeAsync(0));
+	expect(card()?.textContent).toContain(t("agents.nativeChat.question.sent"));
+	await act(() => vi.advanceTimersByTimeAsync(5_000));
+	expect(card()?.textContent).toContain(t("agents.nativeChat.question.notTaken"));
+	// The conversation under it never shows a second one.
+	expect(mocks.hidden.mock.lastCall).toEqual([true]);
+	hostSays(undefined);
+	expect(card()).toBeNull();
+	expect(mocks.hidden.mock.lastCall).toEqual([false]);
+});

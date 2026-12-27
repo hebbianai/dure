@@ -26,7 +26,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 	isTauri: () => true,
 }));
 vi.mock("@/components/ssh/useSshHostDialogsState", () => ({
-	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, ensureProjectForPath: mocks.ensure }),
+	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, addServerProject: mocks.ensure }),
 }));
 
 import { FileTree } from "@/components/files/FileTree";
@@ -129,7 +129,7 @@ it("the folder browser asks again for the folder that was refused", async () => 
 	expect(await screen.findByText(/^in \/srv\/app/)).toBeTruthy();
 	expect(browsed[2]).toBe(browsed[1]);
 	fireEvent.click(screen.getByRole("button", { name: "Open this folder as project" }));
-	await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith(browsed[1], "h"));
+	await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith("h", browsed[1]));
 });
 
 it("the folder browser asks the Host as it is now", async () => {

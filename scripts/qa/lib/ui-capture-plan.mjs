@@ -12,6 +12,11 @@ const restingTerminal = {
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
 };
 
+const agentUpdate = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["large-update-en", "large-update-ko"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -99,6 +104,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["cloud_push_private", "cloud_push_private-narrow", "cloud_push_public", "cloud_push_public-narrow", "cloud_push_unknown", "cloud_push_unknown-narrow", "cloud_push_internal", "cloud_result_here", "cloud_result_here-narrow", "cloud_result_not_fetched", "cloud_result_different", "cloud_result_checked_out", "cloud_result_checked_out-narrow", "cloud_result_own_commits", "cloud_result_own_commits-narrow"],
     about: "What Dure asked a cloud agent to do with its changes, and where they are: in the project, not fetched, not what the agent named, and beside a branch of the project's own",
   },
+  "chat-cloud-question": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
+    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
@@ -125,6 +136,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...restingTerminal,
     viewport: { width: 440, height: 760 },
     about: "The same resting terminal in a narrow Work window",
+  },
+  "agent-update-1100": {
+    ...agentUpdate,
+    viewport: { width: 1100, height: 760 },
+    about: "A working terminal agent's update offer in its large window in English and Korean",
+  },
+  "agent-update-720": {
+    ...agentUpdate,
+    viewport: { width: 720, height: 760 },
+    about: "The same large-window update offer at 720px",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
@@ -210,6 +231,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["offer", "kept", "left", "few", "many", "removed"],
     about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
+  "work-search": {
+    page: "scripts/qa/work-search.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["many", "few", "none", "missed", "opened"],
+    about: "The Work list's search over what was said: many, few and no matches, servers that were not searched, and an old message opened in its conversation",
+  },
   "work-conversation-wait": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
@@ -222,6 +249,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
+  },
+  "work-questions": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 900, height: 960 },
+    scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
+    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
   },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
