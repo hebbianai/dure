@@ -17,8 +17,6 @@ export interface StartPlaceNotice {
 	provider: Provider;
 	/** The account the start took; none for the provider's own login. */
 	account?: string;
-	/** The repository whose lasting choice sent the start there. */
-	setFor?: string;
 	/** The name of the account that `why` is about. */
 	elsewhere?: string;
 }
@@ -46,7 +44,7 @@ export function startNote(
 	const cloud = cloudProvider(provider)?.name ?? provider;
 	if (place.kind === "cloud") {
 		const note = cloudNote(place, cloud, placeNotice.account, expired);
-		const repository = placeNotice.setFor;
+		const repository = place.setFor;
 		return repository === undefined
 			? note
 			: {
@@ -150,6 +148,8 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 			return t("work.place.why.account", { account: elsewhere ?? why.id ?? "", cloud });
 		case "room":
 			return t("work.place.why.room", { cloud });
+		case "unmeasured":
+			return t("work.place.why.unmeasured");
 		case "unused":
 			return t("work.place.why.unused", { cloud });
 		case "refused":

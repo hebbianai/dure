@@ -224,6 +224,7 @@ export const work: Record<string, string> = {
 	"work.place.why.branch": "云端从 {branch} 开始，而此文件夹不在该分支的最新提交上。",
 	"work.place.why.account": "账号“{account}”以前在云端运行过该项目，但 Dure 不能自行选择它。要使用它，请在启动时选择该账号和 {cloud}。",
 	"work.place.why.room": "能在 {cloud} 中运行该项目的账号都没有余量了。",
+	"work.place.why.unmeasured": "Dure 不知道该账号的套餐还剩多少用量；不是你亲自发送到云端的任务绝不会使用付费用量。",
 	"work.place.why.unused": "据 Dure 所知，{cloud} 尚未为该项目和账号设置好。你发送到那里的任务成功一次后，以后的任务就能自动前往。",
 	"work.place.why.setup": "{cloud} 尚未为该项目设置好。",
 	"work.place.why.backend": "后端还无法判断云端能否运行此任务。请更新后端。",

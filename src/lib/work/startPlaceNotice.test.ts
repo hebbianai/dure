@@ -27,7 +27,7 @@ describe("the line about where Dure started an agent", () => {
 	});
 
 	it("names the repository whose choice sent it there", () => {
-		const said = startNote({ placeNotice: { place: { kind: "cloud" }, provider: "codex", account: "Work", setFor: "owner/name" } }, false, false);
+		const said = startNote({ placeNotice: { place: { kind: "cloud", setFor: "owner/name" }, provider: "codex", account: "Work" } }, false, false);
 		expect(said?.text).toBe(sentences([
 			t("work.place.cloudAccount", { cloud, chosen: "Work" }),
 			t("work.place.setFor", { repository: "owner/name" }),

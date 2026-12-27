@@ -32,6 +32,10 @@ struct Request {
     #[serde(default)]
     parent_claim: Option<AgentSpawnParentClaimV1>,
     place: Place,
+    /// The start names no place: only the person's choice for the repository
+    /// may send it to the cloud. Known since `agent_spawn.cloud_choice.v1`.
+    #[serde(default)]
+    only_if_chosen: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -49,6 +53,9 @@ enum Destination {
         left_percent: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         resets_at_ms: Option<i64>,
+        /// The repository whose person chose this, for a start without a place.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        set_for: Option<String>,
         /// This start went there and the cloud surely took nothing of it, so
         /// its task may go on here. An older client starts it again as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +80,12 @@ struct Refused {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 enum Why {
+    /// The start names no place, and the person didn't choose this provider's
+    /// cloud for the repository: an ordinary start.
+    NotChosen,
+    /// Dure can't tell what the login's plan has left, so a start that nobody
+    /// sent to the cloud might use paid usage there.
+    Unmeasured,
     /// The same start was planned here before.
     Planned,
     /// Dure starts nothing in a cloud of this provider.
@@ -155,11 +168,21 @@ async fn choose(
                     .then_some(planned.plan.request.execution_profile),
                 left_percent: None,
                 resets_at_ms: None,
+                set_for: None,
                 refused,
             }),
+            _ if request.only_if_chosen => Err(Why::NotChosen),
             _ => Err(Why::Planned),
         });
     }
+    let set_for = if request.only_if_chosen {
+        match cloud_choice::chosen_for(state, &request.place, provider).await? {
+            None => return Ok(Err(Why::NotChosen)),
+            repository => repository,
+        }
+    } else {
+        None
+    };
     if !matches!(provider.as_str(), "claude" | "codex") {
         return Ok(Err(Why::Provider));
     }
@@ -198,8 +221,10 @@ async fn choose(
             .is_none();
     let mut why = if unused {
         Some(Why::Unused)
+    } else if !has_room(own.as_ref()) {
+        Some(Why::Room)
     } else {
-        (!has_room(own.as_ref())).then_some(Why::Room)
+        (request.only_if_chosen && !measured(own.as_ref())).then_some(Why::Unmeasured)
     };
     let profiles = &state.credential_profiles;
     if why.is_none() && profiles.login_signed_out(provider, login, now).await {
@@ -231,8 +256,9 @@ async fn choose(
             .await
         {
             let observed = observe(state, provider, &other, now).await;
+            why =
+                (request.only_if_chosen && !measured(observed.as_ref())).then_some(Why::Unmeasured);
             taken = (Some(other), observed);
-            why = None;
         } else {
             // Named too, so that the start doesn't choose again by other rules.
             taken.0 = Some(login.clone());
@@ -264,6 +290,7 @@ async fn choose(
         execution_profile,
         left_percent,
         resets_at_ms: resets_at_ms.flatten(),
+        set_for,
         refused: None,
     }))
 }
@@ -376,6 +403,11 @@ async fn trust(
 /// A login without a reading may be used: nothing says that it is near a limit.
 fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
     login.is_none_or(|login| login.has_included_room(ROOM_PERCENT))
+}
+
+/// Whether a reading says how much of the plan is used.
+fn measured(login: Option<&ProviderLoginObservationV1>) -> bool {
+    login.is_some_and(|login| login.usage.five_hour.is_some() || login.usage.weekly.is_some())
 }
 
 /// Whether the cloud would see the project as it is here.

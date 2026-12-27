@@ -82,7 +82,7 @@ export function useWorkNew(observe = true) {
 	const state = useWorkNewStore();
 	const picked = state.choices ?? initial;
 	const cloudChoice = useCloudChoice(
-		observe && state.open && !state.attempt,
+		observe && state.open,
 		picked,
 		picked.folderPath ?? projects.find((project) => project.id === picked.projectId)?.path,
 	);

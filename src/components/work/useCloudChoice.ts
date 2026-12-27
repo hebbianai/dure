@@ -1,36 +1,41 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type CloudChoice, cloudProvider, readCloudChoice } from "@/lib/work/cloudPlace";
 import type { NewAgentChoices } from "@/lib/work/workNewStore";
 
 /** The person's lasting choice for the repository in `path`, read each time New
- * opens on it. */
+ * opens on it. The start asks once more. */
 export function useCloudChoice(enabled: boolean, choices: NewAgentChoices, path?: string) {
 	const at = enabled && !choices.hostId && cloudProvider(choices.provider)?.decidable ? path : undefined;
 	const [read, setRead] = useState<{ path: string; choice?: CloudChoice }>();
-	const [request, setRequest] = useState(0);
+	const latest = useRef(0);
+	const refresh = useCallback(async () => {
+		const request = ++latest.current;
+		if (!at) return undefined;
+		const choice = await readCloudChoice({ kind: "folder", path: at });
+		if (request !== latest.current) return undefined;
+		setRead({ path: at, choice });
+		return choice;
+	}, [at]);
 	useEffect(() => {
-		if (!at) return;
-		void request;
-		let current = true;
-		void readCloudChoice({ kind: "folder", path: at }).then(
-			(choice) => current && setRead({ path: at, choice }),
-		);
+		void refresh();
 		return () => {
-			current = false;
+			latest.current += 1;
 		};
-	}, [at, request]);
-	const refresh = useCallback(() => setRequest((value) => value + 1), []);
+	}, [refresh]);
 	return { choice: at && read?.path === at ? read.choice : undefined, refresh };
 }
 
 /** The choices with that lasting choice in them, unless the person picked a
  * place for this start. */
 export function withCloudChoice(choices: NewAgentChoices, choice: CloudChoice | undefined): NewAgentChoices {
-	return !choice?.clouds.includes(choices.provider) ||
-		choices.placeChosen ||
-		choices.hostId ||
-		choices.cloud ||
-		choices.cloudIfPossible
-		? choices
-		: { ...choices, cloudIfPossible: true, cloudSetFor: choice.repository };
+	// A restored start holds the choice as it was then.
+	const { cloudSetFor, ...picked } = choices;
+	const now: NewAgentChoices = cloudSetFor === undefined ? choices : { ...picked, cloudIfPossible: undefined };
+	return !choice?.clouds.includes(now.provider) ||
+		now.placeChosen ||
+		now.hostId ||
+		now.cloud ||
+		now.cloudIfPossible
+		? now
+		: { ...now, cloudIfPossible: true, cloudSetFor: choice.repository };
 }

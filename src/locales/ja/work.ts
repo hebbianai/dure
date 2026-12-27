@@ -224,6 +224,7 @@ export const work: Record<string, string> = {
 	"work.place.why.branch": "クラウドは {branch} から始めますが、このフォルダーはその最新のコミットではありません。",
 	"work.place.why.account": "「{account}」アカウントは以前このプロジェクトをクラウドで実行しましたが、Dure が自動で選ぶことはできません。使うには、開始時にこのアカウントと {cloud} を選んでください。",
 	"work.place.why.room": "このプロジェクトを {cloud} で実行できるアカウントに、残りのあるものがありません。",
+	"work.place.why.unmeasured": "アカウントのプランにどれだけ残っているか分かりません。自分でクラウドに送っていないタスクは、有料の追加使用量を使いません。",
 	"work.place.why.unused": "Dure が知る限り、{cloud} はこのプロジェクトとアカウント用にまだ設定されていません。自分で送ったタスクが一度うまくいけば、次からは自動で送れます。",
 	"work.place.why.setup": "{cloud} はこのプロジェクト用にまだ設定されていません。",
 	"work.place.why.backend": "クラウドでこのタスクを実行できるか、バックエンドがまだ判断できません。バックエンドを更新してください。",

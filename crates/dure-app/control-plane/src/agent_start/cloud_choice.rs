@@ -1,8 +1,9 @@
-//! Whether the person chose the cloud for a project's tasks (#4429). A read at
-//! each start, so what they turned off counts from the next one, a scheduled
-//! one too. Nothing on this backend can turn it on.
+//! Whether the person chose the cloud for a project's tasks (#4429). Read at
+//! each start that names no place, so what they turned off counts from the
+//! next one. Nothing on this backend can turn it on.
 use super::*;
 use crate::managed_structured_runtime::cloud::github_repository;
+use dure_app::ProviderIdV1;
 use dure_source_control::{Budget, GitReader};
 use std::time::Duration;
 
@@ -25,23 +26,46 @@ pub(crate) async fn cloud_choice(
     if request.schema_version != 1 {
         return Err(invalid());
     }
-    let mut repository = None;
-    if let Some(resolved) = place::lookup(state, &request.place).await? {
-        let root = resolved.project.root().to_path_buf();
-        let origin = tokio::task::spawn_blocking(move || {
-            GitReader::new(&root, Budget::new(Duration::from_secs(5), 4096))
-                .read(&["remote", "get-url", "--all", "origin"])
-        })
-        .await;
-        if let Ok(Ok(origin)) = origin {
-            repository = github_repository(origin.trim()).map(str::to_owned);
-        }
-    }
-    let clouds = match &repository {
-        Some(name) => {
-            dure_provider_profile::cloud_use_allowed(state.credential_profiles.dure_home(), name)
-        }
-        None => Vec::new(),
-    };
+    let repository = repository(state, &request.place).await?;
+    let clouds = repository
+        .as_deref()
+        .map_or_else(Vec::new, |name| clouds(state, name));
     Ok(json!({ "schemaVersion": 1, "repository": repository, "clouds": clouds }))
+}
+
+/// The project's repository, where the person chose this provider's cloud.
+pub(super) async fn chosen_for(
+    state: &ServiceState,
+    place: &Place,
+    provider: &ProviderIdV1,
+) -> Result<Option<String>, BackendDispatchError> {
+    let chosen = |name: &String| {
+        clouds(state, name)
+            .iter()
+            .any(|cloud| cloud == provider.as_str())
+    };
+    Ok(repository(state, place).await?.filter(chosen))
+}
+
+fn clouds(state: &ServiceState, repository: &str) -> Vec<String> {
+    dure_provider_profile::cloud_use_allowed(state.credential_profiles.dure_home(), repository)
+}
+
+async fn repository(
+    state: &ServiceState,
+    place: &Place,
+) -> Result<Option<String>, BackendDispatchError> {
+    let Some(resolved) = place::lookup(state, place).await? else {
+        return Ok(None);
+    };
+    let root = resolved.project.root().to_path_buf();
+    let origin = tokio::task::spawn_blocking(move || {
+        GitReader::new(&root, Budget::new(Duration::from_secs(5), 4096))
+            .read(&["remote", "get-url", "--all", "origin"])
+    })
+    .await;
+    Ok(origin
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|origin| github_repository(origin.trim()).map(str::to_owned)))
 }

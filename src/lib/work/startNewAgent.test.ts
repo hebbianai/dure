@@ -17,6 +17,7 @@ import {
 
 const fixture = vi.hoisted(() => ({
 	request: vi.fn(),
+	lasting: vi.fn(),
 	stop: vi.fn(),
 	status: vi.fn(),
 	route: vi.fn(),
@@ -51,8 +52,9 @@ vi.mock("@/lib/ipc/dureAgentManager", () => ({
 }));
 vi.mock("./cloudPlace", async (original) => ({
 	...(await original<typeof import("./cloudPlace")>()),
-	chooseCloudPlace: (body: unknown) => fixture.request("agent_spawn.choose_place", body),
-	readCloudChoice: (place: unknown) => fixture.request("agent_spawn.cloud_choice", place),
+	// Most starts here name no place, and no repository uses the cloud by itself.
+	chooseCloudPlace: (body: { onlyIfChosen?: true }) =>
+		body.onlyIfChosen ? fixture.lasting(body) : fixture.request("agent_spawn.choose_place", body),
 	tellNoParent: async (operationId: string) => fixture.stop("quiet", operationId),
 	discardStart: async (operationId: string) => (await fixture.stop("discard", operationId)) === true,
 }));
@@ -209,26 +211,46 @@ describe("New's account preview", () => {
 			expect(started).toMatchObject({ cloud: true, placeNotice: { place: { kind: "cloud", leftPercent: 82 }, account: "home" } });
 		});
 
-		it("follows the repository's choice as it is at the start, and names it", async () => {
-			const sent = asked({ cloudSetFor: "owner/name" });
-			fixture.request
-				.mockResolvedValueOnce({ repository: "owner/name", clouds: ["codex"] })
-				.mockResolvedValueOnce({ ...cloud, executionProfile: home })
-				.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
-			const started = await startNewAgent(sent);
-			expect(operations()).toEqual(["agent_spawn.cloud_choice", "agent_spawn.choose_place", "agent_spawn.start"]);
-			expect(started).toMatchObject({ cloud: true, placeNotice: { setFor: "owner/name" } });
-		});
+		describe("without a picked place", () => {
+			const notChosen = { kind: "here", why: { reason: "not_chosen" } };
+			beforeEach(() => void fixture.lasting.mockReset().mockResolvedValue(notChosen));
 
-		it("is an ordinary start once the choice was turned off after New opened", async () => {
-			const sent = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
-			fixture.request
-				.mockResolvedValueOnce({ repository: "owner/name", clouds: [] })
-				.mockResolvedValue(planned(sent, work));
-			const started = await startNewAgent(sent);
-			expect(operations()).not.toContain("agent_spawn.choose_place");
-			expect(started.cloud).toBeUndefined();
-			expect(started.placeNotice).toBeUndefined();
+			it.each([
+				["New shows the repository's choice", { cloudSetFor: "owner/name" }],
+				["New hasn't read it yet", { cloudIfPossible: undefined }],
+			])("follows the choice as it is at the start when %s", async (_when, patch) => {
+				const sent = asked(patch);
+				fixture.lasting.mockResolvedValue({ ...cloud, executionProfile: home, setFor: "owner/name" });
+				fixture.request.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
+				const started = await startNewAgent(sent);
+				expect(fixture.lasting).toHaveBeenCalledTimes(1);
+				expect(started).toMatchObject({ cloud: true, placeNotice: { place: { setFor: "owner/name" } } });
+			});
+
+			it("is an ordinary start once the choice is off, and says nothing of it", async () => {
+				const sent = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(sent, work));
+				const started = await startNewAgent(sent);
+				expect(started.cloud).toBeUndefined();
+				expect(started.placeNotice).toBeUndefined();
+			});
+
+			it("says why the choice left the task here, unless New never showed it", async () => {
+				fixture.lasting.mockRejectedValue(new Error("no answer"));
+				const shown = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(shown, work));
+				expect((await startNewAgent(shown)).placeNotice?.place).toEqual({ kind: "here", why: { reason: "unchecked" } });
+				const unseen = asked({ cloudIfPossible: undefined, accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(unseen, work));
+				expect((await startNewAgent(unseen)).placeNotice).toBeUndefined();
+			});
+
+			it("asks nothing once the person picked this computer", async () => {
+				const sent = asked({ cloudIfPossible: undefined, placeChosen: true, accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(sent, work));
+				await startNewAgent(sent);
+				expect(fixture.lasting).not.toHaveBeenCalled();
+			});
 		});
 
 		it("keeps the place it chose when the first answer is lost", async () => {

@@ -19,7 +19,7 @@ export function CloudAlwaysSwitch({
 }: {
 	choice: CloudChoice | undefined;
 	provider: Provider;
-	onChanged(): void;
+	onChanged(): Promise<void>;
 }) {
 	const [keeps, setKeeps] = useState(false);
 	const [saving, setSaving] = useState(false);
@@ -40,7 +40,7 @@ export function CloudAlwaysSwitch({
 		setSaving(true);
 		try {
 			await (on ? takeBackCloudUse(repository) : allowCloudUse(repository, CLOUDS_IN_USE));
-			onChanged();
+			await onChanged();
 		} catch (error) {
 			showErrorToast(t("settings.cloudPush.failed", { error: errorMessage(error) }));
 		} finally {
@@ -57,7 +57,7 @@ export function CloudAlwaysSwitch({
 				void change();
 			}}
 		>
-			<span className="flex min-w-0 flex-col">
+			<span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
 				<span>
 					<UncutText text={t("work.place.always", { repository })} whole={[repository]} />
 				</span>

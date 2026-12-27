@@ -18,7 +18,7 @@ export interface RefusedStart {
   operationId: string;
 }
 export type ChosenPlace =
-  | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number; refused?: RefusedStart }
+  | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number; setFor?: string; refused?: RefusedStart }
   | { kind: "here"; why: StartPlaceWhy };
 export function chosenPlace(result: unknown): ChosenPlace | undefined;
 export function refusedStart(destination: unknown): RefusedStart | undefined;

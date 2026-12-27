@@ -184,4 +184,14 @@ describe("useWorkNew with a repository that uses the cloud when possible", () =>
 		expect(result.current.choices).toMatchObject({ cloudIfPossible: true });
 		expect(result.current.choices.cloudSetFor).toBeUndefined();
 	});
+
+	it("reads a restored start's choice again, and drops a cloud pick with its provider", async () => {
+		const result = await openOn("grove");
+		await act(async () => result.current.change({ cloudIfPossible: true, cloudSetFor: "owner/cedar" }));
+		await act(async () => useWorkNewStore.setState((state) => ({ choices: { ...state.choices!, cloudSetFor: "owner/cedar" } })));
+		expect(result.current.choices.cloudIfPossible).toBeUndefined();
+		await act(async () => result.current.change({ cloudIfPossible: true, placeChosen: true }));
+		await act(async () => result.current.change({ provider: "claude" }));
+		expect(result.current.choices).toMatchObject({ placeChosen: undefined, cloudIfPossible: undefined });
+	});
 });

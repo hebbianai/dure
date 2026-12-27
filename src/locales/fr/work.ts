@@ -224,6 +224,7 @@ export const work: Record<string, string> = {
 	"work.place.why.branch": "le cloud part de {branch}, et ce dossier n'est pas à son dernier commit.",
 	"work.place.why.account": "le compte « {account} » a déjà exécuté ce projet dans le cloud, mais Dure ne peut pas le choisir de lui-même. Pour l'utiliser, choisissez-le avec {cloud} au démarrage.",
 	"work.place.why.room": "aucun compte capable d'exécuter ce projet dans {cloud} n'a de marge.",
+	"work.place.why.unmeasured": "Dure ne sait pas ce qu'il reste du forfait du compte, et une tâche que vous n'envoyez pas vous-même dans le cloud n'utilise jamais d'usage payant.",
 	"work.place.why.unused": "à la connaissance de Dure, {cloud} n'est pas encore configuré pour ce projet et ce compte. Dès qu'une tâche que vous y envoyez aboutit, les suivantes peuvent y aller d'elles-mêmes.",
 	"work.place.why.setup": "{cloud} n'est pas encore configuré pour ce projet.",
 	"work.place.why.backend": "le backend ne peut pas encore dire si le cloud peut exécuter cette tâche. Mettez le backend à jour.",

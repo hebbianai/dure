@@ -223,6 +223,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.place.why.branch": "the cloud starts from {branch}, and this folder isn't at its newest commit.",
 	"work.place.why.account": "the account “{account}” ran this project in the cloud before, but Dure can't choose it by itself. To use it, pick it and {cloud} for the start.",
 	"work.place.why.room": "no account that can run this project in {cloud} has room.",
+	"work.place.why.unmeasured": "Dure can't tell how much of its plan the account has left, and a task you don't send to the cloud yourself never uses paid usage.",
 	"work.place.why.unused": "{cloud} isn't set up for this project and account yet, as far as Dure knows. Once a task that you send there works, later ones can go by themselves.",
 	"work.place.why.setup": "{cloud} isn't set up for this project yet.",
 	"work.place.why.backend": "the backend can't say yet whether the cloud can run this task. Update the backend.",

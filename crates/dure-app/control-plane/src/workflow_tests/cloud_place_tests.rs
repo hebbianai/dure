@@ -21,6 +21,21 @@ fn git(root: &Path, arguments: &[&str]) {
 }
 
 async fn place(state: &ServiceState, key: &str, provider: &str, login: &Value) -> Value {
+    ask_place(state, key, provider, login, json!({})).await
+}
+
+/// A start that names no place.
+async fn unnamed(state: &ServiceState, key: &str, login: &Value) -> Value {
+    ask_place(state, key, "codex", login, json!({ "onlyIfChosen": true })).await
+}
+
+async fn ask_place(
+    state: &ServiceState,
+    key: &str,
+    provider: &str,
+    login: &Value,
+    more: Value,
+) -> Value {
     let mut wire = orchestration_backend_request(state, key, "", Value::Null);
     wire.operation = "agent_spawn.choose_place".into();
     wire.expected.required_capabilities = vec!["agent_spawn.choose_place.v1".into()];
@@ -32,6 +47,10 @@ async fn place(state: &ServiceState, key: &str, provider: &str, login: &Value) -
         "accountFixed": false,
         "place": { "kind": "project", "projectId": "child-result-project" },
     });
+    wire.body
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
     dispatch(state, &wire).await.unwrap()["destination"].clone()
 }
 
@@ -211,6 +230,48 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     let cloud = json!({ "kind": "cloud", "environmentId": "ws~asenvcfg_saved",
         "executionProfile": login });
     assert_eq!(place(&state, "a", "codex", &login).await, cloud);
+    // Without a place, only the person's choice for the repository sends it.
+    assert_eq!(unnamed(&state, "a", &login).await, why("not_chosen"));
+    let home = state.credential_profiles.dure_home().to_path_buf();
+    let choose = |clouds: &[&str]| {
+        let grant = dure_provider_profile::CloudUseGrant {
+            repository: "owner/name".into(),
+            clouds: clouds.iter().map(ToString::to_string).collect(),
+            at_ms: 1,
+        };
+        dure_provider_profile::allow_cloud_use(&home, grant).unwrap();
+    };
+    choose(&["claude"]);
+    assert_eq!(unnamed(&state, "a", &login).await, why("not_chosen"));
+    choose(&["claude", "codex"]);
+    // Nobody sent it there, so it never risks paid usage.
+    assert_eq!(unnamed(&state, "a", &login).await, why("unmeasured"));
+    let read_usage = |used: f64| {
+        let now = crate::now_ms().unwrap() / 1000;
+        let credits = json!({ "unlimited": false, "balance": "12.5" });
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "acc-test",
+                "capturedAt": now, "attemptedAt": now, "error": null, "rateLimits": [{
+                    "limitId": "codex", "usedPercent": used, "resetsAt": now + 3600,
+                    "usedPercentWeekly": used, "weeklyResetsAt": now + 7200, "credits": credits }] }] })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    read_usage(100.0);
+    assert_eq!(unnamed(&state, "a", &login).await, why("room"));
+    read_usage(40.0);
+    let sent = unnamed(&state, "a", &login).await;
+    assert_eq!(sent["kind"], "cloud");
+    assert_eq!(sent["setFor"], "owner/name");
+    assert_eq!(sent["leftPercent"], 60);
+    dure_provider_profile::take_back_cloud_use(&home, "owner/name").unwrap();
+    assert_eq!(unnamed(&state, "a", &login).await, why("not_chosen"));
+    // A start that went there keeps its place, also once that is turned off.
+    let went = child.plan.request.idempotency_key.as_str();
+    assert_eq!(unnamed(&state, went, &login).await, cloud);
+    fs::remove_file(home.join("codex-usage-snapshots.json")).unwrap();
     // Another login's environments say nothing about this project.
     let own = json!({ "kind": "provider_default" });
     assert_eq!(place(&state, "a", "codex", &own).await, why("unused"));

@@ -102,6 +102,10 @@ export function changeNewAgentChoices(
 					reportsTo: null,
 				}
 			: {}),
+		// That pick is gone, so it no longer stands against a lasting choice.
+		...(moved || (providerChanged && current.cloudIfPossible)
+			? { placeChosen: undefined }
+			: {}),
 		...(moved || providerChanged
 			? {
 					accountId: null,

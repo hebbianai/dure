@@ -48,6 +48,7 @@ import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
 import { buildWorkNewRunSummary } from "@/lib/work/workNewRunSummary";
 import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
@@ -286,10 +287,12 @@ export function WorkNewRunLine({
 								<CloudAlwaysSwitch
 									choice={state.cloudChoice.choice}
 									provider={choices.provider}
-									onChanged={() => {
-										// This start stays as the menu shows it.
-										change({ cloudIfPossible: true, placeChosen: true });
-										state.cloudChoice.refresh();
+									onChanged={async () => {
+										const now = await state.cloudChoice.refresh();
+										// The repository's own choice takes over from the pick, so it
+										// doesn't go along to another project.
+										if (now?.clouds.includes(choices.provider) && useWorkNewStore.getState().choices?.cloudIfPossible)
+											change({ cloudIfPossible: undefined, placeChosen: undefined });
 									}}
 								/>
 							)

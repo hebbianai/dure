@@ -13,6 +13,7 @@ import { agentFixture } from "@/test/agentFixtures";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
 const signIn = vi.hoisted(() => ({
@@ -70,7 +71,7 @@ function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = 
 		providers: ["codex"],
 		catalog: { onOpenChange: vi.fn() },
 		environments: { choices: {} },
-		cloudChoice: { refresh: vi.fn() },
+		cloudChoice: { refresh: vi.fn(async () => undefined) },
 		logins: {},
 		repository: {},
 		conversations: { rows },
@@ -132,20 +133,25 @@ describe("Always for a repository", () => {
 
 	it("is offered below the picked entry, says what it sends, and names both clouds in the yes", async () => {
 		const state = await open([]);
+		useWorkNewStore.setState({ choices: state.choices });
+		vi.mocked(state.cloudChoice.refresh).mockResolvedValue({ repository: "owner/name", clouds: ["codex", "claude"] });
 		const entry = always();
 		expect(entry?.getAttribute("aria-checked")).toBe("false");
 		expect(entry?.textContent).toContain(t("work.place.alwaysDesc"));
 		await act(async () => void fireEvent.click(entry!));
 		expect(cloudUse.allow).toHaveBeenCalledWith("owner/name", ["codex", "claude"]);
-		expect(state.cloudChoice.refresh).toHaveBeenCalled();
-		expect(state.change).toHaveBeenCalledWith({ cloudIfPossible: true, placeChosen: true });
+		// The repository's choice takes over from the pick, which would go along to another project.
+		expect(state.change).toHaveBeenCalledWith({ cloudIfPossible: undefined, placeChosen: undefined });
 		expect(always()).not.toBeNull();
 	});
 
 	it("turns off, and asks again for a cloud that the yes didn't name", async () => {
-		await open(["codex"]);
+		const state = await open(["codex"]);
 		await act(async () => void fireEvent.click(always()!));
 		expect(cloudUse.takeBack).toHaveBeenCalledWith("owner/name");
+		expect(state.cloudChoice.refresh).toHaveBeenCalled();
+		// No pick is made of it, so this start follows the choice too.
+		expect(state.change).not.toHaveBeenCalled();
 		cleanup();
 		await open(["claude"]);
 		expect(always()?.getAttribute("aria-checked")).toBe("false");

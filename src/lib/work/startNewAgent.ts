@@ -592,7 +592,6 @@ async function completeStart(
 		...(chosen
 			? { placeNotice: {
 				place: chosen, provider: request.provider,
-				...(start.setFor === undefined ? {} : { setFor: start.setFor }),
 				...(login?.kind === "credential_reference" ? { account: nameOf(login.reference_id) } : {}),
 				...(chosen.kind === "here" && chosen.why.id !== undefined ? { elsewhere: nameOf(chosen.why.id) } : {}),
 			} }
