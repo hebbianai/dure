@@ -233,6 +233,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedHint": "当前回合结束后发送",
 	"agents.chat.queuedUntilRunning": "此会话再次运行后发送",
 	"agents.chat.queuedRemove": "删除排队消息",
+	"agents.chat.contextUsed": "上下文已使用 {percent}%",
+	"agents.chat.contextTokens": "此对话已使用 {used} 个词元，共 {capacity} 个",
 	"agents.chat.composerLabel": "向代理发送消息",
 	"agents.chat.composerPlaceholder": "向代理提出请求…",
 	"agents.chat.connecting": "正在连接 Chat…",

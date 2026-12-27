@@ -233,6 +233,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedHint": "現在のターンが終わると送信されます",
 	"agents.chat.queuedUntilRunning": "このセッションが再び動き出すと送信されます",
 	"agents.chat.queuedRemove": "待機メッセージを削除",
+	"agents.chat.contextUsed": "コンテキストを{percent}%使用",
+	"agents.chat.contextTokens": "この会話で{capacity}トークン中{used}トークンを使用",
 	"agents.chat.composerLabel": "エージェントにメッセージを送る",
 	"agents.chat.composerPlaceholder": "エージェントに依頼する…",
 	"agents.chat.connecting": "Chatに接続中…",

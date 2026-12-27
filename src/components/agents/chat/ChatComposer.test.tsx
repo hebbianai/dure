@@ -1988,6 +1988,43 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(mocks.launch.switchSelection).not.toHaveBeenCalled();
 	});
 
+	it("keeps context usage on its own Chat when two agents share one account", async () => {
+		const language = currentLang();
+		onTestFinished(() => setLang(language));
+		await ensureLangLoaded("en");
+		setLang("en");
+		const chat = (id: string, usedTokens: number) => {
+			const value = session("codex");
+			const page = value.page!;
+			const identity = { agentId: id, interactionSessionId: `chat-${id}` };
+			Object.assign(page.binding, identity);
+			const catalog = page.rows[0]!;
+			page.rows.push({
+				cursor: { ...catalog.cursor, sequence: 2 },
+				item: { ...catalog.item, itemId: "usage", body: {
+					type: "provider_evidence", namespace: "provider.codex", kind: "context_usage",
+					value: { usedTokens, capacityTokens: 200_000, model: mocks.launch.model },
+				} },
+			});
+			return { ...value, draftIdentity: { ...value.draftIdentity, ...identity } };
+		};
+		const first = chat("a", 124_000);
+		const second = chat("b", 170_000);
+		const pane = (value: AgentChatSessionView) =>
+			<PaneChatComposer session={value} launch={{ ...mocks.launch }} disabled={false} />;
+		const view = render(pane(first));
+		const ring = () => screen.queryByRole("img", { name: /^Context:/ });
+		expect(ring()?.getAttribute("aria-label")).toBe("Context: 62% used. 124k of 200k tokens in this conversation");
+		expect(ring()?.closest("button")).toBeNull();
+		view.rerender(pane({ ...second, page: first.page }));
+		expect(ring()).toBeNull();
+		view.rerender(pane(second));
+		expect(ring()?.getAttribute("aria-label")).toContain("85%");
+		mocks.launch.model = "gpt-5.6-luna";
+		view.rerender(pane(second));
+		expect(ring()).toBeNull();
+	});
+
 	it("shows the committed model and effort as picker values", () => {
 		render(
 			<PaneChatComposer

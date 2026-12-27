@@ -3,6 +3,15 @@ use super::*;
 /// How long a question waits for the places of the files it is about.
 const PLACE_FILES_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The last request occupies the window. The total adds up every request.
+fn context_usage(params: &Value) -> Option<(String, u64, u64)> {
+    let turn = params.get("turnId")?.as_str()?;
+    let usage = params.get("tokenUsage")?;
+    let used = usage.pointer("/last/totalTokens")?.as_u64()?;
+    let capacity = usage.get("modelContextWindow")?.as_u64()?;
+    (capacity > 0).then(|| (turn.to_owned(), used, capacity))
+}
+
 impl<S> CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
@@ -268,8 +277,11 @@ where
                 .await?;
         }
         let mut mutations = Vec::new();
+        let mut usage_boundary = None;
         match method {
-            "thread/started" | "thread/status/changed" | "thread/tokenUsage/updated" => {
+            "thread/started" | "thread/status/changed" => return Ok(()),
+            "thread/tokenUsage/updated" => {
+                projection.context_usage = context_usage(params);
                 return Ok(());
             }
             "thread/name/updated" => {
@@ -384,6 +396,12 @@ where
                     Some("interrupted") => AgentTimelineLifecycleStateV1::TurnCanceled,
                     _ => AgentTimelineLifecycleStateV1::TurnFailed,
                 };
+                projection.compacting = None;
+                if state == AgentTimelineLifecycleStateV1::TurnCompleted {
+                    usage_boundary = Some("turn");
+                } else {
+                    projection.context_usage = None;
+                }
                 // A failed turn keeps why it failed as the shared reason token;
                 // the composer keys its recovery on this, never on prose.
                 let failure_reason = params.get("turn").and_then(turn_failure_reason);
@@ -522,6 +540,14 @@ where
                 });
             }
             "item/started" => {
+                if params.pointer("/item/type").and_then(Value::as_str) == Some("contextCompaction")
+                {
+                    projection.context_usage = None;
+                    projection.compacting = params
+                        .pointer("/item/id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                }
                 if let Some(item) = params.get("item")
                     && is_tool_item(item)
                 {
@@ -572,6 +598,13 @@ where
                             }
                         }
                         "contextCompaction" => {
+                            // Codex can send the recomputed count just before
+                            // ending this item. Publish it after the summary.
+                            if projection.compacting.take().as_deref() == Some(item_id) {
+                                usage_boundary = Some(item_id);
+                            } else {
+                                projection.context_usage = None;
+                            }
                             // Codex compacts by itself as a turn starts with
                             // more context than its limit; Chat never asks it
                             // to. The app-server keeps the summary to itself.
@@ -658,6 +691,26 @@ where
                 });
             }
             _ => return Ok(()),
+        }
+        if let Some(boundary) = usage_boundary
+            && let Some((id, used, capacity)) = projection.context_usage.take()
+            && notification_turn_id(method, params) == Some(id.as_str())
+            && let Some(turn) = active
+        {
+            mutations.push(AgentTimelineMutationV1::Append {
+                item: self.item(
+                    &format!("context-usage:{id}:{boundary}"),
+                    AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.codex".into(),
+                        kind: "context_usage".into(),
+                        value: json!({ "usedTokens": used, "capacityTokens": capacity }),
+                    },
+                    Some(turn.turn_id),
+                    Some(turn.client_message_id),
+                    None,
+                    observed_at_ms,
+                )?,
+            });
         }
         if mutations.is_empty() {
             return Ok(());

@@ -69,6 +69,7 @@ export function ChatComposerShell({
 	to,
 	input,
 	controls,
+	besideAction,
 	action,
 	below,
 	layout = "centered",
@@ -86,6 +87,7 @@ export function ChatComposerShell({
 	to?: ReactNode;
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
+	besideAction?: ReactNode;
 	action: ReactNode;
 	/** A quiet line under the box. */
 	below?: ReactNode;
@@ -161,7 +163,10 @@ export function ChatComposerShell({
 							<div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
 								{controls}
 							</div>
-							<div className="shrink-0 self-end pl-2">{action}</div>
+							<div className="flex shrink-0 items-center gap-2 self-end pl-2">
+								{besideAction}
+								{action}
+							</div>
 						</div>
 					</div>
 				</form>

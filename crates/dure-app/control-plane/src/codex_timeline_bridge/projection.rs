@@ -201,6 +201,9 @@ fn tool_body_digest(body: &AgentTimelineItemBodyV1) -> [u8; 32] {
 
 #[derive(Default)]
 pub(super) struct CodexTimelineProjection {
+    /// The latest window for one provider turn. A stream of updates costs one row.
+    pub(super) context_usage: Option<(String, u64, u64)>,
+    pub(super) compacting: Option<String>,
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
     pub(super) text: BTreeMap<String, ProjectedText>,

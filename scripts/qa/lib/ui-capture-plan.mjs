@@ -7,6 +7,12 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const chatContext = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
+  about: "Chat composer with conversation context usage and its tooltip",
+};
+
 const restingTerminal = {
   page: "scripts/qa/native-conversation-launch.fixture.html",
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
@@ -99,6 +105,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
     about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
   },
+  "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
+  "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },

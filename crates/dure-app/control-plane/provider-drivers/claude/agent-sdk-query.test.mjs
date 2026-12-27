@@ -1802,6 +1802,69 @@ function compactionMessages(trigger, summary, { typed = false } = {}) {
 const RECORDED_SUMMARY =
 	"This session is being continued.\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Fix the menu";
 
+test("context usage pairs only the final main request with its own model window", async () => {
+	const prepared = binding(42, null);
+	const observed = observations(prepared);
+	const beforeResult = [];
+	const resultPatch = {
+		modelUsage: { opus: { contextWindow: 200_000 }, small: { contextWindow: 80_000 } },
+		usage: { input_tokens: 987_000, output_tokens: 42 },
+	};
+	const controller = await createController(prepared, observed,
+		scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }));
+	const request = (input, model = "opus", parent = null) => ({
+		type: "assistant", session_id: SESSION_ID, parent_tool_use_id: parent,
+		message: {
+			id: `message-${input}`, model, content: [],
+			usage: {
+				input_tokens: input, output_tokens: 500,
+				cache_read_input_tokens: 100_000, cache_creation_input_tokens: 20_000,
+			},
+		},
+	});
+	const compact = compactionMessages("auto", RECORDED_SUMMARY);
+	const turns = [
+		[request(1), request(3500), request(2, "small", "child")],
+		[request(3, "other")],
+		[request(4), ...compact],
+		[request(5), ...compact, request(500)],
+		[request(6), request(-1)],
+		[request(7)],
+	];
+	for (const [index, messages] of turns.entries()) {
+		beforeResult.splice(0, beforeResult.length, ...messages);
+		resultPatch.is_error = index === turns.length - 1;
+		const turn = controller.startTurn({ clientMessageId: `usage-${index}`, input: "go" });
+		if (resultPatch.is_error) await assert.rejects(turn, { reason: "provider_error" });
+		else await turn;
+	}
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[
+			{ usedTokens: 124_000, capacityTokens: 200_000, model: "opus" },
+			{ usedTokens: 121_000, capacityTokens: 200_000, model: "opus" },
+		],
+	);
+});
+
+test("context usage after a manual compaction uses only the reported post-compaction size", async () => {
+	const prepared = binding(44, null);
+	const observed = observations(prepared);
+	const beforeResult = compactionMessages("manual", RECORDED_SUMMARY);
+	beforeResult[0].compact_metadata.post_tokens = 11_000;
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, beforeResult,
+		resultPatch: { modelUsage: { opus: { contextWindow: 200_000 } } },
+	}));
+	await controller.startTurn({ clientMessageId: "usage-compact", input: "/compact" });
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[{ usedTokens: 11_000, capacityTokens: 200_000, model: "opus" }],
+	);
+});
+
 test("a compaction is one summary event in the turn it ran in", async () => {
 	const summaries = async (index, input, messages) => {
 		const prepared = binding(index, null);

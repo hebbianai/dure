@@ -232,6 +232,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedHint": "지금 턴이 끝나면 전송됩니다",
 	"agents.chat.queuedUntilRunning": "이 세션이 다시 실행되면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",
+	"agents.chat.contextUsed": "컨텍스트 {percent}% 사용",
+	"agents.chat.contextTokens": "이 대화에서 {capacity} 중 {used} 토큰",
 	"agents.chat.composerLabel": "에이전트에게 메시지 보내기",
 	"agents.chat.composerPlaceholder": "에이전트에게 요청하세요…",
 	"agents.chat.connecting": "Chat에 연결하는 중…",

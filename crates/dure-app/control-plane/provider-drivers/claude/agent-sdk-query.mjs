@@ -606,6 +606,29 @@ function validateSpawnedProcess(value) {
 	return value;
 }
 
+// A result totals all requests, including tools and subagents. Only the
+// last main assistant message describes the context still in the window.
+function requestUsage({ model, usage }) {
+	if (!usage) return;
+	const { cache_creation_input_tokens = 0, cache_read_input_tokens = 0 } = usage;
+	const parts = [
+		usage.input_tokens, usage.output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
+	];
+	if (!parts.every((n) => Number.isSafeInteger(n) && n >= 0)) return;
+	const usedTokens = parts.reduce((sum, n) => sum + n, 0);
+	if (Number.isSafeInteger(usedTokens)) return { model, usedTokens };
+}
+
+function contextUsage(request, models) {
+	if (!request || !models || typeof models !== "object" || Array.isArray(models)) return;
+	const names = Object.keys(models);
+	const model = request.model ?? (names.length === 1 ? names[0] : undefined);
+	if (typeof model !== "string" || !model.trim() || !Object.hasOwn(models, model)) return;
+	const capacityTokens = models[model]?.contextWindow;
+	if (!Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
+	return { model, capacityTokens, usedTokens: request.usedTokens };
+}
+
 function resultSummary(message, sdkUserMessageId, signals, usageLimitPrefixes) {
 	const isError = resultFailed(message);
 	const number = (value, reason) => {
@@ -875,6 +898,7 @@ export function createClaudeAgentSdkQueryFactory({
 		const awaitLaterAnswer = (turn) => {
 			turn.finalAssistantTextBlock = null;
 			turn.lastAssistantError = undefined;
+			turn.lastRequest = undefined;
 		};
 		const rejectActiveTurn = (error) => {
 			if (!activeTurn) return;
@@ -1275,6 +1299,12 @@ export function createClaudeAgentSdkQueryFactory({
 			}
 			if (message.type === "system" && message.subtype === "compact_boundary") {
 				compaction = compactionTrigger(message.compact_metadata?.trigger) ?? null;
+				if (activeTurn) {
+					const usedTokens = message.compact_metadata?.post_tokens;
+					activeTurn.lastRequest = Number.isSafeInteger(usedTokens) && usedTokens >= 0
+						? { usedTokens, model: activeTurn.lastRequest?.model }
+						: undefined;
+				}
 			}
 			if (
 				message.type === "user" &&
@@ -1341,6 +1371,7 @@ export function createClaudeAgentSdkQueryFactory({
 				// earlier retried failure must not label an unrelated stop. The
 				// turn's failure carries it with Claude's words, not this message.
 				if (activeTurn && parentToolUseId === null) {
+					activeTurn.lastRequest = requestUsage(providerMessage);
 					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
 				}
@@ -1456,6 +1487,14 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				activeTurn = undefined;
 				if (reportedTask !== undefined) holdReportedTask();
+				const usage = !summary.isError && contextUsage(turn.lastRequest, message.modelUsage);
+				if (usage && fitsSharedClaudeSdkHostEvent("context_usage", usage)) {
+					try {
+						emit("context_usage", usage);
+					} catch {
+						// Advisory evidence must never prevent turn completion.
+					}
+				}
 				emit("provider_turn_result", summary);
 				if (summary.isError) {
 					turn.reject(

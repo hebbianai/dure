@@ -232,6 +232,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedHint": "Se envía al terminar el turno actual",
 	"agents.chat.queuedUntilRunning": "Se envía cuando esta sesión vuelva a funcionar",
 	"agents.chat.queuedRemove": "Descartar mensaje en cola",
+	"agents.chat.contextUsed": "Contexto: {percent}% usado",
+	"agents.chat.contextTokens": "{used} de {capacity} tokens en esta conversación",
 	"agents.chat.composerLabel": "Enviar un mensaje al agente",
 	"agents.chat.composerPlaceholder": "Pídele algo al agente…",
 	"agents.chat.connecting": "Conectando al Chat…",
