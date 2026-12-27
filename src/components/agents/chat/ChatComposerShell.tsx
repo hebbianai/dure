@@ -76,6 +76,7 @@ export function ChatComposerShell({
 	input,
 	controls,
 	action,
+	below,
 	layout = "centered",
 	floating = false,
 }: {
@@ -92,6 +93,8 @@ export function ChatComposerShell({
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
 	action: ReactNode;
+	/** A quiet line under the box. */
+	below?: ReactNode;
 	/** The box alone in a window of its own, with no chat around it. */
 	floating?: boolean;
 }) {
@@ -196,6 +199,7 @@ export function ChatComposerShell({
 						</div>
 					</div>
 				</form>
+				{below}
 			</div>
 		</Place>
 	);

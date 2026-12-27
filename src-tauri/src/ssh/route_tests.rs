@@ -23,6 +23,7 @@ use hmux_ssh_transport::{
 };
 use serde_json::json;
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -1905,6 +1906,7 @@ fn adding_a_host_reports_the_key_its_server_shows_and_what_to_do() {
             "state": "unchecked",
             "advice": "127.0.0.1 could not be reached, so its host key was not read.",
             "detail": null,
+            "unreached": true,
         })
     );
 
@@ -1944,6 +1946,21 @@ fn a_host_behind_a_jump_host_is_checked_through_it() {
     assert_eq!(jump["command"], jump["refusal"]["connect"]);
     assert!(jump["advice"].as_str().unwrap().starts_with("the jump host jump-trust "), "{jump}");
 
+    // Past the jump host, the server that gives no answer is unreached; a jump
+    // host that refuses the sign-in says nothing of the server behind it.
+    lab.trust(&[]);
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    lab.configure(&format!("Host db.lab\n Port {closed}"));
+    let away = SshOptions { port: Some(closed), ..alias.clone() };
+    let gone = serde_json::to_value(lab.local().check_key(&question(&away))).unwrap();
+    assert_eq!(gone["state"], "unchecked", "{gone}");
+    assert_eq!(gone["unreached"], true, "{gone}");
+    lab.configure("Host jump\n PubkeyAuthentication no");
+    let (refused, _) = check();
+    assert_eq!(refused["state"], "unchecked", "{refused}");
+    assert_eq!(refused.get("unreached"), None, "{refused}");
+    assert!(refused["detail"].as_str().unwrap().contains("refused the sign-in"), "{refused}");
+
     // A route that fails is said by Dure; what its proxy printed is the detail.
     lab.trust(&[]);
     lab.configure("Host db.lab\n ProxyCommand /bin/sh -c 'echo the proxy gave up >&2; exit 1'");
@@ -1951,6 +1968,134 @@ fn a_host_behind_a_jump_host_is_checked_through_it() {
     assert_eq!(failed["state"], "unchecked", "{failed}");
     assert_eq!(failed["advice"], "db.lab could not be reached, so its host key was not read.");
     assert!(failed["detail"].as_str().unwrap().contains("the proxy gave up"), "{failed}");
+    assert_eq!(failed.get("unreached"), None, "{failed}");
+}
+
+/// How a machine that takes TCP connections, and no SSH ones, treats each.
+#[derive(Clone, Copy, Debug)]
+enum Takes {
+    /// Closes it, as `sshd` past its MaxStartups or a penalty does.
+    AndCloses,
+    /// Says that it speaks SSH, and closes it.
+    ABannerAndCloses,
+    /// Keeps it open without a word.
+    AndStaysSilent,
+}
+
+const TAKES: [Takes; 3] = [Takes::AndCloses, Takes::ABannerAndCloses, Takes::AndStaysSilent];
+
+/// The port of a machine that `takes` connections until the tests end, and how
+/// many it took.
+fn machine_that(takes: Takes) -> (u16, &'static AtomicUsize) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let taken: &'static AtomicUsize = Box::leak(Box::default());
+    std::thread::spawn(move || {
+        let mut silent = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            taken.fetch_add(1, Ordering::SeqCst);
+            match takes {
+                Takes::AndCloses => {}
+                Takes::ABannerAndCloses => stream.write_all(b"SSH-2.0-OpenSSH_9.6\r\n").unwrap(),
+                Takes::AndStaysSilent => silent.push(stream),
+            }
+        }
+    });
+    (port, taken)
+}
+
+fn closed_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The check of each of `hosts`, all at once: a silent one takes its whole time.
+fn checks(lab: &Lab, hosts: &[SshOptions]) -> Vec<serde_json::Value> {
+    std::thread::scope(|scope| {
+        let checks: Vec<_> = hosts
+            .iter()
+            .map(|host| scope.spawn(|| serde_json::to_value(lab.local().check_key(&question(host))).unwrap()))
+            .collect();
+        checks.into_iter().map(|check| check.join().unwrap()).collect()
+    })
+}
+
+/// A server is unreached only where no TCP connection to it stood (#4297). One
+/// that took the connection answered, whatever came of it.
+#[test]
+fn a_server_that_took_the_connection_is_not_unreached() {
+    let lab = Lab::start();
+    let at = |port| lab.options("127.0.0.1", port, &current_username(), None);
+    let machines = TAKES.map(machine_that);
+    let hosts: Vec<_> = machines.iter().map(|(port, _)| at(*port)).collect();
+    for ((takes, (_, taken)), check) in TAKES.iter().zip(&machines).zip(checks(&lab, &hosts)) {
+        assert_eq!(taken.load(Ordering::SeqCst), 1, "{takes:?}");
+        assert_eq!(check["state"], "unchecked", "{takes:?}: {check}");
+        assert_eq!(check.get("unreached"), None, "{takes:?}: {check}");
+    }
+
+    let nowhere = lab.options("no-such-host.invalid", 22, &current_username(), None);
+    for check in checks(&lab, &[at(closed_port()), nowhere]) {
+        assert_eq!(check["unreached"], true, "{check}");
+    }
+}
+
+/// Behind jump hosts too: the last one says that it could not connect to the
+/// server, or the machine before a jump host that it could not connect to that.
+#[test]
+fn a_server_behind_a_jump_host_is_unreached_only_where_a_hop_could_not_connect() {
+    let lab = Lab::start();
+    let machines = TAKES.map(machine_that);
+    let mut config = String::new();
+    let mut hosts = Vec::new();
+    let mut unreached = Vec::new();
+    let mut host = |name: &str, port: u16, jump: &str, gone: bool| {
+        config += &format!("Host {name}.lab\n Port {port}\n ProxyJump {jump}\n");
+        let alias = aliased(&lab, &format!("{name}.lab"));
+        hosts.push(SshOptions { port: Some(port), ..alias });
+        unreached.push((name.to_string(), gone));
+    };
+    let mut hops = String::new();
+    for (index, (port, _)) in machines.iter().enumerate() {
+        hops += &format!("Host hop{index}\n HostName 127.0.0.1\n Port {port}\n HostKeyAlias jump-trust\n");
+        host(&format!("server{index}"), *port, "jump", false);
+        host(&format!("first{index}"), lab.port, &format!("hop{index}"), false);
+        host(&format!("second{index}"), lab.port, &format!("jump,hop{index}"), false);
+    }
+    let closed = closed_port();
+    hops += &format!("Host gone\n HostName 127.0.0.1\n Port {closed}\n HostKeyAlias jump-trust\n");
+    host("server-gone", closed, "jump", true);
+    host("first-gone", lab.port, "gone", true);
+    host("second-gone", lab.port, "jump,gone", true);
+    lab.configure(&format!("{hops}{config}"));
+
+    for ((name, gone), check) in unreached.iter().zip(checks(&lab, &hosts)) {
+        assert_eq!(check["state"], "unchecked", "{name}: {check}");
+        assert_eq!(check.get("unreached"), gone.then_some(&json!(true)), "{name}: {check}");
+    }
+    for (takes, (_, taken)) in TAKES.iter().zip(&machines) {
+        assert_eq!(taken.load(Ordering::SeqCst), 3, "{takes:?}");
+    }
+}
+
+/// A Host without a trusted key is refused before anything is dialled. The
+/// check that follows still tells its server gone from one that answers.
+#[test]
+fn a_host_without_a_trusted_key_is_unreached_only_where_its_server_is_gone() {
+    let lab = Lab::start();
+    let (closes, taken) = machine_that(Takes::AndCloses);
+    let at = |port| lab.options("127.0.0.1", port, &current_username(), None);
+    let hosts = [at(closed_port()), at(closes), lab.direct()];
+    for host in &hosts {
+        let refused = lab.run(host).unwrap_err();
+        assert!(refused.starts_with("remote_hmux_host_untrusted: "), "{refused}");
+    }
+    assert_eq!(taken.load(Ordering::SeqCst), 0, "a refused Host was dialled");
+
+    let [gone, closes, lives] = checks(&lab, &hosts).try_into().unwrap();
+    assert_eq!(gone["unreached"], true, "{gone}");
+    assert_eq!(closes.get("unreached"), None, "{closes}");
+    assert_eq!((&lives["state"], lives.get("unreached")), (&json!("unknown"), None), "{lives}");
 }
 
 /// A key check through a jump host, like any connection through it, leaves

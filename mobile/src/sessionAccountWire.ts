@@ -35,7 +35,7 @@ export interface SessionAccountChoice {
   /** Absent for the default account, which the phone names itself. */
   label?: string | null;
   current: boolean;
-  /** A switch to this account waits for the running turn to end. */
+  /** A switch to this account waits until the session is idle. */
   pending: boolean;
   /** Absent when nothing was observed — never drawn as 0% or 100%. */
   usage?: SessionAccountUsage | null;

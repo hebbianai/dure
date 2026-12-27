@@ -94,18 +94,23 @@ vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 		return { kind: "completed", conversationId: "same-conversation" };
 	},
 }));
-vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
-	applyDeferredCredentialSwitchNow: async (agentId: string) => {
+// The change that waits for the Agent's rest, whoever keeps it (#3902).
+vi.mock("@/lib/agents/agentRuntimeAtRestActions", () => ({
+	applyWaitingChangeNow: async ({ agentId }: { agentId: string }) => {
 		native.credentialEffects.push({
 			action: "apply_pending",
 			agentId,
 			window: native.context.getStore(),
 		});
 	},
-	cancelDeferredCredentialSwitch: (agentId: string) => {
+	removeFromWaitingChange: async (
+		{ agentId }: { agentId: string },
+		part: string,
+	) => {
 		native.credentialEffects.push({
 			action: "cancel_pending",
 			agentId,
+			...(part === "account" ? {} : { part }),
 			window: native.context.getStore(),
 		});
 		return true;

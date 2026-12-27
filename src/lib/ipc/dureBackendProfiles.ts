@@ -33,6 +33,10 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	 * Host the profile was pinned for, as the CLI recorded it
 	 * (`backend-hosts.json`): absent for one pinned before that, or by hand. */
 	target: BackendPresentationTarget;
+	/** The file with the profile's link was there and could not be read: which
+	 * Host it was pinned for is not known, nor that it was pinned for none
+	 * (#4302). Whatever deletes by the link must not go on. */
+	hostLinkUnread?: true;
 	/** The update another computer made to its backend that this computer's
 	 * CLI followed by itself (`dure backend repin --if-updated`, #1995): the
 	 * release it runs since, and when it was pinned. Absent once a person
@@ -123,6 +127,7 @@ export async function listDureBackendProfiles(): Promise<
 			default: entry.default,
 			kind: target.source,
 			target,
+			...(entry.hostLinkUnread === true && { hostLinkUnread: true as const }),
 			...followedUpdate(entry.lastAutomaticRepin),
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
@@ -146,7 +151,8 @@ export function backendProfileDeclares(
 }
 
 /** A computer whose backend was never set up has no catalog: it has no
- * profiles. A catalog that is there and can't be read stays an error. */
+ * profiles. A catalog that is there and can't be read stays an error, with a
+ * code of its own (`backend_transport_profile_unreadable`). */
 export async function listDureBackendProfilesIfAny(
 	list: typeof listDureBackendProfiles = listDureBackendProfiles,
 ): Promise<DureBackendProfileSummary[]> {
@@ -160,7 +166,10 @@ export async function listDureBackendProfilesIfAny(
 }
 
 /** What tells which registered SSH Host a profile is the backend of. */
-export type ProfileHostEvidence = Pick<DureBackendProfileSummary, "id" | "target">;
+export type ProfileHostEvidence = Pick<
+	DureBackendProfileSummary,
+	"id" | "target" | "hostLinkUnread"
+>;
 
 /** The registered SSH Host `profile` was pinned for, as the CLI recorded it;
  * undefined for one it recorded none for. */

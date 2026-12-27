@@ -5,6 +5,7 @@ import { Alert } from "@/components/ui/alert";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import type { Agent } from "@/types";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import {
   localNativeAgentViewPort,
   useChatHandoverInFlight,
@@ -39,9 +40,9 @@ import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
 import {
-  applyDeferredCredentialSwitchNow,
-  cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+  applyWaitingChangeNow,
+  removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import {
   managedAgentAwaitsFirstStart,
@@ -186,8 +187,7 @@ export function NativeAgentPanel({
     backendManaged &&
       supportsStructuredChat(agent.provider) &&
       !runtimeTransitioning &&
-      !agent.pendingCredentialSwitch &&
-      !agent.pendingChatHandover,
+      !agentWaitingChange(agent),
     () =>
       runAgentRuntimePaneAction((sourceStopPolicy, expectedSourceRevision) =>
         switchToStructuredChat(
@@ -343,7 +343,6 @@ export function NativeAgentPanel({
     runExitedConversationTransition(async () => target);
 
   // --- 계정 스위처 ---
-  const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
   // A provider that exited at its sign-in screen recovers the way a chat turn
   // with a sign-in failure does: sign the pane's account in again, or choose
   // another account for this pane.
@@ -469,16 +468,7 @@ export function NativeAgentPanel({
   const conversationViewDisabled =
     structuredAttachRecoveryVisible || staleManagedRecoveryVisible;
   const responseViewDisabled = runtimeTransitioning || conversationViewDisabled;
-  const viewPort = localNativeAgentViewPort(
-    agent.id,
-    (sourceStopPolicy, expectedSourceRevision) =>
-      switchToStructuredChat(
-        agent.id,
-        effectiveAccountId,
-        sourceStopPolicy,
-        expectedSourceRevision,
-      ),
-  );
+  const viewPort = localNativeAgentViewPort({ agentId: agent.id });
 
   /** Credential 변경은 확인된 conversation id를 명시적으로 유지한다.
    * managed Host만 실행 중인 provider 프로세스를 교체할 수 있다 —
@@ -569,8 +559,11 @@ export function NativeAgentPanel({
               ),
             account: {
               switch: switchAccount,
-              applyPending: () => applyDeferredCredentialSwitchNow(agent.id),
-              cancelPending: async () => cancelDeferredCredentialSwitch(agent.id),
+              // The switch that waits, whoever keeps it: applied with
+              // whatever else waits, and taken out alone (#3902).
+              applyPending: () => applyWaitingChangeNow({ agentId: agent.id }),
+              cancelPending: () =>
+                removeFromWaitingChange({ agentId: agent.id }, "account"),
               menu: { open: accountMenuOpen, onOpenChange: setAccountMenuOpen },
               remote: {
                 hostName: remoteAgentHost?.name,

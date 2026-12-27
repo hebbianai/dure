@@ -394,7 +394,8 @@ describe("agent spawn query contract", () => {
           "and, because this Run made the branch agent/codex-1, another --worktree name " +
           "(or --branch, if you named the branch). " +
           "dure accounts list codex --backend remote-a shows the accounts.\n" +
-          "To keep this Run, sign in on that host with codex login --device-auth, then run the same command with " +
+          "To keep this Run, sign in on that host with dure accounts login codex --device-auth " +
+          "(or codex login --device-auth on an older host without that command), then run the same command with " +
           "--idempotency-key spawn-request-1.",
       );
       expect(runReceiptSummary(report).error).toEqual({

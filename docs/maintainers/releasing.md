@@ -381,6 +381,10 @@ approval or a missing certificate stops the run before `release/vX.Y.Z` and
 failed jobs or start a new dispatch. The build job uses the same environment
 after the tag exists, so every run asks for `macos-release` approval twice.
 
+On macOS the package takes `tauri.macos-package.conf.json` too: `hmux` and
+`hmux-runtime` in `Contents/MacOS` are links to the one copy in the CLI
+payload, not a second copy.
+
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
 DMG itself with `bundle-release-dmg.mjs` from that unchanged app, because the

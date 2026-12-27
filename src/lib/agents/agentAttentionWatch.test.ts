@@ -57,6 +57,27 @@ describe("deriveAttentionResolution", () => {
     expect(r.bumps).toEqual([{ agentId: "a", kind: "approval" }]);
   });
 
+  /** #3928: the lists show the failure again once the backend says that the
+   * agent rests; the session itself ended. */
+  it("tells of nothing when a failed agent's session ends, and keeps since when it waits", () => {
+    const exited = { lifecycle: "exited", activity: "waiting", attention: "none" } as const;
+    const r = deriveAttentionResolution(prev({ a: "error" }), [src("a", { hmux: exited })], {}, {
+      waitingSince: new Map([["a", 5]]),
+      nowMs: 9,
+    });
+    expect(r.displayStates.a).toBe("exited");
+    expect(r.bumps).toEqual([]);
+    expect(r.waitingSince.get("a")).toBe(5);
+    // Woken, what it asks first is a new wait.
+    const asks = { lifecycle: "running", activity: "waiting", attention: "approval_required", attentionId: "b" } as const;
+    const woken = deriveAttentionResolution(prev({ a: "exited" }), [src("a", { hmux: asks })], {}, {
+      waitingSince: r.waitingSince,
+      nowMs: 10,
+    });
+    expect(woken.bumps).toMatchObject([{ agentId: "a", kind: "approval" }]);
+    expect(woken.waitingSince.get("a")).not.toBe(5);
+  });
+
   it("suppresses re-notify for the same pending approval across working flaps", () => {
     const pending = {
       terminalEpoch: "terminal-a",

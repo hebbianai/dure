@@ -10,6 +10,7 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
+	endedOnError,
 	type AgentRecoveryWaitRuntimeDependencies,
 	type BackendAgentLists,
 	type BackendRecoveryReport,
@@ -76,7 +77,7 @@ function lists(
 }
 
 function report(
-	reported: RecoveryWaits & Pick<BackendAgentLists, "restingSince">,
+	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
 	return { lists: reported, covers: new Set(covers), failures: 0 };
@@ -131,7 +132,7 @@ describe("recovery waits", () => {
 							{
 								...lists([wait("c", 30), wait("unknown", 40)], [move("b")]),
 								// Another backend's rest never speaks for its Agent.
-								restingSince: { a: 5, b: 7 },
+								resting: { since: { a: 5, b: 7 }, afterFailure: { a: true, b: true } },
 							},
 							["b", "c"],
 						),
@@ -141,6 +142,7 @@ describe("recovery waits", () => {
 		).toEqual({
 			waits: { a: 10, c: 30 },
 			restingSince: { b: 7 },
+			restingAfterFailure: { b: true },
 			signedOutSwitches: { a: move("a"), b: move("b") },
 			unknown: {},
 		});
@@ -578,4 +580,13 @@ it("offers server groups absent from this window only on a fresh read", () => {
 	expect(facts().limitMoves).toEqual(lists.limitMoves);
 	report.failures++;
 	expect(facts().limitMoves).toBeUndefined();
+});
+
+/** #3928: only its backend's list says that a session ended for a rest. */
+describe("endedOnError", () => {
+	it("asks for a read when a session that showed an error ends, and at no other change", () => {
+		expect(endedOnError({ a: "error" }, { a: "exited" })).toBe(true);
+		expect(endedOnError({ a: "waiting" }, { a: "exited" })).toBe(false);
+		expect(endedOnError({ a: "exited" }, { a: "exited", b: "error" })).toBe(false);
+	});
 });

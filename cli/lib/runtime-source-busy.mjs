@@ -13,7 +13,8 @@ import { runCommandLine } from "./run-reference.mjs";
  * keys are the backend's whole busy vocabulary (contracts/agent-busy-reasons).
  * `agent_runtime_source_busy` comes before admission: nothing was stopped or
  * switched, and the same exact command can be retried once the session is
- * idle, which retryWhileSourceBusy does for a command that waits. An idle-only
+ * idle. A command that waits asks its backend to keep the change until then
+ * (lookUntilIdle). An idle-only
  * stop that finds the source busy keeps it as it was and answers
  * `agent_runtime_source_retained` with the same reasons (#2662): nothing
  * changed either, but that answer ends its request, so a retry is a new one. */
@@ -76,8 +77,8 @@ const AS_NEW_REQUEST = "as a new request: repeating this one only repeats this a
 const NEXT_STEPS = {
   retry: "Wait for that work to finish, or finish, answer or stop it inside the session, then run the same command again.",
   renew: `Wait for that work to finish, or finish, answer or stop it inside the session, then make the change again ${AS_NEW_REQUEST}`,
-  wait: "This command tries again until the session is idle. To go on sooner, finish, answer or stop that work " +
-    "inside the session; Ctrl-C stops waiting.",
+  wait: "It is made as soon as the session is idle, and this command waits for that. To go on sooner, finish, answer " +
+    "or stop that work inside the session; Ctrl-C stops waiting and takes it back.",
   // A project move whose plan that work ended.
   preview: "Wait for that work to finish, or finish, answer or stop it inside the session, then preview the move again.",
 };
@@ -294,66 +295,31 @@ function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgro
   ].join(" "), ...(backgroundWork ? formatBackgroundWork(backgroundWork) : [])].join("\n");
 }
 
-/** Pauses between tries of a busy source, the last one repeating. Each
- * refused try reads the provider's records again, so they grow. */
-const BUSY_RETRY_PAUSES_MS = [2_000, 5_000, 10_000, 15_000];
+/** Pauses between looks at a session that is not idle yet, the last one
+ * repeating. */
+const LOOK_PAUSES_MS = [2_000, 5_000, 10_000, 15_000];
 
 const pauseUnlessAborted = (ms, signal) => sleep(ms, undefined, { signal }).catch((error) => {
   if (error?.name !== "AbortError") throw error;
 });
 
-/** What a waiting command reports again when it changes: the reason, and how
- * much work the refusal names. */
-const busyKey = (error) => JSON.stringify([error.reasonCode ?? null, error.backgroundWork?.counts ?? null,
-  error.backgroundWork?.scheduled?.length ?? 0]);
-
-/** What `beforeRetry` resolves to after a look that could not tell anything,
- * such as one the backend did not answer: the wait pauses again, without a
- * try. */
-export const WAIT_AGAIN = Symbol("wait again");
-
-/** Send one idle-only request again while its source is busy. A busy
- * refusal changed nothing. Before admission the backend marks it retry_same,
- * so `attempt()` may repeat the same request (its idempotency key and expected
- * revision); one from the stop ends its request, so `attempt()` sends a new
- * one with the same expected revision (isSourceRetained). It tries until
- * the backend gives any other answer, `timeoutMs` runs out or `signal` aborts.
- * `attempt` is never called once `signal` has aborted, so the report is absent
- * when that happened before the first try. After each pause, `beforeRetry()`
- * (when given) may end the wait with the report it resolves to, or pause again
- * without a try with WAIT_AGAIN. The backend's admission stays the only judge
- * of idle: nothing here reads the session or keeps state. `onBusy` hears the first refusal and each one whose reason or
- * amount of named work differs from the one before. Resolves to the last
- * report and how the wait ended: `answered`, `timed_out` or `interrupted`. */
-export async function retryWhileSourceBusy(attempt, {
-  timeoutMs, signal, onBusy = () => {}, beforeRetry, now = Date.now,
-  pause = (ms) => pauseUnlessAborted(ms, signal),
+/** Wait for a change that is made once its session is idle (#3902). Its
+ * backend keeps and makes it; the command that waits only looks. `look()`
+ * resolves to what ended the wait, or to nothing while it goes on. It is
+ * called at once and then after each pause, until `timeoutMs` runs out or
+ * `signal` aborts, and never once `signal` has aborted. Resolves to what
+ * ended the wait (`ended`), or to how it was given up (`gaveUp`):
+ * `timed_out` or `interrupted`. */
+export async function lookUntilIdle(look, {
+  timeoutMs, signal, now = Date.now, pause = (ms) => pauseUnlessAborted(ms, signal),
 }) {
   const startedAt = now();
-  const waited = (outcome, tries) => ({ outcome, waitedMs: Math.max(0, now() - startedAt), tries });
-  if (signal?.aborted) return { waited: waited("interrupted", 0) };
-  let tries = 1;
-  // A pause after a look that told nothing also lengthens the next one.
-  let pauses = 0;
-  let report = await attempt();
-  let reported = null;
-  while (isSourceBusyRefusal(report.error)) {
-    if (busyKey(report.error) !== reported) {
-      reported = busyKey(report.error);
-      onBusy(report.error);
-    }
+  for (let looks = 0; ; looks += 1) {
+    if (signal?.aborted) return { gaveUp: "interrupted" };
+    const ended = await look();
+    if (ended) return { ended };
     const remainingMs = timeoutMs - (now() - startedAt);
-    if (signal?.aborted || remainingMs <= 0) {
-      return { report, waited: waited(signal?.aborted ? "interrupted" : "timed_out", tries) };
-    }
-    pauses += 1;
-    await pause(Math.min(BUSY_RETRY_PAUSES_MS[Math.min(pauses, BUSY_RETRY_PAUSES_MS.length) - 1], remainingMs));
-    const ended = signal?.aborted ? undefined : await beforeRetry?.();
-    if (ended === WAIT_AGAIN) continue;
-    if (ended) return { report: ended, waited: waited("answered", tries) };
-    if (signal?.aborted) continue;
-    tries += 1;
-    report = await attempt();
+    if (signal?.aborted || remainingMs <= 0) return { gaveUp: signal?.aborted ? "interrupted" : "timed_out" };
+    await pause(Math.min(LOOK_PAUSES_MS[Math.min(looks, LOOK_PAUSES_MS.length - 1)], remainingMs));
   }
-  return { report, waited: waited("answered", tries) };
 }

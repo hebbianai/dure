@@ -2,6 +2,8 @@
  * A conversation with one agent, for design captures (#2824): `&lang=en|ko`
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
+ * - `working`: a ten-minute turn, with its program's words when `&report` is set;
+ *   `&ahead` starts it now on a computer ten minutes behind the phone;
  * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
@@ -29,6 +31,12 @@
  *   `asks-question`: it waits for the person's answer; `asks-options`: a one-choice
  *   question the phone answers (#2011); `asks-answered`: its
  *   computer took the answer and the agent works again.
+ * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
+ *   which the phone can send again; `asks-failed-refused`: that did not go;
+ *   `asks-failed-signin`: on a sign-in; `asks-failed-cloud`: in Codex Cloud,
+ *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
+ *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
+ *   terminal agent's.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -48,8 +56,13 @@ import { renderAgentChatScreen } from "../src/agentChatView";
 import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
 import { sha256Hex } from "@/lib/platform/sha256";
 import type { ComposerItem } from "../src/composerPictures";
+import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
+import { createApprovalGate } from "../src/approvalGate";
+import { createHomeChatRequests } from "../src/homeChatRequests";
+import { homeRows, openRequests } from "../src/homeProjection";
 import { t } from "../src/i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
+import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
 import { talkAskCard } from "../src/talkAsk";
 import type { HubProbeSession } from "../src/ipc";
@@ -82,7 +95,8 @@ const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held"
 const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
 const waiting = scene === "waiting" || scene === "waiting-two";
 const agentName = scene === "waiting-two" ? "login-session-renewal-integration-tests" : scene === "receipts" ? "phone-layout" : "login-fix";
-const now = Date.now();
+const ahead = scene === "working" && query.has("ahead");
+const now = Date.now() - (ahead ? 10 * MINUTE : 0);
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
 	seq += 1;
@@ -186,6 +200,11 @@ const ASKED: Record<string, () => object[]> = {
 		}),
 };
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	working: () => [
+		me(14, "What changed in the sign-in flow?"),
+		agent(12, "A second window can now use the same session."),
+		me(ahead ? 0 : 10, "Please run the tests for both windows."),
+	],
 	...ASKED,
 	waiting: () => [held(2, "Can you check why the login test fails on main?")],
 	"waiting-two": () => [
@@ -388,13 +407,31 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-question": ["input", true],
 	"asks-options": ["input", true],
 	"asks-answered": ["working", true],
+	"asks-failed": ["error", true],
+	"asks-failed-refused": ["error", true],
+	"asks-failed-signin": ["error", true],
+	"asks-failed-cloud": ["error", true],
+	"asks-failed-unknown": ["error", true],
+	"asks-failed-resting": ["error", true],
+	"asks-failed-terminal": ["error", true],
 };
+/** How the turn of each `asks-failed` scene ended, as its timeline says. */
+const FAILED: Record<string, { readonly reason: string; readonly error?: string; readonly code?: string; readonly words: string }> = {
+	"asks-failed": { reason: "provider_error", error: "server_error", words: "socket hang up" },
+	"asks-failed-refused": { reason: "provider_error", error: "server_error", words: "socket hang up" },
+	"asks-failed-signin": { reason: "authentication_failed", error: "authentication_failed", words: "API Error: 401" },
+	"asks-failed-cloud": { reason: "provider_error", code: "cloud_sign_in", words: "Sign in to Codex." },
+	"asks-failed-unknown": { reason: "provider_error", error: "unknown", words: "exit 1" },
+	"asks-failed-resting": { reason: "usage_limit", words: "You've hit your limit" },
+};
+const failedTurn = FAILED[scene];
 const asking = scene in ASKING ? ASKING[scene] : undefined;
 const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubProbeSession => ({
 	session_id: "session-login",
 	session_name: agentName,
 	workspace_id: "qa",
-	session_class: "standalone",
+	session_class: failedTurn ? "chat_owned" : "standalone",
+	...(failedTurn ? { agent_chat: true } : {}),
 	lifecycle: "ready",
 	provider_id: "claude",
 	runner_principal: "qa",
@@ -415,6 +452,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
+		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
 			request: {
@@ -434,20 +472,48 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		},
 	},
 });
+/** What the failed agent's own chat reads, for the card's reader. */
+const failedTimeline = ({ reason, error, code, words }: (typeof FAILED)[string]): AgentChatTimeline => {
+	const of = { client_message_id: "prompt" };
+	return {
+		provider_id: code ? "codex" : "claude",
+		items: [
+			{ kind: "message", sequence: 1, role: "user", text: "Fix the build", ...of },
+			{ kind: "turn_failure_cause", sequence: 2, error, ...of },
+			{ kind: "error", sequence: 3, message: words, ...(code ? { code } : {}), ...of },
+			{ kind: "status", sequence: 4, state: "turn_failed", reason, ...of },
+		],
+		history_complete: true,
+		latest: 4,
+		latest_failure: { sequence: 4, user_input: "Fix the build" },
+		pending: [],
+		queued: [],
+	};
+};
+const chatRequests = createHomeChatRequests({
+	read: async () => (failedTurn ? { outcome: "timeline", timeline: failedTimeline(failedTurn) } : { outcome: "refused" }),
+	approvalGate: () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} }),
+	changed: () => view.asked(),
+	readAgain: () => {},
+});
+const listing = () => ({
+	census: [],
+	hubs: [{ hubId: "laptop", hubLabel: computer, reachable: true, sessions: asking ? [listedAgent(asking)] : [] }],
+	layout: { desktop_order: [], placements: {} },
+	said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
+	chatFailures: chatRequests.failures(),
+});
 const asks =
 	asking &&
 	(() =>
 		talkAskCard(
 			{
-				listing: () => ({
-					census: [],
-					hubs: [{ hubId: "laptop", hubLabel: computer, reachable: true, sessions: [listedAgent(asking)] }],
-					layout: { desktop_order: [], placements: {} },
-					said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
-				}),
+				listing,
 				answers: () => ({}),
+				chatAnswers: () => chatRequests.answers(),
 				open: () => {},
 				answer: async () => {},
+				retryTurn: (card) => chatRequests.retry(card),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));
@@ -479,8 +545,16 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+if (failedTurn) {
+	const cards = () => openRequests(homeRows(listing()).rows, undefined, chatRequests.failures());
+	chatRequests.observe(cards());
+	// No computer answers this page, so the message does not go.
+	if (scene === "asks-failed-refused") setTimeout(() => void chatRequests.retry(cards()[0]), 200);
+}
 // `&works` has its agent work now, as home's row for it says.
-view.agentWorks(query.has("works"));
+view.agentWorks(scene === "working"
+	? { turnClock: turnClock(now), workingSinceMs: ahead ? now : now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
+	: query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

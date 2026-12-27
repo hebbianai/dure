@@ -32,7 +32,7 @@ import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
 import { secretPort } from "./secretCards";
-import { createTalkView } from "./talkView";
+import { createTalkView, type TalkController } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
 interface SessionChat {
@@ -48,8 +48,8 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
-  /** A resting transcript always follows its computer. A talk needs only its live actions. */
-  needsListing?(): boolean;
+  /** Follows what home lists: a resting transcript whether its computer is there, a
+   * conversation what its agent asks, whether it works and what its last turn failed on. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -59,7 +59,7 @@ interface ChatOnlyController {
   /** What its agent asks the person may have changed. */
   asked?(): void;
   /** Whether the agent of its conversation works now. */
-  agentWorks?(works: boolean): void;
+  agentWorks?: TalkController["agentWorks"];
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
   dispose(): void;
@@ -75,10 +75,9 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { hubId } = placeOf(source.id);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
-  return createTalkView({
+  const view = createTalkView({
     row,
     computer: source.label,
-    syncListing: deps.syncListing,
     terminal: () => {
       if (!agentId || !asks || !deps.place?.(source.id)?.reachable) return undefined;
       const terminal = deps.agent(agentId, source.id).terminal;
@@ -110,6 +109,13 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     holdBack: deps.holdBack,
     ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
+  return {
+    ...view,
+    listed() {
+      view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
+      view.listed();
+    },
+  };
 }
 
 /** The header's line for an agent on `place`, led by the usage limit that
@@ -178,7 +184,6 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
-  readonly syncListing?: () => void;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;
   readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
@@ -241,7 +246,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    needsListing: () => kept?.chat.needsListing?.() ?? (kept?.chat.listed !== undefined),
+    needsListing: () => kept?.chat.listed !== undefined,
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
@@ -272,7 +277,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       // A background listing can replace the session while the header stays mounted.
       const current = () => party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
       const agent = current();
-      chat.agentWorks?.(agent?.works === true);
+      chat.agentWorks?.(agent?.works ?? false);
       return renderAgentChatScreen(
         {
           title: party?.name ?? t("talk.agent"),

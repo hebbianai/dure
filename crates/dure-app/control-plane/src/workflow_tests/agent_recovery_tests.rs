@@ -1,3 +1,5 @@
+mod parent_account;
+
 use super::*;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,
@@ -3175,6 +3177,12 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         waits["result"],
         json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
     );
+    // It stays awake for that (#3928), and rests once nothing continues it.
+    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Err("runtime_idle_recovery_continues".to_owned())
+    );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
         .store
@@ -3200,6 +3208,10 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     )
     .await;
     assert!(read["result"].get("wait").is_none(), "{read}");
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Ok(())
+    );
     // A process that lost authority does not know what the native scanner
     // moves. It refuses for a retry instead of listing nothing, so a client
     // keeps the lists it last read rather than calling a person.
@@ -4131,7 +4143,9 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_eq!(offers[0]["limit"]["count"], 2);
     assert_eq!(offers[0]["target"], "Shared account home");
     let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
-    let original_deadline = now_ms().unwrap() + 15_000;
+    // Just under the minute a new offer lasts, so a slow machine still applies
+    // this one in time.
+    let original_deadline = now_ms().unwrap() + 59_000;
     moves.expire_first_at(original_deadline);
     let _busy = state.agent_operations.acquire(&busy).await;
     let reply = request_over_test_connection(

@@ -11,6 +11,9 @@ const catalogEntry = (providerId) => (Object.hasOwn(PROVIDERS, providerId) ? PRO
  * browser. */
 export function hostSignInCommand(providerId) {
   const provider = catalogEntry(providerId);
+  if (provider?.localLoginCmd) {
+    return `${provider.localLoginCmd} --device-auth (or ${provider.remoteLoginCmd} on an older host without that command)`;
+  }
   return provider?.remoteLoginCmd ?? provider?.loginCmd;
 }
 
@@ -19,9 +22,17 @@ export function hostSignInCommand(providerId) {
 export function hostSignInLines(providerId, directory) {
   const path = `~/.dure/accounts/${directory}`;
   const provider = catalogEntry(providerId);
-  const login = hostSignInCommand(providerId);
-  return [`  mkdir -p ${path}`, `  chmod 700 ~/.dure/accounts ${path}`,
-    ...(provider?.configEnv && login ? [`  ${provider.configEnv}=${path} ${login}`] : [])];
+  const lines = [`  mkdir -p ${path}`, `  chmod 700 ~/.dure/accounts ${path}`];
+  if (provider?.localLoginCmd) {
+    // The backend's capabilities say nothing about the CLI on the host.
+    lines.push(`  if dure accounts help 2>/dev/null | grep -Fq "${provider.localLoginCmd}"; then`,
+      `    ${provider.configEnv}=${path} ${provider.localLoginCmd} --device-auth`,
+      "  else", `    ${provider.configEnv}=${path} ${provider.remoteLoginCmd}`, "  fi");
+  } else {
+    const login = hostSignInCommand(providerId);
+    if (provider?.configEnv && login) lines.push(`  ${provider.configEnv}=${path} ${login}`);
+  }
+  return lines;
 }
 
 /** Every command that adds the login by hand, or undefined where that can't

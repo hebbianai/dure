@@ -109,6 +109,53 @@ describe("presses on request cards", () => {
 		clock.mockRestore();
 	});
 
+	it("frees every button of a card at once, however long the card took to draw (#4341)", () => {
+		const requests = createRequestPresses();
+		const clock = vi.spyOn(performance, "now");
+		const start = performance.now();
+		clock.mockReturnValue(start);
+		requests.place(["a"]);
+		const answer = vi.fn();
+		// Each button is wired a moment after the one before it.
+		const buttons = [0.2, 1.4, 2.6].map((drawn) => {
+			clock.mockReturnValue(start + drawn);
+			const button = document.createElement("button");
+			requests.wire(button, "a", () => false, answer);
+			return button;
+		});
+		document.body.replaceChildren(...buttons);
+		for (let passed = 1; passed <= NEW_CARD_HOLD_MS + 5; passed++) {
+			// The clock is read a moment after the timers are due.
+			clock.mockReturnValue(start + 2.6 + passed);
+			vi.advanceTimersByTime(1);
+			const off = buttons.map((button) => button.disabled);
+			expect(new Set(off).size, `${passed} ms: ${off}`).toBe(1);
+		}
+		for (const button of buttons) press(button);
+		expect(answer).toHaveBeenCalledTimes(3);
+		clock.mockRestore();
+	});
+
+	it("shows a button that was not drawn again as held while it takes no press (#4341)", () => {
+		const requests = createRequestPresses();
+		requests.place(["a"]);
+		const button = document.createElement("button");
+		const answer = vi.fn();
+		requests.wire(button, "a", () => false, answer);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(button.disabled).toBe(false);
+		requests.place(["b", "a"]);
+		expect(button.disabled).toBe(true);
+		press(button);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS - 1);
+		expect(button.disabled).toBe(true);
+		vi.advanceTimersByTime(1);
+		expect(button.disabled).toBe(false);
+		expect(answer).not.toHaveBeenCalled();
+		press(button);
+		expect(answer).toHaveBeenCalledOnce();
+	});
+
 	it("forgets a press that became a scroll or never ended in a click", () => {
 		const draw = presses();
 		draw("a", "b");

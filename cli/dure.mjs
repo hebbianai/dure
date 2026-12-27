@@ -109,6 +109,7 @@ import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
 import { CommandExit, runEntryPoint } from "./lib/process-exit.mjs";
+import { captureInterruption } from "./lib/process-interrupt.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./lib/managed-input-binding.mjs";
 import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./lib/checkpoint-hook.mjs";
 import {
@@ -869,21 +870,6 @@ async function capture(reg, target, lines, signal, opts = {}) {
     inspectCompatibility: inspectHmuxCompatibilityBounded,
     compatibilityMessage: managedReadCompatibilityMessage,
   });
-}
-
-function captureInterruption() {
-  const controller = new AbortController();
-  let interrupted = false;
-  const onInterrupt = () => {
-    interrupted = true;
-    controller.abort();
-  };
-  process.once("SIGINT", onInterrupt);
-  return {
-    dispose: () => process.removeListener("SIGINT", onInterrupt),
-    interrupted: () => interrupted,
-    signal: controller.signal,
-  };
 }
 
 function delay(milliseconds, signal) {
@@ -3477,8 +3463,8 @@ ${CLIENT_COMMANDS_HELP}
 ${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
-                                      Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
+  dure accounts <add|login|list|register|forget|remove> [provider] [options]
+                                      Sign Codex in on this computer or manage provider logins on a backend host
 ${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe
@@ -3780,7 +3766,15 @@ async function main() {
       return;
     }
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
-    const interruption = opts.whenIdle ? captureInterruption() : undefined; // ends a --when-idle wait between tries
+    // A switch the backend keeps for the session's rest is taken back as the
+    // command ends: --when-idle, and the switch after a conversation's restart.
+    const waitsForSwitch = opts.whenIdle ||
+      (opts.conversation !== undefined && opts.account !== undefined && opts.confirmRestart);
+    const interruption = waitsForSwitch ? captureInterruption({ takesBack: true }) : undefined;
+    // Said to a person at their terminal: taking the switch back lasts as long as its backend takes to answer.
+    interruption?.signal.addEventListener("abort", () => {
+      if (interruption.by() === "SIGINT" && !opts.json) process.stderr.write("Stopping: a switch that waits is taken back first.\n");
+    }, { once: true });
     const report = await collectRunsCommand({ opts,
       resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),

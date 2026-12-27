@@ -612,21 +612,24 @@ vi.mock("@tauri-apps/api/core", () => ({
         );
         return Promise.resolve({ removed: true, detail: null, code: null });
       }
-      case "hub_switch_session_account":
+      case "hub_switch_session_account": {
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
           return Promise.reject(new Error("response lost"));
         }
+        // Naming the account in use takes the waiting switch back (#3902).
+        const stays = (args.input as { accountId: string | null }).accountId === "acct-work";
         return Promise.resolve({
-          outcome: "scheduled",
+          outcome: stays ? "switched" : "scheduled",
           accounts: [
             { current: false, pending: false },
             { account_id: "acct-work", label: "Work", current: true, pending: false },
-            { account_id: "acct-spare", label: "Spare", current: false, pending: true },
+            { account_id: "acct-spare", label: "Spare", current: false, pending: !stays },
           ],
           detail: null,
           code: null,
         });
+      }
       case "ssh_conversation_transcript":
         if (sshTranscriptError !== undefined) return Promise.reject(sshTranscriptError);
         return Promise.resolve({
@@ -5696,6 +5699,52 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
+  it("says in the open conversation that its agent's turn failed, and keeps the keyboard in the box (#4290)", async () => {
+    const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+    ]);
+    hubRows = [hubRow()];
+    let displayState = "working";
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, personal: true, boxes: [], sessions: [{
+        ...remoteSession(), session_id: "wiring", session_name: "wiring", box_id: "this-laptop", box_label: "Laptop", provider_id: "codex",
+        session_class: "chat_owned", lifecycle: "ready", ready: true, agent_chat: true,
+        presentation: { displayState, kind: "agent", agentId: "wiring", activityAt: displayState === "working" ? 1 : 2 },
+      }],
+    }) as never);
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({ outcome: "timeline", timeline: { provider_id: "codex",
+      items: [{ kind: "status", state: "turn_failed", reason: "authentication_failed", sequence: 7 }], older: null, history_complete: true,
+      latest: 7, turn: null, live_text: null, pending: [], queued: [], latest_failure: { sequence: 7 } } } as never);
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items: [{ conversation: "cnv-wiring", kind: "dm",
+        with: [{ principal: "prn-wiring", kind: "agent", agentId: "wiring", name: "wiring" }],
+        newest: { seq: 1, atMs: Date.now(), author: "prn-wiring", text: "Done.", files: 0 }, unread: 0, lastReadSeq: 1 }] } }
+      : { answer: "messages", with: { messages: [], more: false } } } }));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => { onNotice("changed"); return () => {}; });
+    try {
+      const root = await launch();
+      await vi.waitFor(() => expect(root.querySelector(".work-row__open")?.textContent).toContain("wiring"));
+      pick(root, ".work-row__open").click();
+      await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".talk .chat__input")!;
+      input.focus();
+      expect(root.querySelector(".talk__asks .talk-ask")).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+
+      displayState = "error";
+      await vi.waitFor(() => expect(root.querySelector(".talk__asks")?.textContent).toContain(t("talk.openChat")), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+
+      // A new turn runs: the card goes, with the conversation still open.
+      displayState = "working";
+      await vi.waitFor(() => expect(root.querySelector(".talk__asks")?.textContent).toBe(""), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [probe, read, query, watch]) mock.mockRestore();
+    }
+  }, 20_000);
+
   describe("a message the terminal has not taken (#4125)", () => {
     afterEach(() => vi.restoreAllMocks());
 
@@ -7524,6 +7573,21 @@ describe("세션 화면의 데스크탑 묶음", () => {
       .toBe(t("account.notice.scheduled", { account: "Spare" }));
     expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
       .toContain(t("account.pendingDetail", { usage: t("account.usage.unknown") }));
+
+    // The account that waits says "Cancel switch" (#3902): one press, with no question,
+    // asks for the account the session runs on, as a press of its own.
+    const waitingRow = sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    waitingRow?.click();
+    await settle();
+    expect(sheet()?.querySelector(".confirm-dialog")).toBeNull();
+    const stay = switches()[2] as { input: { actionId: string } };
+    expect(stay).toMatchObject({ input: { sessionId: "hub-live", accountId: "acct-work", confirmRestart: true } });
+    expect(stay.input.actionId).not.toBe(first.input.actionId);
+    expect(sheet()?.querySelector(".account-sheet__notice--done")?.textContent)
+      .toBe(t("account.notice.stayed", { current: "Work", account: "Spare" }));
+    expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
+      .toBe(t("account.usage.unknown"));
   });
 
   /** A paired computer's agent row that offers the mute, opened on the phone. */

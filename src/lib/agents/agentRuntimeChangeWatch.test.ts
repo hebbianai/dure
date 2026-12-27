@@ -103,6 +103,7 @@ it("passes named runtime changes to child discovery even before the child is lis
 	const refresh = vi.fn();
 	cleanups.push(installAgentRuntimeChangeWatch(refresh, subscribe, changed));
 	await flush();
+	refresh.mockClear();
 	feeds.get("local")?.emit({ kind: "changed", agentIds: ["child"] });
 	feeds.get("local")?.emit({ kind: "resync" });
 	expect(changed).toHaveBeenCalledExactlyOnceWith("local", ["child"]);
@@ -113,8 +114,7 @@ it("hints each Agent the backend names, as new evidence from the backend each ti
 	const { feeds, hints, subscribe } = install();
 	await flush();
 	expect(subscribe).toHaveBeenCalledOnce();
-	// Opening the feed alone asks nothing: startup reads come from the census.
-	expect(hints).toEqual([]);
+	hints.length = 0;
 
 	feeds
 		.get("local")
@@ -137,6 +137,7 @@ it("hints every Agent of the backend on a resync, and only that backend's", asyn
 	const { feeds, hints, subscribe } = install();
 	await flush();
 	expect(subscribe).toHaveBeenCalledTimes(2);
+	hints.length = 0;
 
 	feeds.get("local")?.emit({ kind: "resync" });
 	expect(hinted(hints)).toEqual(["agent-1", "agent-2"]);
@@ -145,9 +146,15 @@ it("hints every Agent of the backend on a resync, and only that backend's", asyn
 	expect(hinted(hints)).toEqual(["agent-1", "agent-2"]);
 });
 
-it("rereads a backend's Agents after its feed reopens from a failure", async () => {
+it("reads a backend's Agents when its feed opens, and again when it reopens from a failure", async () => {
 	const { feeds, hints, subscribe } = install();
 	await flush();
+	// What changed while this window was not listening was not announced to
+	// it: a change another client asked to keep for an Agent's rest, a
+	// restarted terminal's schedule delivery.
+	expect(hinted(hints)).toEqual(["agent-1", "agent-2"]);
+	expect(hints.every((hint) => hint.origin === "backend")).toBe(true);
+	hints.length = 0;
 	feeds.get("local")?.emit({
 		kind: "error",
 		error: new Error("gone") as never,
@@ -253,6 +260,7 @@ async function resyncFortyAgents(backend: ReturnType<typeof busyBackend>) {
 		snapshot: () => useStore.getState(),
 		inspect: backend.inspect,
 		project,
+		projectAtRest: vi.fn(),
 		convergeUnmanaged: vi.fn(),
 		warn,
 	});
@@ -265,6 +273,10 @@ async function resyncFortyAgents(backend: ReturnType<typeof busyBackend>) {
 		return backends;
 	})();
 	await flush();
+	// The read on opening settles first.
+	await vi.runAllTimersAsync();
+	backend.reads.clear();
+	project.mockClear();
 	// The backend restarted: every Agent it holds may have changed.
 	feeds.get("local")?.emit({ kind: "resync" });
 	await vi.runAllTimersAsync();
@@ -294,16 +306,4 @@ it("reads a refused backend announcement again until its Agent settles", async (
 	for (const agent of agents) {
 		expect(backend.reads.get(agent.id)).toBe(refused(agent.id) ? 2 : 1);
 	}
-});
-
-it("checks a restarted terminal once on opening because the census cannot report schedule delivery", async () => {
-	const moved = nativeAgent("moved");
-	moved.runtimeBinding = managedBindingFixture({
-		sessionId: moved.sessionId,
-		stopFence: stopFenceFixture(),
-	});
-	useStore.setState({ agents: [moved, nativeAgent("ordinary")] });
-	const { hints } = install();
-	await flush();
-	expect(hinted(hints)).toEqual(["moved"]);
 });

@@ -27,6 +27,8 @@ import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 const storedSubmissions = vi.hoisted(
 	() => new Map<string, AgentChatSubmission>(),
 );
+/** How many of the store's next removals fail. */
+const failingRemovals = vi.hoisted(() => ({ left: 0 }));
 vi.mock("./agentChatSubmissionStore", () => ({
 	agentChatSubmissionStore: {
 		subscribe: () => () => {},
@@ -39,11 +41,18 @@ vi.mock("./agentChatSubmissionStore", () => ({
 			storedSubmissions.set(agentChatSubmissionKey(x), x);
 		},
 		remove: async (x: AgentChatSubmission) => {
+			if (failingRemovals.left > 0) {
+				failingRemovals.left -= 1;
+				throw new Error("store unavailable");
+			}
 			storedSubmissions.delete(agentChatSubmissionKey(x));
 		},
 	},
 }));
-beforeEach(() => storedSubmissions.clear());
+beforeEach(() => {
+	storedSubmissions.clear();
+	failingRemovals.left = 0;
+});
 
 const ROUTE_AUTHORITY = testDureBackendRouteAuthority("backend", "one");
 
@@ -4715,6 +4724,119 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 			untouched(fixture);
 			controller.stop();
 		}
+	});
+
+	/** A send the backend answers as unconfirmed under its IDs every time,
+	 * and what the conversation keeps of it: each read gives the next of
+	 * `states`, the last one from then on. Any other input is taken. */
+	async function unconfirmedSend(
+		states: readonly ("prepared" | "failed" | "uncertain")[],
+		{ cloud = false, editOf }: { cloud?: boolean; editOf?: string } = {},
+	) {
+		const page = running();
+		if (page.type === "page" && cloud) page.page.place = { kind: "cloud" };
+		const fixture = client(page);
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		let firstId: string | undefined;
+		deliver.mockImplementation(async ({ clientMessageId }) => {
+			firstId ??= clientMessageId;
+			return clientMessageId === firstId ? "unconfirmed" : "steered";
+		});
+		const controller = await started(fixture);
+		await expect(
+			controller.send("hello", undefined, editOf),
+		).rejects.toThrow();
+		const [request] = deliver.mock.calls[0]!;
+		let reads = 0;
+		vi.mocked(fixture.transport.inspectInput).mockImplementation(
+			async ({ clientMessageId }) =>
+				clientMessageId === request.clientMessageId
+					? {
+							kind: "turn",
+							intent: { ...request, turnId: "turn-1" },
+							state: states[Math.min(reads++, states.length - 1)]!,
+						}
+					: null,
+		);
+		return { fixture, controller, first: asked(fixture)[0]! };
+	}
+
+	it.each([
+		["failed", "a chat message"],
+		["uncertain", "an edited Work message"],
+	] as const)(
+		"sends a turn that ended without a confirmation (%s) as a new message on Retry: %s",
+		async (state, message) => {
+			const editOf =
+				message === "an edited Work message" ? "team-mention-abc" : undefined;
+			const { fixture, controller, first } = await unconfirmedSend([state], {
+				editOf,
+			});
+			// One press delivers the text once, and Send opens again.
+			await controller.retryTurn();
+			const [, again, fresh, ...more] = asked(fixture);
+			expect(again).toEqual(first);
+			expect(fresh).toMatchObject({ input: "hello", origin: "person" });
+			expect(fresh?.clientMessageId).not.toBe(first.clientMessageId);
+			expect(fresh?.turnId).not.toBe(first.turnId);
+			// An edited Work message stays one: its answer still goes to Work.
+			if (editOf)
+				for (const sent of [first, fresh])
+					expect(sent?.clientMessageId).toMatch(/^team-mention-abc-edited-/);
+			expect(more).toEqual([]);
+			expect(controller.getSnapshot()).toMatchObject({
+				sending: false,
+				retryTurnAvailable: false,
+				actionError: undefined,
+			});
+			expect(storedSubmissions.size).toBe(0);
+			untouched(fixture);
+			controller.stop();
+		},
+	);
+
+	it.each([
+		// Its provider may still confirm it.
+		["a turn its provider is still taking", ["prepared"], false],
+		// It was read before the backend was asked: one that ends meanwhile
+		// may have been refused and queued again by the request that sent it.
+		["a turn that ended while Retry ran", ["prepared", "failed"], false],
+		// Its cloud may hold a message this conversation does not show.
+		["a cloud agent's ended turn", ["failed"], true],
+	] as const)(
+		"asks again under the same IDs on Retry for %s",
+		async (_, states, cloud) => {
+			const { fixture, controller, first } = await unconfirmedSend(states, {
+				cloud,
+			});
+			await expect(controller.retryTurn()).rejects.toMatchObject({
+				code: "agent_conversation_turn_unconfirmed",
+			});
+			expect(asked(fixture)).toEqual([first, first]);
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+			expect(storedSubmissions.size).toBe(1);
+			untouched(fixture);
+			controller.stop();
+		},
+	);
+
+	it("keeps the old send alone for Retry when the new message could not take its place", async () => {
+		const { fixture, controller, first } = await unconfirmedSend(["failed"]);
+		const [key] = [...storedSubmissions.keys()];
+		failingRemovals.left = 1;
+		await expect(controller.retryTurn()).rejects.toThrow("store unavailable");
+		// Nothing new was sent, and the store holds what it held.
+		expect(asked(fixture)).toEqual([first, first]);
+		expect([...storedSubmissions.keys()]).toEqual([key]);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await controller.retryTurn();
+		const sent = asked(fixture);
+		expect(sent.slice(0, 3)).toEqual([first, first, first]);
+		expect(sent).toHaveLength(4);
+		expect(sent[3]?.clientMessageId).not.toBe(first.clientMessageId);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
 	});
 
 	it("settles a lost answer by what the backend kept: a steer, or a copy the person withdrew", async () => {

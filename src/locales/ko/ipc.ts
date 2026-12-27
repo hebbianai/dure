@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"실행 호스트에서 provider 실행 파일을 찾지 못했습니다. 해당 호스트에 선택한 provider를 설치하거나 PATH를 수정한 뒤 이 요청을 다시 시도하세요.",
+		"이 에이전트를 실행할 곳에 CLI가 설치되어 있지 않거나 PATH에 없습니다. 설치한 뒤 다시 시도하세요.",
 	"ipc.dureRun.providerNotExecutable":
 		"provider 실행 파일을 실행할 수 없습니다. 실행 호스트의 파일 경로와 실행 권한을 확인한 뒤 이 요청을 다시 시도하세요.",
 	"ipc.dureRun.providerLookupFailed":

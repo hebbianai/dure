@@ -1,6 +1,5 @@
 import { useCallback } from "react";
 import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
-import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import {
 	agentLaunchActionIsCurrent,
 	dismissAgentLaunchError,
@@ -12,16 +11,17 @@ import type {
 	AgentRuntimeLaunchExpectation,
 	AgentRuntimeLaunchSelectionUpdateV1,
 	AgentRuntimeLaunchSelectionView,
+	AgentRuntimeLaunchSwitchOptions,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
-	cancelPendingLaunchSelectionChange,
-	pendingLaunchSelectionChange,
-} from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
+import { pendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { recoverStructuredAgentRuntimeProjection } from "@/lib/agents/agentRuntimeTransitionAction";
 import { findTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
-import { applyDeferredCredentialSwitchNow } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -105,38 +105,43 @@ export function useAgentLaunchSelectionView(
 		(
 			update: AgentRuntimeLaunchSelectionUpdateV1,
 			expected?: AgentRuntimeLaunchExpectation,
-			options?: { readonly inPlace?: boolean },
+			options?: AgentRuntimeLaunchSwitchOptions,
 		) => {
-			const current = getAgent();
 			return switchAgentLaunchSelection(
-				{
-					agentId,
-					backendProfileId,
-					// Without a pane of its own, the Agent's one pane, else the
-					// pane it would have.
-					panelId: paneId ?? (current ? agentSourcePanelId(current) : agentId),
-					getAgent,
-				},
+				{ agentId, backendProfileId, getAgent },
 				update,
 				expected,
 				options,
 			);
 		},
-		[agentId, backendProfileId, getAgent, paneId],
+		[agentId, backendProfileId, getAgent],
 	);
 	const dismissError = useCallback(
 		() => dismissAgentLaunchError(actionKey),
 		[actionKey],
 	);
-	const pending = pendingLaunchSelectionChange(agent);
+	// The change its backend keeps for the Agent's rest (#3902), over what
+	// the Agent runs with once that is read.
+	const pending = pendingLaunchSelectionChange(
+		agent,
+		launchState.loaded
+			? {
+					model: launchState.model,
+					effort: launchState.effort,
+					permissionMode: launchState.permissionMode,
+				}
+			: undefined,
+	);
+	const waiting = {
+		agentId,
+		...(backendProfileId === undefined ? {} : { backendProfileId }),
+	};
 	const launchSelection: AgentRuntimeLaunchSelectionView = {
 		...(pending
 			? {
 					pending,
-					cancelPending: () =>
-						cancelPendingLaunchSelectionChange(agentId, pending.requestId),
-					applyPendingNow: () =>
-						applyDeferredCredentialSwitchNow(agentId, pending.requestId),
+					cancelPending: () => removeFromWaitingChange(waiting, "settings"),
+					applyPendingNow: () => applyWaitingChangeNow(waiting),
 				}
 			: {}),
 		ownerKey: agent ? agentRuntimePaneActionOwnerKey(agent) : undefined,

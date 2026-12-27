@@ -28,29 +28,81 @@ pub fn native_provider_resume_command_with_selection(
     let placeholder = MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
     let selection =
         selection_options(provider_id, adapter, Some(placeholder), model, effort).ok()?;
-    let selected = if let Some(at) = command
-        .windows(2)
-        .position(|pair| pair[0] == *resume && pair[1] == placeholder)
-    {
-        let mut arguments = command[..at].to_vec();
-        select(&mut arguments, selection);
-        arguments.extend_from_slice(&command[at..]);
-        arguments
-    } else {
-        let (script, shell) = command.split_last()?;
-        let at = script.find(&format!(" {resume} {placeholder}"))?;
-        let (launch, mut arguments) = split_trailing_selection(adapter, &script[..at]);
-        select(&mut arguments, selection);
-        let words = arguments.iter().map(|argument| shell_words::word(argument));
-        let line = std::iter::once(launch.into())
-            .chain(words)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut selected = shell.to_vec();
-        selected.push(line + &script[at..]);
-        selected
+    let selected = match resume_at(command, resume)? {
+        ResumeAt::Argument(at) => {
+            let mut arguments = command[..at].to_vec();
+            select(&mut arguments, selection);
+            arguments.extend_from_slice(&command[at..]);
+            arguments
+        }
+        ResumeAt::Line { shell, script, at } => {
+            let (launch, mut arguments) = split_trailing_selection(adapter, &script[..at]);
+            select(&mut arguments, selection);
+            let words = arguments.iter().map(|argument| shell_words::word(argument));
+            let line = std::iter::once(launch.into())
+                .chain(words)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut selected = shell.to_vec();
+            selected.push(line + &script[at..]);
+            selected
+        }
     };
     (selected != command).then_some(selected)
+}
+
+/// Whether the recorded resume `command` names a model, where
+/// [`native_provider_resume_command_with_selection`] puts one. The session
+/// then runs that model from its start (#2662).
+pub fn native_provider_resume_command_names_model(
+    provider_id: &ProviderIdV1,
+    command: &[String],
+) -> bool {
+    let Some(adapter) = adapter(provider_id) else {
+        return false;
+    };
+    let ResumeArgument::Adjacent([resume]) = adapter.resume else {
+        return false;
+    };
+    let Some(flag) = adapter
+        .model_argument
+        .and_then(|model| model.resolve(Some(MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER)))
+    else {
+        return false;
+    };
+    let options = match resume_at(command, resume) {
+        Some(ResumeAt::Argument(at)) => command[..at].to_vec(),
+        Some(ResumeAt::Line { script, at, .. }) => {
+            split_trailing_selection(adapter, &script[..at]).1
+        }
+        None => return false,
+    };
+    options.iter().any(|option| option == flag)
+}
+
+/// Where a recorded resume command resumes the conversation.
+enum ResumeAt<'a> {
+    /// At this one of the separate arguments a backend records.
+    Argument(usize),
+    /// At `at` in `script`, the shell line the app records after `shell`.
+    Line {
+        shell: &'a [String],
+        script: &'a str,
+        at: usize,
+    },
+}
+
+fn resume_at<'a>(command: &'a [String], resume: &str) -> Option<ResumeAt<'a>> {
+    let placeholder = MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
+    if let Some(at) = command
+        .windows(2)
+        .position(|pair| pair[0] == resume && pair[1] == placeholder)
+    {
+        return Some(ResumeAt::Argument(at));
+    }
+    let (script, shell) = command.split_last()?;
+    let at = script.find(&format!(" {resume} {placeholder}"))?;
+    Some(ResumeAt::Line { shell, script, at })
 }
 
 /// Gives each option its new value where `arguments` has it, or adds it.
@@ -226,6 +278,42 @@ mod tests {
             let command = recorded.iter().map(String::as_str).collect::<Vec<_>>();
             assert_eq!(on("claude", &command, model, effort), None);
         }
+    }
+
+    #[test]
+    fn a_command_names_a_model_where_a_selection_puts_one() {
+        let names = |provider: &str, command: &[&str]| {
+            native_provider_resume_command_names_model(
+                &ProviderIdV1::new(provider).unwrap(),
+                &command.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            )
+        };
+        let claude = ["/bin/claude", "--model", "opus", "--resume", PLACEHOLDER];
+        assert!(names("claude", &claude));
+        assert!(!names("claude", &["/bin/claude", "--resume", PLACEHOLDER]));
+        let codex = ["/bin/codex", "--model", "gpt-5.5", "resume", PLACEHOLDER];
+        assert!(names("codex", &codex));
+        let effort = [
+            "/bin/codex",
+            "-c",
+            "model_reasoning_effort=high",
+            "resume",
+            PLACEHOLDER,
+        ];
+        assert!(!names("codex", &effort), "an effort alone");
+        // The app's shell line, as recorded and after a restart selected one.
+        let line = |selection: &str| {
+            format!("exec claude --dangerously-skip-permissions{selection} --resume {PLACEHOLDER}")
+        };
+        assert!(!names("claude", &["/bin/zsh", "-lc", &line("")]));
+        let selected = line(" --model 'opus[1m]' --effort low");
+        assert!(names("claude", &["/bin/zsh", "-lc", &selected]));
+        assert!(!names(
+            "claude",
+            &["/bin/zsh", "-lc", &line(" --effort low")]
+        ));
+        // Nor does a command that resumes no conversation.
+        assert!(!names("claude", &["claude", "--model", "opus"]));
     }
 
     #[test]

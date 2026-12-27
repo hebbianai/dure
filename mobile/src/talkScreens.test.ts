@@ -35,6 +35,7 @@ import { startApp } from "./app";
 import { t } from "./i18n";
 import { keptDraft } from "./personalKept";
 import type { PushActivation } from "./pushActivation";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const HUB = { id: "hub-1", box_label: "Laptop", endpoint: "a:0", relay_offered: true };
 const AGENT = "prn-agent";
@@ -277,13 +278,9 @@ describe("a conversation with an agent, from home to the answer", () => {
 				expect.objectContaining({ session: expect.objectContaining({ session_id: "replacement" }) }));
 		});
 
-		it("polls only while a wait is present and the app is visible", async () => {
-			const kept = await opened(session, false);
+		it("reads the listing at Work's pace while it is open and the app is visible", async () => {
+			await opened(session, false);
 			const before = reads();
-			await vi.advanceTimersByTimeAsync(2_000);
-			expect(reads()).toBe(before);
-			Object.assign(kept.messages[0], { notDelivered: waiting });
-			kept.notify!("changed");
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(reads()).toBe(before + 1);
 			window.dispatchEvent(new Event("pagehide"));
@@ -292,11 +289,18 @@ describe("a conversation with an agent, from home to the answer", () => {
 			window.dispatchEvent(new Event("pageshow"));
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(reads()).toBe(before + 2);
-			Object.assign(kept.messages[0], { notDelivered: [] });
-			kept.notify!("changed");
-			await vi.advanceTimersByTimeAsync(4_000);
-			expect(button()).toBeNull();
-			expect(reads()).toBe(before + 2);
+			root.querySelector<HTMLButtonElement>(".talk .list-back, .session__header .list-back")!.click();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(root.querySelector(".workspace--drawer")).not.toBeNull();
+		});
+
+		it("shows what its agent asks next, though it was opened at rest with the person's message newest (#4290)", async () => {
+			const kept = await opened(session, false);
+			expect(root.querySelector(".talk .talk__asks button")).toBeNull();
+			await vi.advanceTimersByTimeAsync(10_000);
+			kept.session = { ...session, presentation: { ...session.presentation, displayState: "blocked" } };
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.querySelector(".talk .talk__asks button")).not.toBeNull();
 		});
 
 		it.each(["blocked", "input"])("refreshes the %s card without a waiting message until the card goes", async (displayState) => {
@@ -313,7 +317,6 @@ describe("a conversation with an agent, from home to the answer", () => {
 			kept.session = session;
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(card()).toBeNull();
-			await vi.advanceTimersByTimeAsync(4_000);
 			expect(reads()).toBe(before + 1);
 		});
 	});
@@ -510,10 +513,13 @@ describe("an alert about what an agent asks", () => {
 	afterEach(() => {
 		dispose?.();
 		dispose = undefined;
+		vi.useRealTimers();
 		root.remove();
 	});
 
 	it("opens on the approval above the box, answers it there, and the card goes once the computer took it", async () => {
+		// The test moves the clock; `vi.waitFor` moves it too as it looks again.
+		vi.useFakeTimers();
 		const kept = await started(agent("blocked", { approval }));
 		tap(kept);
 		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
@@ -521,7 +527,8 @@ describe("an alert about what an agent asks", () => {
 		expect(asked()?.textContent).toContain("cargo test -p dure");
 		expect(attached()).toBe(false);
 
-		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
+		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+		expect(button(t("home.needsYou.approve"))?.disabled).toBe(false);
 		kept.session = agent("working");
 		button(t("home.needsYou.approve"))?.click();
 		await vi.waitFor(() =>
@@ -531,6 +538,28 @@ describe("an alert about what an agent asks", () => {
 		await vi.waitFor(() => expect(asked()?.hidden).toBe(true));
 		expect(asked()?.children).toHaveLength(0);
 		expect(root.querySelector(".talk")).not.toBeNull();
+	});
+
+	it("keeps the answers of an approval off while one is on its way, however long that takes (#4341)", async () => {
+		vi.useFakeTimers();
+		const kept = await started(agent("input"));
+		tap(kept);
+		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
+		kept.session = agent("blocked", { approval });
+		await vi.advanceTimersByTimeAsync(4 * NEW_CARD_HOLD_MS);
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
+
+		// The person has yet to look at the phone.
+		biometric.authenticate.mockImplementationOnce(() => new Promise(() => {}));
+		button(t("home.needsYou.approve"))?.click();
+		await vi.waitFor(() => expect(biometric.authenticate).toHaveBeenCalledTimes(1));
+		for (let passed = 0; passed < 4 * NEW_CARD_HOLD_MS; passed += 50) {
+			await vi.advanceTimersByTimeAsync(50);
+			for (const choice of ["approve", "deny"] as const) {
+				expect(button(t(`home.needsYou.${choice}`))?.disabled, `${choice} after ${passed} ms`).toBe(true);
+			}
+		}
+		expect(kept.approved).toEqual([]);
 	});
 
 	it("leads an approval the phone can't answer to the terminal, from its conversation", async () => {

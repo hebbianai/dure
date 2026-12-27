@@ -1316,7 +1316,7 @@ impl LocalSessions {
         layout: &mut SidebarLayout,
         sessions: &[SessionDescriptor],
         chats: &[ChatAgent],
-        resting: &HashMap<SessionKey, u64>,
+        resting: &HashMap<SessionKey, crate::watched_rows::Rest>,
     ) -> Option<SidebarLayout> {
         let sessions = sessions
             .iter()
@@ -1412,6 +1412,7 @@ impl CatalogSource for LocalSessions {
                 held_hosts: true,
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
+                now_unix_ms: None,
                 layout: layout.to_catalog_layout(),
                 // Every host takes a grant (#660 S3). With no service to use,
                 // the registration answers `not_configured`.
@@ -1717,7 +1718,7 @@ mod tests {
             backend_profile_id: "local".into(),
             provider_id: "claude".into(),
             name: name.map(str::to_string),
-            resting_since_ms: None,
+            rest: None,
         }
     }
 
@@ -1861,7 +1862,14 @@ mod tests {
                 workspace_id: session.workspace_id,
             };
             crate::watched_rows::Recovery {
-                resting_sessions: [(key, 7)].into(),
+                resting_sessions: [(
+                    key,
+                    crate::watched_rows::Rest {
+                        since_ms: 7,
+                        after_failure: false,
+                    },
+                )]
+                .into(),
                 ..Default::default()
             }
         }

@@ -1061,11 +1061,11 @@ where
         launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     ) -> Self {
         Self {
+            sign_ins: ProviderSignIns::at_startup(&home),
             home,
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
-            sign_ins: ProviderSignIns::default(),
         }
     }
 

@@ -29,6 +29,22 @@ export function compactDurationIn(language: string, parts: readonly DurationPart
 	return said.map(([value, unit]) => unitIn(language, unit).format(value)).join(" ");
 }
 
+/** The Chat turn footer, including seconds below an hour. */
+export function workedDurationIn(language: string, ms: number): string {
+	const totalSeconds = Math.round(ms / 1000);
+	if (totalSeconds < 60) return compactDurationIn(language, [[totalSeconds, "second"]]);
+	const minutes = Math.floor(totalSeconds / 60);
+	if (minutes < 60) return compactDurationIn(language, [[minutes, "minute"], [totalSeconds % 60, "second"]]);
+	return compactDurationIn(language, [[Math.floor(minutes / 60), "hour"], [minutes % 60, "minute"]]);
+}
+
+/** Work's running time on both screens, in whole minutes. */
+export function workedForIn(language: string, sinceMs: number | undefined, nowMs: number): string {
+	const ms = sinceMs === undefined ? 0 : nowMs - sinceMs;
+	if (ms < 60_000) return "";
+	return ms < 3_600_000 ? compactDurationIn(language, [[Math.floor(ms / 60_000), "minute"]]) : workedDurationIn(language, ms);
+}
+
 const RAW_UNITS: Readonly<Record<string, DurationUnit>> = { d: "day", h: "hour", m: "minute", s: "second" };
 
 /** The raw form a computer keeps or sends ("1d 2h", "45m"), in `language`.

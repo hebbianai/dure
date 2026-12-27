@@ -367,7 +367,10 @@ pub(crate) async fn decide(
         }
         Relayed::Outcome(ClientLinkRelayOutcomeV1::NotHere) => not_delivered().await,
         Relayed::Unsupported => Decision::Settle(ClientOutboxOutcomeV1::Unsupported),
-        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed => wait(now + RECHECK),
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed => Decision::Untaken {
+            recipient: Some(lane.clone()),
+            until: now + RECHECK,
+        },
     };
     drop(open);
     decided

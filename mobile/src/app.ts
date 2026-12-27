@@ -55,13 +55,12 @@ import { NEW_CAPABILITY } from "./newAgent";
 import type { PersonalTalk } from "./personalCommands";
 import {
   accountHub,
-  accountName,
-  choiceId,
-  outcomeNotice,
+  accountPress,
   refusalText,
   retryKeepsPress,
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
+import type { SessionAccountChoice } from "./sessionAccountWire";
 import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
 import { type RemovableAgent, type RemoveConfirmState, createAgentRemover, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
@@ -223,7 +222,7 @@ interface AccountSheet {
    * happened sends the same name, so the computer reaches the switch already
    * running rather than restarting the session a second time.
    */
-  readonly press?: { readonly accountId: string | null; readonly actionId: string; readonly keep: boolean };
+  readonly press?: { readonly key: string; readonly actionId: string; readonly keep: boolean };
 }
 
 /** The info sheet a row menu opened. See `State.rowInfo`. */
@@ -822,7 +821,7 @@ export function startApp(root: HTMLElement): () => void {
   const openFromTalk = (source: UnifiedSource, intent?: "terminal") =>
     actionsOpenSession(source, intent, state.screen.kind === "talk" && !opensChatOnly(source.session) ? state.screen : undefined);
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    place: (id) => home.reach().find((place) => place.id === id), syncListing: () => sessionCensus.sync(),
+    place: (id) => home.reach().find((place) => place.id === id),
     write: async (id, agentId, target) => {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
       const talk = await home.openWith(id, agentId, target);
@@ -833,7 +832,7 @@ export function startApp(root: HTMLElement): () => void {
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
-      open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
+      open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -877,7 +876,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -2197,6 +2196,7 @@ export function startApp(root: HTMLElement): () => void {
               ? { ...sheet, stage: { ...sheet.stage, confirm: choice } }
               : sheet),
         cancelConfirm,
+        cancelSwitch: (choice) => void switchSessionAccount(open.sessionId, choice),
         confirm: () => void switchSessionAccount(open.sessionId),
       },
     );
@@ -2230,25 +2230,25 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /**
-   * Send the confirmed switch and draw the computer's answer.
+   * Send the confirmed switch, or the press that takes a waiting one back, and draw the computer's answer.
    *
    * The press is named and stored before it is sent. A lost answer leaves the
    * list as it was with the error said, and pressing the same account again
    * reaches the computer under the same name.
    */
-  async function switchSessionAccount(sessionId: string): Promise<void> {
+  async function switchSessionAccount(sessionId: string, pressed?: SessionAccountChoice): Promise<void> {
     const sheet = state.accountSheet;
-    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !sheet.stage.confirm) return;
-    const target = sheet.stage.confirm;
-    const accountId = choiceId(target);
-    const actionId = sheet.press?.keep === true && sheet.press.accountId === accountId
+    const target = pressed ?? (sheet?.stage.kind === "ready" ? sheet.stage.confirm : undefined);
+    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !target) return;
+    const { accountId, key, notice } = accountPress(sheet.stage.accounts, target);
+    const actionId = sheet.press?.keep === true && sheet.press.key === key
       ? sheet.press.actionId
       : newActionId();
     const accounts = sheet.stage.accounts;
     setState({
       accountSheet: {
         ...sheet,
-        press: { accountId, actionId, keep: true },
+        press: { key, actionId, keep: true },
         stage: { kind: "ready", accounts, switching: target },
       },
     });
@@ -2256,11 +2256,11 @@ export function startApp(root: HTMLElement): () => void {
       const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sessionId, actionId, accountId);
       updateAccountSheet(sessionId, (current) => ({
         ...current,
-        press: { accountId, actionId, keep: retryKeepsPress(answer) },
+        press: { key, actionId, keep: retryKeepsPress(answer) },
         stage: {
           kind: "ready",
           accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
-          notice: outcomeNotice(answer, accountName(target)),
+          notice: notice(answer),
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
@@ -2393,7 +2393,7 @@ export function startApp(root: HTMLElement): () => void {
           if (opening) queueMicrotask(() => view.querySelector<HTMLInputElement>(".work-search__input")?.focus());
         },
         typed: (workSearch) => writeState({ workSearch }),
-        refresh: () => void census(),
+        refresh: () => void census(), finishAt: sessionCensus.finishAt,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,

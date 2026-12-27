@@ -47,6 +47,7 @@ import {
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { failedStep } from "./failedStart";
+import { givingMessage, keptNote, startSettled } from "./startOutcome";
 import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
@@ -357,7 +358,7 @@ async function folderAnswered(
 			tellWaits(waits);
 			if (waits) started = 0;
 			// Answered: the agent is starting, until the start says how it went.
-			else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
+			else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry" || givingMessage(receipt)) {
 				started ||= Date.now();
 				if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
 			} else return latest;
@@ -409,6 +410,26 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 	return client.start(attempt.prepared.body, route);
 }
 
+/** Why a backend opens no conversation with an agent it no longer has. */
+const AGENT_REMOVED: ReadonlySet<string> = new Set([
+	"hosting.agent_unknown",
+	"hosting.server_agent_unknown",
+]);
+
+/** The folder a start works in. The backend names none once its project was
+ * taken out of Dure: it is then the folder that New asked for. */
+function placeOf(
+	answered: unknown,
+	asked: PreparedNewAgent["body"]["place"],
+): string | undefined {
+	if (answered === null) return asked.kind === "folder" ? asked.path : undefined;
+	const place = asRecord(answered);
+	return typeof place?.path === "string" &&
+		(place.kind === "project" || place.kind === "no_project")
+		? place.path
+		: undefined;
+}
+
 async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
@@ -418,8 +439,8 @@ async function completeStart(
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
 	const login = parseAgentExecutionProfileV1(planned?.executionProfile);
-	const conversation = asRecord(call.result.conversation);
-	const place = asRecord(call.result.place);
+	const note = keptNote(call.result);
+	const place = placeOf(call.result.place, start.body.place);
 	const recovery = asRecord(receipt?.recovery);
 	const lifecycle =
 		recovery &&
@@ -446,7 +467,7 @@ async function completeStart(
 	) {
 		throw invalidRunReceipt();
 	}
-	if (lifecycle.state !== "succeeded") {
+	if (!startSettled(call.result)) {
 		const details = {
 			idempotencyKey: request.requestId,
 			operationId: receipt.operationId,
@@ -468,20 +489,17 @@ async function completeStart(
 			details,
 		);
 	}
-	if (
-		typeof conversation?.conversation !== "string" ||
-		!conversation.conversation ||
-		!Number.isSafeInteger(conversation.seq) ||
-		Number(conversation.seq) < 1 ||
-		typeof place?.path !== "string" ||
-		(place.kind !== "project" && place.kind !== "no_project")
-	)
-		throw invalidRunReceipt();
+	if (!note || place === undefined) throw invalidRunReceipt();
 	const opened = await directConversations().openWith(
 		start.route.profileId,
 		plan.agentId,
 	);
-	if ("refused" in opened || opened.conversation !== conversation.conversation)
+	// An agent removed since leaves its conversation, with the message in it.
+	if (
+		"refused" in opened
+			? !AGENT_REMOVED.has(opened.refused.reason)
+			: opened.conversation !== note.conversation
+	)
 		throw new Error(t("work.conversation.reading"));
 	// The main window joins this receipt and the conversation feed. Never
 	// hold a successful start open for a second read of the running agent.
@@ -498,11 +516,11 @@ async function completeStart(
 			) } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
-		conversation: conversation.conversation,
-		seq: Number(conversation.seq),
+		conversation: note.conversation,
+		seq: note.seq,
 		place: request.cloud
 			? cloudProvider(request.provider)?.name ?? request.provider
-			: place.path,
+			: place,
 	};
 }
 
