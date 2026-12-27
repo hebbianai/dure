@@ -59,15 +59,18 @@ export function useWorkFailedTurnSwitch(
 		decision?.kind === "handoff"
 			? accounts.find(({ id }) => id === decision.targetCredentialId)
 			: undefined;
-	// A press that didn't move it leaves the choice to the account menu, which
-	// also signs an account in.
-	const offered = switcher && !switcher.disabled && !pending && !failed && !confirmation && !recoveryAnswers(observed);
+	// A press that failed for a passing reason can be made again, beside the
+	// account menu. After any other, the menu alone, which also signs an
+	// account in.
+	const again = answer?.kind === "failed" && answer.passes === true;
+	const offered = switcher && !switcher.disabled && !pending && (!failed || again) && !confirmation && !recoveryAnswers(observed);
 	return {
 		recovery: {
 			...(offered && target && {
 				switchAccount: {
 					targetName: accountChoiceLabel(target),
 					run: () => switcher.onSwitch(target.id),
+					...(again && { again }),
 				},
 			}),
 			...(transitioning && { answered: true }),

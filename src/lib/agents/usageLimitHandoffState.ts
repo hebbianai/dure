@@ -1,4 +1,4 @@
-import { switchAsksFirst } from "@/lib/agents/accountSwitchFailure";
+import { switchAsksFirst, switchFailurePasses } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 
 type HandoffResult =
@@ -8,7 +8,8 @@ type HandoffResult =
 	| { readonly kind: "completed"; readonly continues: boolean }
 	/** It waits for the agent's rest (#3902); the agent's runtime owns it. */
 	| { readonly kind: "waits" }
-	| { readonly kind: "failed"; readonly error: string };
+	/** `passes`: the same move may work a moment later. */
+	| { readonly kind: "failed"; readonly error: string; readonly passes?: true };
 
 interface HandoffAttempt {
 	readonly agentId: string;
@@ -108,6 +109,7 @@ export const usageLimitHandoffState = {
 				this.settle(attempt, {
 					kind: "failed",
 					error: error instanceof Error ? error.message : String(error),
+					...(switchFailurePasses(error) && { passes: true }),
 				});
 			throw error;
 		}

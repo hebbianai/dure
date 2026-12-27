@@ -21,7 +21,10 @@ import {
 	DureAgentRuntimeChangeRefusal,
 	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	DureBackendRequestError,
+	dureBackendRefusedForGood,
+} from "@/lib/ipc/dureBackend";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
@@ -175,6 +178,31 @@ export function isSwitchUnconfirmed(failure: unknown): boolean {
  * says which, and it is never shown as failed or asked again (#2662). */
 export function isSwitchNotFailed(failure: unknown): boolean {
 	return isSwitchUnderWay(failure) || isSwitchUnconfirmed(failure);
+}
+
+/** Whether the same switch may work a moment later by itself: the agent or
+ * its backend was busy, didn't answer in time or is still coming back. A login
+ * that can't be used is not that, though the person may fix it. */
+export function switchFailurePasses(failure: unknown): boolean {
+	return (
+		isSwitchRecovering(failure) ||
+		(switchMayWorkAgain(failure) &&
+			!/^account_switch_(target|current)_/.test(failureCode(failure) ?? ""))
+	);
+}
+
+/** Whether another press of the same switch may get past its failure, also
+ * once the person fixed what it names. The backend judges its own refusals;
+ * a switch that didn't fail needs no other press. */
+export function switchMayWorkAgain(failure: unknown): boolean {
+	if (isSwitchNotFailed(failure)) return false;
+	return !dureBackendRefusedForGood(
+		failure instanceof AccountSwitchFailure
+			? failure.refusal
+			: failure instanceof DureAgentRuntimeSourceActiveError
+				? failure.requestError
+				: failure,
+	);
 }
 
 function failureCode(failure: unknown): string | undefined {

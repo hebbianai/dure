@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -308,10 +309,33 @@ it("offers the same press again after its person answered no to a busy agent's q
 	expect(usageLimitHandoffState.read("chatty", 1_008)?.result.kind).toBe("failed");
 });
 
+it("keeps the same press beside the account menu after a reason that may pass", async () => {
+	calls.move.mockRejectedValueOnce(new DureBackendRequestError("backend_transport_timeout", "The server took too long", { kind: "operation", disposition: "retry_same" }));
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 10_085);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(screen.getByText("The server took too long")).toBeTruthy();
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([toSpare, t("agents.chat.recovery.chooseAccount")]);
+	calls.move.mockReturnValue(new Promise(() => {}));
+	await press(toSpare);
+	expect(calls.move).toHaveBeenCalledTimes(2);
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+});
+
+it("leaves the menu alone after the new account itself can't be used", async () => {
+	calls.move.mockRejectedValue(new AccountSwitchFailure("account_switch_target_signed_out", "Spare is signed out.", new DureBackendRequestError("x", "x", { kind: "operation", disposition: "retry_same" })));
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 10_086);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("agents.chat.recovery.chooseAccount")]);
+});
+
 it("drops an old press's reason once the account menu's switch answered the failure", async () => {
 	calls.move.mockRejectedValueOnce(new Error("the new account's folder is locked"));
 	anotherAccount();
-	failed("usage_limit", {}, agent, true, 1_009);
+	failed("usage_limit", {}, agent, true, 11_009);
 	await screen.findByRole("button", { name: toSpare });
 	await press(toSpare);
 	expect(screen.getByText("the new account's folder is locked")).toBeTruthy();
@@ -331,8 +355,8 @@ it("leaves the account to the backend while its own recovery answers the failure
 	anotherAccount();
 	const fixture = chatComposerSessionFixture("claude");
 	const recovery = { attemptId: "attempt-1", failureItemId: "failed-1", target: null, stopped: null, turnState: "uncertain", createdAtMs: 1 };
-	const latestFailure = { itemId: "failed-1", createdAtMs: 1_010, reason: "usage_limit", userInput: "Review the login" };
-	failed("usage_limit", { page: { ...fixture.page, latestFailure, recovery } as never }, agent, true, 1_010);
+	const latestFailure = { itemId: "failed-1", createdAtMs: 11_010, reason: "usage_limit", userInput: "Review the login" };
+	failed("usage_limit", { page: { ...fixture.page, latestFailure, recovery } as never }, agent, true, 11_010);
 	await act(async () => {});
 	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("agents.chat.recovery.chooseAccount")]);
 });

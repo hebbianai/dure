@@ -9,8 +9,8 @@ import type {
 	RecoveryObservation,
 } from "@/lib/agents/accountRecoveryContract";
 import {
-	AccountSwitchFailure,
 	isSwitchNotFailed,
+	switchMayWorkAgain,
 } from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -18,7 +18,6 @@ import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import type { UsageLimitHandoffDecision } from "@/lib/agents/usageLimitHandoffPolicy";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
-import { dureBackendRefusedForGood } from "@/lib/ipc/dureBackend";
 import type { Provider } from "@/types";
 
 /** Why recovery kept the conversation on its account, as the handoff's error
@@ -185,16 +184,9 @@ export function useUsageLimitHandoff({
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
 				failed: !isSwitchNotFailed(error),
-				// A worded refusal of the new login is the backend's to judge. A
-				// switch under way finishes by itself, and one Dure couldn't learn
-				// of in time may have gone ahead: nothing to press again.
-				final:
-					isSwitchNotFailed(error) ||
-					dureBackendRefusedForGood(
-						error instanceof AccountSwitchFailure && error.refusal
-							? error.refusal
-							: error,
-					),
+				// A switch under way finishes by itself, and one Dure couldn't
+				// learn of in time may have gone ahead: nothing to press again.
+				final: !switchMayWorkAgain(error),
 			});
 			throw error;
 		}
