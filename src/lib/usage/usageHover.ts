@@ -9,7 +9,7 @@ import type {
  * form, so that hover and click never say different things. */
 export interface UsageHover {
 	/** The provider and, where Dure knows it, the account. */
-	heading: string;
+	heading: string[];
 	groups: HoverFactGroup[];
 	/** What a screen reader says: one short sentence for each limit. */
 	spoken: string[];
@@ -48,7 +48,7 @@ export function usageHover(
 	provider: string,
 	account: string | undefined,
 ): UsageHover {
-	const heading = account ? `${provider} · ${account}` : provider;
+	const heading = account ? [provider, account] : [provider];
 	// Without a limit, the popover's first notice says why there is none.
 	const [note] = notices;
 	if (limits.length === 0) {

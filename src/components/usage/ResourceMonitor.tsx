@@ -102,7 +102,7 @@ export function ResourceMonitor() {
 		<AgentCleanupDiagnostics
 			title={
 				<HoverFacts
-					heading={t("usage.cleanup.title")}
+					heading={[t("usage.cleanup.title")]}
 					groups={[{ facts }]}
 				/>
 			}

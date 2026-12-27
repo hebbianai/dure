@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { HoverFact, HoverFactGroup } from "@/lib/ui/hoverFacts";
 import { cn } from "@/lib/utils";
 
@@ -10,8 +11,9 @@ export function HoverFacts({
 	heading,
 	groups,
 }: {
-	/** One quiet line on top: what the facts are about. */
-	heading?: string;
+	/** One quiet line on top: what the facts are about. A part that does not
+	 * fit beside the one before it starts its own line. */
+	heading?: readonly string[];
 	groups: readonly HoverFactGroup[];
 }) {
 	return (
@@ -24,7 +26,12 @@ export function HoverFacts({
 					data-slot="hover-facts-heading"
 					className="col-span-3 text-meta text-primary-foreground/70"
 				>
-					{heading}
+					{heading.map((part, at) => (
+						<Fragment key={part}>
+							{at > 0 && " · "}
+							<span className="inline-block max-w-full">{part}</span>
+						</Fragment>
+					))}
 				</span>
 			)}
 			{groups.map(({ name, facts }, at) => (

@@ -58,7 +58,7 @@ describe("the usage ring's hover", () => {
 			fiveHour: { usedPercent: 51.4, resetsAt: NOW + 2 * HOUR + 27 * 60 },
 			weekly: { usedPercent: 43, resetsAt: NOW + 3 * DAY + HOUR },
 		});
-		expect(heading).toBe("Provider");
+		expect(heading).toEqual(["Provider"]);
 		expect(groups).toEqual([
 			{
 				name: undefined,
@@ -72,7 +72,7 @@ describe("the usage ring's hover", () => {
 					},
 					{
 						id: "claude-weekly",
-						label: "Weekly · All models",
+						label: "Weekly · all models",
 						detail: "in 3 days",
 						value: "43% used",
 						share: { pct: 43, reached: false },
@@ -108,7 +108,7 @@ describe("the usage ring's hover", () => {
 			{ antigravityLogins: [login] },
 			{ id: "acc", name: "work" },
 		);
-		expect(heading).toBe("Provider · work");
+		expect(heading).toEqual(["Provider", "work"]);
 		expect(
 			groups.map(({ name, facts }) => [
 				name,
@@ -191,7 +191,7 @@ describe("the usage ring's hover", () => {
 		expect(groups).toHaveLength(1);
 		expect(groups[0].name).toBeUndefined();
 		expect(groups[0].facts.map(({ label }) => label)).toEqual([
-			"Weekly · All models",
+			"Weekly · all models",
 			"Weekly · Fable",
 		]);
 	});
@@ -201,9 +201,13 @@ describe("the usage ring's hover", () => {
 			weekly: { usedPercent: 10, resetsAt: NOW + DAY },
 			resetWindows: [{ kind: "fiveHour", resetAt: NOW - HOUR }],
 		});
-		const row = groups[0].facts.find(({ label }) => label === "5-hour limit");
+		expect(groups[0].facts.map(({ label }) => label)).toEqual([
+			"5-hour limit",
+			"Weekly · all models",
+		]);
+		const [row] = groups[0].facts;
 		expect(row).toBeDefined();
-		expect(row?.detail).toMatch(/^Reset /);
+		expect(row?.detail).toMatch(/^Reset at /);
 		expect(row).not.toHaveProperty("value");
 		expect(row).not.toHaveProperty("share");
 	});

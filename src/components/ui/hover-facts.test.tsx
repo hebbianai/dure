@@ -8,7 +8,7 @@ afterEach(cleanup);
 it("puts a group's name over its rows and marks a share that is used up", () => {
 	const { container } = render(
 		<HoverFacts
-			heading="Provider · work"
+			heading={["Provider", "work"]}
 			groups={[
 				{
 					name: "Group",

@@ -92,7 +92,7 @@ export const usage: Record<string, string> = {
 	"usage.window.fiveHour": "5 horas",
 	"usage.window.weekly": "Semanal",
 	"usage.window.monthly": "Mensal",
-	"usage.window.weeklyAllModels": "Semanal · Todos os modelos",
+	"usage.window.weeklyAllModels": "Semanal · todos os modelos",
 	"usage.credits.remaining": "Créditos do espaço de trabalho: {balance}",
 	"usage.credits.unlimited": "Créditos do espaço de trabalho ilimitados",
 	"usage.credits.unavailable": "Créditos do espaço de trabalho indisponíveis",

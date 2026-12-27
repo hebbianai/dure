@@ -289,17 +289,19 @@ function weekdayResetLabel(
 }
 
 /** The check's windows that reset since its last reading, beside the
- * general rows still read currently: what each is and when it reset. */
+ * general rows still read currently, that `shown` keeps: what each is and
+ * when it reset. */
 function claudeResetRows(
 	facts: ClaudeFacts,
 	nowSec: number,
 	language: Lang,
+	shown: (reset: ResetWindow) => boolean,
 ): UsageLimitRow[] {
 	const { usage } = facts;
 	return shownResetWindows(facts.resetWindows, {
 		fiveHour: usage.usedPercent != null,
 		weekly: usage.usedPercentWeekly != null,
-	}).map((reset) => {
+	}).filter(shown).map((reset) => {
 		const view = resetWindowView(reset, nowSec, language);
 		return limitRow({
 			id: `claude-reset-${reset.id}`,
@@ -317,15 +319,20 @@ function claudeLimits(
 	language: Lang,
 ): UsageLimitRow[] {
 	const { usage } = facts;
+	const resets = (shown: (reset: ResetWindow) => boolean) =>
+		claudeResetRows(facts, nowSec, language, shown);
+	// A window keeps its place once it reset: five hours, the week, the models.
 	return [
+		...resets(({ general, window }) => general && window === "5h"),
 		...generalLimitRows(
 			"claude",
 			usage,
 			nowSec,
 			weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
 		),
+		...resets(({ general, window }) => general && window !== "5h"),
 		...separateLimitRows(facts.separateMeters, t("usage.limit.another")),
-		...claudeResetRows(facts, nowSec, language),
+		...resets(({ general }) => !general),
 	];
 }
 

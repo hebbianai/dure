@@ -9,7 +9,7 @@ import { pressKey, pressPointer } from "@/test/keyboardFocus";
 import { hoverHint } from "@/test/tooltip";
 
 const hover: UsageHover = {
-	heading: "Codex · work",
+	heading: ["Codex", "work"],
 	groups: [
 		{
 			facts: [
