@@ -15,11 +15,12 @@ use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::decision::{Decision, MAX_DECISIONS};
 use dure_team::home::{HomeChange, act, outgoing};
 use dure_team::host::{
-    Among, AskTo, Caller, Command, Host, IdSource, MAX_OPEN_ASKS, Refusal, Reply, Served,
-    serve_command, serve_held_command,
+    Among, AskTo, Caller, Change, Command, Host, HostFacts, IdSource, MAX_OPEN_ASKS, Refusal,
+    Reply, Served, serve_command, serve_held_command,
 };
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
+use super::replies::automatic_reply_to;
 use super::{Decided, Home, Opened, PersonalError, Who, local_caller, refused_as_unavailable};
 
 /// How many of an agent's messages after the person last wrote to it answer
@@ -42,9 +43,115 @@ pub(crate) struct Said {
     pub(crate) text: String,
     pub(crate) attachments: Vec<AttachmentId>,
     pub(crate) ask: Option<Question>,
+    /// The agent's own message whose files these replace (#4573).
+    pub(crate) replaces: Option<u64>,
     /// Asked by `dure secret run` through this backend, which will hold the
     /// value: only that way may a message ask for a secret.
     pub(crate) held: bool,
+}
+
+/// Where what an agent said to its person stands.
+#[derive(Clone, Debug)]
+pub(crate) struct Placed {
+    pub(crate) conversation: ResourceId,
+    pub(crate) seq: u64,
+    pub(crate) answers_the_person: bool,
+    pub(crate) versions: Versions,
+}
+
+/// What a message is to the files the agent sent its person before (#4573).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Versions {
+    /// The message it replaces: the newest version of the one the agent named.
+    pub(crate) replaced: Option<u64>,
+    /// Without one: a file it sent there before under the name of one of
+    /// these.
+    pub(crate) same_name: Option<SameName>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SameName {
+    pub(crate) seq: u64,
+    pub(crate) name: String,
+}
+
+impl Placed {
+    /// Of `message`, which its agent posts now. It answers the person when
+    /// they wrote shortly before it. A newer version does when they wrote
+    /// after the version it replaces: they have not heard of theirs yet.
+    fn of(facts: &dyn HostFacts, person: &PrincipalId, message: &Message) -> Self {
+        let conversation = &message.conversation;
+        let replaced = message.replaces.map(|it| it.seq);
+        let answers_the_person = match replaced {
+            Some(replaced) => facts
+                .last_by(conversation, person)
+                .is_some_and(|wrote| wrote > replaced),
+            None => facts
+                .messages(
+                    conversation,
+                    Among::All,
+                    Range::Before(message.seq),
+                    ANSWERING,
+                )
+                .iter()
+                .any(|message| message.author == *person),
+        };
+        let same_name = if replaced.is_none() && message.ask.is_none() {
+            message
+                .attachments
+                .iter()
+                .find_map(|file| same_name(facts, message, &file.name))
+        } else {
+            None
+        };
+        Self {
+            conversation: conversation.clone(),
+            seq: message.seq,
+            answers_the_person,
+            versions: Versions {
+                replaced,
+                same_name,
+            },
+        }
+    }
+}
+
+/// The newest message before `message` with a file of its author's called
+/// `name`, where a newer version may replace it.
+fn same_name(facts: &dyn HostFacts, message: &Message, name: &str) -> Option<SameName> {
+    let place = &message.conversation;
+    let mut before = message.seq;
+    loop {
+        before = facts.file_sent_before(place, &message.author, name, before)?;
+        let sent = facts.message(place, before)?;
+        if sent.ask.is_none() && !is_response(&sent) {
+            return Some(SameName {
+                seq: before,
+                name: name.to_string(),
+            });
+        }
+    }
+}
+
+/// Whether `message` is an agent's final response, which this backend sent.
+/// A file sent again never replaces one: its words are the answer.
+fn is_response(message: &Message) -> bool {
+    automatic_reply_to(&message.client_id).is_some()
+}
+
+/// The message of a post that was served, from its changes or, sent again,
+/// from what is kept.
+fn posted(
+    facts: &dyn HostFacts,
+    changes: &[Change],
+    conversation: &ResourceId,
+    seq: u64,
+) -> Option<Message> {
+    let appended = changes.iter().find_map(|change| match change {
+        Change::AppendMessage(message) if message.seq == seq => Some((**message).clone()),
+        _ => None,
+    });
+    appended.or_else(|| facts.message(conversation, seq))
 }
 
 impl Opened {
@@ -117,10 +224,10 @@ impl Opened {
 
     /// Keeps what `agent` says to the person, as a message of the agent's in
     /// their direct conversation, opened first if it must be: where it
-    /// stands (the conversation and its number) and whether it answers the
-    /// person. Sent again under the same `client_id`, it is kept once. What
-    /// looks like a secret is taken out before it is written, as of every
-    /// agent's post. Its files are ones the agent uploaded for its person:
+    /// stands, whether it answers the person, and what it is to the files
+    /// sent before ([`Placed`]). Sent again under the same `client_id`, it is
+    /// kept once. What looks like a secret is taken out before it is
+    /// written, as of every agent's post. Its files are ones the agent uploaded for its person:
     /// the rules let a message carry only its author's own. What it asks,
     /// the host's rules check.
     ///
@@ -135,7 +242,7 @@ impl Opened {
         name: String,
         said: Said,
         client_id: ClientId,
-    ) -> Result<Decided<(ResourceId, u64, bool)>, PersonalError> {
+    ) -> Result<Decided<Placed>, PersonalError> {
         match self
             .try_say_existing(home, &agent, &name, &said, &client_id)
             .await?
@@ -164,7 +271,7 @@ impl Opened {
         name: &str,
         said: &Said,
         client_id: &ClientId,
-    ) -> Result<Decided<Option<(ResourceId, u64, bool)>>, PersonalError> {
+    ) -> Result<Decided<Option<Placed>>, PersonalError> {
         let (organization, person, home, agent, name, said, client_id) = (
             self.organization.clone(),
             self.person.clone(),
@@ -218,6 +325,7 @@ impl Opened {
                     client_id,
                     ask: said.ask.map(Box::new),
                     answers: None,
+                    replaces: said.replaces,
                     signed: None,
                 };
                 let post = match outgoing(&post) {
@@ -229,14 +337,12 @@ impl Opened {
                     answer,
                     changes,
                     effects,
-                } = serve_post(host, ids, &caller, &post, held);
+                } = serve_sent(host, ids, &caller, &post, held);
                 match answer {
                     Ok(Reply::Posted { seq, .. }) => {
-                        let answers = host
-                            .facts
-                            .messages(&conversation, Among::All, Range::Before(seq), ANSWERING)
-                            .iter()
-                            .any(|message| message.author == person);
+                        let placed = posted(host.facts, &changes, &conversation, seq)
+                            .map(|message| Placed::of(host.facts, &person, &message))
+                            .ok_or(Reply::Done);
                         let keep = if records.name(&agent).as_deref() != Some(name.as_str()) {
                             vec![HomeChange::Named { agent, name }]
                         } else {
@@ -244,7 +350,7 @@ impl Opened {
                         };
                         (
                             Served {
-                                answer: Ok(Ok(Some((conversation, seq, answers)))),
+                                answer: Ok(Ok(Some(placed))),
                                 changes,
                                 effects,
                             },
@@ -254,20 +360,14 @@ impl Opened {
                     // An older DM or unseated agent falls back to `open_with`.
                     Err(Refusal::Denied(_)) => empty(Ok(Ok(None))),
                     Err(refusal) => empty(Err(refusal)),
-                    Ok(other) => empty(Ok(Ok(Some((
-                        conversation,
-                        0,
-                        // Handled below as unexpected reply if ever hit.
-                        !matches!(other, Reply::Done),
-                    ))))),
+                    Ok(other) => empty(Ok(Ok(Some(Err(other))))),
                 }
             })
             .await;
         match served.map_err(PersonalError::Store)? {
-            Ok(Ok(Some((_, 0, _)))) => Err(PersonalError::Unavailable(
-                "the workspace answered an unexpected reply to Post".to_string(),
-            )),
-            Ok(Ok(done)) => Ok(Decided::Done(done)),
+            Ok(Ok(None)) => Ok(Decided::Done(None)),
+            Ok(Ok(Some(Ok(placed)))) => Ok(Decided::Done(Some(placed))),
+            Ok(Ok(Some(Err(other)))) => Err(unexpected(&other)),
             Ok(Err(refusal)) => Ok(Decided::RefusedAtHome(refusal)),
             Err(refusal) => Ok(Decided::Refused(refusal)),
         }
@@ -280,7 +380,7 @@ impl Opened {
         conversation: ResourceId,
         said: Said,
         client_id: ClientId,
-    ) -> Result<Decided<(ResourceId, u64, bool)>, PersonalError> {
+    ) -> Result<Decided<Placed>, PersonalError> {
         let held = said.held;
         let post = Command::Post {
             conversation: conversation.clone(),
@@ -291,6 +391,7 @@ impl Opened {
             client_id,
             ask: said.ask.map(Box::new),
             answers: None,
+            replaces: said.replaces,
             signed: None,
         };
         let post = match outgoing(&post) {
@@ -308,16 +409,11 @@ impl Opened {
                         answer,
                         changes,
                         effects,
-                    } = serve_post(host, ids, caller, &post, held);
+                    } = serve_sent(host, ids, caller, &post, held);
                     let answer = answer.map(|reply| match reply {
-                        Reply::Posted { seq, .. } => {
-                            let answers = host
-                                .facts
-                                .messages(&target, Among::All, Range::Before(seq), ANSWERING)
-                                .iter()
-                                .any(|message| message.author == person);
-                            Ok((target, seq, answers))
-                        }
+                        Reply::Posted { seq, .. } => posted(host.facts, &changes, &target, seq)
+                            .map(|message| Placed::of(host.facts, &person, &message))
+                            .ok_or(Reply::Done),
                         other => Err(other),
                     });
                     Served {
@@ -372,6 +468,7 @@ impl Opened {
             client_id: client_id.clone(),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         };
         let delivery_id = dure_team::id::DeliveryId::new(client_id.as_str())
@@ -552,20 +649,41 @@ impl Opened {
     }
 }
 
-/// An agent's post, as the host serves it: one that asks for a secret only
-/// from this backend, which holds the value ([`Said::held`]).
-fn serve_post(
+/// A command as the host serves it, whichever way it was sent here: a post
+/// that asks for a secret only from this backend, which holds the value
+/// ([`Said::held`]), and none that replaces a final response
+/// ([`is_response`]), which only this backend tells from another message.
+pub(super) fn serve_sent(
     host: &Host<'_>,
     ids: &mut dyn IdSource,
     caller: &Caller,
-    post: &Command,
+    command: &Command,
     held: bool,
 ) -> Served<Reply> {
-    if held {
-        serve_held_command(host, ids, caller, post)
+    let served = if held {
+        serve_held_command(host, ids, caller, command)
     } else {
-        serve_command(host, ids, caller, post)
+        serve_command(host, ids, caller, command)
+    };
+    // Asked last: whoever may not read the message is told nothing of it.
+    if served.answer.is_ok()
+        && let Command::Post {
+            conversation,
+            replaces: Some(replaced),
+            ..
+        } = command
+        && host
+            .facts
+            .message(conversation, *replaced)
+            .is_some_and(|message| is_response(&message))
+    {
+        return Served {
+            answer: Err(Refusal::InvalidReplacement("a_response".into())),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        };
     }
+    served
 }
 
 pub(super) fn unexpected(reply: &Reply) -> PersonalError {

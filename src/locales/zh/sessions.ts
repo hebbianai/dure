@@ -11,7 +11,7 @@ export const sessions: Record<string, string> = {
 	"sessions.actions.openInNewPane": "在新窗格中打开",
 	"sessions.actions.openPaneInDesktop": "在 {desktop} 中打开窗格",
 	"sessions.actions.openWorkingDirectory": "打开工作目录",
-	"sessions.credentials.remoteRuntimeUpdateRequired": "无法确认远程 Hmux runtime 的 reconcile 契约。请更新 runtime 后重试。由于结果不确定，pane 连接将保持在当前 binding。",
+	"sessions.credentials.remoteRuntimeUpdateRequired": "无法确认远程运行时版本。请更新远程服务器上的 Dure 后重试。由于结果不确定，窗格将保持在当前会话。",
 	"sessions.exactResume.conversationPickerLabel": "要恢复的确切对话",
 	"sessions.exactResume.failureReason": "恢复失败原因",
 	"sessions.exactResume.noRecoverableConversations": "在此工作目录中未找到可恢复的对话。",

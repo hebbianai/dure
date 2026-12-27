@@ -21,7 +21,7 @@ import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredRec
 
 import "./talkView.css";
 import { programReport } from "@/lib/agents/programStatus";
-import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
+import { followWorkingMinutes, isCompacting, type LiveTurn, sameTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
@@ -343,8 +343,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		last: boolean,
 		next?: TeamMessage,
 	): { lines: readonly CaptionLine[]; waiting: boolean } {
-		const compacting = typeof works === "object" && works.compactingSinceMs !== undefined ? agent?.principal : undefined;
-		const lines = delivery.lines(message, compacting);
+		const lines = delivery.lines(message, isCompacting(works) ? agent?.principal : undefined);
 		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
@@ -859,19 +858,16 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		agentWorks(now) {
 			if (works === now) return;
-			if (typeof works === "object" && typeof now === "object" &&
-				works.compactingSinceMs === now.compactingSinceMs && works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
-				works.programReport === now.programReport) {
+			if (typeof works === "object" && typeof now === "object" && sameTurn(works, now)) {
 				if (works.turnClock !== now.turnClock) {
 					works = now;
 					if (drawnTurn) paintStatus();
 				}
 				return;
 			}
-			const wasCompacting = typeof works === "object" && works.compactingSinceMs !== undefined;
+			const wasCompacting = isCompacting(works);
 			works = now;
-			if (wasCompacting !== (typeof works === "object" && works.compactingSinceMs !== undefined) &&
-				hasDeliveryWait(pages?.messages ?? [])) paintRows();
+			if (wasCompacting !== isCompacting(works) && hasDeliveryWait(pages?.messages ?? [])) paintRows();
 			paintStatus();
 			frame.followEnd();
 		},

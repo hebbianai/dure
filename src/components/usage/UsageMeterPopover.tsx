@@ -1,31 +1,27 @@
 import { Popover } from "radix-ui";
 import { type ReactNode, type Ref, useId } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { HoverFacts } from "@/components/ui/hover-facts";
 import { UsageRing } from "@/components/ui/usage-ring";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
-import { compactUsageIndicator } from "@/lib/usage/usageMeter";
+import type { UsageHover } from "@/lib/usage/usageHover";
+import { compactUsageIndicator, type GroupRoom } from "@/lib/usage/usageMeter";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 
 function UsageMeter({
 	provider,
 	pct,
-	partialLimitReached = false,
+	room,
 }: {
 	provider: Provider;
 	pct: number | null;
-	partialLimitReached?: boolean;
+	room?: GroupRoom;
 }) {
-	const indicator = compactUsageIndicator(pct, { partialLimitReached });
-	const trackClass =
-		partialLimitReached && indicator.level === "warning"
-			? indicator.pct === 0
-				? "stroke-status-warn/50"
-				: "stroke-status-warn/35"
-			: "stroke-muted-foreground/30";
+	const indicator = compactUsageIndicator(pct, room);
 	return (
 		<span
 			data-slot="usage-provider-meter"
@@ -35,13 +31,18 @@ function UsageMeter({
 				data-slot="usage-meter-ring"
 				data-level={indicator.level}
 				data-pct={indicator.pct ?? undefined}
-				data-partial-limit={partialLimitReached || undefined}
 				className="relative grid size-[22px] shrink-0 place-items-center"
 			>
 				<UsageRing
 					pct={indicator.pct}
 					level={indicator.level}
-					trackClassName={trackClass}
+					// One group of models is used up while another has room: an
+					// amber track, which still shows at 0%.
+					trackClassName={
+						room === "some"
+							? "stroke-status-warn/50"
+							: "stroke-muted-foreground/30"
+					}
 				/>
 				<ProviderGlyph provider={provider} className="relative size-3" />
 			</span>
@@ -65,8 +66,8 @@ function UsageMeter({
 export function UsageMeterPopover({
 	provider,
 	pct,
-	partialLimitReached = false,
-	tip,
+	room,
+	hover,
 	children,
 	dataSlot = "usage-provider-popover",
 	triggerRef,
@@ -74,8 +75,8 @@ export function UsageMeterPopover({
 }: {
 	provider: Provider;
 	pct: number | null;
-	partialLimitReached?: boolean;
-	tip: string;
+	room?: GroupRoom;
+	hover: UsageHover;
 	children: ReactNode;
 	dataSlot?: string;
 	triggerRef?: Ref<HTMLButtonElement>;
@@ -87,7 +88,9 @@ export function UsageMeterPopover({
 	});
 	return (
 		<Popover.Root>
-			<Titled title={tip}>
+			<Titled
+				title={<HoverFacts heading={hover.heading} groups={hover.groups} />}
+			>
 				<Popover.Trigger asChild>
 					<button
 						ref={triggerRef}
@@ -96,13 +99,9 @@ export function UsageMeterPopover({
 						aria-label={label}
 						aria-describedby={descriptionId}
 					>
-						<UsageMeter
-							provider={provider}
-							pct={pct}
-							partialLimitReached={partialLimitReached}
-						/>
+						<UsageMeter provider={provider} pct={pct} room={room} />
 						<span id={descriptionId} className="sr-only">
-							{tip}
+							{hover.spoken.join(". ")}
 						</span>
 					</button>
 				</Popover.Trigger>
