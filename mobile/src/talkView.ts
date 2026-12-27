@@ -30,77 +30,32 @@ import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
-import type { CopyText } from "./chatCodeBlock";
 import { composerProblemText } from "./chatCopy";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import type { ImageCache } from "./chatImages";
 import { createChatImages } from "./chatImagesView";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { type ComposerItem, type ComposerProblem, createComposerPictures, pictureStrip } from "./composerPictures";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
-import type { Launch } from "./homeListing";
 import { launchRow } from "./launchLine";
 import { keepReadingCards } from "./requestCardsScroll";
-import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
-import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { type PersonalCommand, readPersonal, talkAgent, UNSURE } from "./personalCommands";
+import { type Answer, before } from "./personalKept";
 import { after, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
 import { talkOpenButton } from "./talkAsk";
 import { type CaptionLine, createTalkDelivery } from "./talkDelivery";
-import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
-import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
-import { createSecretCards, type SecretPort } from "./secretCards";
+import { createTalkFiles } from "./talkFiles";
+import { createTalkQuestions } from "./talkQuestion";
+import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
 import { createTalkVersions } from "./talkVersions";
+import type { TalkViewOptions } from "./talkViewOptions";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
-
-export interface TalkViewOptions {
-	/** The conversation, as the list had it when it was opened. */
-	readonly row: PersonalTalk["row"];
-	/** What the person calls the computer that keeps it. */
-	readonly computer: string;
-	/** Whether files go with an answer, and open from a message: not yet on a
-	 *  server's conversation. */
-	readonly files?: boolean;
-	readonly secrets?: SecretPort;
-	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
-	readonly command: (command: PersonalCommand) => Promise<PersonalOutcome>;
-	/** What was read of it last, from before. */
-	readonly kept?: Kept;
-	readonly keep: (kept: Kept) => void;
-	/** What the person left in the field, kept while the conversation is closed. */
-	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
-	/** What a code block's copy button calls. */
-	readonly copyText: CopyText;
-	/** Shows a file in the phone's own viewer. */
-	readonly showFile: TalkFilesOptions["show"];
-	/** Where the pictures seen are kept, past this conversation's screen. */
-	readonly pictures?: ImageCache;
-	/** How a picture shown large takes the platform's Back. */
-	readonly holdBack?: (close: () => void) => () => void;
-	readonly now?: () => number;
-	/** Names an answer (`actionId.newActionId`). */
-	readonly answerId?: () => string;
-	/** Why an agent's question isn't answered here with its choices or
-	 * fields now; none where its computer takes them. Asked again on `asked`. */
-	readonly unanswered?: () => Unanswered | undefined;
-	/** What its computer says of a message beyond what each does (`messageFeatures.ts`). Asked again on `asked`. */
-	readonly reads?: () => readonly string[] | undefined;
-	/** What the person did on its questions' cards, kept past this screen. */
-	readonly questionDrafts?: Map<number, QuestionDraft>;
-	/** The account Dure chose for the agent, said under the message that started it. */
-	readonly launch?: Launch;
-	/** What the agent asks the person now, drawn above the box (#3113), or
-	 * nothing. Asked again on `asked`. */
-	readonly asks?: () => HTMLElement | undefined;
-	/** Resolve the agent's terminal from the current listing, including at tap time. */
-	readonly terminal?: () => (() => void) | undefined;
-}
 
 export interface TalkController {
 	giveFirst?(): void;
@@ -256,8 +211,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		now,
 		draw: (version) => drawSaid(version),
 		showOlder: () => showOlder(),
-		goTo: (seq) => frame.list.querySelector(`[data-seq="${seq}"]`)?.scrollIntoView?.({ block: "center" }),
-		toggled: frame.stay,
+		shown: () => visible && !disposed,
+		goTo: frame.goTo,
+		hold: frame.hold,
+		stay: frame.stay,
 		changed: paintRows,
 	});
 	const images = createChatImages({
@@ -436,8 +393,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	function paintRows(): void {
 		const messages = pages?.messages ?? [];
-		older.hidden = pages?.older !== true;
-		older.disabled = readingOlder !== undefined;
 		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
@@ -446,6 +401,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			viewer: person,
 		});
 		frame.keepPlace(() => {
+			older.hidden = pages?.older !== true;
+			older.disabled = readingOlder !== undefined;
 			frame.showRows(rows.flatMap((item, index) => [logRow(item, rows[index + 1]) ?? [], launchRow(item, options.launch, now()) ?? []].flat()));
 			paintTerminal();
 			images.prune();
@@ -592,6 +549,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 		paint();
 		if (visible && read) void secrets?.read();
+		if (read) versions.reached();
 		followWait();
 		void markRead();
 	}
@@ -793,8 +751,16 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		// A read that landed meanwhile may begin elsewhere: the two would leave a gap.
 		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
 		paint();
-		if (read) void secrets?.read();
+		if (read) {
+			void secrets?.read();
+			versions.reached();
+		}
 		return read !== undefined;
+	}
+
+	/** Its computer was listed since, and says more of a message than it was asked for. */
+	function readMore(): void {
+		if (visible && (pages || reading) && options.reads?.()?.join() !== reads?.join()) void refresh();
 	}
 
 	older.addEventListener("click", () => void showOlder());
@@ -843,6 +809,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		listed() {
 			if (!visible) return;
+			readMore();
 			paintAsks();
 			frame.keepPlace(paintTerminal);
 			frame.followEnd();
@@ -855,8 +822,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				if (visible && offered) void secrets?.read();
 			}
 			questions.recheck();
-			// Its computer was listed since, and says more of a message than it was asked for.
-			if (visible && pages && options.reads?.()?.join() !== reads?.join()) void refresh();
+			readMore();
 		},
 		agentWorks(now) {
 			if (works === now) return;

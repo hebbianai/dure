@@ -12,7 +12,8 @@
  *   lines, under a message with emphasis and a link (#3114);
  * - `versions`: a picture sent three times as newer versions of one (#4573),
  *   the earlier two folded; `versions-open`: and opened; `versions-answered`:
- *   one the person answered, which stays;
+ *   one the person answered, which stays; `versions-older`: the first is on a
+ *   page not read yet;
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
  *   its table scrolled to the end;
@@ -296,6 +297,20 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	versions: async () => (await versions()).folded,
 	"versions-open": async () => (await versions()).folded,
 	"versions-answered": async () => (await versions()).answered,
+	"versions-older": async () => {
+		const first = seq + 2;
+		const steps = (from: number, count: number) =>
+			Array.from({ length: count }, (_, index) => agent(from - index, `Checked page ${from - index} of the site.`));
+		return [
+			me(60, "Send me a picture of the new pricing page."),
+			agent(59, "A first draft.", { attachments: [await shot(0, "pricing.png", 1200, 800)], replacedBy: first + 21 }),
+			...steps(58, 20),
+			agent(30, "The middle plan stands out now.", { attachments: [await shot(1, "pricing.png", 1200, 800)], replaces: { first }, replacedBy: first + 26 }),
+			...steps(29, 4),
+			agent(20, "Added yearly prices.", { attachments: [await shot(2, "pricing.png", 1200, 800)], replaces: { first } }),
+			...steps(19, 8),
+		];
+	},
 	"files-failed": async () => [
 		agent(31, "The report, the build log and the whole trace:", {
 			attachments: [
@@ -590,7 +605,16 @@ const view = createTalkView({
 	...(scene === "server" ? { files: false } : {}),
 	...(scene === "choice-update" ? { unanswered: () => ({ why: "talk.question.update" }) } : {}),
 	...(scene === "choice-server" ? { unanswered: () => ({ why: "talk.question.server" }) } : {}),
-	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
+	query: async (asked) => {
+		if (asked.read === "file") return fileAnswer(asked);
+		if (scene !== "versions-older" || asked.read !== "timeline") return reached({ result: { answer } });
+		// Fourteen a page, each a moment later than it was asked for.
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		const { range } = asked;
+		const before = typeof range === "object" && "before" in range ? range.before : Number.POSITIVE_INFINITY;
+		const held = (messages as { seq: number }[]).filter((each) => each.seq < before);
+		return reached({ result: { answer: { answer: "messages", with: { messages: held.slice(-14), more: held.length > 14 } } } });
+	},
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},

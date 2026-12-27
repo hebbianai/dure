@@ -21,9 +21,13 @@ export interface TalkVersionsOptions {
 	readonly draw: (version: TeamMessage) => HTMLElement;
 	/** Reads the messages before the first one held, and draws them. Whether any came. */
 	readonly showOlder: () => Promise<boolean>;
+	/** Whether the person has the conversation on screen. */
+	readonly shown: () => boolean;
 	readonly goTo: (seq: number) => void;
-	/** The person opened or closed one: what they see stays where it is. */
-	readonly toggled: () => void;
+	/** That message stays where it is on screen, until asked with none (`ChatFrame`). */
+	readonly hold: (seq: number | undefined) => void;
+	/** One opened or closed, or has read. */
+	readonly stay: () => void;
 	/** What a fold says may have changed. */
 	readonly changed: () => void;
 }
@@ -31,6 +35,8 @@ export interface TalkVersionsOptions {
 /** What is known of one fold, by the number of its first version. */
 interface Fold {
 	versions: EarlierVersions;
+	/** The newest version, which it is under. */
+	seq: number;
 	/** Older ones may come with the messages not read yet. */
 	partial: boolean;
 	/** The person has it open. A row drawn again open tells so once more. */
@@ -38,6 +44,8 @@ interface Fold {
 	reading?: boolean;
 	/** The last read of them did not go through. */
 	failed?: boolean;
+	/** Its line, as last drawn. */
+	line?: HTMLElement | null;
 }
 
 export interface TalkVersionsRow {
@@ -56,20 +64,32 @@ export function createTalkVersions(options: TalkVersionsOptions) {
 	async function fill(first: number, fold: Fold): Promise<void> {
 		if (fold.reading || !fold.partial) return;
 		fold.reading = true;
-		fold.failed = false;
-		while (opened.has(nameOf(first)) && fold.partial) {
+		const focused = document.activeElement === fold.line;
+		options.hold(fold.seq);
+		if (fold.failed) {
+			fold.failed = false;
+			options.changed();
+		}
+		// Left while it reads, it goes on once the conversation is read again.
+		while (opened.has(nameOf(first)) && fold.partial && options.shown()) {
 			if (await options.showOlder()) continue;
-			fold.failed = fold.partial;
+			fold.failed = fold.partial && options.shown();
 			break;
 		}
 		fold.reading = false;
+		options.changed();
+		options.hold(undefined);
 		// Every one was read, and none is folded: the person is taken to the
 		// last one that stays in its place.
 		if (!fold.partial && fold.versions.messages.length === 0 && opened.delete(nameOf(first)))
 			options.goTo(fold.versions.stays ?? first);
 		fold.open = opened.has(nameOf(first));
-		options.changed();
+		// Its line was drawn again under the focus.
+		if (focused && document.activeElement === document.body) fold.line?.focus({ preventScroll: true });
+		options.stay();
 	}
+
+	const timeOf = (version: TeamMessage) => momentLabelIn(currentLanguage(), version.createdAtMs, options.now());
 
 	function drawFold(first: number, fold: Fold): HTMLElement {
 		const { messages } = fold.versions;
@@ -77,22 +97,29 @@ export function createTalkVersions(options: TalkVersionsOptions) {
 		const label = fold.partial
 			? t("talk.versions.some")
 			: count === 1 ? t("talk.versions.one") : t("talk.versions", { count });
-		const body = messages.map((version) => {
-			const one = element("div", "talk__version");
-			const time = element("time", "talk__version-time", momentLabelIn(currentLanguage(), version.createdAtMs, options.now()));
-			time.dateTime = new Date(version.createdAtMs).toISOString();
-			one.append(time, options.draw(version));
-			return one;
-		});
-		if (fold.partial)
-			body.unshift(element("p", "talk__version-time", fold.failed ? t("talk.unreachable", { computer: options.computer }) : t("chat.loading")));
-		const row = foldedRow({ parts: [element("span", "chat__summary-part", label)], body }, opened, nameOf(first));
+		const list = element("div");
+		/** Drawn as it opens: a file's card measures itself where it stands. */
+		const drawList = () => {
+			list.replaceChildren(...messages.map((version) => {
+				const one = element("div", "talk__version");
+				const time = element("time", "talk__version-time", timeOf(version));
+				time.dateTime = new Date(version.createdAtMs).toISOString();
+				one.append(time, options.draw(version));
+				return one;
+			}));
+			if (fold.partial)
+				list.prepend(element("p", "talk__version-time", fold.failed ? t("talk.unreachable", { computer: options.computer }) : t("chat.loading")));
+		};
+		if (opened.has(nameOf(first))) drawList();
+		const row = foldedRow({ parts: [element("span", "chat__summary-part", label)], body: [list] }, opened, nameOf(first));
 		row.classList.add("talk__versions");
+		fold.line = row.querySelector("summary");
 		row.addEventListener("toggle", () => {
 			const open = opened.has(nameOf(first));
 			if (open === (fold.open ?? false)) return;
 			fold.open = open;
-			options.toggled();
+			if (open) drawList();
+			options.stay();
 			if (open) void fill(first, fold);
 		});
 		return row;
@@ -105,13 +132,17 @@ export function createTalkVersions(options: TalkVersionsOptions) {
 			const first = message.replaces?.first;
 			if (first === undefined || !versions) return undefined;
 			const partial = versions.partial && older;
-			const fold = Object.assign(folds.get(first) ?? {}, { versions, partial }) as Fold;
+			const fold = Object.assign(folds.get(first) ?? {}, { versions, partial, seq: message.seq }) as Fold;
 			folds.set(first, fold);
 			if (versions.messages.length === 0 && !partial) return undefined;
 			return {
-				key: JSON.stringify([versions.messages, partial, partial && fold.failed]),
+				key: JSON.stringify([versions.messages, versions.messages.map(timeOf), partial, partial && fold.failed]),
 				draw: () => drawFold(first, fold),
 			};
+		},
+		/** The computer answered: the open ones that lack versions read on. */
+		reached(): void {
+			for (const [first, fold] of folds) if (fold.open) void fill(first, fold);
 		},
 		/** Under an earlier version that stays: the way to the newest one. */
 		newer(seq: number): HTMLElement {

@@ -43,6 +43,11 @@
   inset: -6px 0;
 }
 
+/* Focused by the way to it, which scrolls there. */
+.talk .chat__row:focus {
+  outline: none;
+}
+
 .talk__version + .talk__version {
   margin-top: 16px;
 }

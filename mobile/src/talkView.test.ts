@@ -11,7 +11,8 @@ import { turnClock } from "./computerClock";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
-import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
+import { createTalkView, type TalkController } from "./talkView";
+import type { TalkViewOptions } from "./talkViewOptions";
 
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
 const AGENT = "prn-agent";
@@ -131,9 +132,10 @@ describe("talkView", () => {
 			expect(rows.map((each) => each.dataset.seq)).toEqual(["1", "3"]);
 			expect(fold()?.open).toBe(false);
 			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.one"));
+			expect(fold()?.querySelector(".talk__version")).toBeNull();
+			await toggle(true);
 			expect(fold()?.querySelector(".talk__version")?.textContent).toContain("A first draft.");
 			expect(fold()?.querySelector("time")?.dateTime).toBe(new Date(AT + 2_000).toISOString());
-			await toggle(true);
 			// Drawn again for a newer one, it stays open.
 			query.mockResolvedValue(page([mine(1, "Send it."), first, { ...second, replacedBy: 4 }, message(4, "Yearly prices.", { replaces: { first: 2 } })]));
 			view?.told();
@@ -154,6 +156,7 @@ describe("talkView", () => {
 			expect(newer.textContent).toBe(t("talk.versions.newer"));
 			newer.click();
 			expect(scrolled.mock.contexts.map((each) => (each as HTMLElement).dataset.seq)).toEqual(["3"]);
+			expect((document.activeElement as HTMLElement).dataset.seq).toBe("3");
 		});
 
 		it("reads the ones before the first message held as it opens, once when that fails", async () => {
@@ -169,12 +172,37 @@ describe("talkView", () => {
 			// Drawn again open, it tells so, and asks no more by itself.
 			await toggle(true);
 			expect(query).toHaveBeenCalledTimes(2);
-			query.mockResolvedValueOnce(page([mine(1, "Send it."), { ...first, replacedBy: 9 }]));
+			// Opened again, it says that it reads, and keeps the focus on its line.
+			let arrive = (_: PersonalOutcome) => {};
+			query.mockReturnValueOnce(new Promise((resolve) => { arrive = resolve; }));
 			await toggle(false);
+			fold()!.querySelector("summary")!.tabIndex = 0;
+			fold()!.querySelector("summary")!.focus();
 			await toggle(true);
+			expect(fold()?.textContent).toContain(t("chat.loading"));
+			arrive(page([mine(1, "Send it."), { ...first, replacedBy: 9 }]));
+			await settle();
 			expect(query).toHaveBeenCalledTimes(3);
 			expect(fold()?.open).toBe(true);
 			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.one"));
+			expect(fold()?.textContent).toContain("A first draft.");
+		});
+
+		it("reads on by itself once the computer answers again, and not while the person is elsewhere", async () => {
+			const newest = page([message(9, "Wider columns.", { replaces: { first: 2 } })], true);
+			query.mockResolvedValueOnce(newest).mockRejectedValueOnce(new Error("away"));
+			open();
+			await settle();
+			await toggle(true);
+			view?.setVisible(false);
+			query.mockResolvedValueOnce(newest);
+			view?.told();
+			await settle();
+			expect(query).toHaveBeenCalledTimes(2);
+			query.mockResolvedValueOnce(page([mine(1, "Send it."), { ...first, replacedBy: 9 }]));
+			view?.setVisible(true);
+			await settle();
+			expect(query).toHaveBeenCalledTimes(4);
 			expect(fold()?.textContent).toContain("A first draft.");
 		});
 
@@ -184,7 +212,7 @@ describe("talkView", () => {
 			await settle();
 			expect(query.mock.calls[0]?.[0]).not.toHaveProperty("reads");
 			reads = ["messages.replace.v1"];
-			view?.asked();
+			view?.listed();
 			await settle();
 			expect(query).toHaveBeenCalledTimes(2);
 			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ reads }));
