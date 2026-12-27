@@ -385,7 +385,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                     &binding,
                     &turn,
                     input,
-                    "Dure restarted while the turn was running.",
+                    dure_app::CodexCloudContactLostV1::RESTARTED,
                     // Without a client that can run nobody can ask.
                     executable(provider).is_ok() && place.as_ref().is_some_and(Result::is_ok),
                 )

@@ -12,19 +12,22 @@
 //!   On Windows each folder's two entries are inherited by what is made in
 //!   it.
 //! - **A folder this account owns:** `0700` on Unix, set through a handle
-//!   opened without following a link. On Windows its ACL is left as it is.
-//! - **Owned by another account:** refused; nothing is changed. On Windows
-//!   the Administrators group counts as this account: Windows Server gives it
-//!   what an elevated process makes, and it can read every account's files
-//!   already. A folder LocalSystem owns is refused.
-//! - **A link** (on Windows also a junction): refused when the link is not
-//!   this account's or root's (on Windows, LocalSystem's or the
-//!   Administrators group's), or the folder it leads to is not this
-//!   account's; otherwise left to its target, which keeps its own mode or
-//!   ACL (`dure doctor` says when that target is open to other accounts).
+//!   opened without following a link. On Windows its ACL is left as it is: a
+//!   list that a person set, or the one a drive's folders have, is not ours
+//!   to change. One in this account's profile is taken, since only this
+//!   account, administrators and Windows can make anything there. Elsewhere it
+//!   is refused when its list lets other accounts open it.
+//! - **Owned by another account:** refused; nothing is changed. On Windows,
+//!   outside the profile, the Administrators group counts as this account:
+//!   Windows Server gives it what an elevated process makes, and it can read
+//!   every account's files already.
+//! - **A link** (on Windows also a junction): refused on Unix when the link is
+//!   not this account's or root's, and on Windows when it, or one on the way to
+//!   the home, is not in the profile. The folder it leads to is judged like the home, but keeps its
+//!   own mode or ACL (`dure doctor` says when it is open to other accounts).
 //!
 //! The CLI keeps the same rule in `cli/lib/app-control-location.mjs`
-//! (`ensureAppRoot`).
+//! (`ensureAppRoot`), and both refuse the same folders.
 
 use hmux_local_platform::private_storage::{SecurityViolation, StorageError};
 use std::io;
@@ -41,8 +44,8 @@ pub enum ApplicationHome {
     Tightened,
     /// It is a link, left to its target.
     Linked,
-    /// It exists on a system whose access is not a mode (Windows): left as
-    /// it is.
+    /// It exists on a system whose access is not a mode (Windows) and is
+    /// closed to other accounts: left as it is.
     Kept,
 }
 
@@ -50,6 +53,19 @@ pub enum ApplicationHome {
 pub enum ApplicationHomeError {
     #[error("the Dure home {0} belongs to another account")]
     ForeignOwner(PathBuf),
+    #[error(
+        "other accounts on this computer can open the Dure home {0}; `dure doctor` says what to do"
+    )]
+    OpenToOthers(PathBuf),
+    #[error(
+        "{0}, which leads to the Dure home, is a link outside your profile, and other accounts may point it elsewhere; use the folder it leads to, or one in your profile"
+    )]
+    LinkOutsideProfile(PathBuf),
+    #[error("the Dure home {path} can't be kept private: {way_out}")]
+    Unkeepable {
+        path: PathBuf,
+        way_out: &'static str,
+    },
     #[error("the Dure home {0} is not a folder")]
     NotAFolder(PathBuf),
     #[error("the folder {0} the Dure home would be made in is open to other accounts")]
@@ -70,9 +86,11 @@ impl ApplicationHomeError {
 impl From<ApplicationHomeError> for io::Error {
     fn from(error: ApplicationHomeError) -> Self {
         let kind = match &error {
-            ApplicationHomeError::ForeignOwner(_) | ApplicationHomeError::UnsafeParent(_) => {
-                io::ErrorKind::PermissionDenied
-            }
+            ApplicationHomeError::ForeignOwner(_)
+            | ApplicationHomeError::OpenToOthers(_)
+            | ApplicationHomeError::LinkOutsideProfile(_)
+            | ApplicationHomeError::Unkeepable { .. }
+            | ApplicationHomeError::UnsafeParent(_) => io::ErrorKind::PermissionDenied,
             ApplicationHomeError::NotAFolder(_) => io::ErrorKind::InvalidInput,
             ApplicationHomeError::Io { source, .. } => source.kind(),
         };
@@ -102,12 +120,25 @@ pub fn ensure_application_home(path: &Path) -> Result<ApplicationHome, Applicati
                 path: refused,
                 violation:
                     SecurityViolation::WindowsOwnerMismatch | SecurityViolation::WrongOwner { .. },
-            }) => return Err(ApplicationHomeError::ForeignOwner(refused)),
+            }) => return Err(not_ours(refused)),
             // Another process made it first: what is there now answers.
             Err(_) => {}
         }
     }
     existing(path)
+}
+
+/// Refuses a folder this account does not own. One on a drive without access
+/// lists names no real owner, so the drive is the reason to give.
+fn not_ours(path: PathBuf) -> ApplicationHomeError {
+    #[cfg(windows)]
+    if let Some(way_out) = dure_private_files::Entry::behind(&path)
+        .ok()
+        .and_then(|folder| folder.way_out())
+    {
+        return ApplicationHomeError::Unkeepable { path, way_out };
+    }
+    ApplicationHomeError::ForeignOwner(path)
 }
 
 /// This process's effective user id.
@@ -150,9 +181,62 @@ fn safe_parent(path: &Path) -> Result<(), ApplicationHomeError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn safe_parent(_path: &Path) -> Result<(), ApplicationHomeError> {
-    Ok(())
+/// Refuses a home that a link outside the profile leads to, whether it is there
+/// yet or not: whoever can change the link decides which folder is the home.
+/// The way to the profile itself is the system's. A drive mounted in a folder
+/// is such a link too. Where a link in the profile leads is looked at the same
+/// way.
+#[cfg(windows)]
+fn safe_parent(path: &Path) -> Result<(), ApplicationHomeError> {
+    /// How many links may lead on from one another, as Windows has it.
+    const MAX_LINKS: usize = 63;
+    let mut way = Some(path.to_path_buf());
+    for _ in 0..=MAX_LINKS {
+        let Some(next) = way else { return Ok(()) };
+        way = leads_on(&next)?;
+    }
+    Err(ApplicationHomeError::LinkOutsideProfile(path.to_path_buf()))
+}
+
+/// Where the last link on the way to `path` leads, with what follows it.
+#[cfg(windows)]
+fn leads_on(path: &Path) -> Result<Option<PathBuf>, ApplicationHomeError> {
+    // Collected again, it has no `\` at its end, behind which Windows would
+    // show what a link leads to and not the link.
+    let absolute: PathBuf = std::path::absolute(path)
+        .map_err(|error| ApplicationHomeError::io(path, error))?
+        .components()
+        .collect();
+    let profile = dirs::home_dir();
+    let is_the_profile = |level: &Path| {
+        profile
+            .as_ref()
+            .is_some_and(|profile| level.as_os_str().eq_ignore_ascii_case(profile))
+    };
+    for level in absolute.ancestors() {
+        let Some(above) = level.parent() else { break };
+        if is_the_profile(level) {
+            break;
+        }
+        match std::fs::symlink_metadata(level) {
+            Ok(found) if found.is_symlink() => {
+                if !in_profile(above) {
+                    return Err(ApplicationHomeError::LinkOutsideProfile(
+                        level.to_path_buf(),
+                    ));
+                }
+                let target = std::fs::read_link(level)
+                    .map_err(|error| ApplicationHomeError::io(level, error))?;
+                let rest = absolute.strip_prefix(level).unwrap_or(Path::new(""));
+                return Ok(Some(above.join(target).join(rest)));
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(ApplicationHomeError::io(level, error));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(unix)]
@@ -214,61 +298,52 @@ fn linked(path: &Path, link: &std::fs::Metadata) -> Result<ApplicationHome, Appl
     Ok(ApplicationHome::Linked)
 }
 
-/// This account or the Administrators group: who may own the home, or the
-/// folder a link at it leads to.
+/// Whether `path` really stands in this account's profile, where only this
+/// account, administrators and Windows itself can make anything. The system
+/// says which folder that is, not `USERPROFILE`.
 #[cfg(windows)]
-fn owns_home(owner: hmux_local_platform::private_storage::PathOwner) -> bool {
-    use hmux_local_platform::private_storage::PathOwner;
-    matches!(owner, PathOwner::CurrentUser | PathOwner::Administrators)
-}
-
-/// Those, or LocalSystem, as root on Unix: who may own a link at the home.
-#[cfg(windows)]
-fn owns_link(owner: hmux_local_platform::private_storage::PathOwner) -> bool {
-    owns_home(owner) || owner == hmux_local_platform::private_storage::PathOwner::LocalSystem
-}
-
-/// The owner of `path`, or with `follow` of what a link there leads to.
-#[cfg(windows)]
-fn owner_facts(
-    path: &Path,
-    follow: bool,
-) -> Result<hmux_local_platform::private_storage::PathOwnerFacts, StorageError> {
-    hmux_local_platform::private_storage::path_owner(path, follow)
+fn in_profile(path: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    dirs::home_dir()
+        .and_then(|profile| real(&profile))
+        .zip(real(path))
+        .is_some_and(|(profile, path)| path.starts_with(profile))
 }
 
 #[cfg(windows)]
 fn existing(path: &Path) -> Result<ApplicationHome, ApplicationHomeError> {
-    let unreadable = |error: StorageError| ApplicationHomeError::io(path, io::Error::other(error));
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|error| ApplicationHomeError::io(path, error))?;
-    if metadata.file_type().is_symlink() {
-        if !owns_link(owner_facts(path, false).map_err(unreadable)?.owner) {
-            return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+    let error = |error: io::Error| ApplicationHomeError::io(path, error);
+    safe_parent(path)?;
+    let link = std::fs::symlink_metadata(path).map_err(error)?.is_symlink();
+    let folder = match dure_private_files::Entry::behind(path) {
+        Ok(folder) => folder,
+        // A link to nothing holds nothing yet; writing through it fails on its own.
+        Err(missing)
+            if missing.kind() == io::ErrorKind::NotFound
+                && link
+                && std::fs::metadata(path)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(ApplicationHome::Linked);
         }
-        let folder = match owner_facts(path, true) {
-            Ok(folder) => folder,
-            // A link to nothing holds nothing yet; writing through it fails on its own.
-            Err(StorageError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return Ok(ApplicationHome::Linked);
-            }
-            Err(error) => return Err(unreadable(error)),
-        };
-        if !folder.directory {
-            return Err(ApplicationHomeError::NotAFolder(path.to_path_buf()));
-        }
-        if !owns_home(folder.owner) {
-            return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
-        }
-        return Ok(ApplicationHome::Linked);
-    }
-    if !metadata.is_dir() {
+        Err(other) => return Err(error(other)),
+    };
+    if !folder.metadata().is_dir() {
         return Err(ApplicationHomeError::NotAFolder(path.to_path_buf()));
     }
-    if !owns_home(owner_facts(path, false).map_err(unreadable)?.owner) {
-        return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+    if !in_profile(path) {
+        if !folder.is_this_accounts() {
+            return Err(not_ours(path.to_path_buf()));
+        }
+        if folder.others_may_open() {
+            return Err(ApplicationHomeError::OpenToOthers(path.to_path_buf()));
+        }
     }
-    Ok(ApplicationHome::Kept)
+    Ok(if link {
+        ApplicationHome::Linked
+    } else {
+        ApplicationHome::Kept
+    })
 }
 
 #[cfg(all(test, unix))]
