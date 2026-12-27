@@ -8,13 +8,13 @@
 //! the goal and committed rows. Streamed text belongs to the active turn and is
 //! never evidence on its own.
 use dure_app::{
-    AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore,
-    DomainStoreErrorV1,
+    AgentCloudResultV1, AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentPendingRequestKindV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1,
+    AgentTimelineCursorV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineRowV1, AgentTimelineStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -169,6 +169,8 @@ pub(crate) struct CompletedTurn {
     pub(crate) item_id: AgentTimelineItemIdV1,
     /// The turn's last assistant message, when the tail holds it.
     pub(crate) final_response: Option<String>,
+    /// Where the changes of a cloud agent's turn are.
+    pub(crate) cloud_result: Option<AgentCloudResultV1>,
 }
 
 /// One reading of a chat conversation: its activity and the facts that name
@@ -477,20 +479,23 @@ fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
     let completed = &page.rows[index];
     // The answer is the turn's own: the search stops where the turn began,
     // so a turn that only ran tools never reports an earlier turn's text.
-    let final_response = page.rows[..index]
-        .iter()
-        .rev()
-        .take_while(|row| !starts_or_ends_turn(&row.item.body))
-        .find_map(|row| match &row.item.body {
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::Assistant,
-                markdown,
-            } => Some(markdown.clone()),
-            _ => None,
-        });
+    let turn = || {
+        page.rows[..index]
+            .iter()
+            .rev()
+            .take_while(|row| !starts_or_ends_turn(&row.item.body))
+    };
+    let final_response = turn().find_map(|row| match &row.item.body {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown,
+        } => Some(markdown.clone()),
+        _ => None,
+    });
     Some(CompletedTurn {
         item_id: completed.item.item_id.clone(),
         final_response,
+        cloud_result: turn().find_map(|row| AgentCloudResultV1::read(&row.item.body)),
     })
 }
 
@@ -751,6 +756,7 @@ mod tests {
             Some(CompletedTurn {
                 item_id: AgentTimelineItemIdV1::new("item-6").unwrap(),
                 final_response: Some("Done: https://github.com/o/r/pull/1".into()),
+                cloud_result: None,
             })
         );
         assert_eq!(outcome.attention_id, None);

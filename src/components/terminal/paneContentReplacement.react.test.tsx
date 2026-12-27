@@ -38,7 +38,7 @@ const components = {
 		api,
 		params,
 	}: IDockviewPanelProps<{ binding: HmuxPaneBindingV1 }>) => {
-		useDetachedTerminalPane(api.id, `pane=${api.id}`);
+		useDetachedTerminalPane(api.id, `pane=${api.id}`, params.binding);
 		return (
 			<TerminalView
 				paneApi={api}

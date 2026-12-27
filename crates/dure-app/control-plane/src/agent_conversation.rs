@@ -25,6 +25,19 @@ pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
 
+/// What the queue has to know of a running provider. It never takes the
+/// admission's lock: a start that met a reader there would give up, and
+/// nothing would try it again.
+pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::AgentQueueRuntimeV1 {
+    dure_app::AgentQueueRuntimeV1 {
+        steers: provider.steers(),
+        quiet: provider
+            .admission(None)
+            .filter(|admission| admission.delay().is_none())
+            .and_then(Admission::quiet),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
@@ -695,13 +708,18 @@ where
     pub(crate) async fn inspect_input(
         &self,
         request: &dure_app::AgentInputReadRequestV1,
-    ) -> Result<Option<dure_app::AgentInputReceiptV1>, AgentConversationErrorV1>
+        runtime: Option<&dure_app::AgentQueueRuntimeRead<'_>>,
+    ) -> Result<dure_app::AgentInputInspectionV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         Ok(self
             .store
-            .inspect_agent_input(&request.interaction_session_id, &request.client_message_id)
+            .inspect_agent_input_with_wait(
+                &request.interaction_session_id,
+                &request.client_message_id,
+                runtime,
+            )
             .await?)
     }
 

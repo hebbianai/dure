@@ -55,6 +55,7 @@ import { publishAgentSessionChatPane } from "@/lib/workspace/window/agentSession
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
+import { useBackendStarting } from "@/lib/platform/previousBackend";
 import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
@@ -157,10 +158,11 @@ export function StructuredAgentPanel({
 	// Structured chat sessions have no hmux terminal, so the semantic-state
 	// watch never feeds them; this pane is the one activity producer for its
 	// agent, mirroring the turn lifecycle the chat controller already owns.
+	const backendStarting = useBackendStarting(profile.backendProfileId);
 	const chatActivity =
 		activeTurn || session.sending
 			? ("working" as const)
-			: session.phase === "connecting" || session.phase === "detached"
+			: session.phase === "connecting" || session.phase === "detached" || (backendStarting && session.phase === "error")
 				? ("connecting" as const)
 				: ("waiting" as const);
 	useEffect(() => {

@@ -62,6 +62,8 @@ import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WholeWords } from "@/components/ui/whole-words";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
 import { PROVIDERS } from "@/types";
@@ -132,7 +134,16 @@ function NewComposer({
 	const elsewhere = installOffered &&
 		(failedFor.provider !== state.choices.provider || failedFor.hostId !== state.choices.hostId);
 	const cause = elsewhere ? undefined : failed;
-	const error = elsewhere ? undefined : failure;
+	// A saved start that couldn't be checked because this computer's backend
+	// wasn't up is checked again once it is (#4418), which starts nothing.
+	const backendStarting = useReadAtBackendStart(
+		state.attempt && !state.attempt.hostId ? LOCAL_BACKEND_PROFILE : undefined,
+		failure !== undefined && !draft.sending,
+		() => {
+			if (state.attempt) void sendAttempt(state.attempt, true);
+		},
+	);
+	const error = elsewhere || backendStarting ? undefined : failure;
 	const failureDetails = startFailureDetails(cause);
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);

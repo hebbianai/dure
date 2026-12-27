@@ -66,6 +66,7 @@ describe("the older backend the native app shows", () => {
 			underWay: false,
 			startingCurrent: false,
 			updatingData: false,
+			start: null,
 		});
 		expect(
 			parseShownPreviousBackend({
@@ -73,6 +74,10 @@ describe("the older backend the native app shows", () => {
 				updatingData: true,
 			})?.updatingData,
 		).toBe(true);
+		for (const start of ["starting", "up", "failed"])
+			expect(parseShownPreviousBackend({ ...payload("hung"), start })?.start).toBe(start);
+		// One that says nothing of the start, or what this app doesn't know.
+		expect(parseShownPreviousBackend({ ...payload("hung"), start: "later" })?.start).toBeNull();
 		// A state it doesn't know is not shown as another.
 		expect(parseShownPreviousBackend(payload("later"))?.backend).toBeNull();
 		expect(parseShownPreviousBackend(null)).toBeUndefined();

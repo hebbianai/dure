@@ -1327,7 +1327,9 @@ fi
         );
         assert!(observe_agent(&state, agent).await.unwrap()["turnCompletedSequence"].is_string());
         assert_eq!(
-            fs::read_to_string(root.path().join("codex.input")).unwrap(),
+            crate::managed_structured_runtime::cloud::without_push_request(
+                &fs::read_to_string(root.path().join("codex.input")).unwrap()
+            ),
             "FirstQueued"
         );
     }
@@ -1409,7 +1411,9 @@ fi
         )
     );
     assert_eq!(
-        fs::read_to_string(root.path().join("codex.input")).unwrap(),
+        crate::managed_structured_runtime::cloud::without_push_request(
+            &fs::read_to_string(root.path().join("codex.input")).unwrap()
+        ),
         if queue {
             "FirstQueuedAgain"
         } else {
