@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
-  readAgentRuntimeChangeOutcome, readAgentRuntimeHold, underWayMessage } from "./agent-runtime-command.mjs";
+  readAgentRuntimeChangeOutcome, runtimeHoldReader, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -26,13 +26,9 @@ import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
-import { isSourceBusyRefusal, isSourceRetained, keptSourceSteps, lookUntilIdle, ownLoginComesBack, refusalLabel,
+import { busyNews, isSourceBusyRefusal, isSourceRetained, keptSourceSteps, lookUntilIdle, ownLoginComesBack, refusalLabel,
   ownLoginPending, parkedCheckWords, targetCheckWords,
   withSourceBusyGuidance, withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
-
-/** How often a --when-idle wait reads again what holds the switch: the turn
- * it waited for may have ended since and left work running (#2961). */
-const HOLD_READ_MS = 10 * 60_000;
 
 /** What a local backend answers while an update replaces it: nothing, a
  * request that times out as the older one ends, or another generation. A
@@ -344,8 +340,8 @@ export async function collectRunAccountSwitch({
   let restMade = false; // Taking the switch back made what else waited, as the Agent rested by then.
   let refused;     // The last answer that only meant "look again".
   let reason;      // The busy reason said last.
-  let named;       // The background work said with it, by ID.
-  let heldReadAt = startedAt; // When the command last heard what holds the switch.
+  const isNews = busyNews();
+  const readHold = runtimeHoldReader({ agentId: run.agentId, requestBackend, now, heardAt: startedAt });
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
@@ -354,13 +350,8 @@ export async function collectRunAccountSwitch({
       agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error });
   };
   const say = (error) => {
-    // Only work that outlived its turn counts as news. A read that can't
-    // name it says nothing new.
-    const { items = [], scheduled = [] } = (error.reasonCode === "agent_background_work" && error.backgroundWork) || {};
-    const names = [...items, ...scheduled].map(({ id }) => id).join(" ");
-    if (error.reasonCode !== undefined && error.reasonCode === reason && (!names || names === named)) return;
+    if (!isNews(error)) return;
     reason = error.reasonCode;
-    named = names;
     tell(error);
   };
   const ask = async () => {
@@ -456,11 +447,8 @@ export async function collectRunAccountSwitch({
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
       undone = await failedTurn();
-      if (now() - heldReadAt >= HOLD_READ_MS) {
-        heldReadAt = now();
-        const hold = await readAgentRuntimeHold({ agentId: run.agentId, backend, requestBackend });
-        if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
-      }
+      const hold = await readHold(backend);
+      if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
       return undefined;
     }
     if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||

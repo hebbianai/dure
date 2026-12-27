@@ -281,7 +281,7 @@ pub(crate) async fn holding(
     body: AgentRuntimeInspectBodyV1,
 ) -> Result<serde_json::Value, String> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
-        return Err("agent_runtime_at_rest_inspect_request_invalid".into());
+        return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
     let (change, observed) = {
         let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
