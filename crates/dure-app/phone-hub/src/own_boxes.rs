@@ -31,8 +31,8 @@ use crate::trouble::{HubTrouble, report};
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
     AcceptedKeys, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
-    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, SshTransportHalves,
-    StillWanted, Untrusted, end_connections, host_key_algorithms_for,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, SshTransportError,
+    SshTransportHalves, StillWanted, Untrusted, end_connections, host_key_algorithms_for,
     list_sessions_with_facts_over_ssh,
 };
 use std::collections::HashMap;
@@ -407,13 +407,41 @@ impl OwnBoxes {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<SshTransportHalves, Unreached> {
+    ) -> Result<RemoteGateway, Unreached> {
         // No longer than the phone waits for it.
         let until = Instant::now() + ROUND_TRIP_DEADLINE;
         let config = self.gateway_config(host, writable, asked)?;
+        RemoteGateway::open_ssh(config, |config| {
+            SshExecDialer::open_halves_before(config, until)
+        })
+    }
+}
+
+impl RemoteGateway {
+    /// Both the desktop and the hub open one SSH channel. Only the desktop
+    /// can try a password or automatic login. A failure to reach the server
+    /// says nothing about those credentials.
+    pub fn open_ssh(
+        config: SshExecConfig,
+        dial: impl FnOnce(SshExecConfig) -> Result<SshTransportHalves, SshTransportError>,
+    ) -> Result<Self, Unreached> {
         let accepted = config.host_key.accepted().clone();
-        SshExecDialer::open_halves_before(config, until)
-            .map_err(|error| Unreached::failed(error.code(), accepted.fingerprint().is_some()))
+        let refused = match &config.authentication {
+            SshAuthentication::Password(_) => Unreached::Password,
+            SshAuthentication::Automatic { keys, .. } if keys.is_empty() => Unreached::NoKeyFile,
+            _ => Unreached::LoginRefused,
+        };
+        let locked = config.authentication.needs_passphrase();
+        let ssh = dial(config).map_err(|error| match error {
+            SshTransportError::Authentication { .. } => refused,
+            SshTransportError::PrivateKey { .. } if locked => Unreached::KeyLocked,
+            _ => Unreached::failed(error.code(), accepted.fingerprint().is_some()),
+        })?;
+        Ok(Self {
+            reader: Box::new(ssh.reader),
+            writer: Box::new(ssh.writer),
+            interrupt: ssh.interrupt,
+        })
     }
 }
 
@@ -440,14 +468,11 @@ impl RemoteBoxes for OwnBoxes {
         writable: bool,
         asked: &PhonePermission,
     ) -> Result<RemoteGateway, crate::host::GatewayError> {
-        let ssh = self.open(host, writable, asked).inspect_err(|why| {
-            other_host_not_opened(asked, Some(why.code()), why);
-        })?;
-        Ok(RemoteGateway {
-            reader: Box::new(ssh.reader),
-            writer: Box::new(ssh.writer),
-            interrupt: ssh.interrupt,
-        })
+        self.open(host, writable, asked)
+            .inspect_err(|why| {
+                other_host_not_opened(asked, Some(why.code()), why);
+            })
+            .map_err(Into::into)
     }
 }
 

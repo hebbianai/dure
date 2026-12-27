@@ -18,6 +18,33 @@ use std::time::Duration;
 /// How long resolving an alias may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Keep the cause alongside the desktop's diagnostic until the caller
+/// decides what it can report. A phone must never receive the diagnostic.
+#[derive(Debug)]
+pub(crate) enum ConfigError {
+    Route(String),
+    Untrusted(String, hmux_ssh_transport::Untrusted),
+    Password(String),
+    KeyFile(String),
+    Invalid(String),
+    #[cfg(unix)]
+    MissingAddress(String),
+}
+
+impl From<ConfigError> for String {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Untrusted(detail, _why) => detail,
+            ConfigError::Route(detail)
+            | ConfigError::Password(detail)
+            | ConfigError::KeyFile(detail)
+            | ConfigError::Invalid(detail) => detail,
+            #[cfg(unix)]
+            ConfigError::MissingAddress(detail) => detail,
+        }
+    }
+}
+
 /// The Host a request describes, which saved what it `reached` through its
 /// SSH config alias and logs in with `auth`.
 pub(crate) fn saved_host<'a>(
@@ -85,12 +112,22 @@ impl Local {
         ssh_config_alias: Option<&str>,
         limit: Duration,
     ) -> Result<Located, String> {
+        self.locate_for_config(saved, ssh_config_alias, limit)
+            .map_err(Into::into)
+    }
+
+    fn locate_for_config(
+        &self,
+        saved: SavedHost<'_>,
+        ssh_config_alias: Option<&str>,
+        limit: Duration,
+    ) -> Result<Located, ConfigError> {
         self.openssh
             .locate_saved_machine(saved, ssh_config_alias, limit.min(CONNECT_TIMEOUT))
             .map_err(|failure| match failure {
-                NotLocated::Route(error) => error.to_string(),
+                NotLocated::Route(error) => ConfigError::Route(error.to_string()),
                 NotLocated::Untrusted { known_host, why } => {
-                    known_hosts::refusal(&known_host, false, &why)
+                    ConfigError::Untrusted(known_hosts::refusal(&known_host, false, &why), why)
                 }
             })
     }
@@ -109,16 +146,24 @@ impl Local {
 
     /// The keys the endpoint must offer, when `ssh` can get that far. A jump
     /// host `ssh` would refuse is named first, with the command that enrols it.
-    pub(super) fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
-        if let Some(jump_host) = self.untrusted_jump_host(&located.destination)? {
-            let UntrustedJumpHost { known_host, why, .. } = jump_host;
+    pub(super) fn pins(&self, located: &Located) -> Result<Vec<String>, ConfigError> {
+        if let Some(jump_host) = self
+            .untrusted_jump_host(&located.destination)
+            .map_err(ConfigError::Route)?
+        {
+            let UntrustedJumpHost {
+                known_host, why, ..
+            } = jump_host;
             let refusal = known_hosts::refusal(&known_host, true, &why);
-            return Err(format!("{refusal}{}", self.jump_host_note(&known_host)));
+            return Err(ConfigError::Untrusted(
+                format!("{refusal}{}", self.jump_host_note(&known_host)),
+                why,
+            ));
         }
         self.retire_superseded(&located.known_host);
-        let pins = located
-            .pins()
-            .map_err(|why| known_hosts::refusal(&located.known_host, false, &why))?;
+        let pins = located.pins().map_err(|why| {
+            ConfigError::Untrusted(known_hosts::refusal(&located.known_host, false, &why), why)
+        })?;
         // Once trusted for the name, a key that goes from there is never
         // replaced by a fingerprint from the command line.
         self.remember(&located.known_host.entry, Said::Trusted(&pins));
@@ -146,7 +191,16 @@ impl Local {
         saved: SavedHost<'_>,
         ssh_config_alias: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let located = self.locate(saved, ssh_config_alias)?;
+        self.pins_for_config(saved, ssh_config_alias)
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn pins_for_config(
+        &self,
+        saved: SavedHost<'_>,
+        ssh_config_alias: Option<&str>,
+    ) -> Result<Vec<String>, ConfigError> {
+        let located = self.locate_for_config(saved, ssh_config_alias, CONNECT_TIMEOUT)?;
         self.pins(&located)
     }
 }
