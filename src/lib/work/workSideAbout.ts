@@ -112,8 +112,8 @@ export function resolveAboutLaunchFacts({
 	catalogError?: boolean;
 	editable: boolean;
 	busy?: boolean;
-	/** The backend that knows the selection still starts: a row without one
-	 * says nothing yet, rather than Auto. */
+	/** The backend that knows the selection still starts, or didn't give it: a
+	 * row without one says nothing, rather than Auto. */
 	unread?: boolean;
 }): AboutLaunchFacts {
 	const unset = (automatic: string) => (unread && !selection ? "—" : automatic);

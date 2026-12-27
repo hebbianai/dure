@@ -257,6 +257,8 @@ export function useWorkSideAboutLaunch(
 	const [inspectFailed, setInspectFailed] = useState(false);
 	const [inspections, setInspections] = useState(0);
 	const starting = useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
+	// A server too old for this read fails it every time: Auto stays there.
+	const unread = starting || (inspectFailed && resolvedProfileId === LOCAL_BACKEND_PROFILE);
 	useEffect(() => {
 		setInspected(undefined);
 		setInspectFailed(false);
@@ -311,7 +313,7 @@ export function useWorkSideAboutLaunch(
 				catalogError: catalog.error,
 				editable,
 				busy: switching,
-				unread: starting,
+				unread,
 			}),
 		[
 			agent.provider,
@@ -322,7 +324,7 @@ export function useWorkSideAboutLaunch(
 			catalog.error,
 			editable,
 			switching,
-			starting,
+			unread,
 		],
 	);
 

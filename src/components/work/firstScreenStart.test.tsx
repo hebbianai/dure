@@ -246,6 +246,8 @@ it("shows the error once the start failed, and heals when a later attempt works"
 	await act(() => vi.advanceTimersByTimeAsync(10_000));
 	expect(screen.getAllByRole("button", { name: t("common.retry") }).length).toBeGreaterThan(0);
 	expect(shown()).toContain(t("agents.runtime.launchSelectionUnavailable"));
+	// About doesn't call a model that nobody read Auto.
+	expect(shown()).not.toContain(t("agents.quickDispatch.autoModel"));
 	await act(() => vi.advanceTimersByTimeAsync(60_000));
 	await tell("up");
 	expect(failures()).toEqual([]);
