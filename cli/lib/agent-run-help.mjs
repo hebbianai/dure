@@ -72,6 +72,8 @@ can check: the project is on GitHub with everything pushed, the cloud was used f
 or is ready for it (Claude), an account has room, and no option needs a computer. It doesn't judge
 the task, so leave the option out when the work needs this computer's apps, devices, services,
 logins or system. Dure decides once, before the start, and a retry with the same key keeps the place.
+Only when the cloud then refuses the task, and surely has nothing of it, does the task go on here, as
+a new agent in place of the refused one. When Dure can't tell, it says so and starts nothing here.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, in plain words if you like: "Phone messages" gets the handle
