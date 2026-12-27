@@ -287,14 +287,24 @@ struct AskedV1 {
 /// The answer to a request whose change waits. It is sent only to a request
 /// that carried `atRest`, and has no receipt: it says what was asked to
 /// wait. What its Agent runs on since is in its projection, also where the
-/// terminal took part of the change at once.
-fn waiting(change: &AgentRuntimeAtRestChangeV1, reason_code: &str) -> serde_json::Value {
-    serde_json::json!({
+/// terminal took part of the change at once. `background_work` is what the
+/// busy refusal named (`source_busy`), for the person who waits (#2961). It is
+/// not stored, so a replay names none.
+fn waiting(
+    change: &AgentRuntimeAtRestChangeV1,
+    reason_code: &str,
+    background_work: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let mut answer = serde_json::json!({
         "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         // As it was when asked: a replay reads the same.
         "atRest": AgentRuntimeAtRestProjectionV1::at(change, change.asked_at_ms),
         "reasonCode": reason_code,
-    })
+    });
+    if let Some(work) = background_work {
+        answer["backgroundWork"] = work.clone();
+    }
+    answer
 }
 
 /// A transition request that carries `atRest`. An Agent at rest takes the
@@ -344,7 +354,7 @@ pub(crate) async fn ask(
             AgentRuntimeRequestOutcomeV1::AtRest {
                 change,
                 reason_code,
-            } if receipt.fingerprint == fingerprint => Ok(waiting(&change, &reason_code)),
+            } if receipt.fingerprint == fingerprint => Ok(waiting(&change, &reason_code, None)),
             _ => Err(IDEMPOTENCY_CONFLICT.into()),
         };
     }
@@ -480,7 +490,12 @@ pub(crate) async fn ask(
     {
         Box::pin(try_locked(state, &agent_id, Look::AtRest)).await;
     }
-    Ok(waiting(&change, &reason_code))
+    let background_work = kept
+        .refusal
+        .details
+        .as_ref()
+        .and_then(|details| details.get("backgroundWork"));
+    Ok(waiting(&change, &reason_code, background_work))
 }
 
 /// The source a stop kept busy, from the journal the request admitted while

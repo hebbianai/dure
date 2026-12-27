@@ -161,7 +161,10 @@ async fn a_change_that_waits_for_background_work_is_answered_with_its_names() {
         .unwrap();
     assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
     let work = &waits["backgroundWork"];
-    assert_eq!(work["items"][0]["label"], "Run the release checks", "{waits}");
+    assert_eq!(
+        work["items"][0]["label"], "Run the release checks",
+        "{waits}"
+    );
     assert_eq!(work, &refused.details.unwrap()["backgroundWork"]);
 
     let again = request(&state, "waits", &body, Some(json!({})))

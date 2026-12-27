@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
-import { scheduledUntold } from "./background-work-summary.mjs";
+import { normalizeBackgroundWork, scheduledUntold } from "./background-work-summary.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentExecutionProfile,
@@ -347,7 +347,10 @@ export async function collectAgentRuntimeCommand({
       { ...backend.transportOptions, deadlineMs },
     );
     const waits = atRest ? parseAgentRuntimeWaitingEnvelope(response.result) : undefined;
-    if (waits) return { ...base, ok: true, backend: response.backend, waits };
+    if (waits) {
+      const backgroundWork = normalizeBackgroundWork(response.result.backgroundWork);
+      return { ...base, ok: true, backend: response.backend, waits: { ...waits, ...(backgroundWork ? { backgroundWork } : {}) } };
+    }
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
