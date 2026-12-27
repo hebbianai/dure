@@ -1,4 +1,4 @@
-import { spawnSync } from "./program-launch.mjs";
+import { environmentValue, spawnSync } from "./program-launch.mjs";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -22,14 +22,14 @@ import { dirname, join, win32 } from "node:path";
 export const APP_BACKEND_ID = "local";
 
 export function appControlDirectory(environment = process.env) {
-  const channel = environment.DURE_APP_CHANNEL ?? environment.HEBBIAN_APP_CHANNEL ?? "stable";
+  const channel = environmentValue(environment, "DURE_APP_CHANNEL") ?? environmentValue(environment, "HEBBIAN_APP_CHANNEL") ?? "stable";
   if (!/^[a-z0-9-]{1,64}$/.test(channel)) throw new Error("Invalid Dure app channel.");
   const root = appRootDirectory(environment);
   return channel === "stable" ? root : join(root, "channels", channel);
 }
 
 export function appRootDirectory(environment = process.env, homeDirectory = homedir()) {
-  return environment.DURE_HOME || join(homeDirectory, ".dure");
+  return environmentValue(environment, "DURE_HOME") || join(homeDirectory, ".dure");
 }
 
 /** The refusals of `ensureAppRoot`: a root this account cannot keep private. */
@@ -41,33 +41,18 @@ export const APP_ROOT_REFUSALS = new Set([
 ]);
 
 /**
- * Keep the Dure app root private to this account: the CLI's one owner of its
- * mode, with the rule the app and the backend keep in
- * `dure_session_runtime::application_home`. Every CLI path that can create
- * the root calls it first.
+ * Every CLI writer calls this before creating the Dure home. Keep the
+ * rules in sync with dure_session_runtime::application_home.
  *
- * - Missing: created owner-only, with any missing folder above it: `0700`,
- *   each level checked once made. The folder it is created in must be this
- *   account's or root's, and not open to others' writing unless it is
- *   sticky (`/tmp`); otherwise refused (`dure_root_unsafe_parent`). On
- *   Windows each folder gets a protected ACL for the owner and SYSTEM,
- *   inherited by what is made in it, and is checked before it takes its
- *   name (`checkStaged`).
- * - A folder this account owns: made `0700` through a descriptor opened
- *   without following a link. On Windows its ACL is left as it is.
- * - Owned by another account: refused (`dure_root_foreign_owner`), nothing
- *   changed. On Windows the Administrators group counts as this account, a
- *   folder in this account's profile is not read (`windowsRootOwner`), and
- *   one whose owner cannot be read is refused (`dure_root_owner_unread`).
- * - A link: refused when the link is not this account's or root's, or its
- *   folder is not this account's; otherwise left to its target, whose mode
- *   is not changed (`dure doctor` says when it is open). On Windows the CLI
- *   reads the folder a link or junction leads to; the link's own owner is
- *   the app's and the backend's check.
- * - Not a folder: refused (`dure_root_not_a_folder`).
+ * On Unix, create missing ancestors privately under a safe parent (owned
+ * by us or root, sticky if world-writable). Tighten our folder to 0700
+ * through an open descriptor. Leave an owned link and target unchanged.
+ * On Windows protect each new folder for its owner and SYSTEM before
+ * publishing it. Check existing folders and junction targets outside our
+ * profile for ownership, leaving their ACLs alone.
  *
- * Returns what it found: "created", "private", "tightened", "linked" or
- * "kept".
+ * Reject non-folders, foreign owners and unverifiable ownership. Return
+ * "created", "private", "tightened", "linked" or "kept".
  */
 export function ensureAppRoot(
   root,
@@ -491,6 +476,8 @@ function createProtected(folder, options) {
     }
   }
   const staged = `${folder}.dure-new-${randomBytes(6).toString("hex")}`;
+  // No Unix mode on Windows. The profile supplies inherited access until
+  // protection is set. The backend itself refuses a home others can open.
   mkdirSync(staged);
   try {
     protectForOwner(staged, options);

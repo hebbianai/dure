@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
-  constants as fsConstants,
-  fstatSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -12,18 +10,20 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
-import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
+import { readOwnerFile } from "./owner-file-read.mjs";
+import { retryOwnerWrite, syncDirectory, ownerDirectory as isOwnerDirectory } from "./owner-file.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 import {
+  identityPath,
   LOCAL_EXECUTABLE_IDENTITY_KEYS,
   parseLocalExecutableIdentity,
   sameInstallation,
   withoutMountDevices,
 } from "./local-backend-executable-identity.mjs";
-import { GENERATION_RUNNING_STATUS } from "./local-backend-service-wait.mjs";
+import { GENERATION_RUNNING_STATUS, serviceStartLimitMs } from "./local-backend-service-wait.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
@@ -32,9 +32,6 @@ const INTENT_DIRECTORY = "replacement-intents";
 const INTENT_KIND = "dure.local_backend_replacement_intent";
 const MAX_INTENT_BYTES = 16 * 1024;
 const GENERATION = /^local-v1-[a-f0-9]{32}$/;
-/** From an update's intent until its new backend holds its generation lock: at
- * most what that one has to answer (local-backend-service-wait.mjs). */
-const STARTING_MS = 15_000;
 const HMUX_IDENTITY_KEYS = [
   ...LOCAL_EXECUTABLE_IDENTITY_KEYS,
   "runtimeExecutablePath",
@@ -96,26 +93,8 @@ function assertReleaseDirection(sourceDescriptor, targetBuildId, targetControlPl
 
 function ownerDirectory(path) {
   const stat = lstatSync(path, { bigint: true });
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o077n) !== 0n ||
-    (typeof process.getuid === "function" &&
-      stat.uid !== BigInt(process.getuid()))
-  ) {
+  if (!isOwnerDirectory(stat)) {
     fail("local_backend_replacement_intent_unsafe");
-  }
-}
-
-function syncDirectory(path) {
-  const descriptor = openSync(
-    path,
-    fsConstants.O_RDONLY | (fsConstants.O_CLOEXEC ?? 0),
-  );
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
   }
 }
 
@@ -151,37 +130,7 @@ function intentPath(root, sourceGeneration, options) {
 }
 
 function readOwnerSource(path) {
-  let descriptor;
-  try {
-    descriptor = openSync(
-      path,
-      fsConstants.O_RDONLY |
-        (fsConstants.O_NOFOLLOW ?? 0) |
-        (fsConstants.O_CLOEXEC ?? 0),
-    );
-    const before = fstatSync(descriptor, { bigint: true });
-    if (
-      !before.isFile() ||
-      before.size < 1n ||
-      before.size > BigInt(MAX_INTENT_BYTES) ||
-      (before.mode & 0o077n) !== 0n ||
-      (typeof process.getuid === "function" &&
-        before.uid !== BigInt(process.getuid()))
-    ) {
-      fail("local_backend_replacement_intent_unsafe");
-    }
-    const text = readVerifiedDescriptorText(descriptor, before);
-    if (text === null) {
-      fail("local_backend_replacement_intent_changed");
-    }
-    return text;
-  } catch (error) {
-    if (error instanceof LocalBackendError) throw error;
-    if (error?.code === "ENOENT") return null;
-    fail("local_backend_replacement_intent_unavailable", { cause: error });
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
+  return readOwnerFile(path, MAX_INTENT_BYTES, { intent: true });
 }
 
 function parseExecutableIdentity(value) {
@@ -196,7 +145,7 @@ function parseHmuxIdentity(value) {
   if (
     !exactKeys(value, HMUX_IDENTITY_KEYS) ||
     !boundedText(value.discoveryRoot, 4_096, UTF16) ||
-    !isAbsolute(value.discoveryRoot) ||
+    !identityPath(value.discoveryRoot) ||
     !DECIMAL_IDENTITY.test(value.discoveryDevice) ||
     !DECIMAL_IDENTITY.test(value.discoveryInode)
   ) {
@@ -480,11 +429,14 @@ function writeIntent(root, intent, { executable, environment }) {
         if (!remountedSame) {
           // Its backend holds no lock yet in the first moments of an update.
           const age = intent.createdAtMs - persisted.createdAtMs;
-          const runs = (age >= 0 && age < STARTING_MS) || !stopped;
+          const runs = (age >= 0 && age < serviceStartLimitMs()) || !stopped;
           if (runs && !newerTarget(intent.target, persisted.target)) fail("recovering");
         }
       }
-      renameSync(temporary, path);
+      retryOwnerWrite(() => {
+        if (process.platform === "win32" && !same(persisted, readIntent(path))) fail("recovering");
+        renameSync(temporary, path);
+      });
     }
     syncDirectory(directory);
   } catch (error) {
@@ -493,7 +445,7 @@ function writeIntent(root, intent, { executable, environment }) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      unlinkSync(temporary);
+      retryOwnerWrite(() => unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") {
         fail("local_backend_replacement_intent_unavailable", { cause: error });

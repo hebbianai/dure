@@ -224,17 +224,18 @@ test("connections that never prove themselves don't keep a controller out", asyn
 		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 600_000,
 	});
 	const strangers = [];
+	const gone = [];
 	try {
 		for (let count = 0; count < 20; count += 1) {
 			const peer = net.createConnection(boundary.endpoint);
 			peer.on("error", () => {});
-			peer.closed = once(peer, "close");
+			gone.push(once(peer, "close"));
 			peer.resume();
 			strangers.push(peer);
 			await once(peer, "connect");
 		}
 		// The oldest gave way, and the rest still wait.
-		await Promise.all(strangers.slice(0, 4).map((peer) => peer.closed));
+		await Promise.all(gone.slice(0, 4));
 		const { client } = await connection(boundary.endpoint, "attached");
 		assert.deepEqual((await client.snapshot()).queries, []);
 		await client.detach();

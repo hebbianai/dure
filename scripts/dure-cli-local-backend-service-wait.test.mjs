@@ -17,6 +17,7 @@ const GENERATION_RUNNING_STATUS = 4;
 async function joins({ exitsAtMs, answersAtMs, exitStatus = null }) {
   let nowMs = 0;
   const clock = {
+    platform: "linux",
     now: () => nowMs,
     sleep: async (durationMs) => {
       nowMs += durationMs;
@@ -90,6 +91,7 @@ describe("waiting for a service the CLI started (#1976)", () => {
       child.unref();
       let nowMs = 0;
       const clock = {
+        platform: "linux",
         now: () => nowMs,
         sleep: async (durationMs) => {
           if (child.exitCode === null && child.signalCode === null) {
@@ -115,7 +117,7 @@ describe("waiting for a service the CLI started (#1976)", () => {
     const child = spawn(
       process.execPath,
       ["-e", "process.stderr.write(process.argv[1]); process.exitCode = Number(process.argv[2])", said, String(status)],
-      { detached: true, stdio: ["ignore", "ignore", report] },
+      { detached: true, stdio: ["ignore", "ignore", report.fd] },
     );
     const started = startedProcess(child, report);
     expect(started.startFailure()).toBe(null);

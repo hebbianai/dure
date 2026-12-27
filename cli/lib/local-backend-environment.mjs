@@ -81,7 +81,7 @@ export function localBackendServiceEnvironment(environment, platform = process.p
         "DURE_HMUX_BIN", "DURE_HMUX_RUNTIME_BIN", "HEBBIAN_HMUX_RUNTIME",
         "HMUX_DISCOVERY_ROOT", "HMUX_RUNTIME", CALLER_AGENT_ID_ENVIRONMENT,
         APP_PROCESS_ENVIRONMENT, APP_IS_OPEN_ENVIRONMENT,
-      ].includes(name),
+      ].includes(platform === "win32" ? name.toUpperCase() : name),
     ),
   );
   if (platform === "win32") return result;

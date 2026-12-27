@@ -8,7 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   readdirSync,
-  realpathSync,
+  realpathSync as resolvePath,
   renameSync,
   rmSync,
   writeFileSync,
@@ -17,6 +17,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inspect } from "node:util";
 
+// The global launcher is installed alone, before it can trust any bundle import.
+const windows = process.platform === "win32";
+const realpathSync = windows ? resolvePath.native : resolvePath;
+const executableName = (name) => windows ? name + ".exe" : name;
 const MAX_METADATA_BYTES = 64 * 1024;
 const CHANNEL = /^[a-z0-9-]{1,64}$/;
 const BUILD_ID = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
@@ -370,7 +374,8 @@ function artifactDigestMismatch(versionRoot, buildId) {
 
 function executableDigest(pathname) {
   const stat = lstatSync(pathname);
-  if (stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 0o111) === 0) {
+  if (stat.isSymbolicLink() || !stat.isFile() ||
+      (windows ? stat.nlink !== 1 || !stat.size : (stat.mode & 0o111) === 0)) {
     throw new Error("bundle executable is invalid");
   }
   return createHash("sha256").update(readFileSync(pathname)).digest("hex");
@@ -484,8 +489,8 @@ function parseMetadata(versionRoot, { verificationCache = null } = {}) {
     ![1, 2].includes(metadata.bundle.hmux.schemaVersion) ||
     (metadata.bundle.hmux.schemaVersion === 2 &&
       (metadata.bundle.app.schemaVersion !== 2 ||
-        metadata.bundle.hmux.executablePath !== "bin/hmux" ||
-        metadata.bundle.hmux.runtimeExecutablePath !== "bin/hmux-runtime")) ||
+        metadata.bundle.hmux.executablePath !== executableName("bin/hmux") ||
+        metadata.bundle.hmux.runtimeExecutablePath !== executableName("bin/hmux-runtime"))) ||
     !CHANNEL.test(metadata.bundle.hmux.channel) ||
     !BUILD_ID.test(metadata.bundle.hmux.buildId) ||
     !SHA256.test(metadata.bundle.hmux.executableDigest) ||
@@ -502,7 +507,7 @@ function parseMetadata(versionRoot, { verificationCache = null } = {}) {
       throw new Error(artifactDigestMismatch(versionRoot, metadata.buildId));
     }
     if (metadata.bundle.hmux.schemaVersion === 2) {
-      executableDigest(join(versionRoot, "bin", "node"));
+      executableDigest(join(versionRoot, "bin", executableName("node")));
     }
   }
   if (
@@ -619,7 +624,7 @@ function resolveChannelCommand({
   }
   // The selected payload owns backend protocol admission and replacement.
   // A local descriptor cannot authorize or block app-control/remote commands.
-  const target = join(versionRoot, "bin", "dure");
+  const target = join(versionRoot, "bin", windows ? "dure.mjs" : "dure");
   const resolvedTarget = realpathSync(target);
   if (resolvedTarget !== join(versionRoot, "bin", "dure.mjs")) {
     throw new Error("channel command escaped its immutable version");

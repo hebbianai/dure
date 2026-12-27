@@ -1,4 +1,5 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { localEndpoint } from "./lib/dure-cli-local-backend-fixture.mjs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,13 +29,15 @@ afterEach(() => {
   }
 });
 
+const endpoints = new Map();
 function makeLocalProfile(generation, { defaultProfile = true, capabilities = ["agent_spawn.list"] } = {}) {
+  if (!endpoints.has(generation)) endpoints.set(generation, localEndpoint(`/tmp/cp.${generation}.sock`, generation));
   return {
     id: LOCAL_PROFILE_ID,
     default: defaultProfile,
     transport: {
       kind: "local",
-      endpoint: { kind: "unix_socket", path: `/tmp/cp.${generation}.sock` },
+      endpoint: { ...endpoints.get(generation) },
     },
     auth: { kind: "peer" },
     trust: { kind: "local_peer" },
@@ -87,7 +90,6 @@ function catalogJson(profiles) {
 
 function createCatalogFile(profiles) {
   const root = mkdtempSync(join(tmpdir(), "dure-catalog-live-"));
-  chmodSync(root, 0o700);
   temporaryRoots.push(root);
   const path = join(root, BACKEND_PROFILES_FILE);
   writeFileSync(path, catalogJson(profiles), { mode: 0o600 });

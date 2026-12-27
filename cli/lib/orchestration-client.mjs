@@ -1,3 +1,4 @@
+import { retryOwnerWrite, syncDirectory } from "./owner-file.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -77,7 +78,6 @@ export function checkpointCursor(checkpointPath, cursor, receipt) {
     `.${path.basename(checkpointPath)}.next-${process.pid}-${crypto.randomUUID()}`,
   );
   let descriptor;
-  let directoryDescriptor;
   try {
     descriptor = fs.openSync(temporary, "wx", 0o600);
     fs.writeFileSync(
@@ -91,17 +91,11 @@ export function checkpointCursor(checkpointPath, cursor, receipt) {
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
-    fs.renameSync(temporary, checkpointPath);
-    if (process.platform !== "win32") {
-      directoryDescriptor = fs.openSync(parent, fs.constants.O_RDONLY);
-      fs.fsyncSync(directoryDescriptor);
-      fs.closeSync(directoryDescriptor);
-      directoryDescriptor = undefined;
-    }
+    retryOwnerWrite(() => fs.renameSync(temporary, checkpointPath));
+    syncDirectory(parent);
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
-    if (directoryDescriptor !== undefined) fs.closeSync(directoryDescriptor);
-    if (fs.existsSync(temporary)) fs.rmSync(temporary);
+    if (fs.existsSync(temporary)) retryOwnerWrite(() => fs.rmSync(temporary));
   }
 }
 

@@ -4,8 +4,8 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
 } from "node:fs";
+import { ownerDirectory as isOwnerDirectory, ownerOnly, realPath, regularProgram, writableByOthers } from "./owner-file.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const DRIVER_DIRECTORY = join("provider-drivers", "claude");
@@ -67,7 +67,7 @@ function regularFile(pathname, { executable = false, reason, bundled = true }) {
   try {
     stat = lstatSync(pathname, { bigint: true });
     if (stat.isSymbolicLink()) invalid(reason);
-    path = realpathSync(pathname);
+    path = realPath(pathname);
   } catch (error) {
     if (error instanceof ClaudeStructuredRuntimeBundleError) throw error;
     invalid(reason, { cause: error });
@@ -76,12 +76,13 @@ function regularFile(pathname, { executable = false, reason, bundled = true }) {
     !stat.isFile() ||
     stat.size < 1n ||
     stat.size > 512n * 1024n * 1024n ||
-    (executable && (stat.mode & 0o111n) === 0n)
+    (executable && !regularProgram(stat)) ||
+    (process.platform === "win32" && !ownerOnly(stat))
   ) {
     invalid(reason);
   }
   // Last, so that the fault names a file whose write access is all that is wrong.
-  if ((stat.mode & 0o022n) !== 0n) {
+  if (writableByOthers(stat)) {
     invalid(reason, bundled ? { fault: "writable_by_others" } : {});
   }
   return path;
@@ -94,16 +95,10 @@ function ownerDirectory(pathname, reason) {
   } catch (error) {
     invalid(reason, { cause: error });
   }
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o077n) !== 0n ||
-    (typeof process.getuid === "function" &&
-      stat.uid !== BigInt(process.getuid()))
-  ) {
+  if (!isOwnerDirectory(stat)) {
     invalid(reason);
   }
-  return realpathSync(pathname);
+  return realPath(pathname);
 }
 
 function ensureRuntimeRoot(appRoot) {
@@ -120,7 +115,7 @@ function ensureRuntimeRoot(appRoot) {
     }
     ownerDirectory(directory, "runtime_root_unsafe");
   }
-  return realpathSync(runtimeRoot);
+  return realPath(runtimeRoot);
 }
 
 function pathExists(pathname) {

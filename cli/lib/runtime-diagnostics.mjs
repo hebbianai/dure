@@ -3,7 +3,6 @@ import {
   constants,
   lstatSync,
   readFileSync,
-  realpathSync,
 } from "node:fs";
 import {
   basename,
@@ -13,6 +12,8 @@ import {
   join,
   resolve,
 } from "node:path";
+import { realPath } from "./owner-file.mjs";
+import { programPath } from "./program-launch.mjs";
 import { formatAppExitLines, inspectAppExit } from "./app-run-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
@@ -69,7 +70,7 @@ function regularJson(pathname) {
 
 function realpath(pathname) {
   try {
-    return realpathSync(pathname);
+    return realPath(pathname);
   } catch {
     return null;
   }
@@ -81,6 +82,14 @@ function absolutePath(pathname) {
 }
 
 function pathCommand(command, environment) {
+  if (process.platform === "win32") {
+    try {
+      const path = programPath(command, { env: environment });
+      return { path, resolvedPath: realpath(path) };
+    } catch {
+      return null;
+    }
+  }
   for (const directory of String(environment.PATH || "").split(delimiter)) {
     if (!directory) continue;
     const candidate = join(directory, command);

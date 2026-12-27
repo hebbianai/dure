@@ -1,16 +1,12 @@
 // Reads the small owner-only JSON records Dure processes leave about their own
 // runs, and the fields those records share.
 
+import { ownerOnly } from "./owner-file.mjs";
 import { lstatSync, readFileSync } from "node:fs";
 
 const MAX_RECORD_BYTES = 16 * 1024;
 /** The latest time a `Date` can hold. */
 const MAX_TIME_MS = 8.64e15;
-
-/** Windows has no mode bits for other users; Node reports every file there as open to all. */
-function readableByOthers(stat) {
-  return process.platform !== "win32" && (stat.mode & 0o077) !== 0;
-}
 
 export function readOwnerJson(pathname) {
   try {
@@ -18,8 +14,7 @@ export function readOwnerJson(pathname) {
     if (
       !stat.isFile() ||
       stat.size > MAX_RECORD_BYTES ||
-      readableByOthers(stat) ||
-      (typeof process.getuid === "function" && stat.uid !== process.getuid())
+      !ownerOnly(stat)
     ) {
       return null;
     }

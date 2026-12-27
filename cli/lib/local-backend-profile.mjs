@@ -12,13 +12,15 @@ export const LOCAL_PROFILE_ID = "local";
 export const LOCAL_BACKEND_ID = "dure-local";
 
 /** The profile of the service `descriptor` names, held to `capabilities`. */
-export function profileForDescriptor(descriptor, capabilities = CONTROL_PLANE_CAPABILITIES) {
+export function profileForDescriptor(descriptor, capabilities = CONTROL_PLANE_CAPABILITIES, platform = process.platform) {
   return {
     id: LOCAL_PROFILE_ID,
     default: true,
     transport: {
       kind: "local",
-      endpoint: { kind: "unix_socket", path: descriptor.socketPath },
+      endpoint: platform === "win32"
+        ? { kind: "windows_named_pipe", name: descriptor.socketPath }
+        : { kind: "unix_socket", path: descriptor.socketPath },
     },
     auth: { kind: "peer" },
     trust: { kind: "local_peer" },
@@ -52,6 +54,8 @@ const MAX_CATALOG_WRITE_ATTEMPTS = 5;
 function sameLocalAuthority(left, right) {
   return left?.expected?.backendId === right?.expected?.backendId &&
     left?.expected?.generation === right?.expected?.generation &&
+    left?.transport?.endpoint?.kind === right?.transport?.endpoint?.kind &&
+    left?.transport?.endpoint?.name === right?.transport?.endpoint?.name &&
     left?.transport?.endpoint?.path === right?.transport?.endpoint?.path;
 }
 
