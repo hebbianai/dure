@@ -8,6 +8,7 @@ import {
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
+	limitedThisModelOnly,
 	stoppedAtLimit,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
@@ -21,6 +22,7 @@ import {
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
+import { shareQuota } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -29,31 +31,37 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 	"authentication_failed",
 ]);
 
-/** Accounts the provider itself reported at their limit, keyed
- * `<provider>:<credentialId>`, valued by when. Outranks an older poll so a
- * pane never hops back onto the account it just left. */
-const reportedLimitAtSec = new Map<string, number>();
+/** Limits the provider itself reported, by login
+ * (`<provider>:<credentialId>`), then by the model that hit it, or `null` for
+ * every model, valued by when. Outranks an older poll so a pane never hops
+ * back onto the account it just left. */
+const reportedLimits = new Map<string, Map<string | null, number>>();
 
 /** The login each agent's latest failure was first seen on: the limit it
- * reports is that login's, also once the agent runs on another (#2662). For a
- * failure whose backend doesn't name its login; this forgets on a reload. */
+ * reports is that login's, also once the agent runs on another (#2662). Where
+ * the backend names the login that failed, that one counts (#4493): this map
+ * forgets on a reload. Its `model` is the first one known since;
+ * `undefined` until then. */
 const failureLogins = new Map<
 	string,
-	{ readonly failureAtMs: number; readonly key: string }
+	{
+		readonly failureAtMs: number;
+		readonly login: string;
+		readonly model: string | null | undefined;
+	}
 >();
 
-function firstSeenOn(
-	agentId: string,
-	failureAtMs: number,
-	provider: Provider,
-	currentCredentialId: string | undefined,
-): string | undefined {
-	const seen = failureLogins.get(agentId);
-	if (seen?.failureAtMs === failureAtMs) return seen.key;
-	if (currentCredentialId === undefined) return undefined;
-	const key = `${provider}:${currentCredentialId}`;
-	failureLogins.set(agentId, { failureAtMs, key });
-	return key;
+/** When the provider last reported a limit of `login` that also stops
+ * `model`: any, or one its quota shares (#1925). */
+function reportedLimitAt(
+	login: string,
+	model: string | null | undefined,
+	groups: readonly string[],
+): number | undefined {
+	const times = [...(reportedLimits.get(login) ?? [])]
+		.filter(([limited]) => limited === null || (model && shareQuota(limited, model, groups)))
+		.map(([, at]) => at);
+	return times.length > 0 ? Math.max(...times) : undefined;
 }
 
 /** Another provider's login a stop at the limit can go on with, as the same
@@ -154,6 +162,7 @@ export function useUsageLimitDecision({
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;
 	const failedProvider = credentialFailure?.login?.provider;
 	const failedCredentialId = credentialFailure?.login?.credentialId;
+	const ofThisModel = credentialFailure !== undefined && limitedThisModelOnly(credentialFailure);
 	const poolKey = signedIn.map((account) => account.id).join(",");
 	const movePoolKey = movePool.map((account) => account.id).join(",");
 
@@ -165,10 +174,25 @@ export function useUsageLimitDecision({
 		if (failureItemId === undefined || failureReason === undefined) return;
 		if (failureCreatedAtMs !== undefined && stoppedAtLimit(failureReason)) {
 			// An actual limit failure outranks an older usage reading.
-			const reported = failedProvider
+			const seen = failureLogins.get(agentId);
+			const first = seen?.failureAtMs === failureCreatedAtMs ? seen : undefined;
+			const login = failedProvider
 				? failedCredentialId && `${failedProvider}:${failedCredentialId}`
-				: firstSeenOn(agentId, failureCreatedAtMs, provider, currentCredentialId);
-			if (reported) reportedLimitAtSec.set(reported, failureCreatedAtMs / 1000);
+				: (first?.login ??
+					(currentCredentialId && `${provider}:${currentCredentialId}`));
+			if (login) {
+				const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
+				// The cause can be read after its failure: what then counted as the
+				// whole account's limit was this model's.
+				const at = failureCreatedAtMs / 1000;
+				if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
+					reportedLimits.get(login)?.delete(null);
+				failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
+				if (limited !== undefined) {
+					const times = reportedLimits.get(login) ?? new Map<string | null, number>();
+					reportedLimits.set(login, times.set(limited, at));
+				}
+			}
 		}
 		let current = true;
 		void usageRecent(5)
@@ -177,15 +201,20 @@ export function useUsageLimitDecision({
 				if (!current) return;
 				const nowSec = Date.now() / 1000;
 				const currentPool = poolRef.current;
-				const observations = accountUsageObservations(
+				const read = accountUsageObservations(
 					provider,
 					report,
 					currentPool,
 					nowSec,
 					model,
-				).map((observation) => {
-					const reportedAt = reportedLimitAtSec.get(
+				);
+				// An account not read yet has the groups its provider's others name.
+				const groups = [...new Set(read.flatMap((account) => account.quotaGroups ?? []))];
+				const observations = read.map((observation) => {
+					const reportedAt = reportedLimitAt(
 						`${provider}:${observation.credentialId}`,
+						model,
+						groups,
 					);
 					return reportedAt !== undefined &&
 						nowSec - reportedAt <= DEFAULT_FRESH_WITHIN_SEC
@@ -243,6 +272,7 @@ export function useUsageLimitDecision({
 		failureCreatedAtMs,
 		failedProvider,
 		failedCredentialId,
+		ofThisModel,
 		moveProvider,
 		movePoolKey,
 	]);

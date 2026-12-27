@@ -1,4 +1,8 @@
 import { bytesToBase64 } from "@/lib/platform/base64";
+import {
+  type DesktopPlatform,
+  detectDesktopPlatform,
+} from "@/lib/workspace/desktop/desktopPlatform";
 
 export const MAX_EXTERNAL_DROP_FILES = 5;
 export const MAX_EXTERNAL_DROP_BYTES = 50 * 1024 * 1024;
@@ -164,6 +168,87 @@ export function pastedFiles(
     : "";
   if (words && words !== clipboard.getData("text/uri-list").trim()) return [];
   return Array.from(clipboard.files);
+}
+
+/** Whether a paste event on Linux WebKitGTK hid copied files or a screenshot
+ * from `clipboardData.files`, so the app reads them from GTK's clipboard
+ * instead (#3031). Measured on webkit2gtk-4.1 2.50.6: copied files leave
+ * `text/uri-list` in `types` with stripped empty `getData("text/uri-list")`,
+ * and image-only clipboards (screenshots) leave `types` empty. Plain text,
+ * links and spreadsheet cells carry non-empty types/data and stay untouched. */
+export function needsNativeClipboardFiles(
+  clipboard: {
+    readonly files?: ArrayLike<File>;
+    readonly types?: readonly string[];
+    getData(format: string): string;
+  } | null,
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): boolean {
+  if (platform !== "linux" || !clipboard?.types) return false;
+  if (clipboard.files && clipboard.files.length > 0) return false;
+  const types = Array.from(clipboard.types);
+  // Check stripped file:// URI lists before text/plain: Linux file managers
+  // often populate both text/uri-list and text/plain with the file path.
+  if (
+    types.includes("text/uri-list") &&
+    !clipboard.getData("text/uri-list").trim()
+  ) {
+    return true;
+  }
+  if (clipboard.getData("text/plain")) return false;
+  return types.length === 0;
+}
+
+/** Maps a native clipboard file-read failure (`read_clipboard_files`) into an
+ * `ExternalFileDropError` so callers show the same translated reason as a
+ * dropped file. */
+export function externalFileDropErrorFromNative(
+  error: unknown,
+): ExternalFileDropError {
+  if (error instanceof ExternalFileDropError) return error;
+  const text = error instanceof Error ? error.message : String(error);
+  if (text === "too_many_files") {
+    return new ExternalFileDropError("too_many_files");
+  }
+  if (text === "total_too_large") {
+    return new ExternalFileDropError("total_too_large");
+  }
+  if (text.startsWith("file_too_large:")) {
+    return new ExternalFileDropError(
+      "file_too_large",
+      text.slice("file_too_large:".length) || undefined,
+    );
+  }
+  if (text.startsWith("invalid_file:")) {
+    return new ExternalFileDropError(
+      "invalid_file",
+      text.slice("invalid_file:".length) || undefined,
+    );
+  }
+  return new ExternalFileDropError("invalid_file");
+}
+
+const FILE_MEDIA_TYPES: ReadonlyMap<string, string> = new Map([
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+  ["svg", "image/svg+xml"],
+  ["bmp", "image/bmp"],
+  ["pdf", "application/pdf"],
+  ["txt", "text/plain"],
+  ["md", "text/markdown"],
+  ["json", "application/json"],
+  ["csv", "text/csv"],
+]);
+
+/** Best-effort MIME type from a file's extension for native clipboard payloads
+ * that arrive without a browser `File` wrapper. */
+export function mediaTypeForFileName(fileName: string): string {
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0 || dot === fileName.length - 1) return "";
+  return FILE_MEDIA_TYPES.get(fileName.slice(dot + 1).toLowerCase()) ?? "";
 }
 
 export function describeExternalFileDropError(

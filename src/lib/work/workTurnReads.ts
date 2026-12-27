@@ -36,10 +36,12 @@ interface TurnIdentity {
 
 interface TurnRead extends TurnIdentity {
 	kind: "chat" | "terminal";
-	/** It rests for so long that a turn nobody can read any more counts as
-	 * ended (`unreadableTurnEndsAt`). */
+	/** It rests for so long that a turn nobody can read any more, or that was
+	 * stopped, counts as ended (`unreadableTurnEndsAt`). */
 	longAtRest: boolean;
-	read(): Promise<boolean | undefined>;
+	/** "stopped": the Chat's last turn was canceled, less than
+	 * `longAtRest` ago. */
+	read(): Promise<boolean | "stopped" | undefined>;
 }
 
 /** The activity feed replaces even unchanged records on reconnect. Compare
@@ -66,7 +68,9 @@ function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "re
 				const page = await readAgentChatTail(profile);
 				if (!page || page.binding.agentId !== agent.id || page.binding.interactionSessionId !== session ||
 					(activity && page.binding.timelineEpoch !== activity.timelineEpoch)) return undefined;
-				return ended ? !observedCloudTurnUnconfirmed(page) : observedTurnCompleted(page);
+				if (ended) return !observedCloudTurnUnconfirmed(page);
+				const completed = observedTurnCompleted(page);
+				return completed === "stopped" ? longAtRest || "stopped" : completed;
 			},
 		};
 	}
@@ -97,6 +101,7 @@ function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "re
 		async read() {
 			const transcript = await readProviderConversationTranscript(source.provider, source.conversationId);
 			if (!transcript.historyComplete) return longAtRest;
+			// A missing answer can be a stop or a failure: the row stays.
 			return nativeFinalResponse(source, transcript) !== null;
 		},
 	};
@@ -138,6 +143,8 @@ export function workTurnReads(
 
 interface Verdict extends TurnIdentity {
 	finished: boolean;
+	/** Its last turn was stopped before it was done: the row stays and says so. */
+	stopped: boolean;
 	retryAt?: number;
 }
 
@@ -158,6 +165,7 @@ export const workTurnVerdicts = () => verdicts;
 const listeners = new Set<() => void>();
 let settledSnapshot = verdicts;
 export const settledWorkVerdicts = () => settledSnapshot;
+export const turnWasStopped = (key: string) => settledSnapshot.get(key)?.stopped === true;
 export function subscribeSettledWork(notify: () => void) {
 	listeners.add(notify);
 	return () => { listeners.delete(notify); };
@@ -179,12 +187,12 @@ function settledWorkTimes(
 	runtime: Runtime,
 	attention: Pick<Attention, "restingSince" | "turns">,
 ) {
-	const times = new Map<Agent, number>();
-	if (!snapshot.size) return times;
+	const finished = new Map<Agent, number>();
+	const stopped = new Map<Agent, number>();
 	const byKey = new Map(agents.map((agent) => [workRowKeyOf(agent), agent]));
 	const confirm = (key: string, agent: Agent, direct?: ListDirect) => {
 		const verdict = snapshot.get(key);
-		if (!verdict?.finished || !verdict.quiet) return;
+		if (!verdict?.quiet || !(verdict.finished || verdict.stopped)) return;
 		const { quiet } = verdict;
 		if (quiet.direct !== direct?.key || quiet.seq !== direct?.newest.seq || (direct && quiet.atMs !== direct.newest.atMs)) return;
 		const current = turnRead(agent, runtime, attention, false);
@@ -192,7 +200,8 @@ function settledWorkTimes(
 		// Rest stops a provider without a new turn. Outside rest a changed
 		// lifecycle can mean lost cloud contact, so require the exact version.
 		const resting = attention.restingSince[agent.id] !== undefined;
-		if (resting ? current.completed === verdict.completed : matches(verdict, current)) times.set(agent, quiet.atMs);
+		if (resting ? current.completed === verdict.completed : matches(verdict, current))
+			(verdict.finished ? finished : stopped).set(agent, quiet.atMs);
 	};
 	for (const row of directs) {
 		const id = partyAgentId(row);
@@ -205,17 +214,17 @@ function settledWorkTimes(
 		if (!row.asking && !row.notSent) confirm(key, agent, row);
 	}
 	for (const [key, agent] of byKey) confirm(key, agent);
-	return times;
+	return { finished, stopped };
 }
 
 /** Keep the layout's input stable across equivalent feed snapshots. This
  * cache belongs to the mounted layout, so it never retains agents globally. */
 export function createSettledWorkTimes() {
-	let previous = new Map<Agent, number>();
+	let previous = { finished: new Map<Agent, number>(), stopped: new Map<Agent, number>() };
 	return (...args: Parameters<typeof settledWorkTimes>) => {
-		if (!args[0].size && !previous.size) return previous;
+		if (!args[0].size && !previous.finished.size && !previous.stopped.size) return previous;
 		const next = settledWorkTimes(...args);
-		if (!shallow(previous, next)) previous = next;
+		if (!shallow(previous.finished, next.finished) || !shallow(previous.stopped, next.stopped)) previous = next;
 		return previous;
 	};
 }
@@ -238,19 +247,19 @@ function publish(next: Map<string, Verdict>, batch = false) {
  * when a list changes or remounts during a read. */
 async function drain() {
 	running = true;
-	const ready: { key: string; request: TurnRead; finished: boolean; unread: boolean }[] = [];
+	const ready: { key: string; request: TurnRead; finished: boolean; stopped: boolean; unread: boolean }[] = [];
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	// A slow member of a Chat batch must not hold back its ready siblings.
 	function flush() {
 		if (!ready.length) return;
 		const next = new Map(verdicts);
-		for (const { key, request, finished, unread } of ready.splice(0)) {
+		for (const { key, request, finished, stopped, unread } of ready.splice(0)) {
 			if (active.get(key) !== request) continue;
 			active.delete(key);
 			next.delete(key);
 			next.set(key, {
 				quiet: request.quiet, completed: request.completed,
-				agentId: request.agentId, session: request.session, version: request.version, finished,
+				agentId: request.agentId, session: request.session, version: request.version, finished, stopped,
 				...(unread && { retryAt: Date.now() + 60_000 }),
 			});
 		}
@@ -261,7 +270,7 @@ async function drain() {
 		await Promise.all(batch.map(async ([key, request]) => {
 			active.set(key, request);
 			const answer = await request.read().catch(() => undefined);
-			ready.push({ key, request, finished: answer ?? request.longAtRest, unread: answer === undefined });
+			ready.push({ key, request, finished: answer === undefined ? request.longAtRest : answer === true, stopped: answer === "stopped", unread: answer === undefined });
 			timer ??= setTimeout(() => {
 				timer = undefined;
 				flush();

@@ -26,6 +26,7 @@ import {
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
+import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -434,6 +435,7 @@ export function useAgentAccountSwitch({
 		switcher: supportsAccounts(agent.provider)
 			? {
 					agentId: agent.id,
+					workSession: backgroundWorkSession(agent.runtimeBinding),
 					provider: agent.provider,
 					open: menu.open,
 					onOpenChange: menu.onOpenChange,

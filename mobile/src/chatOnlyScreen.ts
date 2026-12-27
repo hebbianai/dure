@@ -19,8 +19,8 @@ import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, restingAgentId, resumableAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
+import { type agentWay, launchOf } from "./homeListing";
 import { resumeAction, type ResumeNavigation } from "./sessionResume";
-import type { agentWay } from "./homeListing";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
@@ -96,6 +96,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
       return hub.personalAnswers ? undefined : { why: "talk.question.update" };
     },
     questionDrafts: drafts,
+    launch: launchOf(talk.key),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),
@@ -161,6 +162,8 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
           })
         : undefined;
     return createAgentChatView({
+      agentName: session.session_name?.trim(),
+      works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>

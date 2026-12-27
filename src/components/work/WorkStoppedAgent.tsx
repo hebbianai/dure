@@ -17,13 +17,20 @@ import type { Agent } from "@/types";
  * and a new stop is a new one to go on from. */
 const useToldStops = create<Record<string, string | undefined>>(() => ({}));
 
+const stopPlace = (profile: string | undefined, agentId: string) => JSON.stringify([profile, agentId]);
+
+/** Whether Work told the agent to go on from `stop` already. */
+export function useToldToGoOn(profile: string, agentId: string, stop: string | undefined): boolean {
+	return useToldStops((stops) => stop !== undefined && stops[stopPlace(profile, agentId)] === stop);
+}
+
 /** Tells `agent` to go on in its conversation with the person, as a message
  * they typed there would. `stop` names the stop it goes on from; without one
  * there is nothing to press. */
 export function useGoOn(agent: Agent, stop: string | undefined): ChatGoOn | undefined {
 	const profile = agentBackendProfileId(agent);
-	const place = JSON.stringify([profile, agent.id]);
-	const told = useToldStops((stops) => stop !== undefined && stops[place] === stop);
+	const place = stopPlace(profile, agent.id);
+	const told = useToldToGoOn(profile, agent.id, stop);
 	const [refused, setRefused] = useState<{ stop: string; notice: TeamNotice }>();
 	return useMemo(() => {
 		if (stop === undefined) return undefined;

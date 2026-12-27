@@ -107,6 +107,7 @@ pub(crate) struct CodexTimelineBridge<S> {
     /// A confirmed Stop ends unanswered steers for that provider turn only.
     interrupted: tokio::sync::watch::Sender<Option<String>>,
     conversation_established: Mutex<bool>,
+    compaction: crate::agent_conversation::CompactionClock,
     connected: AtomicBool,
     accepting_turns: AtomicBool,
     pending_routes: Mutex<BTreeMap<String, PendingRoute>>,
@@ -155,6 +156,7 @@ where
             replies: Default::default(),
             interrupted: Default::default(),
             conversation_established: Mutex::new(conversation_established),
+            compaction: Default::default(),
             connected: AtomicBool::new(true),
             accepting_turns: AtomicBool::new(true),
             pending_routes: Mutex::new(BTreeMap::new()),
@@ -626,6 +628,7 @@ fn notification_turn_id<'a>(method: &str, params: &'a Value) -> Option<&'a str> 
         | "item/reasoning/summaryTextDelta"
         | "item/reasoning/textDelta"
         | "turn/plan/updated"
+        | "thread/tokenUsage/updated"
         | "item/started"
         | "item/completed"
         | "error" => params.get("turnId").and_then(Value::as_str),
@@ -2155,6 +2158,10 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            assert_eq!(
+                bridge.compacting_since_ms().is_some(),
+                method == "item/started"
+            );
         }
         let rows = timeline_rows(&service, &binding)
             .await
@@ -2361,6 +2368,151 @@ mod tests {
     async fn end_turn(bridge: &StoreBridge) {
         let turn = json!({ "id": "provider-turn-1", "status": "completed", "items": [] });
         tell(bridge, "turn/completed", json!({ "turn": turn })).await;
+    }
+
+    #[tokio::test]
+    async fn context_usage_keeps_only_the_last_window_of_this_turn() {
+        for (compact, window, expected) in [
+            (true, None, vec![]),
+            (false, Some(0), vec![]),
+            (false, None, vec![]),
+            (false, Some(200_000), vec![124_000]),
+            (true, Some(200_000), vec![124_000]),
+        ] {
+            let (dir, service, binding) = conversation_fixture("codex", "thread-history").await;
+            let (bridge, _incoming) =
+                take_over((dir.path(), "ctx.sock"), &binding, &service, true, &[]).await;
+            let update = "thread/tokenUsage/updated";
+            let usage = |tokens, capacity: Option<u64>| {
+                json!({"tokenUsage": {
+                    "total": {"totalTokens": 950_000}, "last": {"totalTokens": tokens},
+                    "modelContextWindow": capacity,
+                }})
+            };
+            let readings = |rows: Vec<AgentTimelineRowV1>| {
+                rows.into_iter()
+                    .filter_map(|row| match row.item.body {
+                        AgentTimelineItemBodyV1::ProviderEvidence {
+                            namespace,
+                            kind,
+                            value,
+                        } if namespace == "provider.codex" && kind == "context_usage" => {
+                            Some(value)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for n in 1..100 {
+                tell(&bridge, update, usage(n, Some(200_000))).await;
+            }
+            if compact {
+                tell(
+                    &bridge,
+                    "item/completed",
+                    json!({"item": {"type":"contextCompaction", "id":"compact"}}),
+                )
+                .await;
+            }
+            if !compact || window.is_some() {
+                tell(&bridge, update, usage(124_000, window)).await;
+            }
+            for field in ["threadId", "turnId"] {
+                let mut foreign = answer_event(update, usage(3, Some(40)));
+                foreign.params[field] = json!("other");
+                bridge.handle_incoming(foreign).await.unwrap();
+            }
+            assert!(readings(timeline_rows(&service, &binding).await).is_empty());
+            end_turn(&bridge).await;
+            assert_eq!(
+                readings(timeline_rows(&service, &binding).await),
+                expected
+                    .iter()
+                    .map(|n| json!({"usedTokens": n, "capacityTokens": 200_000}))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_usage_on_failed_or_interrupted_turns_requires_a_report() {
+        for (status, reported) in [("failed", true), ("interrupted", true), ("failed", false)] {
+            let (dir, service, binding) = conversation_fixture("codex", "thread-history").await;
+            let (bridge, _incoming) =
+                take_over((dir.path(), "ctx.sock"), &binding, &service, true, &[]).await;
+            if reported {
+                for tokens in [1, 45_000] {
+                    tell(
+                        &bridge,
+                        "thread/tokenUsage/updated",
+                        json!({"tokenUsage": {
+                            "last": {"totalTokens": tokens}, "modelContextWindow": 200_000,
+                        }}),
+                    )
+                    .await;
+                }
+            }
+            let turn = json!({"id":"provider-turn-1", "status":status, "items":[]});
+            tell(&bridge, "turn/completed", json!({"turn": turn})).await;
+            let readings = timeline_rows(&service, &binding)
+                .await
+                .into_iter()
+                .filter_map(|row| match row.item.body {
+                    AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                        if kind == "context_usage" =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                readings,
+                if reported {
+                    vec![json!({"usedTokens":45_000,"capacityTokens":200_000})]
+                } else {
+                    vec![]
+                },
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_usage_recomputed_inside_compaction_follows_the_summary_once() {
+        let (dir, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let (bridge, _incoming) =
+            take_over((dir.path(), "ctx.sock"), &binding, &service, true, &[]).await;
+        let compact = json!({"item": {"type":"contextCompaction", "id":"summary"}});
+        tell(&bridge, "item/started", compact.clone()).await;
+        let update = "thread/tokenUsage/updated";
+        let usage = |tokens| {
+            json!({"tokenUsage": {
+                "last": {"totalTokens": tokens}, "modelContextWindow": 200_000,
+            }})
+        };
+        tell(&bridge, update, usage(10_000)).await;
+        tell(&bridge, "item/completed", compact).await;
+        tell(&bridge, update, usage(12_000)).await;
+        end_turn(&bridge).await;
+        let rows = timeline_rows(&service, &binding).await;
+        let evidence = rows
+            .iter()
+            .filter_map(|row| match &row.item.body {
+                AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } => {
+                    Some((kind.as_str(), value["usedTokens"].as_u64()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            evidence,
+            [
+                ("conversation_summary", None),
+                ("context_usage", Some(10_000)),
+                ("context_usage", Some(12_000))
+            ]
+        );
     }
 
     /// The answers and ended commands of the timeline, in order.

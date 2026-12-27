@@ -103,7 +103,7 @@ describe("withRailViewMark", () => {
 });
 
 describe("normalizeRailViewMarks", () => {
-	it("drops legacy auto-shown marks before the explicit rail version and strips retired ssh/recovery marks", () => {
+	it("drops legacy auto-shown marks before the explicit rail version and strips retired ssh/recovery/extension marks", () => {
 		expect(
 			normalizeRailViewMarks(
 				{
@@ -112,6 +112,7 @@ describe("normalizeRailViewMarks", () => {
 					files: "hidden",
 					ssh: "hidden",
 					recovery: "hidden",
+					extension: "hidden",
 				},
 				undefined,
 			),
@@ -127,6 +128,7 @@ describe("normalizeRailViewMarks", () => {
 					spaces: "shown",
 					ssh: "shown",
 					recovery: "shown",
+					extension: "shown",
 					work: "pinned",
 					github: 1,
 				},

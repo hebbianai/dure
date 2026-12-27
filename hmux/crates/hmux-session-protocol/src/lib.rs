@@ -72,18 +72,18 @@ pub use terminal_frames::{
     AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES,
     AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
     AgentApprovalAlways, AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogAlways,
-    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentIdentityProjection, AgentIdentitySource,
-    AgentInputReason, AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
-    AgentStateReport, AgentStateReportCausality, AgentStateReportObservationFence,
-    AgentStateReportOutcome, AgentStateReportReceipt, AgentTurnFailure, ControlReceipt,
-    ControlReceiptState, ControlRelease, ControlRequest, Detach, ErrorCode, ErrorFrame,
-    ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource, Exit,
-    FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState, HeldAgentPromptsProjection,
-    HeldDraftProjection, HeldMessageSender, HeldMessages, Input, InputReceipt, InputReceiptState,
-    MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES, MAX_HELD_MESSAGE_SENDERS,
-    ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest, ManagedProviderStop,
-    ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
+    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentCompaction, AgentIdentityProjection,
+    AgentIdentitySource, AgentInputReason, AgentProvider, AgentRuntimeActivity,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    AgentRuntimeStateSource, AgentStartupGate, AgentStateReport, AgentStateReportCausality,
+    AgentStateReportObservationFence, AgentStateReportOutcome, AgentStateReportReceipt,
+    AgentTurnFailure, ControlReceipt, ControlReceiptState, ControlRelease, ControlRequest, Detach,
+    ErrorCode, ErrorFrame, ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource,
+    Exit, FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState,
+    HeldAgentPromptsProjection, HeldDraftProjection, HeldMessageSender, HeldMessages, Input,
+    InputReceipt, InputReceiptState, MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES,
+    MAX_HELD_MESSAGE_SENDERS, ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest,
+    ManagedProviderStop, ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
     ManagedProviderStopReceipt, ManagedProviderStopReceiptState, OperationReceiptReason,
     OutputDelta, ProcessLoadProjection, ProviderConversationIdentityProjection,
     ProviderConversationIdentityReport, ProviderConversationIdentitySource, RecoveredPresentation,
@@ -296,6 +296,8 @@ pub const AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY: &str = "agent_runtime_sign_in_g
 /// send the plain waiting report to Hosts that do not select it.
 pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
     "agent_state_report_startup_gate_resolved_v1";
+/// A reporter omits the compaction signal unless the Host selects this.
+pub const AGENT_STATE_REPORT_COMPACTION_CAPABILITY: &str = "agent_state_report_compaction_v1";
 /// Lets a reporter carry what a provider asks the person to approve: the
 /// tool, a bounded summary of its input and the answers offered. The Host
 /// projects it beside `approval_required` for observers that answer the

@@ -72,7 +72,7 @@ fn preserve_exit(exited: bool, error: ClientError) -> ClientError {
             source.kind(),
             ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof
         ),
-        ClientError::UnexpectedFrame { actual, .. } => actual == "closed transport",
+        ClientError::UnexpectedFrame { actual, .. } => actual == crate::error::CLOSED_TRANSPORT,
         _ => error.code() == crate::error::TRANSPORT_CLOSED_CODE,
     };
     if closed {

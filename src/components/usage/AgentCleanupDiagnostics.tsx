@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,6 +8,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { Titled } from "@/components/ui/tooltip";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { t } from "@/lib/i18n";
@@ -24,14 +25,19 @@ import { useUsageAgents } from "./useProviderUsageState";
 
 /** Mounted only by the Pro resource widget; a closed dialog owns no reads. */
 export function AgentCleanupDiagnostics({
+	title,
 	children,
 }: {
+	/** The hover of `children`, the button that opens the dialog. */
+	title: ReactNode;
 	children: ReactElement;
 }) {
 	const [open, setOpen] = useState(false);
 	return (
 		<Dialog open={open} onOpenChange={setOpen}>
-			<DialogPrimitive.Trigger asChild>{children}</DialogPrimitive.Trigger>
+			<Titled title={title}>
+				<DialogPrimitive.Trigger asChild>{children}</DialogPrimitive.Trigger>
+			</Titled>
 			<DialogContent className="max-h-[85dvh] overflow-y-auto bg-popover text-popover-foreground backdrop-blur-none backdrop-saturate-100 sm:max-w-xl">
 				<DialogHeader className="text-left pr-6">
 					<DialogTitle>{t("usage.cleanup.title")}</DialogTitle>

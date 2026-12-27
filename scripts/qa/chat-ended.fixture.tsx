@@ -20,6 +20,8 @@
 // `cloud_lost` is a cloud turn that lost its connection, whose answer Dure
 // asks for, `cloud_answered` the same Chat once it came and
 // `cloud_unanswered` once Dure took its question back.
+// `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
+// with the provider's words alone, at a limit, and for a cause that may pass.
 // `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
@@ -306,6 +308,26 @@ if (cloud) {
 		row(7, { type: "lifecycle", state: "turn_failed", detail: cloud.reason }, "qa-message"),
 	];
 }
+const FAILURES = {
+	failed_words: { reason: "provider_error", code: "codex_app_server_error", words: "stream disconnected before completion: the response ended early" },
+	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
+} as const;
+const failure = Object.hasOwn(FAILURES, scene) ? FAILURES[scene as keyof typeof FAILURES] : undefined;
+if (failure) {
+	const ended = row(8, { type: "lifecycle", state: "turn_failed", detail: failure.reason }, "qa-message");
+	ended.item.createdAtMs = Date.now() - 240_000;
+	const [started, asked] = unread;
+	SCENES[scene] = [
+		{ ...started, item: { ...started.item, createdAtMs: Date.now() - 600_000 } },
+		asked,
+		...(scene === "failed_again"
+			? [row(6, { type: "provider_evidence", namespace: "provider.claude", kind: "turn_failure_cause", value: { error: "server_error", status: 529 } }, "qa-message")]
+			: [row(6, { type: "message", role: "assistant", markdown: "Starting the Windows run." }, "qa-message")]),
+		row(7, { type: "error", code: failure.code, message: failure.words }, "qa-message"),
+		ended,
+	];
+}
 const cloudResult = scene.match(/^cloud_result_(.+)$/)?.[1];
 if (cloudResult) {
 	const branch = "codex/dure-3f9a1c07b2d84e6f5a10";
@@ -435,6 +457,9 @@ const base = qaChatSessionView({
 		!followup && {
 			latestFailure: { itemId: SCENES[scene][3].item.itemId, createdAtMs: 7, reason: cloud.reason, userInput: UNREAD },
 		}),
+	...(failure && {
+		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
+	}),
 });
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
@@ -461,7 +486,12 @@ function EndedChat() {
 				recovery={
 					cloud?.code === "cloud_sign_in"
 						? { signIn: { label: t("agents.chat.recovery.signIn"), run: () => {} } }
-						: undefined
+						: scene === "failed_limit"
+							? {
+									switchAccount: { targetName: "work", run: () => {} },
+									limit: { resetsAtMs: Date.now() + 7_200_000 },
+								}
+							: undefined
 				}
 				session={{
 					...base,

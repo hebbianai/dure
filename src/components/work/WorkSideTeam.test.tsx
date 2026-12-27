@@ -218,6 +218,7 @@ describe("WorkSideTeam", () => {
 			t("work.side.tab.work"),
 			`${t("work.side.tab.team")}3`,
 			t("work.side.tab.files"),
+			t("work.side.tab.about"),
 		]);
 		const teamTab = screen.getByRole("tab", {
 			name: t("work.side.tab.team"),
@@ -239,6 +240,7 @@ describe("WorkSideTeam", () => {
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
+			t("work.side.tab.about"),
 		]);
 	});
 
@@ -625,6 +627,7 @@ describe("WorkSideTeam across computers", () => {
 			t("work.side.tab.work"),
 			t("work.side.tab.team"),
 			t("work.side.tab.files"),
+			t("work.side.tab.about"),
 		]);
 		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
 			t("work.side.team.unmanagedMany", { n: 2, servers: SERVER }),
@@ -680,6 +683,7 @@ describe("WorkSideTeam across computers", () => {
 		const withoutTeam = [
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
+			t("work.side.tab.about"),
 		];
 		const { rerender } = renderTeam(localWorker);
 		expect(tabs()).toEqual(withoutTeam);

@@ -30,7 +30,7 @@ export const mocks = {
 		}),
 	),
 	invalidateMetrics: vi.fn(),
-	readClipboardImage: vi.fn(),
+	readClipboardFiles: vi.fn(),
 	readClipboardText: vi.fn(),
 	saveTempImage: vi.fn(),
 	saveTempFiles: vi.fn(),

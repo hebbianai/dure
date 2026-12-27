@@ -431,7 +431,7 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 									),
 								),
 								switchingAccount: switchingAccount[agent.id],
-								limitResetsAtMs: recoveryLimits[agent.id],
+								limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
 								restingSinceMs: restingSince[agent.id],
 							},
 							agentState,

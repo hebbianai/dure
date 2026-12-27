@@ -628,8 +628,9 @@ function unnamedIn(state: WorkspaceState, events: readonly TeamEvent[]): Set<Pri
 
 /** What a batch of events leaves for the store to read again, because no
  * event says it exactly: a root's reply count, after a reply; the
- * conversation list, after the person entered or left a conversation or
- * one it did not know appeared; and the people, after who is in the
+ * conversation list, after the person entered or left a conversation, one
+ * it did not know appeared, or a newer version came, as the one it replaces
+ * counts as unread no more; and the people, after who is in the
  * organization changed, or once an event names someone they don't and who
  * was not asked about yet. A personal workspace lets an agent in with its
  * first message to the person, and no event tells of that (#2958). `state`
@@ -644,6 +645,7 @@ export function followUps(state: WorkspaceState, events: readonly TeamEvent[]): 
 			conversations = true;
 		}
 		if (event.event === "conversation" && !state.listed.has(event.conversation.id)) conversations = true;
+		if (event.event === "posted" && event.message.replaces) conversations = true;
 		if (event.event === "posted" && event.message.threadRoot !== undefined) {
 			const { conversation, threadRoot } = event.message;
 			const held = state.timelines.get(conversation)?.messages.some((each) => each.seq === threadRoot);

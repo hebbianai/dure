@@ -60,7 +60,9 @@ pub(crate) async fn observe_on(
 
 /// Records what an Agent's failure says about the login it ran on: at its
 /// limit, or signed out. Recovery then skips that login for every Agent until
-/// a newer usage reading supersedes the report.
+/// a newer usage reading supersedes the report. A limit of a provider that
+/// limits each group of its models is not the login's, so it is not recorded:
+/// the login still has room for the others (#1925).
 pub(crate) async fn report_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
@@ -75,6 +77,11 @@ pub(crate) async fn report_on(
     else {
         return Ok(());
     };
+    if cause == AccountRecoveryCauseV1::Limit
+        && dure_app::quota_group_providers_v1().any(|provider| provider == provider_id.as_str())
+    {
+        return Ok(());
+    }
     // Column names are fixed by the cause, never by input.
     let column = match cause {
         AccountRecoveryCauseV1::Limit => "reported_at_ms",
@@ -820,5 +827,51 @@ mod tests {
         });
         assert_eq!(offered(&renamed, &[]), ["a", "b"]);
         assert_eq!(offered(&login("a"), &[pool[2].profile.clone()]), ["c"]);
+    }
+
+    /// agy limits each group of its models, so an Agent at one group's limit
+    /// leaves its login open for the others (#1925). A sign-out is the login's.
+    #[tokio::test]
+    async fn a_quota_groups_limit_leaves_its_login_open() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("groups.sqlite"))
+            .await
+            .unwrap();
+        let mut connection = store.pool.acquire().await.unwrap();
+        for (provider, open) in [("antigravity", vec!["full"]), ("claude", vec![])] {
+            let provider_id = ProviderIdV1::new(provider).unwrap();
+            let mut pool = Vec::new();
+            for (name, cause) in [
+                ("full", AccountRecoveryCauseV1::Limit),
+                ("out", AccountRecoveryCauseV1::SignedOut),
+            ] {
+                let profile = ProviderCredentialProfileV1 {
+                    schema_version: dure_app::PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                    provider_id: provider_id.clone(),
+                    reference_id: format!("credential.{name}"),
+                    credential_generation: format!("generation-{name}"),
+                };
+                let login = RegisteredAccounts::default().login(
+                    &AgentExecutionProfileV1::CredentialReference {
+                        reference_id: profile.reference_id.clone(),
+                        credential_generation: Some(profile.credential_generation.clone()),
+                    },
+                );
+                report_on(&mut connection, &provider_id, &login, cause, 200)
+                    .await
+                    .unwrap();
+                pool.push(ProviderRecoveryAccountV1 {
+                    profile,
+                    name: name.into(),
+                });
+            }
+            let OpenAccounts(accounts) =
+                open_accounts_on(&mut connection, &pool, 300).await.unwrap();
+            let names: Vec<_> = accounts
+                .iter()
+                .map(|(account, _)| account.name.as_str())
+                .collect();
+            assert_eq!(names, open, "{provider}");
+        }
     }
 }

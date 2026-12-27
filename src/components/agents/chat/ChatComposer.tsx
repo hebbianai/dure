@@ -16,11 +16,13 @@ import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
+import { useChatCompaction } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
+import { ChatContextUsage } from "@/components/agents/chat/ChatContextUsage";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
@@ -87,6 +89,7 @@ export function ChatComposer({
 	runtimeRepair,
 	placeholder,
 	ariaLabel,
+	hint,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -113,7 +116,10 @@ export function ChatComposer({
 	/** Optional accessible name override so assistive technology distinguishes
 	 * this box from an adjacent conversation box even after text is typed. */
 	ariaLabel?: string;
+	/** Optional quiet helper line above the composer explaining where messages go. */
+	hint?: string;
 }) {
+	const hintId = useId();
 	const rows = session.page?.rows;
 	const actionError = session.actionError && presentActionError(session.actionError);
 	const actionInTranscript = actionError && shownInTranscript(actionError, rows);
@@ -187,15 +193,14 @@ export function ChatComposer({
 		!session.activeTurn && session.queuedMessages.length > 0,
 		QUEUED_WITHOUT_TURN_MS,
 	);
-	const queuedHint = t(
-		queuedUntilRunning({
-			runtimeRepair: !!runtimeRepair,
-			providerExit: !!providerExit,
-			queuedWithoutTurn,
-		})
-			? "agents.chat.queuedUntilRunning"
-			: "agents.chat.queuedHint",
-	);
+	const compaction = useChatCompaction(session.draftIdentity);
+	const queuedHint = queuedUntilRunning({
+		runtimeRepair: !!runtimeRepair,
+		providerExit: !!providerExit,
+		queuedWithoutTurn: queuedWithoutTurn && !compaction,
+	})
+		? t("agents.chat.queuedUntilRunning")
+		: compaction?.caption ?? t("agents.chat.queuedHint");
 	const pendingQueueEdits = session.pendingQueueEdits ?? [];
 	const queueRows: readonly Pick<
 		AgentQueuedInputV1,
@@ -306,6 +311,15 @@ export function ChatComposer({
 							)}
 						</ChatAlert>
 					)}
+					{hint && (
+						<p
+							id={hintId}
+							data-slot="composer-hint"
+							className="m-0 mb-1 px-1 text-[11px] leading-4 text-muted-foreground"
+						>
+							{hint}
+						</p>
+					)}
 				</>
 			}
 			header={
@@ -400,7 +414,7 @@ export function ChatComposer({
 							{session.queuedMessages.length > 0 && (
 								<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
 									<Titled title={queuedHint}>
-										<span className="min-w-0 flex-1 truncate">
+										<span className={compaction ? "min-w-0 flex-1 break-words" : "min-w-0 flex-1 truncate"}>
 											{queuedHint}
 										</span>
 									</Titled>
@@ -490,6 +504,7 @@ export function ChatComposer({
 				value: draft,
 				...(placeholder ? { placeholder } : {}),
 				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
+				...(hint ? { "aria-describedby": hintId } : {}),
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);
@@ -531,6 +546,9 @@ export function ChatComposer({
 						</TextShimmer>
 					)}
 				</>
+			}
+			besideAction={
+				<ChatContextUsage session={session} selection={launchSelection?.presentation} />
 			}
 			action={
 				canInterrupt && session.activeTurn ? (
