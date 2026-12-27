@@ -78,6 +78,10 @@ export function showRequest(root: HTMLElement, request: string): boolean {
 	return true;
 }
 
+/** What keeps the focus across a render: the buttons, and the line an opened
+ * file change reads on from (`agentChatFiles.ts`). */
+const TAKES_FOCUS = "button, .diff__row[tabindex]";
+
 /** What a press on `button` is about, which its look does not say: the request
  * of its card, and the chat, the open session or the list it stands in. */
 function aboutOf(button: Element) {
@@ -91,16 +95,16 @@ function aboutOf(button: Element) {
 	};
 }
 
-/** Finds the button that stands for `was` after a render: itself where the
+/** Finds the button or line that stands for `was` after a render: itself where the
  * render kept it, as it keeps a chat, or else the one that looks the same and is
  * about the same. None when there is none, or more than one, such as the same
  * answer to two questions: the next key press must not act on something else. */
-function sameButton(was: HTMLElement): (root: ParentNode) => HTMLElement | undefined {
+function sameControl(was: HTMLElement): (root: ParentNode) => HTMLElement | undefined {
 	const { sessionId } = was.dataset;
 	const about = aboutOf(was);
 	return (root) => {
 		if (was.isConnected) return was;
-		const alike = [...root.querySelectorAll("button")].filter((button) => {
+		const alike = [...root.querySelectorAll<HTMLElement>(TAKES_FOCUS)].filter((button) => {
 			const { card, within } = aboutOf(button);
 			if (card !== about.card || within !== about.within) return false;
 			// A row keeps its identity while its words change.
@@ -130,7 +134,7 @@ export function preserveHomeScroll(
 			? document.activeElement
 			: undefined;
 	const refocus =
-		focused instanceof HTMLButtonElement ? sameButton(focused) : undefined;
+		focused?.matches(TAKES_FOCUS) ? sameControl(focused) : undefined;
 	render();
 	// The list as it was, or Search as it was: the same rows to come back to.
 	const same =

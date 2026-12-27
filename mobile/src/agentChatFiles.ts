@@ -112,7 +112,13 @@ function fileDiff(diff: string, path: string, opened: Set<string>): HTMLElement 
   const { rows } = parseUnifiedDiff(diff, "approval");
   const count = rows.length;
   const folded = count > FOLDED_LINES && !opened.has(path);
-  for (const row of folded ? rows.slice(0, FOLDED_LINES) : rows) block.append(changeRow(row));
+  // The first line that opening reveals can take the focus, in every redraw.
+  const lines = rows.map((row, index) => {
+    const line = changeRow(row);
+    if (index === FOLDED_LINES) line.tabIndex = -1;
+    return line;
+  });
+  block.append(...(folded ? lines.slice(0, FOLDED_LINES) : lines));
   if (folded) {
     const show = element("button", "agent-chat__show-diff", t("agentChat.files.showAll", { count }));
     show.type = "button";
@@ -120,11 +126,8 @@ function fileDiff(diff: string, path: string, opened: Set<string>): HTMLElement 
     show.addEventListener("click", () => {
       opened.add(path);
       show.remove();
-      const first = changeRow(rows[FOLDED_LINES]);
-      first.tabIndex = -1;
-      block.append(first);
-      for (const row of rows.slice(FOLDED_LINES + 1)) block.append(changeRow(row));
-      first.focus();
+      block.append(...lines.slice(FOLDED_LINES));
+      lines[FOLDED_LINES].focus();
     });
     block.append(show);
   }

@@ -593,6 +593,8 @@ describe("what waits on the Work list", () => {
 		document.querySelector(".home__body")!.scrollTop = 351;
 		preserveHomeScroll(document.body, () => render(true));
 		expect(document.querySelectorAll(".diff__row")).toHaveLength(40);
+		// A screen reader reads on from the first line the press revealed.
+		expect(document.activeElement).toBe(document.querySelectorAll(".diff__row")[12]);
 		expect(document.querySelector(".home__body")!.scrollTop).toBe(351);
 		render(false);
 		render(true);
