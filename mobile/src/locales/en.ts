@@ -910,6 +910,8 @@ export const en: Record<string, string> = {
   "agents.recovery.afterCause": "{cause} {when}",
   "agents.recovery.goesOnAt": "Continues at {time}.",
   "agents.recovery.goesOnOnceReached": "Waiting to reach the provider.",
+  "agents.recovery.goOnNow": "Go on now",
+  "agents.recovery.leaveStopped": "Leave it stopped",
   "home.row.limitReached": "Limit reached · resets at {time}",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",
