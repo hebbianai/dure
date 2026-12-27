@@ -617,6 +617,11 @@ impl LineView {
         self.text_undrawn && !self.drew_since_submit
     }
 
+    /// Where the last submitted line started, if the Host knows.
+    pub(super) fn submitted_start(&self) -> Option<LineAnchor> {
+        self.prompt.submitted.clone()
+    }
+
     /// Forgets what was read. Returns whether there was a reading.
     pub(super) fn forget_reading(&mut self) -> bool {
         self.reading.take().is_some()

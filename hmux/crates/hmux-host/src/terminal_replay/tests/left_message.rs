@@ -320,6 +320,30 @@ fn the_next_message_waits_as_long_as_the_program_reads_the_pictures() {
     }
 }
 
+/// Claude 2.1.358 reports work some milliseconds before it draws the prompt
+/// the Host's Enter emptied. A message sent in between starts no line after the
+/// text still on the screen, so the Host goes on knowing the prompt.
+#[test]
+fn a_message_sent_before_the_line_shows_empty_teaches_no_other_prompt() {
+    let mut replay = left_on_the_line(IDLE);
+    submits(&mut replay, SubmitWrite::Resubmit);
+    draws(&mut replay, WORKING);
+    assert!(!holds_senders(&replay, Instant::now()));
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, &["Then report the result."]);
+    shows(&mut replay, EMPTY);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    draws(&mut replay, IDLE);
+
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, LEFT);
+    assert!(replay.message_left_on_line());
+}
+
 /// The message may leave the line before the Host sees a frame with it.
 #[test]
 fn a_program_at_rest_that_goes_to_work_took_the_message() {
