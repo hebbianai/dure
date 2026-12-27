@@ -133,6 +133,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     assert_eq!(
         observe_at(Some(&profile)),
         ProviderLoginObservationV1 {
+            pay_by_use: false,
             usage: LoginUsageV1 {
                 captured_at_ms: Some((NOW_S - 60) * 1000),
                 source: Some(UsageSourceV1::StatusLine),
@@ -793,6 +794,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     assert_eq!(
         observe_at(Some(&profile), &["acc-work", "acc-work-alias"]),
         ProviderLoginObservationV1 {
+            pay_by_use: false,
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
                 source: Some(UsageSourceV1::Check),
@@ -1442,6 +1444,7 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
     assert_eq!(
         observe_at(Some(&profile), &["acc-work"]),
         ProviderLoginObservationV1 {
+            pay_by_use: false,
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
                 source: Some(UsageSourceV1::Check),

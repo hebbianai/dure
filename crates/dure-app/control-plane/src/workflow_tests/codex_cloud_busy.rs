@@ -336,6 +336,79 @@ async fn a_lost_turn_reads_as_working_until_its_answer_arrives() {
     hear_the_answer(&chat).await;
 }
 
+/// The phone hub's feed reads a lost turn as unconfirmed until its answer is
+/// there, also of an agent that ended meanwhile (#4607). The app's reads
+/// nothing of it.
+#[tokio::test]
+async fn the_phones_feed_says_a_lost_turn_is_unconfirmed_until_its_answer_arrives() {
+    use crate::agent_conversation_activity::{ActivityEvent, ActivityFeed, ActivityLifecycle};
+    async fn read(chat: &Cloud) -> (ActivityLifecycle, bool) {
+        let (_, mut agents) = ActivityFeed::open_with_cloud_turns(
+            &chat.state.store,
+            Arc::clone(&chat.state.agent_conversation_runtimes),
+            chat.state.agent_conversations.notifications(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        agents.retain(|agent| agent.agent_id == chat.binding.agent_id);
+        let read = agents.pop().unwrap();
+        let (_, app) = ActivityFeed::open(&chat.state).await.unwrap();
+        assert!(app.iter().all(|agent| !agent.cloud_turn_unconfirmed));
+        (read.lifecycle, read.cloud_turn_unconfirmed)
+    }
+
+    let chat = Cloud::new().await;
+    assert_eq!(read(&chat).await, (ActivityLifecycle::Running, true));
+    chat.lose().await;
+    assert_eq!(read(&chat).await, (ActivityLifecycle::Running, true));
+    hear_the_answer(&chat).await;
+    assert_eq!(read(&chat).await, (ActivityLifecycle::Running, false));
+
+    let ended = Cloud::new().await;
+    ended.lose().await;
+    crate::agent_runtime_close_apply::apply(
+        &ended.state,
+        "cloud-stop",
+        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: ended.binding.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&ended).await, (ActivityLifecycle::Exited, true));
+
+    // A start that can't be read now is no word that the agent runs here: it
+    // is left out as if unobserved, and read again.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(ended.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let run = async |sql: &'static str| {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    };
+    run("ALTER TABLE agent_spawn_events RENAME TO agent_spawn_events_away").await;
+    let (mut feed, agents) = ActivityFeed::open_with_cloud_turns(
+        &ended.state.store,
+        Arc::clone(&ended.state.agent_conversation_runtimes),
+        ended.state.agent_conversations.notifications(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+    assert!(agents.is_empty() && !feed.snapshot_complete());
+    run("ALTER TABLE agent_spawn_events_away RENAME TO agent_spawn_events").await;
+    let ActivityEvent::Changes { changes, removed } = feed.next(&ended.state.store).await.unwrap()
+    else {
+        panic!("one agent was read again");
+    };
+    assert!(removed.is_empty());
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].cloud_turn_unconfirmed);
+}
+
 #[tokio::test]
 async fn a_turn_a_restart_cut_off_brings_its_answer() {
     let mut chat = Cloud::new().await;
@@ -1289,3 +1362,5 @@ async fn a_person_can_withdraw_a_claim_before_the_restarted_backend_attaches() {
     assert_eq!(chat.send("note").await["delivery"], "unconfirmed");
     assert_eq!(chat.read("attempts"), "First\n");
 }
+
+mod phone_list;
