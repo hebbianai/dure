@@ -243,6 +243,7 @@ async fn persist_receipt(
     connection: &mut SqliteConnection,
     receipt: &OperationReceiptV1,
 ) -> Result<(), DomainStoreErrorV1> {
+    let row = stored_receipt(receipt);
     sqlx::query(
         r#"
         INSERT INTO operation_receipts (
@@ -267,15 +268,15 @@ async fn persist_receipt(
             updated_at_ms = excluded.updated_at_ms
         "#,
     )
-    .bind(receipt.operation_id.as_str())
-    .bind(&receipt.idempotency_key)
-    .bind(&receipt.operation_kind)
-    .bind(receipt.state.as_str())
-    .bind(receipt.last_sequence)
-    .bind(&receipt.current_stage)
-    .bind(&receipt.terminal_code)
-    .bind(receipt.created_at_ms)
-    .bind(receipt.updated_at_ms)
+    .bind(row.0)
+    .bind(row.1)
+    .bind(row.2)
+    .bind(row.3)
+    .bind(row.4)
+    .bind(row.5)
+    .bind(row.6)
+    .bind(row.7)
+    .bind(row.8)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("persist_operation_receipt", error))?;
