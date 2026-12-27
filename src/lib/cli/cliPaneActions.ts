@@ -144,7 +144,8 @@ export async function dispatchCliPaneActionRequest(
 	const actionId = String(params.actionId ?? "").trim();
 	let run = preparePaneAction(paneId, actionId, params.arguments);
 	if (!(await dependencies.claim(reqId))) return true;
-	if (rests) {
+	// What the pane offers without its terminal needs no wake.
+	if (rests && !snapshot.actions.includes(actionId)) {
 		await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
 		run = preparePaneAction(paneId, actionId, params.arguments);
 	}
