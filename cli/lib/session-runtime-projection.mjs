@@ -569,6 +569,34 @@ function livenessState(health) {
   return "unknown";
 }
 
+// Both an exact probe and a catalog row can carry these Host observations.
+// Directory and idle time retain the same generation and output fences.
+export function projectSessionObservation(value, generation, observedAtMs) {
+  const exactGeneration = value.health === "healthy" || value.health === "exited";
+  const directory = exactGeneration
+    ? workingDirectory(value.workingDirectory, generation, value.output_seq)
+    : null;
+  const runtimeState = exactGeneration
+    ? agentRuntimeState(value.agentRuntimeState, generation, value.output_seq)
+    : null;
+  // Only a live generation can be idle now; an exited one carries no age.
+  const idleMs = value.health === "healthy"
+    ? semanticIdleMs(value.semanticIdleMs, runtimeState, observedAtMs)
+    : null;
+  const idleSinceMs = idleMs === null ? null : observedAtMs - Number(idleMs);
+  return {
+    directory, runtimeState, idleMs, idleSinceMs,
+    liveness: {
+      state: livenessState(value.health),
+      health: value.health,
+      exactGeneration,
+      manifestLifecycle: value.manifestLifecycle ?? null,
+      effectiveLifecycle: value.effectiveLifecycle,
+      observedAtMs,
+    },
+  };
+}
+
 export function projectSession(value, observedAtMs) {
   if (
     !record(value) ||
@@ -589,10 +617,9 @@ export function projectSession(value, observedAtMs) {
   const hostProcess = processDescriptor(value.host_process);
   const providerProcess = processDescriptor(value.provider_process);
   if (!generation || !hostProcess || !providerProcess) return null;
-  const exactGeneration = value.health === "healthy" || value.health === "exited";
-  const directory = exactGeneration
-    ? workingDirectory(value.workingDirectory, generation, value.output_seq)
-    : null;
+  const { liveness, directory, runtimeState, idleMs, idleSinceMs } =
+    projectSessionObservation(value, generation, observedAtMs);
+  const { exactGeneration } = liveness;
   const conversation = exactGeneration
     ? conversationIdentity(
         value.providerConversationIdentity,
@@ -608,14 +635,6 @@ export function projectSession(value, observedAtMs) {
     ? sessionFailure(value.failure, value, generation)
     : undefined;
   if (failure === null) return null;
-  const runtimeState = exactGeneration
-    ? agentRuntimeState(value.agentRuntimeState, generation, value.output_seq)
-    : null;
-  // Only a live generation can be idle now; an exited one carries no age.
-  const idleMs = value.health === "healthy"
-    ? semanticIdleMs(value.semanticIdleMs, runtimeState, observedAtMs)
-    : null;
-  const idleSinceMs = idleMs === null ? null : observedAtMs - Number(idleMs);
   // Like idle age, only a live generation can hold messages now.
   const held = value.health === "healthy" ? runtimeState?.heldPrompts ?? null : null;
   // ...and only a live generation has a process tree to measure.
@@ -649,14 +668,7 @@ export function projectSession(value, observedAtMs) {
     },
     failure: failure ?? null,
     chatRuntime: chat,
-    liveness: {
-      state: livenessState(value.health),
-      health: value.health,
-      exactGeneration,
-      manifestLifecycle: value.manifestLifecycle,
-      effectiveLifecycle: value.effectiveLifecycle,
-      observedAtMs,
-    },
+    liveness,
     runtime: {
       source: "hmux_host",
       sessionClass: value.session_class,

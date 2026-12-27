@@ -26,12 +26,18 @@ import {
   compareSessionIdentities, parseSessionCursor, sessionCursor,
 } from "./session-cursor.mjs";
 import {
+  PROBE_STATUSES_WITH_GENERATION,
+  probeBatches,
+  probeProjectionsFor,
+  probeSessionBatch,
+} from "./session-probe.mjs";
+import {
   GENERATION_FIELDS,
   SESSION_QUERY_SCHEMA_VERSION,
   accountReference,
   boundedString,
-  decimal,
   projectSession,
+  projectSessionObservation,
   projectedGeneration,
   sameGeneration,
 } from "./session-runtime-projection.mjs";
@@ -47,27 +53,6 @@ export const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
   "sessions.list.bounded_catalog_v1";
 const BOUNDED_HMUX_SESSION_CATALOG_CAPABILITY =
   "bounded_session_catalog_query_v1";
-// Optional Host observations a probe-batch receipt carries, each behind its
-// own Hmux capability and flag: receipt readers refuse keys they did not
-// request, so a Hmux without the capability is never asked for them.
-const PROBE_RECEIPT_PROJECTIONS = Object.freeze([
-  { capability: "exact_session_probe_runtime_state_v1", flag: "--include-runtime-state", keys: ["outputSequence", "agentRuntimeState"] },
-  { capability: "exact_session_probe_working_directory_v1", flag: "--include-working-directory", keys: ["outputSequence", "workingDirectory"] },
-  { capability: "exact_session_probe_semantic_idle_v1", flag: "--include-semantic-idle", keys: ["semanticIdleMs"] },
-  { capability: "exact_session_probe_process_load_v1", flag: "--include-process-load", keys: ["processLoad"] },
-  { capability: "exact_session_probe_provider_conversation_identity_v1", flag: "--include-provider-conversation-identity",
-    keys: ["providerConversationIdentity"] },
-]);
-// What each optional receipt key must hold. All of them describe a healthy
-// exact generation; runtime facts are fenced by its output sequence.
-const PROBE_RECEIPT_KEY_VALID = Object.freeze({
-  outputSequence: (receipt) => decimal(receipt.outputSequence),
-  agentRuntimeState: (receipt) => decimal(receipt.outputSequence),
-  workingDirectory: (receipt) => decimal(receipt.outputSequence),
-  semanticIdleMs: (receipt) => decimal(receipt.semanticIdleMs),
-  processLoad: (receipt) => record(receipt.processLoad),
-  providerConversationIdentity: (receipt) => record(receipt.providerConversationIdentity),
-});
 const LOCAL_HMUX_PROBE_PROCESS_GRACE_MS = 100;
 const MAX_SESSION_QUERY_TRANSPORT_BYTES =
   MAX_SESSION_QUERY_OUTPUT_BYTES + 64 * 1024;
@@ -102,7 +87,7 @@ function bindingIdentity(binding, bindingSource, bindingHostId) {
   return `${binding.workspaceId}\u0000${binding.sessionId}`;
 }
 
-function currentClientBindingTargets(registry, bindingSource, bindingHostId) {
+function currentClientBindingTargets(registry, bindingSource, bindingHostId, boundSpaces) {
   const targets = new Map();
   const add = (binding) => {
     const identity = bindingIdentity(binding, bindingSource, bindingHostId);
@@ -112,8 +97,10 @@ function currentClientBindingTargets(registry, bindingSource, bindingHostId) {
       workspaceId: binding.workspaceId,
     });
   };
-  for (const agent of registry.agents ?? []) add(agent?.runtimeBinding);
-  const spaces = registry.clientPresentation?.spaces;
+  if (!boundSpaces) {
+    for (const agent of registry.agents ?? []) add(agent?.runtimeBinding);
+  }
+  const spaces = boundSpaces ?? registry.clientPresentation?.spaces;
   if (Array.isArray(spaces)) {
     for (const space of spaces) {
       if (!Array.isArray(space?.panes)) continue;
@@ -159,16 +146,30 @@ function prioritizeCurrentClientBindings(
   return [...current, ...remaining];
 }
 
+// Null means that the binding did not record a generation to compare.
 function exactBindingGeneration(binding, generation) {
+  let matched = null;
   for (const candidate of [
     binding?.conversationIdentity,
     binding?.stopFence,
     binding,
   ]) {
     const projected = projectedGeneration(candidate);
-    if (projected && sameGeneration(generation, projected)) return true;
+    if (!projected) continue;
+    if (sameGeneration(generation, projected)) return true;
+    matched = false;
   }
-  return false;
+  return matched;
+}
+
+// A pane binding names a Session. Only its own registered Agent may also
+// supply an expected generation, and only for the same backend and identity.
+export function paneGenerationChanged(pane, registry, generation) {
+  if (!pane.agentId) return false;
+  const { sessionId, workspaceId, source, hostId } = pane.binding;
+  const binding = registry.agents?.find((agent) => agent.id === pane.agentId &&
+    matchingBinding(agent.runtimeBinding, sessionId, workspaceId, source, hostId))?.runtimeBinding;
+  return exactBindingGeneration(binding, generation) === false;
 }
 
 function clientAgentProjection(agent, presentation) {
@@ -331,89 +332,6 @@ function parsePayload(result, action) {
     : { error: "hmux_session_payload_invalid" };
 }
 
-const PROBE_LIVENESS_BY_STATUS = new Map([
-  ["healthy", "alive"],
-  ["stale_transport", "dead"],
-  ["incompatible_protocol", "dead"],
-  ["exited", "dead"],
-  ["not_found", "dead"],
-  ["generation_changed", "unknown"],
-  ["lookup_failed", "unknown"],
-  ["unprobed", "unknown"],
-]);
-const PROBE_STATUSES_WITH_GENERATION = new Set([
-  "healthy",
-  "stale_transport",
-  "incompatible_protocol",
-  "exited",
-  "generation_changed",
-]);
-
-/** Optional receipt keys exist only when their flag was requested; any other key is refused. */
-function parseProbeBatchPayload(result, targets, projections) {
-  const optional = new Set(projections.flatMap((projection) => projection.keys));
-  let payload;
-  try {
-    payload = JSON.parse(result.stdout || "");
-  } catch {
-    return null;
-  }
-  if (
-    !exactKeys(payload, new Set(["schemaVersion", "complete", "results"])) ||
-    payload.schemaVersion !== 1 ||
-    typeof payload.complete !== "boolean" ||
-    !Array.isArray(payload.results) ||
-    payload.results.length !== targets.length
-  ) {
-    return null;
-  }
-  const allowed = new Set([
-    "sessionId",
-    "workspaceId",
-    "liveness",
-    "status",
-    "errorCode",
-    ...optional,
-    ...GENERATION_FIELDS.map(([field]) => field),
-  ]);
-  for (let index = 0; index < payload.results.length; index += 1) {
-    const receipt = payload.results[index];
-    const target = targets[index];
-    if (
-      !record(receipt) ||
-      Object.keys(receipt).some((key) => !allowed.has(key)) ||
-      receipt.sessionId !== target.sessionId ||
-      receipt.workspaceId !== target.workspaceId ||
-      PROBE_LIVENESS_BY_STATUS.get(receipt.status) !== receipt.liveness ||
-      (receipt.errorCode !== undefined && !boundedString(receipt.errorCode, 256))
-    ) {
-      return null;
-    }
-    const withGeneration = PROBE_STATUSES_WITH_GENERATION.has(receipt.status);
-    if ([...optional].some((key) => receipt[key] !== undefined &&
-      (receipt.status !== "healthy" || !PROBE_RECEIPT_KEY_VALID[key](receipt)))) {
-      return null;
-    }
-    if (
-      GENERATION_FIELDS.some(
-        ([field]) =>
-          withGeneration
-            ? !boundedString(receipt[field], 256)
-            : receipt[field] !== undefined,
-      )
-    ) {
-      return null;
-    }
-  }
-  if (
-    payload.complete !==
-    payload.results.every((receipt) => receipt.liveness !== "unknown")
-  ) {
-    return null;
-  }
-  return payload.results;
-}
-
 function probeGenerationMatches(session, receipt) {
   return GENERATION_FIELDS.every(
     ([projected, source]) => session[source] === receipt[projected],
@@ -422,7 +340,7 @@ function probeGenerationMatches(session, receipt) {
 
 function applyProbeReceipt(session, receipt) {
   const status =
-    PROBE_STATUSES_WITH_GENERATION.has(receipt.status) &&
+    session && PROBE_STATUSES_WITH_GENERATION.has(receipt.status) &&
     !probeGenerationMatches(session, receipt)
       ? "generation_changed"
       : receipt.status;
@@ -457,6 +375,62 @@ function applyProbeReceipt(session, receipt) {
       ? { output_seq: receipt.outputSequence }
       : {}),
   };
+}
+
+function boundSessionReport({ startedAt, limits, targets, source }, sessions = [], outcomes = new Map()) {
+  const omittedCount = targets.length - sessions.length - outcomes.size;
+  return {
+    sessions, outcomes, complete: omittedCount === 0, partial: omittedCount > 0,
+    source, durationMs: Math.max(0, Date.now() - startedAt), limits,
+    truncation: { items: omittedCount > 0, omittedCount },
+  };
+}
+
+// A probe answers one exact identity per slot. Only a validated not_found
+// proves absence, even when a different slot or batch did not answer.
+async function probeBoundSessions(options) {
+  const { hmuxCommand, startedAt, limits, registry, execute, signal, targets, projections } = options;
+  const sessions = [];
+  const outcomes = new Map();
+  const presentation = parseClientPresentation(registry.clientPresentation);
+  const probeStartedAt = Date.now();
+  let maxCaptureBytes = limits.maxOutputBytes;
+  for (const batch of probeBatches(targets, limits.maxItems)) {
+    const now = Date.now();
+    const remainingMs = limits.deadlineMs - Math.max(0, now - startedAt);
+    const budgetMs = Math.min(limits.probeBudgetMs - Math.max(0, now - probeStartedAt),
+      remainingMs - LOCAL_HMUX_PROBE_PROCESS_GRACE_MS);
+    if (budgetMs <= 0 || maxCaptureBytes <= 0 || signal?.aborted) break;
+    const result = await probeSessionBatch({
+      hmuxCommand, execute, signal, targets: batch, projections, budgetMs,
+      timeoutMs: budgetMs + LOCAL_HMUX_PROBE_PROCESS_GRACE_MS, maxCaptureBytes,
+    });
+    if (!result?.receipts || result.bytes > maxCaptureBytes) break;
+    maxCaptureBytes -= result.bytes;
+    const observedAtMs = Date.now();
+    for (const receipt of result.receipts) {
+      const { sessionId, workspaceId, status, errorCode } = receipt;
+      if (status === "not_found") {
+        outcomes.set(sessionIdentity(receipt), "absent");
+      } else if (status === "lookup_failed" &&
+        ["hmux_session_ambiguous", "hmux_discovery_generation_ambiguous"].includes(errorCode)) {
+        outcomes.set(sessionIdentity(receipt), "ambiguous");
+      } else if (PROBE_STATUSES_WITH_GENERATION.has(status)) {
+        const generation = projectedGeneration(receipt);
+        const { liveness, directory, idleSinceMs } = projectSessionObservation(
+          applyProbeReceipt(null, receipt), generation, observedAtMs,
+        );
+        sessions.push({
+          sessionId, workspaceId, runtime: { generation }, liveness, cwd: directory?.path ?? null, idleSinceMs,
+          // A probe carries no catalog process descriptor.
+          provider: { id: null, pid: null, process: { pid: null, startMarker: null } },
+          clientProjection: clientProjection(registry, presentation, sessionId, workspaceId,
+            generation, liveness.exactGeneration, observedAtMs, "local", "local"),
+        });
+      }
+    }
+  }
+  return boundSessionReport(options, sessions, outcomes);
 }
 
 function parseBackendPayload(result, action) {
@@ -497,6 +471,8 @@ export async function collectSessionQuery({
   registry = { state: "absent", clientId: null, updatedAtMs: null, agents: [] },
   // The Sessions a first page lists first: by default those the app binds.
   prioritized: prioritizedTargets,
+  // For Spaces, observe just these saved bindings on the selected backend.
+  boundSpaces,
   deadlineMs = DEFAULT_SESSION_QUERY_DEADLINE_MS,
   probeBudgetMs = DEFAULT_SESSION_PROBE_BUDGET_MS,
   backend = null,
@@ -538,23 +514,26 @@ export async function collectSessionQuery({
       discover: ["dure", "client", "observe", "--json"],
     });
   }
+  const profile = backend?.profile;
+  if (backend && (backend.error || !profile)) {
+    return backendErrorReport(action, backend.error, profile, startedAt, limits);
+  }
+  const bindingSource = profile?.transport.kind === "ssh" ? "ssh" : "local";
+  const bindingHostId = bindingSource === "ssh" ? profile.id : "local";
+  const source = profile
+    ? { kind: "backend_profile", appDaemonRequired: false, profileId: profile.id,
+        transport: profile.transport.kind, backend: null }
+    : { kind: "local_hmux", appDaemonRequired: false };
+  const targets = boundSpaces
+    ? currentClientBindingTargets(registry, bindingSource, bindingHostId, boundSpaces)
+    : prioritizedTargets;
+  const probeOptions = { hmuxCommand, startedAt, limits, source, registry, execute, signal, targets };
+  if (boundSpaces && targets.length === 0) return boundSessionReport(probeOptions);
+
   let parsed;
-  let source;
-  let bindingSource = "local";
-  let bindingHostId = "local";
   let probeProjections = [];
   let capabilitiesManifest;
   if (backend) {
-    const profile = backend.profile;
-    if (backend.error || !profile) {
-      return backendErrorReport(
-        action,
-        backend.error,
-        profile,
-        startedAt,
-        limits,
-      );
-    }
     let response;
     try {
       const boundedCatalog =
@@ -562,11 +541,8 @@ export async function collectSessionQuery({
           BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY,
         ) === true;
       const prioritized = boundedCatalog && !page
-        ? (prioritizedTargets ?? currentClientBindingTargets(
-            registry,
-            profile.transport.kind === "ssh" ? "ssh" : "local",
-            profile.transport.kind === "ssh" ? profile.id : "local",
-          )).slice(0, MAX_SESSION_QUERY_ITEMS)
+        ? (targets ?? currentClientBindingTargets(registry, bindingSource, bindingHostId))
+          .slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
       response = await requestBackend(
         profile,
@@ -599,29 +575,17 @@ export async function collectSessionQuery({
       return backendErrorReport(action, error, profile, startedAt, limits);
     }
     parsed = parseBackendPayload(response.result, action);
-    source = {
-      kind: "backend_profile",
-      appDaemonRequired: false,
-      profileId: profile.id,
-      transport: profile.transport.kind,
-      backend: response.backend,
-    };
-    bindingSource = profile.transport.kind === "ssh" ? "ssh" : "local";
-    bindingHostId = profile.transport.kind === "ssh" ? profile.id : "local";
+    source.backend = response.backend;
   } else {
-    const prioritized =
-      action === "list" && !page
-        ? (prioritizedTargets ?? currentClientBindingTargets(
-            registry,
-            bindingSource,
-            bindingHostId,
-          )).slice(0, MAX_SESSION_QUERY_ITEMS)
-        : [];
+    const prioritized = action === "list" && !page
+      ? (targets ?? currentClientBindingTargets(registry, bindingSource, bindingHostId)).slice(0, MAX_SESSION_QUERY_ITEMS)
+      : [];
     if (action === "list") {
       const capabilityRead = await readHmuxCapabilitiesManifest({
         hmuxCommand, deadline, startedAt, signal, execute, hmuxCapabilitiesCache,
       });
       if (!capabilityRead.ok) {
+        if (boundSpaces) return boundSessionReport(probeOptions);
         return errorReport(
           action,
           commandErrorCode(capabilityRead.capability),
@@ -631,6 +595,11 @@ export async function collectSessionQuery({
         );
       }
       const { manifest, observedAtMs: capabilityObservedAtMs, durationMs: capabilityDurationMs } = capabilityRead;
+      if (boundSpaces && !manifest) return boundSessionReport(probeOptions);
+      probeProjections = probeProjectionsFor(manifest);
+      if (boundSpaces && supportsHmuxCapability(manifest, "exact_session_probe_batch_v1")) {
+        return probeBoundSessions({ ...probeOptions, projections: probeProjections });
+      }
       capabilitiesManifest = manifest;
       if (
         !supportsHmuxCapability(
@@ -651,8 +620,6 @@ export async function collectSessionQuery({
         return errorReport(action, "dure_session_hmux_incompatible", capabilityObservedAtMs,
           capabilityDurationMs, limits, { capability: HMUX_SESSION_PAGINATION_CAPABILITY });
       }
-      probeProjections = PROBE_RECEIPT_PROJECTIONS.filter((projection) =>
-        supportsHmuxCapability(manifest, projection.capability));
     }
     const argv =
       action === "list"
@@ -708,8 +675,7 @@ export async function collectSessionQuery({
       );
     }
     parsed = parsePayload(result, action);
-    source = { kind: "local_hmux", appDaemonRequired: false };
-    if (action === "list" && !parsed.error) {
+    if (action === "list" && !boundSpaces && !parsed.error) {
       const prioritized = page ? parsed.sessions : prioritizeCurrentClientBindings(
         parsed.sessions,
         registry,
@@ -732,43 +698,15 @@ export async function collectSessionQuery({
           probeBudget,
           Math.max(0, remainingMs - LOCAL_HMUX_PROBE_PROCESS_GRACE_MS),
         );
+        parsed.sessions = prioritized;
         if (targets.length > 0 && probeWindowMs > 0) {
-          const batchResult = await execute(
-            [
-              hmuxCommand,
-              "--json",
-              "session",
-              "probe-batch",
-              "--targets-json",
-              JSON.stringify(targets),
-              "--probe-budget-ms",
-              String(probeWindowMs),
-              ...probeProjections.map((projection) => projection.flag),
-            ],
-            {
-              timeoutMs: Math.max(1, remainingMs),
-              maxCaptureBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
-              signal,
-            },
-          );
-          if (batchResult.kind !== "success") {
-            parsed = { ...parsed, sessions: prioritized };
-          } else {
-            const receipts = parseProbeBatchPayload(batchResult, targets, probeProjections);
-            if (!receipts) {
-              parsed = { ...parsed, sessions: prioritized };
-            } else {
-              parsed = {
-                ...parsed,
-                sessions: [
-                  ...applySelectedProbeReceipts(selected, toProbeIndices, receipts, applyProbeReceipt),
-                  ...prioritized.slice(MAX_SESSION_QUERY_ITEMS),
-                ],
-              };
-            }
+          const result = await probeSessionBatch({
+            hmuxCommand, execute, signal, targets, projections: probeProjections,
+            budgetMs: probeWindowMs, timeoutMs: remainingMs, maxCaptureBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
+          });
+          if (result?.receipts) {
+            parsed.sessions = applySelectedProbeReceipts(selected, toProbeIndices, result.receipts, applyProbeReceipt);
           }
-        } else {
-          parsed = { ...parsed, sessions: prioritized };
         }
       }
     }

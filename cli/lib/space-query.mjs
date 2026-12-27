@@ -1,6 +1,8 @@
 import { parseClientPresentation, boundedString, MAX_SPACE_QUERY_SPACES, MAX_SPACE_QUERY_PANES_PER_SPACE, MAX_SPACE_QUERY_TOTAL_PANES } from "./client-presentation-state.mjs";
 import {
   collectSessionQuery,
+  paneGenerationChanged,
+  sessionIdentity,
   MAX_SESSION_QUERY_OUTPUT_BYTES,
 } from "./session-query.mjs";
 
@@ -9,10 +11,6 @@ import { formatDuration } from "./hub-run-records.mjs";
 import { sessionCells } from "./short-id.mjs";
 
 const SPACE_QUERY_SCHEMA_VERSION = 1;
-function sessionKey(workspaceId, sessionId) {
-  return `${workspaceId}\u0000${sessionId}`;
-}
-
 function runtimeState(session) {
   if (session.liveness.exactGeneration) return "current";
   return session.liveness.health === "generation_changed"
@@ -55,7 +53,7 @@ function unavailableRuntime(state, reason, binding) {
   };
 }
 
-function projectPane(pane, sessionsByIdentity, expectedTarget, sessionsPartial) {
+function projectPane(pane, sessionsByIdentity, expectedTarget, outcomes, registry) {
   if (!pane.binding) {
     return {
       ...pane,
@@ -79,34 +77,26 @@ function projectPane(pane, sessionsByIdentity, expectedTarget, sessionsPartial) 
       ),
     };
   }
-  const candidates =
-    sessionsByIdentity.get(
-      sessionKey(pane.binding.workspaceId, pane.binding.sessionId),
-    ) ?? [];
-  if (candidates.length === 0) {
-    return {
-      ...pane,
-      runtime: unavailableRuntime(
-        sessionsPartial ? "unavailable" : "stale",
-        sessionsPartial
-          ? "runtime_snapshot_partial"
-          : "bound_session_absent",
-        pane.binding,
-      ),
-    };
+  const key = sessionIdentity(pane.binding);
+  const candidates = sessionsByIdentity.get(key) ?? [];
+  const outcome = outcomes?.get(key);
+  if (outcome === "ambiguous" || candidates.length > 1) {
+    return { ...pane, runtime: unavailableRuntime("ambiguous", "bound_session_ambiguous", pane.binding) };
   }
-  if (candidates.length !== 1) {
+  if (candidates.length === 0) {
+    const absent = outcome === "absent";
     return {
       ...pane,
       runtime: unavailableRuntime(
-        "ambiguous",
-        "bound_session_ambiguous",
+        absent ? "stale" : "unavailable",
+        absent ? "bound_session_absent" : "runtime_snapshot_partial",
         pane.binding,
       ),
     };
   }
   const session = candidates[0];
-  const state = runtimeState(session);
+  const replaced = session.liveness.exactGeneration && paneGenerationChanged(pane, registry, session.runtime.generation);
+  const state = replaced ? "stale" : runtimeState(session);
   return {
     ...pane,
     runtime: {
@@ -123,9 +113,11 @@ function projectPane(pane, sessionsByIdentity, expectedTarget, sessionsPartial) 
         workspaceId: session.workspaceId,
         generation: session.runtime.generation,
         provider: session.provider,
-        liveness: session.liveness,
-        idleSinceMs: session.idleSinceMs ?? null,
-        cwd: session.cwd,
+        liveness: replaced ? {
+          ...session.liveness, state: "unknown", health: "generation_changed", exactGeneration: false, effectiveLifecycle: "stale",
+        } : session.liveness,
+        idleSinceMs: replaced ? null : session.idleSinceMs ?? null,
+        cwd: replaced ? null : session.cwd,
       },
       agentProjection: agentProjection(pane, session),
     },
@@ -214,8 +206,10 @@ export async function collectSpaceQuery({
       { spaceId },
     );
   }
+  const boundSpaces = selection ? [selection.space] : presentation.spaces;
   const sessionsReport = await collectSessions({
     ...sessionQuery,
+    boundSpaces,
     action: "list",
     registry,
   });
@@ -245,19 +239,20 @@ export async function collectSpaceQuery({
   }
   const sessionsByIdentity = new Map();
   for (const session of sessionsReport.sessions) {
-    const key = sessionKey(session.workspaceId, session.sessionId);
+    const key = sessionIdentity(session);
     const candidates = sessionsByIdentity.get(key) ?? [];
     candidates.push(session);
     sessionsByIdentity.set(key, candidates);
   }
   const expectedTarget = backendBindingTarget(sessionsReport.source);
-  const projectedSpaces = presentation.spaces.map((space) => {
+  const projectedSpaces = boundSpaces.map((space) => {
     const panes = space.panes.map((pane) =>
       projectPane(
         pane,
         sessionsByIdentity,
         expectedTarget,
-        sessionsReport.partial,
+        sessionsReport.outcomes,
+        registry,
       ),
     );
     return {
@@ -269,17 +264,18 @@ export async function collectSpaceQuery({
       panes,
     };
   });
-  const selected = action === "show"
-    ? projectedSpaces.find((space) => space.id === selection.space.id)
-    : null;
+  // A profile or older Hmux can return only a catalog. Even a complete
+  // catalog lacks an exact not_found receipt for a missing binding.
+  const missing = projectedSpaces.some((space) =>
+    space.panes.some((pane) => pane.runtime.reason === "runtime_snapshot_partial"));
   const base = {
     schemaVersion: SPACE_QUERY_SCHEMA_VERSION,
     apiVersion: "dure.spaces/v1",
     kind: `dure.spaces.${action}`,
     complete:
-      sessionsReport.complete && presentation.complete && registry.state === "available",
+      sessionsReport.complete && !missing && presentation.complete && registry.state === "available",
     partial:
-      sessionsReport.partial || !presentation.complete || registry.state !== "available",
+      sessionsReport.partial || missing || !presentation.complete || registry.state !== "available",
     observedAtMs: Date.now(),
     durationMs: sessionsReport.durationMs,
     source: sessionsReport.source,
@@ -302,7 +298,7 @@ export async function collectSpaceQuery({
           ...base,
           spaces: projectedSpaces.map(({ panes: _panes, ...space }) => space),
         }
-      : { ...base, space: selected };
+      : { ...base, space: projectedSpaces[0] };
   if (
     Buffer.byteLength(JSON.stringify(report), "utf8") >
     MAX_SESSION_QUERY_OUTPUT_BYTES
@@ -335,7 +331,7 @@ export function formatSpaceQuery(report) {
       : report.spaces
           .map(
             (space) =>
-              `${space.id}\t${space.name}\t${space.paneCount} pane\t${space.runtimeStates.current} current`,
+              `${space.id}\t${space.name}\t${space.paneCount} pane\t${space.runtimeStates.current} current${report.partial ? " (partial)" : ""}`,
           )
           .join("\n");
   }

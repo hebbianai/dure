@@ -161,8 +161,9 @@ try {
       expected = identities;
       const list = readCli(["spaces", "list", ...args]);
       assert.equal(list.kind, "dure.spaces.list");
-      assert.equal(list.partial, true);
-      assert.equal(list.truncation.runtimeSessions.omittedCount, report.truncation.omittedCount);
+      // Profiles still report catalog truncation. Direct probes cover both bindings.
+      assert.equal(list.partial, profile !== null);
+      assert.equal(list.truncation.runtimeSessions.omittedCount, profile ? report.truncation.omittedCount : 0);
       const show = readCli(["spaces", "show", "desk-catalog", ...args]);
       assert.deepEqual(show.space.panes.map((pane) => pane.runtime.session.sessionId), ["session-159", "session-158"]);
       assert.deepEqual(readFileSync(registryPath), saved, "inspection does not rewrite pane membership");
