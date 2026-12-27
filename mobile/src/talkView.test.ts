@@ -217,6 +217,7 @@ describe("talkView", () => {
 			expect(rows[0].textContent).toContain(waiting());
 			expect(rows[1].textContent).toContain(waiting());
 			expect(host.querySelectorAll(".talk__terminal")).toHaveLength(1);
+			expect([...host.querySelectorAll(".talk__again")].map((each) => each.closest(".chat__row"))).toEqual([rows[5]]);
 			expect(rows[1].querySelector("button")).toBe(button());
 			expect(button()?.textContent).toBe(t("chat.openTerminal"));
 			button()?.click();
@@ -895,6 +896,17 @@ describe("talkView", () => {
 			const [, reach] = /\.talk__again::after \{[^}]*inset: -(\d+)px 0;/.exec(css)!;
 			expect(32 + 2 * Number(reach)).toBeGreaterThanOrEqual(44);
 			styles.remove();
+		});
+
+		it("keeps the focus when a message above it reads differently", async () => {
+			await shows([message(1, "Working"), missed("delivery.write_failed", { seq: 2 })]);
+			const [button] = buttons();
+			button.focus();
+			query.mockResolvedValue(page([message(1, "Working on it"), missed("delivery.write_failed", { seq: 2 })]));
+			view?.told();
+			await vi.waitFor(() => expect(host.textContent).toContain("Working on it"));
+			expect(buttons()).toEqual([button]);
+			expect(document.activeElement).toBe(button);
 		});
 
 		it("says it in Korean too", async () => {
