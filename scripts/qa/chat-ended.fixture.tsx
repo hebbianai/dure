@@ -484,6 +484,7 @@ if (cloud && step && base.page) {
 		agents: [{ id: identity.agentId, name: "tests", provider: "codex", projectId: "qa-project" } as Agent],
 	});
 	beginCloudStepWait(itemId);
+	updateCloudStepWait(itemId, { before: [] });
 	if (step === "other") updateCloudStepWait(itemId, { other: { id: "asenvcfg_web", name: "Web app" } });
 	if (step === "sent") {
 		updateCloudStepWait(itemId, { sent: true });
