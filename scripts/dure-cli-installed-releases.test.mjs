@@ -27,6 +27,7 @@ import {
   removeReleasesWithBackend,
   removeUnusedReleases,
 } from "../cli/lib/installed-releases.mjs";
+import { installSkill } from "../cli/lib/skill-install.mjs";
 import { ReleaseUseUnknownError } from "../cli/lib/release-uses.mjs";
 import { lifecycleHookCommand } from "../cli/lib/orchestration-integration-entries.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
@@ -983,6 +984,27 @@ describe("the note of what was removed", () => {
       expect.stringMatching(/Z Put back Dure 0\.2\.2 after \d s, used by 1 running process$/),
       expect.stringMatching(/Z Removed Dure 0\.2\.1, /),
     ]);
+  });
+
+  it("comes with the skills an older Dure installed, as a server's backend update runs it", () => {
+    const fixture = account();
+    idle(fixture);
+    const older = join(fixture.home, "older-skills");
+    mkdirSync(join(older, "dure"), { recursive: true });
+    writeFileSync(join(older, "dure", "SKILL.md"), "older\n");
+    mkdirSync(join(fixture.home, ".claude"));
+    const { target } = installSkill({
+      name: "dure",
+      provider: "claude",
+      home: fixture.home,
+      environment: { DURE_HOME: join(fixture.home, ".dure") },
+      bundleDir: older,
+      cliVersion: "0.0.1",
+    });
+
+    expect(prune(fixture).code).toBe(0);
+
+    expect(readFileSync(target, "utf8")).toBe(readFileSync(new URL("../cli/skills/dure/SKILL.md", import.meta.url), "utf8"));
   });
 
   it("never fails the removal", () => {

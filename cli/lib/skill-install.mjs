@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { isSkillReceipt, SKILL_RECEIPT_SCHEMA, skillInstallState } from "./contracts/skill-install.mjs";
 import { readCliVersion } from "./feedback-command.mjs";
+import { comparePackageVersions } from "./package-version.mjs";
 
 // Where a provider keeps its skills, relative to the user's home directory.
 // This must agree with cli/lib/orchestration-integration.mjs's own PROVIDERS
@@ -114,14 +115,14 @@ function writeReceipt(environment, path, receipt) {
 	writeFileSync(path, `${JSON.stringify(receipt, null, 2)}\n`);
 }
 
-function buildReceipt({ name, provider, target, digest }) {
+function buildReceipt({ name, provider, target, digest, cliVersion }) {
 	return {
 		schemaVersion: SKILL_RECEIPT_SCHEMA,
 		name,
 		provider,
 		target,
 		digest,
-		cliVersion: readCliVersion(),
+		cliVersion,
 		installedAt: new Date().toISOString(),
 	};
 }
@@ -166,6 +167,9 @@ export function providerTargets({ home = homedir(), environment = process.env } 
  * home throws and nothing is created — the same posture `inspectSkills`
  * takes for its scan. With `true`, the provider home is created before the
  * skill is installed into it.
+ *
+ * An untouched copy that a newer Dure installed stays, and `keptFrom` names
+ * that version: two channels, or a session's older CLI, share one home.
  */
 export function installSkill({
 	name,
@@ -174,6 +178,7 @@ export function installSkill({
 	environment = process.env,
 	bundleDir = DEFAULT_BUNDLE_DIR,
 	createProviderHome = false,
+	cliVersion = readCliVersion(),
 }) {
 	// The receipt goes in the Dure folder: a folder that cannot be kept
 	// private stops the install before it writes anything.
@@ -189,12 +194,22 @@ export function installSkill({
 	const digest = digestBytes(bytes);
 	const targetDir = join(providerHome, "skills", name);
 	const target = join(targetDir, "SKILL.md");
+	const receiptFile = receiptFilePath({ environment, provider, name });
+	const receipt = readReceiptOrNull(receiptFile);
+	if (
+		receipt &&
+		receipt.digest !== digest &&
+		receipt.digest === readDiskDigestOrNull(target) &&
+		comparePackageVersions(receipt.cliVersion, cliVersion) > 0
+	) {
+		return { target, digest: receipt.digest, keptFrom: receipt.cliVersion };
+	}
 	mkdirSync(targetDir, { recursive: true });
 	writeFileSync(target, bytes);
 	writeReceipt(
 		environment,
-		receiptFilePath({ environment, provider, name }),
-		buildReceipt({ name, provider, target, digest }),
+		receiptFile,
+		buildReceipt({ name, provider, target, digest, cliVersion }),
 	);
 	return { target, digest };
 }
@@ -238,8 +253,17 @@ export function removeSkill({ name, provider, home = homedir(), environment = pr
  * a precondition for reporting the truth this time — so a write failure here
  * degrades silently rather than throwing out of this function or skipping
  * the rest of this provider's skills.
+ *
+ * `refreshable` marks an outdated skill that an older Dure installed. Two
+ * builds of one version have no order, so neither replaces the other's skill
+ * unasked.
  */
-export function inspectSkills({ home = homedir(), environment = process.env, bundleDir = DEFAULT_BUNDLE_DIR } = {}) {
+export function inspectSkills({
+	home = homedir(),
+	environment = process.env,
+	bundleDir = DEFAULT_BUNDLE_DIR,
+	cliVersion = readCliVersion(),
+} = {}) {
 	const targets = providerTargets({ home, environment });
 	const skillNames = shippedSkillNames(bundleDir);
 	const bundleDigests = new Map();
@@ -272,10 +296,12 @@ export function inspectSkills({ home = homedir(), environment = process.env, bun
 			const receiptFile = receiptFilePath({ environment, provider: target.provider, name });
 			const receipt = readReceiptOrNull(receiptFile);
 			const bundleDigest = bundleDigestFor(name);
+			const installedOrder = receipt ? comparePackageVersions(receipt.cliVersion, cliVersion) : null;
 			const state = skillInstallState({
 				diskDigest,
 				receiptDigest: receipt ? receipt.digest : null,
 				bundleDigest,
+				installedByNewer: installedOrder > 0,
 			});
 
 			if (state === "current" && !receipt) {
@@ -283,7 +309,7 @@ export function inspectSkills({ home = homedir(), environment = process.env, bun
 					writeReceipt(
 						environment,
 						receiptFile,
-						buildReceipt({ name, provider: target.provider, target: targetPath, digest: diskDigest }),
+						buildReceipt({ name, provider: target.provider, target: targetPath, digest: diskDigest, cliVersion }),
 					);
 				} catch {
 					// See the doc comment above: a receipt store that cannot be
@@ -295,6 +321,7 @@ export function inspectSkills({ home = homedir(), environment = process.env, bun
 				name,
 				provider: target.provider,
 				state,
+				refreshable: state === "outdated" && installedOrder < 0,
 				target: targetPath,
 				owner: "skills",
 				bundleDigest,
@@ -303,4 +330,23 @@ export function inspectSkills({ home = homedir(), environment = process.env, bun
 	}
 
 	return { skills, external, skipped };
+}
+
+/**
+ * Brings the skills an older Dure installed, and nobody changed, to this CLI's
+ * copies. Nothing else is written: a changed, removed or foreign skill stays
+ * as it is. The app runs it after an update, and a server after its backend's.
+ * Returns an entry for each skill it moved or could not.
+ */
+export function refreshSkills(options = {}) {
+	return inspectSkills(options)
+		.skills.filter((skill) => skill.refreshable)
+		.map(({ name, provider }) => {
+			try {
+				installSkill({ ...options, name, provider });
+				return { name, provider, state: "refreshed" };
+			} catch (error) {
+				return { name, provider, state: "failed", reason: error?.message ?? String(error) };
+			}
+		});
 }

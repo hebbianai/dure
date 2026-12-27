@@ -14,6 +14,7 @@
 // before any test is allowed to write into it — the same guard
 // scripts/skill-install.test.mjs uses for the library layer underneath this.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -405,6 +406,42 @@ describe("dure doctor — dure-skills dependency", () => {
 		for (const name of names) {
 			expect(result.stdout).toMatch(new RegExp(`    claude/${name} — missing`));
 		}
+	});
+});
+
+describe("dure skills refresh", () => {
+	it("updates what an older Dure installed, as the command dure doctor names", () => {
+		const home = makeTempHome();
+		markProviderPresent(home, "claude");
+		expect(runCli(["skills", "install", "--global"], home).status).toBe(0);
+		const doctor = () =>
+			JSON.parse(runCli(["doctor", "--json"], home).stdout).dependencies.find(({ id }) => id === "dure-skills");
+		expect(doctor().refreshCommand).toBeNull();
+		// Dure 0.0.1 installed another text.
+		const target = installedFileFor(home, "claude", "dure");
+		const shipped = readFileSync(target, "utf8");
+		const receiptFile = receiptFileFor(home, "claude", "dure");
+		writeFileSync(target, "older\n");
+		writeFileSync(
+			receiptFile,
+			JSON.stringify({
+				...JSON.parse(readFileSync(receiptFile, "utf8")),
+				digest: createHash("sha256").update("older\n").digest("hex"),
+				cliVersion: "0.0.1",
+			}),
+		);
+
+		expect(doctor()).toMatchObject({ ok: false, refreshCommand: "dure skills refresh --global" });
+		const refresh = runCli(["skills", "refresh", "--global"], home);
+
+		expect(refresh.status).toBe(0);
+		expect(refresh.stdout).toContain("dure (claude): refreshed");
+		expect(readFileSync(target, "utf8")).toBe(shipped);
+		expect(doctor()).toMatchObject({ ok: true, refreshCommand: null });
+	});
+
+	it.each([[[]], [["--global", "--provider", "claude"]], [["dure", "--global"]]])("refuses %j", (args) => {
+		expect(runCli(["skills", "refresh", ...args], makeTempHome()).status).toBe(2);
 	});
 });
 

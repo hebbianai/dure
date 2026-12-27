@@ -116,6 +116,7 @@ import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./
 import {
   installSkill,
   inspectSkills,
+  refreshSkills,
   providerTargets,
   removeSkill,
 } from "./lib/skill-install.mjs";
@@ -2831,6 +2832,7 @@ async function cmdEnvironmentDoctor(opts) {
         ok: skillDetails.every((detail) => detail.state === "current"),
         fixCommand: "dure skills install --global",
         updateCommand: "dure skills update --all --global",
+        refreshCommand: skillsInspection.skills.some((skill) => skill.refreshable) ? "dure skills refresh --global" : null,
         details: skillDetails,
       },
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
@@ -2990,10 +2992,10 @@ function formatSkillsStatusLines(inspection) {
 }
 
 function cmdSkills(opts) {
-  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3128,8 +3130,12 @@ function cmdSkills(opts) {
       }
       for (const name of names) {
         try {
-          const { target } = installSkill({ name, provider, createProviderHome: resolved.explicit });
-          process.stdout.write(`\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`);
+          const { target, keptFrom } = installSkill({ name, provider, createProviderHome: resolved.explicit });
+          process.stdout.write(
+            keptFrom
+              ? `  ${provider}: kept '${name}' from the newer Dure ${keptFrom}\n`
+              : `\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`,
+          );
         } catch (error) {
           failed = true;
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
@@ -3209,6 +3215,18 @@ function cmdSkills(opts) {
       }
     }
     if (failed) process.exitCode = 1;
+    return;
+  }
+  if (sub === "refresh") {
+    if (!opts.global || opts.all || opts.provider) return skillUsageError(usage);
+    for (const { name, provider, state, reason } of refreshSkills()) {
+      if (state === "failed") {
+        process.exitCode = 1;
+        process.stderr.write(`${name} (${provider}): refresh failed — ${reason}\n`);
+      } else {
+        process.stdout.write(`\x1b[32m✓\x1b[0m ${name} (${provider}): refreshed\n`);
+      }
+    }
     return;
   }
   if (sub === "remove") {

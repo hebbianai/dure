@@ -16,6 +16,7 @@ import { replaceOwnerStateFile } from "./local-backend.mjs";
 import { refreshApprovedIntegrations } from "./orchestration-integration-dependency.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import { ReleaseUseUnknownError } from "./release-uses.mjs";
+import { refreshSkills } from "./skill-install.mjs";
 import { formatBytes } from "./storage-command.mjs";
 
 const API_VERSION = "dure.releases/v1";
@@ -152,7 +153,8 @@ function noteRelease(dureHome, release) {
 }
 
 /** Move the approved integrations to this release, so that their settings no
- * longer name an older one, then remove what nothing uses. */
+ * longer name an older one, and the skills Dure installed with them, then
+ * remove what nothing uses. */
 function cleanupReport(store, { cliScriptPath, channel }) {
   const { homeDirectory } = store;
   const integrations = refreshApprovedIntegrations({
@@ -161,6 +163,11 @@ function cleanupReport(store, { cliScriptPath, channel }) {
     homeDirectory,
     dureHome: store.dureHomes[0],
   });
+  try {
+    refreshSkills({ home: homeDirectory });
+  } catch {
+    // `dure doctor` still names a skill that stayed behind.
+  }
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
