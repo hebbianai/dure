@@ -15,6 +15,9 @@ use dure_app::{
 };
 use serde_json::{Value, json};
 
+use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of, session_row};
+use super::child_limit_stop_tests::limited_turn;
+use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_recovery::{self, AgentRecoveryHoldV1};
 use crate::host_pass::tests::{FakeHosts, resting};
@@ -375,6 +378,68 @@ async fn a_groups_limit_is_told_with_its_reset_and_what_recovery_does() {
         agy.limit().await,
         stop(LimitRecovery::ContinuesAt(resume_at_ms))
     );
+}
+
+/// A Chat's row names the group beside the reset, by the same reading (#4621).
+#[tokio::test]
+async fn a_chat_row_names_the_group_whose_limit_stopped_it() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("gemini-4-neon").await;
+    agy.read_usage(
+        now_s - 60,
+        &[
+            ("Gemini Models", "5h", 10.0, Some(resets_s)),
+            ("Claude and GPT models", "5h", 100.0, Some(resets_s)),
+        ],
+    );
+    let provider = ProviderIdV1::new(AGY).unwrap();
+    let agent = AgentIdV1::new("chat").unwrap();
+    agy.state()
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider.clone(),
+            display_name: "chat".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_as(
+        agy.state(),
+        agent,
+        provider,
+        Some("conversation-chat"),
+        Some("claude-opus-4-6"),
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: agy.login.reference_id.clone(),
+            credential_generation: Some(agy.login.credential_generation.clone()),
+        },
+        "interaction-chat",
+    )
+    .await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut agy.hosts.state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let failed = limited_turn(&chat, "1", "usage_limit", None);
+    chat.commit(agy.state(), failed).await;
+    let mut rows = vec![session_row(&relay, "healthy")];
+    crate::session_chat_runtime::attach(agy.state(), &mut rows).await;
+    let row = &rows[0]["chatRuntime"];
+    assert_eq!(row["limitModels"], "Claude and GPT models", "{row}");
+    assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
 }
 
 /// Only a model with no family word belongs to no group for good. A model no
