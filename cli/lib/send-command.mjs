@@ -3,7 +3,9 @@ import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
-import { inboxCommandRefusal, providerCommandName, terminalCommandRefusal } from "./provider-command.mjs";
+import {
+  commandFitsEveryTerminal, inboxCommandRefusal, providerCommandName, terminalCommandRefusal, terminalCommandTextRefusal,
+} from "./provider-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
@@ -163,7 +165,12 @@ One that would not run is refused with nothing sent (dure_send_target_unavailabl
 durable inbox (--track, --to-client, or --backend to a terminal agent), to a Chat of a
 provider other than Claude Code, or to such a provider's terminal while a turn runs there,
 which may drop it; send it again when the turn ends. With --idempotency-key a running turn
-is not checked. Claude Code runs one sent during a turn by itself.
+is not checked. Claude Code runs one sent during a turn by itself. A terminal takes a long
+command for pasted text, a message: one over 800 characters (a tab counts as 4) or 3 lines
+to Claude Code, or over 1,000 characters to Codex, is refused with nothing sent
+(dure_send_command_too_long), also with --no-enter. Claude Code takes fewer lines in a
+terminal of under 12 rows, which is not checked. So is text after a Codex command that takes
+none, such as /compact. Shorten it, or send the details first as a message.
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
@@ -766,15 +773,19 @@ async function sendCommand(args, {
   // counts toward the bound a Host enforces on one paste.
   if (!command) text = `${header} ${text}`;
   requireInputSize(text);
-  // A command its provider would drop now is refused before it is written
-  // (provider-command.mjs). One left at the prompt (--no-enter) runs later,
-  // and with a key the app may hold the receipt of an earlier send, whose
-  // command can be the turn that runs now.
+  // A command its provider would read as text, or drop now, is refused before
+  // it is written (provider-command.mjs). The turn doesn't matter to one left
+  // at the prompt (--no-enter), which runs later, and with a key the app may
+  // hold the receipt of an earlier send, whose command can be the turn that
+  // runs now.
   const commandMayRun = async (binding) => {
-    if (!command || !opts.enter || !binding || opts.idempotencyKey !== undefined) return;
+    if (!command || !binding) return;
+    const now = opts.enter && opts.idempotencyKey === undefined;
+    if (!now && agent.provider === undefined && commandFitsEveryTerminal(text)) return;
     const runsOn = remote ? backend : null;
-    const refusal = terminalCommandRefusal(command, await readSession(binding, runsOn),
-      (sessionId) => commandOn(["wait", sessionId], runsOn));
+    const session = await readSession(binding, runsOn);
+    const refusal = terminalCommandTextRefusal(text, session?.provider?.id ?? agent.provider) ??
+      (now ? terminalCommandRefusal(command, session, (sessionId) => commandOn(["wait", sessionId], runsOn)) : undefined);
     if (refusal) throw refusal;
   };
   const sendToSession = async (sessionId, input, options) => {
@@ -794,7 +805,8 @@ async function sendCommand(args, {
   }
   const input = await followingSuccessor(agent, {
     first: async () => {
-      await commandMayRun(agent.runtimeBinding);
+      // A Chat's draft is edited in the app, not pasted into a terminal.
+      if (!agent.chat) await commandMayRun(agent.runtimeBinding);
       return send(registry, agent, text, opts.enter, opts.windowLabel, opts.idempotencyKey, opts.draftGuard);
     },
     // The exact-Session path derives the input fence from the successor
