@@ -696,12 +696,14 @@ describe("a failed turn's actions", () => {
 			vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
 			try {
 				const asks = () => screen.queryByText(t("agents.chat.cloudStep.environment")) !== null;
+				const saved = vi.spyOn(localStorage, "setItem");
 				render(<AgentChatSurface session={environment()} />);
 				fireEvent.click(button(t("agents.chat.cloudQuestion.notNow"))!);
+				const [key] = saved.mock.calls.find(([name]) => name.includes("cloud-step-not-now"))!;
 				vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-				const key = localStorage.key(
-					Object.keys(localStorage).findIndex((name) => name.includes("cloud-step-not-now")),
-				)!;
+				cleanup();
+				render(<AgentChatSurface session={environment()} />);
+				expect(asks()).toBe(true);
 				localStorage.setItem(key, String(Date.now()));
 				cleanup();
 				render(<AgentChatSurface session={environment()} />);
