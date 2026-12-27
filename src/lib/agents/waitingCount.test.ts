@@ -16,13 +16,15 @@ const mocks = vi.hoisted(() => ({
 const direct = vi.hoisted(() => ({
 	listeners: new Set<() => void>(),
 	rows: [] as unknown[],
+	/** The entries the list reads. */
+	sources: [] as { profile: string }[],
 	/** The workspace each entry reaches: two entries to one server reach one. */
 	workspaces: new Map<string, { organization: string }>(),
 }));
 vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
 	directConversations: () => ({
-		getState: () => ({ rows: direct.rows, unread: 0, asking: 0, sources: [], more: false }),
+		getState: () => ({ rows: direct.rows, unread: 0, asking: 0, sources: direct.sources, more: false }),
 		workspaceOf: (profile: string) => direct.workspaces.get(profile),
 		subscribe: (listener: () => void) => {
 			direct.listeners.add(listener);
@@ -46,6 +48,7 @@ import { noChoices } from "@/lib/work/workSections";
 
 beforeEach(() => {
 	direct.rows = [];
+	direct.sources = [];
 	direct.workspaces.clear();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
@@ -94,10 +97,13 @@ describe("waitingCount", () => {
 		direct.rows = [lost("a"), lost("server", { unread: 1 })];
 		useTeamUnread.setState({ channels: 0, agents: 1, unreadFrom: ["server"] });
 		expect(waitingCount()).toBe(2);
-		// The same conversation through a second entry, an agent that was removed
-		// and a message the agent has add nothing.
+		// The same conversation through a second entry to this computer, with both
+		// entries in the list, an agent that was removed and a message the agent
+		// has add nothing.
 		useAgentAttention.setState({ displayStates: {} });
 		useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		direct.sources = [{ profile: "local" }, { profile: "other" }];
+		for (const entry of ["local", "other"]) direct.workspaces.set(entry, { organization: "org-here" });
 		const removed = [{ principal: "prn-gone", kind: "agent", agentId: "gone", name: "gone", here: false }];
 		direct.rows = [
 			lost("a"),
@@ -106,6 +112,12 @@ describe("waitingCount", () => {
 			lost("b", { messagesUnconfirmed: undefined, messagesReceived: true }),
 		];
 		expect(waitingCount()).toBe(1);
+		// Words of the agent's that the number doesn't count, in a muted conversation
+		// or a list that is behind, leave it counted once: its row waits on top.
+		direct.rows = [lost("a", { unread: 1 }), lost("a", { key: "other\na", source: { profile: "other" }, unread: 1 })];
+		expect(waitingCount()).toBe(1);
+		direct.sources = [];
+		direct.workspaces.clear();
 		// Two servers' agents of one id, which the app doesn't list, are two rows
 		// in the list and count twice; one conversation through two entries to a
 		// server counts once.
