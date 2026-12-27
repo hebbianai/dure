@@ -4264,6 +4264,322 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
     assert_eq!(from_default, None);
 }
 
+/// With two accounts in a recovery group (`default`, `acc-b`) and one outside
+/// (`acc-c`, listed first), a failed read of registered accounts during the
+/// first recovery pass leaves no stop, no `unusable_targets`, and no started
+/// move on the attempt, returns an owed `agent_recovery_store_failed` from
+/// `continuation::advance` (for both Chats and terminal agents) while still
+/// letting queued human input go first, returns `None` from both
+/// `agent_spawn_preview::candidate` paths, and moves to `acc-b` once the
+/// accounts can be read again (#4643).
+#[tokio::test]
+async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_attempt() {
+    let (root, mut state, runtime, agent_id) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["acc-c", "acc-b"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            write_provider_login(home, "claude", None, "org-personal-a", "claude_max");
+            write_provider_login(
+                home,
+                "claude",
+                Some("claude-acc-c"),
+                "org-personal-c",
+                "claude_max",
+            );
+            write_provider_login(
+                home,
+                "claude",
+                Some("claude-acc-b"),
+                "org-personal-b",
+                "claude_max",
+            );
+            false
+        },
+        None,
+    )
+    .await;
+    let provider = ProviderIdV1::new("claude").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                expected_revision: policy.revision,
+                idempotency_key: "group-default-and-b".into(),
+                enabled: true,
+                accounts: policy.accounts,
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Org X".into(),
+                    accounts: vec!["default".into(), "acc-b".into()],
+                }],
+            },
+            policy.updated_at_ms,
+        )
+        .await
+        .unwrap();
+
+    // Point `credential_profiles` at a store whose `provider_credential_profiles`
+    // table cannot be read for pass 1, while keeping the real store intact so
+    // recovery reaches `observe_pool` / `observe_recovery_pool`.
+    let broken_path = root.path().join("broken-profiles.sqlite");
+    let broken_store = Arc::new(SqliteDomainStore::open(&broken_path).await.unwrap());
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&broken_path);
+    let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE provider_credential_profiles")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let readable_profiles = Arc::clone(&state.credential_profiles);
+    let home_path = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    Arc::get_mut(&mut state)
+        .expect("sole fixture state owner")
+        .credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+            home_path.clone(),
+            Arc::clone(&broken_store),
+            Arc::new(SignedOutProfiles {
+                signed_out: Vec::new(),
+                delegate:
+                    provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                        home_path.clone(),
+                        Some(home_path),
+                    ),
+            }),
+        ),
+    );
+
+    // Both `agent_spawn_preview::candidate` paths (`observe_pool` and direct
+    // `observe_recovery_pool`) refuse to offer a candidate.
+    let now = now_ms().unwrap();
+    assert_eq!(
+        crate::agent_spawn_preview::candidate(
+            &state,
+            &provider,
+            &AgentExecutionProfileV1::ProviderDefault,
+            None,
+            None,
+            now,
+            None,
+        )
+        .await,
+        None
+    );
+    let limit = crate::provider_login_observation::LaunchLimit {
+        window: "5h",
+        scope: None,
+        identity: None,
+        resets_at_ms: now + 60_000,
+    };
+    assert_eq!(
+        crate::agent_spawn_preview::candidate(
+            &state,
+            &provider,
+            &AgentExecutionProfileV1::ProviderDefault,
+            None,
+            Some((&limit, &[])),
+            now,
+            None,
+        )
+        .await,
+        None
+    );
+
+    // Pass 1: recovery fails with an owed `agent_recovery_store_failed` so the
+    // continuation loop retries it; nothing is stopped or marked unusable, and
+    // no target transition starts.
+    assert_eq!(
+        crate::agent_conversation::continuation::advance(&state, &agent_id, None).await,
+        Err(crate::agent_conversation::continuation::Stalled::owed(
+            "agent_recovery_store_failed"
+        ))
+    );
+    let first_pass = recovery_record(&state, &agent_id).await;
+    assert_eq!(first_pass.stopped, None);
+    assert!(first_pass.unusable_targets.is_empty());
+    assert!(first_pass.other_organization_targets.is_empty());
+    let op_id = first_pass.runtime_operation_id().unwrap();
+    assert_eq!(
+        state.store.agent_runtime_transition(&op_id).await.unwrap(),
+        None
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(selected_reference(&state, &agent_id).await, "default");
+
+    // Pass 2: accounts can be read again -> recovery moves the agent to `acc-b`
+    // (the other account of its group, never `acc-c`).
+    Arc::get_mut(&mut state)
+        .expect("sole fixture state owner")
+        .credential_profiles = readable_profiles;
+    assert_eq!(
+        crate::agent_conversation::continuation::advance(&state, &agent_id, None).await,
+        Ok(None)
+    );
+    assert_eq!(selected_reference(&state, &agent_id).await, "acc-b");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+
+    // Terminal agents also receive an owed `agent_recovery_store_failed` when
+    // recovery hits a store failure, and queued human input on a Chat still
+    // goes before an owed recovery store failure.
+    let (_root2, mut chat_state, chat_runtime, chat_agent) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["acc-c", "acc-b"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            false
+        },
+        None,
+    )
+    .await;
+    let chat_policy = chat_state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    chat_state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                expected_revision: chat_policy.revision,
+                idempotency_key: "group-chat-queued".into(),
+                enabled: true,
+                accounts: chat_policy.accounts,
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Org X".into(),
+                    accounts: vec!["default".into(), "acc-b".into()],
+                }],
+            },
+            chat_policy.updated_at_ms,
+        )
+        .await
+        .unwrap();
+    let chat_home = chat_state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    Arc::get_mut(&mut chat_state)
+        .expect("sole fixture state owner")
+        .credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+            chat_home.clone(),
+            Arc::clone(&broken_store),
+            Arc::new(SignedOutProfiles {
+                signed_out: Vec::new(),
+                delegate:
+                    provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                        chat_home.clone(),
+                        Some(chat_home),
+                    ),
+            }),
+        ),
+    );
+    let chat_binding = chat_state
+        .store
+        .agent_interaction_for_agent(&chat_agent)
+        .await
+        .unwrap()
+        .unwrap();
+    chat_state
+        .store
+        .enqueue_agent_turn(
+            &AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: chat_binding.interaction_session_id.clone(),
+                runtime: chat_binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("human-turn-1").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("human-msg-1").unwrap(),
+                input: "Human message goes first".into(),
+                requested_at_ms: now + 1,
+            },
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::agent_conversation::continuation::advance(&chat_state, &chat_agent, None).await,
+        Ok(None)
+    );
+    assert_eq!(
+        chat_runtime
+            .commands
+            .inputs
+            .lock()
+            .unwrap()
+            .last()
+            .map(|input| input.input.as_str()),
+        Some("Human message goes first")
+    );
+
+    // A terminal agent (no interaction binding) gets an owed retry on
+    // `agent_recovery_store_failed`.
+    let (_term_root, mut term_state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut term_state);
+    let term_agent = AgentIdV1::new("terminal-store-fail-agent").unwrap();
+    term_state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: term_agent.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider,
+            display_name: "Terminal".into(),
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    let term_options =
+        sqlx::sqlite::SqliteConnectOptions::new().filename(term_state.store.database_path());
+    let mut term_conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&term_options)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut term_conn)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE agent_recoveries")
+        .execute(&mut term_conn)
+        .await
+        .unwrap();
+    sqlx::Connection::close(term_conn).await.unwrap();
+    assert_eq!(
+        crate::agent_conversation::continuation::advance(&term_state, &term_agent, None).await,
+        Err(crate::agent_conversation::continuation::Stalled::owed(
+            "agent_recovery_store_failed"
+        ))
+    );
+}
+
 /// A pinned agent stays on its account at its limit: it waits for the
 /// reported reset when the policy continues after one, and otherwise stops,
 /// saying it was kept there. A pin set after the attempt chose a target

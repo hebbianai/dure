@@ -591,7 +591,7 @@ pub(crate) async fn observe_pool(
     let pool = state
         .credential_profiles
         .observe_recovery_pool(source, model, None, policy, observed_at_ms)
-        .await;
+        .await?;
     for usage in &pool.usage {
         state
             .store

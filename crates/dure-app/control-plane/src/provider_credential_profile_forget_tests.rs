@@ -450,6 +450,7 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
                 NOW_MS,
             )
             .await
+            .unwrap()
     };
     assert!(observe().await.set_aside.unusable.is_empty());
 
@@ -463,9 +464,9 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
 
 /// When the recovery policy names groups and registered accounts cannot be
 /// read, `observe_recovery_pool` cannot recognize aliases of grouped logins
-/// and must set every other account aside for that look (#4643).
+/// and must fail the look rather than poisoning the attempt (#4643).
 #[tokio::test]
-async fn unreadable_registered_accounts_set_aside_every_other_account_when_groups_exist() {
+async fn unreadable_registered_accounts_fail_the_look_when_groups_exist() {
     let home = Home::with(&["claude-a", "claude-b", "claude-c"]).await;
     let registry = home.registry();
     let acc_a = register(&registry, "acc-a", "claude-a").await;
@@ -510,26 +511,36 @@ async fn unreadable_registered_accounts_set_aside_every_other_account_when_group
         reference_id: acc_a.reference_id.clone(),
         credential_generation: Some(acc_a.credential_generation.clone()),
     };
-    let observed_from_a = registry
-        .observe_recovery_pool(&source_a, None, None, &policy, NOW_MS)
-        .await;
     assert_eq!(
-        observed_from_a.set_aside.unusable,
-        vec![acc_b.clone(), acc_c.clone()]
+        registry
+            .observe_recovery_pool(&source_a, None, None, &policy, NOW_MS)
+            .await
+            .unwrap_err(),
+        "agent_recovery_store_failed"
+    );
+    assert_eq!(
+        registry
+            .observe_recovery_pool(
+                &AgentExecutionProfileV1::ProviderDefault,
+                None,
+                None,
+                &policy,
+                NOW_MS,
+            )
+            .await
+            .unwrap_err(),
+        "agent_recovery_store_failed"
     );
 
-    let observed_from_default = registry
-        .observe_recovery_pool(
-            &AgentExecutionProfileV1::ProviderDefault,
-            None,
-            None,
-            &policy,
-            NOW_MS,
-        )
-        .await;
-    assert_eq!(
-        observed_from_default.set_aside.unusable,
-        vec![acc_a, acc_b, acc_c]
+    let ungrouped_policy = ProviderRecoveryPolicyV1 {
+        groups: Vec::new(),
+        ..policy
+    };
+    assert!(
+        registry
+            .observe_recovery_pool(&source_a, None, None, &ungrouped_policy, NOW_MS)
+            .await
+            .is_ok()
     );
 }
 
