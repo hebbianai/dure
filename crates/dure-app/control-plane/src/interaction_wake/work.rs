@@ -177,7 +177,12 @@ pub(super) async fn first_waiting(
 ) -> Option<DeliveryReceipt> {
     let queued = state
         .store
-        .queued_orchestration_wakes(RETRYABLE_WAKE_REASONS, i64::MAX, 0, WAKE_RETRY_LIMIT)
+        .queued_orchestration_wakes(
+            RETRYABLE_WAKE_REASONS,
+            i64::MAX,
+            now_ms().ok()? - WAKE_RETRY_WINDOW_MS,
+            WAKE_RETRY_LIMIT,
+        )
         .await
         .ok()?;
     let first = queued

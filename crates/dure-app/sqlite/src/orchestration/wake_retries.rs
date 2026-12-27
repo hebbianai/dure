@@ -31,7 +31,8 @@ pub struct QueuedOrchestrationWakeV1 {
 /// returned its Event, that earlier wake did what it would. Its retry window
 /// opens when the message opened, or again when the Host last held its wake
 /// at a provider limit (`record_held`), so time spent held does not count
-/// against it.
+/// against it. Work receipts retained past the window follow current
+/// messages so that they cannot fill the entire bounded read.
 pub(crate) async fn queued(
     pool: &SqlitePool,
     reason_codes: &[&str],
@@ -64,7 +65,9 @@ pub(crate) async fn queued(
            AND (MAX(json_extract(event.event_json, '$.recordedAtMs'),
                    COALESCE(delivery.wake_held_at_ms, 0)) >= ?
                 OR json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN (?, ?))
-         ORDER BY json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs'), delivery.event_cursor
+         ORDER BY MAX(json_extract(event.event_json, '$.recordedAtMs'),
+                      COALESCE(delivery.wake_held_at_ms, 0)) < ?,
+                  json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs'), delivery.event_cursor
          LIMIT ?"
     );
     // The only runtime text is one `?` placeholder per reason code; every
@@ -81,6 +84,7 @@ pub(crate) async fn queued(
         .bind(window_opened_after_ms)
         .bind(WORK_REBOUND_WAKE_REASON)
         .bind(WORK_CHECK_AT_REST)
+        .bind(window_opened_after_ms)
         .bind(i64::from(limit))
         .fetch_all(pool)
         .await
