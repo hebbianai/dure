@@ -130,7 +130,7 @@ let model: CensusModel = {
 
 if (scene === "declined-restart") {
 	// The same ended Run comes back from the computer. Read the phone's saved choice afresh.
-	const hidden = projectWork(model).list.top.find((row) => row.failedStart)?.failedStart?.hideOnRemove;
+	const hidden = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart?.hideOnRemove;
 	if (!hidden) throw new Error("Missing declined folder");
 	keepWorkChoices(sessionStorage, { ...noChoices, hidden });
 	model = { ...model, choices: keptWorkChoices(sessionStorage) };
@@ -274,7 +274,7 @@ function draw(): void {
 	}
 	view.append(workspace);
 	if (failed && scene !== "failed" && scene !== "declined" && scene !== "declined-restart") {
-		const start = projectWork(model).list.top.find((row) => row.failedStart)?.failedStart;
+		const start = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart;
 		if (!start) throw new Error("Missing failed start");
 		const shown = scene === "failed-server" ? { ...start, computer: "build box", removable: false } : start;
 		const sheet = renderFailedStart(shown, () => {}, (target) => {

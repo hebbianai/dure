@@ -1698,8 +1698,11 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
-    /// The person's message that opened the turn; none when Dure's own notice
-    /// did, such as a move's, which nobody sends again.
+    /// The message the turn answered: the one the failure's row names, or
+    /// the newest given to its turn since where that row names the turn. A
+    /// message its provider refused was never taken by the turn, and is not
+    /// it. None when Dure's own notice opened the turn, such as a move's,
+    /// which nobody sends again.
     pub user_input: Option<String>,
 }
 
@@ -1907,6 +1910,9 @@ pub trait AgentTimelineStore: Send + Sync {
         completion: &'a AgentCompleteTurnEffectV1,
         deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Whether the agent's conversation runs in its provider's cloud.
+    fn agent_runs_in_cloud<'a>(&'a self, agent_id: &'a AgentIdV1) -> DomainStoreFuture<'a, bool>;
 
     /// Keeps the person's Stop of the turn `request` names, while that turn
     /// runs on the request's runtime

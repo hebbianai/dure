@@ -28,6 +28,8 @@ export interface FailedStart {
 	readonly onlyRemove?: true;
 	/** The person didn't trust its folder, which ended its Run (#3460). */
 	readonly folderDeclined?: true;
+	/** When that was; it tells the start from a later one of the same agent. */
+	readonly startFailedAtMs?: number;
 	/** The step that failed. A start that was cut off names none. */
 	readonly step?: StartStepFailure;
 	/** Only a login named by the original Run. An absent profile is unknown. */
@@ -129,7 +131,7 @@ function readingOf(
 			name: request.agentName,
 			operationId: receipt.operationId,
 			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
-			...(declined ? { folderDeclined: true } : {}),
+			...(declined ? { folderDeclined: true, startFailedAtMs: updatedAtMs } : {}),
 			...(step ? { step } : {}),
 			...(provider && login ? {
 				login: { provider, ...(login.kind === "credential_reference" ? { referenceId: login.reference_id } : {}) },

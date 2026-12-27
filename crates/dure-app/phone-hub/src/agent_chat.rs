@@ -495,6 +495,18 @@ impl Asked<'_> {
         before: Option<u64>,
         limit: usize,
     ) -> Result<AgentTimelinePageV1, Refusal> {
+        self.page_and_stop(bound, before, limit)
+            .map(|(page, _)| page)
+    }
+
+    /// [`Self::page`], and whether the agent's provider has no Stop. An older
+    /// backend doesn't say.
+    fn page_and_stop(
+        &self,
+        bound: &Bound,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<(AgentTimelinePageV1, bool), Refusal> {
         let (direction, cursor) = match before {
             None => ("tail", Value::Null),
             Some(sequence) => (
@@ -516,7 +528,10 @@ impl Asked<'_> {
             )
             .map_err(read_refusal)?;
         match field::<AgentTimelineReadV1>(&result, "read").ok_or_else(unreadable)? {
-            AgentTimelineReadV1::Page { page } => Ok(*page),
+            AgentTimelineReadV1::Page { page } => {
+                let cannot_stop = field(&result, "stops") == Some(false);
+                Ok((*page, cannot_stop))
+            }
             AgentTimelineReadV1::Reset { .. } => Err((
                 AgentChatRefusal::Unavailable,
                 "The conversation was reset. Read it again".to_string(),
@@ -776,11 +791,13 @@ impl AgentChatSink for BackendAgentChats {
                 limit.clamp(1, MAX_AGENT_CHAT_ITEMS)
             });
         let asked = self.asked();
-        let read = asked
-            .bound(agent_id)
-            .and_then(|bound| asked.page(&bound, before, limit).map(|page| (bound, page)));
+        let read = asked.bound(agent_id).and_then(|bound| {
+            asked
+                .page_and_stop(&bound, before, limit)
+                .map(|read| (bound, read))
+        });
         match read {
-            Ok((bound, page)) => {
+            Ok((bound, (page, cannot_stop))) => {
                 // Only the newest page holds the row that ends a prompt's
                 // wait; an older one could show a message as held after its
                 // agent took it up.
@@ -788,7 +805,11 @@ impl AgentChatSink for BackendAgentChats {
                     None => waiting_prompts(&page.rows, page.active_turn.as_ref()),
                     Some(_) => BTreeSet::new(),
                 };
-                HubAgentChatTimelineResult::timeline(project(&bound.binding, page, &held))
+                let mut timeline = project(&bound.binding, page, &held);
+                if let Some(turn) = &mut timeline.turn {
+                    turn.cannot_stop = cannot_stop;
+                }
+                HubAgentChatTimelineResult::timeline(timeline)
             }
             Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
         }
@@ -942,8 +963,8 @@ fn project(
             .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
                 // The store says whether a message of the person's began the
-                // turn, and names the newest under the turn's ID, which can
-                // be a follow-up the turn never took. The page names the one
+                // turn, and names the newest that the turn took, which can
+                // be a follow-up steered into it. The page names the one
                 // that opened it.
                 let user_input = failure
                     .user_input
@@ -1156,6 +1177,7 @@ fn project(
     let turn = page.active_turn.as_ref().map(|turn| AgentChatTurn {
         turn_id: turn.turn_id.to_string(),
         held: held.contains(&turn.client_message_id),
+        cannot_stop: false,
     });
     let live_text = page.active_turn.as_ref().and_then(|_| {
         page.live_text

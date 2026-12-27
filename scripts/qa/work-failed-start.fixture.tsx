@@ -5,7 +5,8 @@
 // `retrying` another try under way; `remove` the question before it goes;
 // `menu` the row's menu; `ended` one that can only be removed; `narrow` the
 // failed one in a narrow column; `waits` and `waits-narrow` one that waits for
-// the person's answer about its folder (#3460).
+// the person's answer about its folder (#3460); `declined` and `declined-menu`
+// one whose folder the person didn't trust, beside the failed one (#4391).
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -31,12 +32,14 @@ const connection = scene.startsWith("busy") ? "busy" : scene.startsWith("away") 
 const ORG = "org-personal";
 const ME = "prn-me";
 const NOW = Date.now();
+const declined = scene.startsWith("declined");
 const TALKS = [
 	{ name: "improve-the-sign-in", mine: true, minutes: 2, body: "Improve the sign-in page and make it easy to read on small screens." },
-	{ name: "release-notes", mine: false, minutes: 14, body: "The notes for the next release are ready to read." },
+	{ name: "release-notes", mine: declined, minutes: 14, body: "The notes for the next release are ready to read." },
 	{ name: "ci-speed", mine: false, minutes: 47, body: "The slow checks now run only before a merge." },
 ];
 const FAILED = `local\nagent-${TALKS[0].name}`;
+const DECLINED = `local\nagent-${TALKS[1].name}`;
 
 const messages = TALKS.map(({ name, mine, minutes, body }) => ({
 	id: `m-${name}`, conversation: `dm-${name}`, seq: 1, author: mine ? ME : `prn-${name}`, body, mentions: [],
@@ -85,7 +88,7 @@ Object.assign(directConversations(), {
 });
 
 useStore.setState({ projects: [], agents: [] });
-useWorkConversationStore.setState({ selected: FAILED, opening: null, all: true });
+useWorkConversationStore.setState({ selected: declined ? DECLINED : FAILED, opening: null, all: true });
 const start = {
 	agentId: `agent-${TALKS[0].name}`,
 	name: TALKS[0].name,
@@ -95,11 +98,15 @@ const start = {
 		? {}
 		: { step: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", detail: "host_exited_before_ready", providerId: "claude" } }),
 } as FailedStart;
+const ended = {
+	agentId: `agent-${TALKS[1].name}`, name: TALKS[1].name, operationId: "start-declined",
+	onlyRemove: true, folderDeclined: true, startFailedAtMs: NOW - 14 * 60_000,
+} as FailedStart;
 const narrow = scene.includes("narrow");
 const transcript = scene.startsWith("transcript");
 const waits = scene.startsWith("waits");
 useFailedStarts.setState({
-	starts: new Map(waits || connection ? [] : [[FAILED, start]]),
+	starts: new Map(waits || connection ? [] : [[FAILED, start], ...(declined ? [[DECLINED, ended] as const] : [])]),
 	waits: new Map(waits ? [[FAILED, start]] : []),
 	busy: new Set(scene === "retrying" ? [FAILED] : []),
 	confirming: scene === "remove" ? FAILED : null,
@@ -137,7 +144,7 @@ createRoot(document.getElementById("root")!).render(
 	</TooltipProvider>,
 );
 
-if (scene === "menu") {
+if (scene.endsWith("menu")) {
 	const timer = setInterval(() => {
 		const row = document.querySelector<HTMLElement>('button[aria-current="true"]');
 		if (!row) return;

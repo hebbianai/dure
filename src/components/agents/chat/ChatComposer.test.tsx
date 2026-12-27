@@ -734,10 +734,10 @@ describe("ChatComposer queueing", () => {
 		expect((composer as HTMLTextAreaElement).value).toBe("");
 	});
 
-	it("sends a follow-up to Claude Cloud without offering a local interrupt", () => {
+	it("sends a follow-up without offering an interrupt where the provider has none", () => {
 		const value = session("claude");
 		if (!value.page) throw new Error("expected page fixture");
-		value.page.place = { kind: "cloud" };
+		value.page.stops = false;
 		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
 		value.queuedMessages = [
 			{ clientMessageId: "queue-1", sequence: 1, preview: "Add tests" },
