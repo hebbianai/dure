@@ -641,9 +641,7 @@ fn validate_agent_runtime_state_projection(
         )?,
     }
     if projection.compacting_since_unix_ms.is_some()
-        && (projection.lifecycle != AgentRuntimeLifecycle::Running
-            || projection.attention != AgentRuntimeAttention::None
-            || projection.background_work)
+        && projection.lifecycle != AgentRuntimeLifecycle::Running
     {
         return Err(inconsistent("agent_runtime_state.compacting_since_unix_ms"));
     }
@@ -2258,6 +2256,25 @@ mod tests {
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
+        // A later Host may keep the display clock beside attention or background work.
+        let codec = FrameCodec::new(FrameLimits::default());
+        let compacting = AgentRuntimeStateProjection {
+            compacting_since_unix_ms: Some(42),
+            ..valid.clone()
+        };
+        for projection in [
+            compacting.clone(),
+            AgentRuntimeStateProjection {
+                activity: AgentRuntimeActivity::Working,
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                background_work: true,
+                ..compacting.clone()
+            },
+        ] {
+            let wire = frame(FrameBody::AgentRuntimeState(projection));
+            assert_eq!(codec.decode(&codec.encode(&wire).unwrap()).unwrap(), wire);
+        }
         let held = AgentRuntimeStateProjection {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
@@ -2296,6 +2313,15 @@ mod tests {
         );
 
         for (projection, field) in [
+            (
+                AgentRuntimeStateProjection {
+                    lifecycle: AgentRuntimeLifecycle::Exited,
+                    attention: AgentRuntimeAttention::None,
+                    attention_id: None,
+                    ..compacting
+                },
+                "agent_runtime_state.compacting_since_unix_ms",
+            ),
             (
                 AgentRuntimeStateProjection {
                     attention: AgentRuntimeAttention::InputRequired,

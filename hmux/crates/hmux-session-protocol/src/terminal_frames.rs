@@ -704,7 +704,9 @@ pub struct AgentRuntimeStateProjection {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
-    /// This compaction's start on the Host clock. A manual one can run between turns.
+    /// Start on the clock of the computer running the agent, even between turns.
+    /// The Host omits it after 45 minutes even if compaction continues. Readers
+    /// clamp elapsed time at zero and never use this timestamp for ordering.
     /// Older Hosts omit it and older readers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting_since_unix_ms: Option<u64>,
@@ -1519,10 +1521,12 @@ impl fmt::Debug for ManagedAuthorizationGrantReceipt {
 /// establish task completion on semantic-quiescent-stop Hosts.
 pub const AGENT_STATE_REPORT_MAX_WORKING_TTL_MS: u64 = 86_400_000;
 
-/// A pending summary may be prepared while the agent keeps working.
+/// A provider's signal about one compaction, independent of turn completion.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentCompaction {
+    /// Claude alone may prepare a summary while working. The Host shows
+    /// nothing until Claude's terminal status confirms compaction.
     Pending,
     Started,
     Ended,

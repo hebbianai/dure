@@ -360,7 +360,9 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub working_since_ms: Option<u64>,
-    /// Start of this compaction, independently of the turn's start.
+    /// Start on the computer running the agent, independent of the turn.
+    /// Omitted after 45 minutes even if compaction continues. Readers show
+    /// no negative elapsed time and never use this timestamp for ordering.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

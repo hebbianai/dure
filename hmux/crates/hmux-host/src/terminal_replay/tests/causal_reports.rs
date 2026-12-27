@@ -437,10 +437,14 @@ impl Session {
         self
     }
 
-    fn report(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
+    fn report(&mut self, report: AgentStateReportObservation) -> &mut Self {
+        self.now += Duration::from_millis(300);
+        self.report_now(report)
+    }
+
+    fn report_now(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
         self.sequence += 1;
         report.causality.as_mut().unwrap().sequence = self.sequence;
-        self.now += Duration::from_millis(300);
         self.replay
             .apply_agent_state_report_at(report, self.now)
             .unwrap();
@@ -1631,15 +1635,9 @@ fn compacting(began: bool) -> AgentStateReportObservation {
 }
 
 #[test]
-fn manual_compaction_ends_on_escape_or_a_different_conversation_without_an_end_hook() {
+fn manual_compaction_ends_on_cancellation_or_a_different_conversation_without_an_end_hook() {
     for escape in [false, true] {
-        let mut session = Session::new();
-        session
-            .replay
-            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-                AgentRuntimeStateSource::ProviderEvent,
-            ))
-            .unwrap();
+        let mut session = Session::claude();
         let identity = |id| {
             ProviderConversationIdentityObservation::new(
                 "claude",
@@ -1660,6 +1658,15 @@ fn manual_compaction_ends_on_escape_or_a_different_conversation_without_an_end_h
                 .replay
                 .record_controller_interrupt_request()
                 .unwrap();
+            assert!(!session.replay.is_stop_boundary());
+            assert!(session.replay.has_pending_controller_input());
+            session
+                .replay
+                .ingest_output_at(b"\x1b[2J", session.now)
+                .unwrap();
+            session.settles();
+            assert!(!session.replay.is_stop_boundary());
+            session.claude_screen(CANCELED);
         } else {
             let mut next = identity("second");
             next.previous_conversation_id = Some("first".into());
@@ -1761,6 +1768,9 @@ fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound
                     .replay
                     .record_controller_interrupt_request()
                     .unwrap();
+                assert!(session.compacting_since().is_some());
+                session.replay.resize(18, 110).unwrap();
+                session.claude_screen(CANCELED);
             }
             "exit" => {
                 session
@@ -1828,6 +1838,157 @@ impl Session {
             .unwrap();
         self.settles()
     }
+}
+
+// Claude Code 2.1.358, recorded at 110 and 45 columns.
+const WRAPPED_TIP: &str = "❯ And once more, please.
+✽ Compacting conversation… (4s · ↓ 412 tokens)
+  ⎿  Tip: Create skills by adding .md files to .claude/skills/ in your project or ~/.claude/skills/ for skills
+     that work in any project
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt                                  auto-compact next";
+const QUEUED_NOTICE: &str = "❯ /compact
+❯ And which word came first?
+  ⎿  Queued · ctrl+x ctrl+s to send now
+✻ Compacting conversation… (3s · ↓ 126 tokens)
+  You've used 90% of your weekly limit · resets Jan 2, 2027 at 9am · /usage-credits to keep us…
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt";
+const QUEUED_NARROW: &str = "❯ /compact
+❯ And which word came first?
+  ⎿  Queued · ctrl+x ctrl+s to send now
+✻ Compacting conversation… (4s)
+─────────────────────────────────────────────
+❯ Press up to edit queued messages
+─────────────────────────────────────────────
+  ⏵⏵ auto mode on · esc to interrupt";
+const CANCELED: &str = "❯ /compact
+  ⎿  Compaction canceled.
+  You've used 90% of your weekly limit · resets Jan 2, 2027 at 9am · /usage-credits to keep us…
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯";
+const IDEATING: &str = "❯ /compact
+  ⎿  Compacted (ctrl+o to see full summary)
+❯ And which word came first?
+✻ Ideating…
+─────────────────────────────────────────────
+❯";
+
+impl Session {
+    fn claude_screen(&mut self, screen: &str) -> &mut Self {
+        let frame = format!("\x1b[2J\x1b[H{}", screen.replace('\n', "\r\n"));
+        self.replay
+            .ingest_output_at(frame.as_bytes(), self.now)
+            .unwrap();
+        self.replay.expire_agent_runtime_state(self.now).unwrap();
+        self
+    }
+}
+
+#[test]
+fn compaction_stays_above_tips_notices_and_tasks_until_a_new_status() {
+    let tasks = QUEUED_NARROW.replace(
+        "(4s)",
+        "(4s)\n  2 tasks\n  ◼ Read the file\n  ◻ Write tests",
+    );
+    for (width, screen) in [
+        (110, WRAPPED_TIP),
+        (110, QUEUED_NOTICE),
+        (45, tasks.as_str()),
+        (45, QUEUED_NARROW),
+    ] {
+        let mut s = Session::claude();
+        s.replay.resize(18, width).unwrap();
+        s.report(preparing()).claude_screen(screen);
+        let began = s.compacting_since().expect(screen);
+        s.claude_screen(screen).settles();
+        assert_eq!(s.compacting_since(), Some(began));
+        assert!(!s.replay.is_stop_boundary());
+        s.claude_screen(IDEATING);
+        assert_eq!(s.compacting_since(), Some(began));
+        s.settles().assert_at_rest_after(0);
+        assert!(s.replay.is_stop_boundary());
+    }
+}
+
+#[test]
+fn compaction_beyond_twenty_rows_is_inconclusive_in_both_directions() {
+    let mut s = Session::claude();
+    s.replay.resize(30, 110).unwrap();
+    let buried = WRAPPED_TIP.replace("     that work in any project", &"  task\n".repeat(20));
+    s.report(preparing()).claude_screen(&buried);
+    assert_eq!(s.compacting_since(), None);
+    s.claude_screen(WRAPPED_TIP);
+    let began = s.compacting_since().unwrap();
+    s.claude_screen(&buried).settles().settles();
+    assert_eq!(s.compacting_since(), Some(began));
+    assert!(!s.replay.is_stop_boundary());
+}
+
+#[test]
+fn manual_compaction_ends_before_the_queued_prompt_starts_its_only_turn() {
+    let mut s = Session::claude();
+    s.enter(SubmitWrite::OrdinaryEnter).report(compacting(true));
+    let start = s.now;
+    let began = s.compacting_since().unwrap();
+    s.screen(CLAUDE_FRAMES[0]);
+    s.now = start + Duration::from_secs(3);
+    s.enter(SubmitWrite::Admitted)
+        .claude_screen(QUEUED_NOTICE)
+        .settles();
+    assert_eq!(s.compacting_since(), Some(began));
+    assert!(!s.replay.is_stop_boundary());
+    // SessionStart(compact) is the subscribed end. A second end is idempotent.
+    s.now = start + Duration::from_secs(6);
+    s.report_now(compacting(false));
+    assert_eq!(s.compacting_since(), None);
+    s.now = start + Duration::from_secs(7);
+    s.report_now(compacting(false));
+    assert_eq!(s.compacting_since(), None);
+    assert_eq!(
+        s.replay.agent_runtime_state().unwrap().turn_completed_count,
+        0
+    );
+    s.works("queued").assert_working_after(0);
+    s.stops("queued").assert_at_rest_after(1);
+}
+
+#[test]
+fn automatic_compaction_ends_inside_the_turn_before_stop() {
+    let mut s = Session::claude();
+    s.works("turn").report_now(preparing());
+    let start = s.now;
+    s.now = start + Duration::from_secs(4);
+    s.claude_screen(WRAPPED_TIP);
+    assert!(s.compacting_since().is_some());
+    s.now = start + Duration::from_millis(5600);
+    s.report_now(compacting(false))
+        .report_now(compacting(false));
+    assert_eq!(s.compacting_since(), None);
+    s.assert_working_after(0);
+    s.now = start + Duration::from_millis(7300);
+    s.report_now(causal(0, "turn", true))
+        .settles()
+        .assert_at_rest_after(1);
+}
+
+#[test]
+fn stop_discards_an_unseen_compaction_after_background_preparation() {
+    let mut s = Session::claude();
+    s.works("turn").report_now(preparing());
+    let start = s.now;
+    s.settles();
+    assert_eq!(s.compacting_since(), None);
+    s.now = start + Duration::from_millis(1400);
+    s.report_now(causal(0, "turn", true))
+        .settles()
+        .assert_at_rest_after(1);
+    s.claude_screen(WRAPPED_TIP);
+    assert_eq!(s.compacting_since(), None);
 }
 
 #[test]
@@ -1924,16 +2085,16 @@ fn pending_compaction_ends_at_a_turn_or_session_boundary_or_the_bound() {
 }
 
 #[test]
-fn compaction_survives_a_message_and_a_partial_draw_and_returns_after_escape() {
+fn compaction_survives_a_message_a_partial_draw_and_an_unconfirmed_escape() {
     let mut s = Session::claude();
     s.works("turn").report(preparing()).screen(CLAUDE_FRAMES[0]);
     let began = s.compacting_since().unwrap();
     s.enter(SubmitWrite::Admitted);
     assert_eq!(s.compacting_since(), Some(began));
     s.replay.record_controller_interrupt_request().unwrap();
-    assert_eq!(s.compacting_since(), None);
+    assert_eq!(s.compacting_since(), Some(began));
     s.settles();
-    assert!(s.compacting_since().is_some());
+    assert_eq!(s.compacting_since(), Some(began));
     s.replay.ingest_output_at(b"\x1b[2J", s.now).unwrap();
     s.settles().settles();
     assert!(s.compacting_since().is_some());

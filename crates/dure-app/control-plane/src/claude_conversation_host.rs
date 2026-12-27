@@ -1855,7 +1855,9 @@ fn host_identity_from_snapshot(
     Ok(identity)
 }
 
-/// One Query as its host lists it in a snapshot.
+/// One Query as its host lists it in a snapshot. Every backend receives
+/// `queries[].compactingSinceMs` when present, regardless of event opt-in.
+/// The SDK client reads it on attach. This view and older backends ignore it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedQuery {

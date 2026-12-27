@@ -96,6 +96,9 @@ pub(crate) struct AgentActivityV1 {
     /// `reason_code` in its wait form.
     #[serde(skip)]
     pub(crate) attention_since_ms: Option<u64>,
+    /// Start on the computer running the agent. The backend omits it after
+    /// 45 minutes even if compaction continues. Readers clamp elapsed time
+    /// at zero and never order by this observation.
     #[serde(skip)]
     pub(crate) compacting_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,

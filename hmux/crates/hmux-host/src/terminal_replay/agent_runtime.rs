@@ -989,10 +989,7 @@ impl TerminalReplay {
     }
 
     pub(super) fn compacting_since(&self) -> Option<u64> {
-        let active = self.compaction?;
-        (active.line != CompactionLine::Escaped)
-            .then_some(active.since_ms)
-            .flatten()
+        self.compaction?.since_ms
     }
 
     pub(super) fn observe_compaction(
@@ -1051,8 +1048,7 @@ impl TerminalReplay {
             self.finish_compaction();
             return;
         }
-        if active.checked == Some(self.output_seq) && !matches!(active.line, MissingOnce | Escaped)
-        {
+        if active.checked == Some(self.output_seq) && active.line != MissingOnce {
             return;
         }
         if self.synchronized_update.is_open() {
@@ -1070,16 +1066,17 @@ impl TerminalReplay {
             // Claude may redraw the prompt before the spinner. Require
             // two looks at a complete box after actually seeing the line.
             Some(false) if active.line == Visible => active.line = MissingOnce,
-            Some(false) if active.line == MissingOnce => return self.finish_compaction(),
+            Some(false) if matches!(active.line, MissingOnce | Escaped) => {
+                return self.finish_compaction();
+            }
             None if active.line == MissingOnce => active.line = Visible,
-            _ if active.line == Escaped => return self.finish_compaction(),
             _ => {}
         }
         self.compaction = Some(active);
     }
 
-    /// Claude Code 2.1.358 draws the status immediately above its input
-    /// box, sometimes with a tip and a blank line. Never scan the transcript.
+    /// Claude Code 2.1.358 draws a status block above its input box.
+    /// Stop at the first transcript entry. An incomplete view is inconclusive.
     fn claude_compaction_line(&self) -> Option<bool> {
         let mut rows = (0..self.terminal.size().0).rev().map(|row| {
             self.terminal
@@ -1091,11 +1088,13 @@ impl TerminalReplay {
             |line: &str| line.starts_with("───") && line.trim_end().chars().all(|c| c == '─');
         // Skip trailing space and up to two status rows below the box.
         let mut footer = 0;
+        let mut prompt_below = false;
         loop {
             let row = rows.next()??;
             if rule(&row) {
                 break;
             }
+            prompt_below = row.starts_with('❯');
             if !row.trim().is_empty() {
                 footer += 1;
                 if footer > 2 {
@@ -1103,13 +1102,23 @@ impl TerminalReplay {
                 }
             }
         }
-        if !rows.next()??.starts_with('❯') || !rule(&rows.next()??) {
+        // A screen may end at the prompt itself, before the lower rule.
+        // The prompt may also contain a hint about a queued message.
+        if !prompt_below && (!rows.next()??.starts_with('❯') || !rule(&rows.next()??)) {
             return None;
         }
-        for row in rows.take(3) {
+        for row in rows.take(20) {
             let row = row?;
             let text = row.trim_end();
-            if text.is_empty() || text.trim_start().starts_with('⎿') {
+            if let Some(result) = text.trim_start().strip_prefix('⎿') {
+                let result = result.trim_start();
+                if result == "Compaction canceled." || result.starts_with("Compacted (") {
+                    return Some(false);
+                }
+                continue;
+            }
+            // Wrapped tips, notices and tasks can all intervene.
+            if text.is_empty() || text.starts_with(char::is_whitespace) {
                 continue;
             }
             return Some(
@@ -1118,7 +1127,7 @@ impl TerminalReplay {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(" (")),
             );
         }
-        Some(false)
+        None
     }
 
     pub(super) fn compaction_changed(&self) -> bool {
@@ -1221,14 +1230,13 @@ impl TerminalReplay {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
         }
-        // Escape is an immediate end. If Claude still draws the line at
-        // the next tick, keep the original start for that same pause.
-        let interrupted = self.compaction;
-        self.finish_compaction();
-        if let Some(mut active) = interrupted.filter(|active| active.since_ms.is_some()) {
-            active.holds_submit = false;
+        // Escape requests cancellation. Keep the submit and stop fence
+        // until the next clear look at the box confirms the line is gone.
+        if let Some(active) = self.compaction.as_mut().filter(|c| c.since_ms.is_some()) {
             active.line = CompactionLine::Escaped;
-            self.compaction = Some(active);
+            active.checked = None;
+        } else {
+            self.finish_compaction();
         }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
         let now = Instant::now();

@@ -497,6 +497,7 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
     .to_string();
     let cases = [
         ("automatic", long.as_str(), json!({}), true),
+        ("hanging broker", long.as_str(), json!({}), true),
         (
             "manual",
             &tail,
@@ -549,7 +550,17 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
     let runtime = root.join("hmux-runtime");
     write_fixture_executable(
         &runtime,
-        "#!/bin/sh\ncat > frame && mv frame broker-started\nexit 1\n",
+        // Withhold even the first read until the hook exits. The fallback
+        // outlasts Claude's deadline but keeps a regression from hanging CI.
+        r#"#!/bin/sh
+i=0
+while [ -f hold-broker ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+cat > frame && mv frame broker-started
+exit 1
+"#,
     );
     let hook = root.join("managed-claude-hook.py");
     let rendered =
@@ -608,6 +619,11 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
                     .envs(FENCE)
                     .env("DURE_HMUX_RUNTIME_EXECUTABLE", &runtime);
             }
+            let hold = root.join("hold-broker");
+            if case == "hanging broker" {
+                std::fs::write(&hold, b"").unwrap();
+            }
+            let started = Instant::now();
             let mut child = command
                 .env("HOME", root)
                 .env("DURE_HOME", root)
@@ -626,6 +642,11 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
                 .write_all(input.as_bytes())
                 .unwrap();
             let output = child.wait_with_output().unwrap();
+            if case == "hanging broker" {
+                let elapsed = started.elapsed();
+                std::fs::remove_file(&hold).unwrap();
+                assert!(elapsed < CLAUDE_HOOK_TIMEOUT, "{form}: {elapsed:?}");
+            }
             assert_eq!(output.status.code(), Some(0), "{case} {form}");
             assert!(
                 output.stderr.is_empty(),
