@@ -395,12 +395,16 @@ fn a_held_brief_is_typed_once_after_the_persons_answer_and_ends_the_hold() {
 #[test]
 fn startup_choices_leave_no_pending_draft_at_the_first_report() {
     let choices: &[&[&[u8]]] = &[
-        &[b"\x1b[B"],
-        &[b"\x1b[A"],
-        &[b"\t"],
-        &[b"\x1b"],
-        &[b"1"],
-        &[b"hi", b"\x7f", b"\x7f"],
+        &[b"\x1b[B", b"\r"],
+        &[b"\x1b[A", b"\r"],
+        &[b"\t", b"\r"],
+        &[b"\x1b", b"\r"],
+        &[b"1", b"\r"],
+        &[b"hi", b"\x7f", b"\x7f", b"\r"],
+        &[b"\x1b[B\r"],
+        &[b"\t\r"],
+        &[b"1\r"],
+        &[b"hi\x7f\x7f\r"],
     ];
     for &keys in choices {
         let runtime = Runtime::new();
@@ -408,7 +412,6 @@ fn startup_choices_leave_no_pending_draft_at_the_first_report() {
         for key in keys {
             runtime.person_types(key);
         }
-        runtime.person_types(b"\r");
         assert_eq!(runtime.typed(), 0, "{keys:?}");
         assert!(!runtime.provider_reports_ready(), "{keys:?}");
         ends(writer);
@@ -419,10 +422,10 @@ fn startup_choices_leave_no_pending_draft_at_the_first_report() {
 
 #[test]
 fn a_persons_line_before_the_first_report_keeps_the_brief_out() {
-    for submitted in [false, true] {
+    for (line, submitted) in [("mine", false), ("1", false), ("mine", true), ("x", true)] {
         let runtime = Runtime::new();
         let writer = hold(&runtime);
-        runtime.person_types(b"mine");
+        runtime.person_types(line.as_bytes());
         if submitted {
             runtime.person_types(b"\r");
         }
