@@ -636,6 +636,26 @@ describe("createHubSessionAccountAnswerer", () => {
 			]);
 		});
 
+		// The switch gave the agent a new session, so the one the phone named
+		// is gone. The press is confirmed like every press: were it found, it
+		// would be a switch back that nobody was asked about.
+		it("answers a Cancel that arrives after the switch was made as a session that is gone", async () => {
+			const switchAccount = vi.fn();
+			const keepAccount = vi.fn(async () => true);
+			const { answer, replies } = harness({
+				agentForSession: () => undefined,
+				switchAccount,
+				keepAccount,
+			});
+			await answer(press("acct-work"));
+			expect(replies[0]).toMatchObject({
+				outcome: "refused",
+				code: "session_missing",
+			});
+			expect(switchAccount).not.toHaveBeenCalled();
+			expect(keepAccount).not.toHaveBeenCalled();
+		});
+
 		it("says why the computer could not take it back", async () => {
 			const { answer, replies } = staying(waiting(), async () => {
 				throw new Error("agent_runtime_transition_conflict");

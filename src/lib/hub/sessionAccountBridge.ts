@@ -18,6 +18,13 @@
  * own Cancel runs. A phone that predates it never sends that press: its sheet
  * does not offer the account in use.
  *
+ * The phone sends that press confirmed, as it sends every press, and asks
+ * its person nothing first. It restarts nothing only because a switch always
+ * gives the agent a new session: a Cancel that arrives after the switch was
+ * made names a session that is gone and is answered `session_missing`. A
+ * switch that kept its session ID would turn that late Cancel into a switch
+ * back that nobody confirmed, so that may not change without a look here.
+ *
  * # Why the press has a name
  *
  * A phone whose answer never arrived cannot tell "it did not switch" from
