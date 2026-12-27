@@ -640,12 +640,6 @@ export function validateAgentRuntimeState(
 						: {}),
 				}
 			: {}),
-		...(value.attention === "error" &&
-		(value.turnFailure === "usage_limit" ||
-			value.turnFailure === "rate_limit" ||
-			value.turnFailure === "provider_error")
-			? { turnFailure: value.turnFailure }
-			: {}),
 		source: value.source,
 		...(progress ? { progress } : {}),
 		...(programStatus ? { programStatus } : {}),

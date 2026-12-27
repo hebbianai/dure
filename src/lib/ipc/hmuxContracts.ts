@@ -60,8 +60,6 @@ export interface HmuxProgramStatus {
 	message?: string;
 }
 
-export type HmuxTurnFailure = "usage_limit" | "rate_limit" | "provider_error";
-
 export interface HmuxAgentRuntimeState {
 	progress?: HmuxAgentProgress;
 	programStatus?: HmuxProgramStatus;
@@ -75,9 +73,6 @@ export interface HmuxAgentRuntimeState {
 	/** When that attention began, on the Host's clock (Unix ms). Older Hosts
 	 * omit it. */
 	attentionSinceUnixMs?: number;
-	/** Why the provider's last turn failed. Only beside `error`; older Hosts
-	 * and a reason this client does not know omit it. */
-	turnFailure?: HmuxTurnFailure;
 	source:
 		| "provider_event"
 		| "orchestration_event"

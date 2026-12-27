@@ -9,7 +9,7 @@
 import type { RecoveryFaultOver, SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
 import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
-import type { HmuxTurnFailure } from "@/lib/ipc/hmuxContracts";
+import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import type { AgentActivity } from "@/types";
 
 /** 표시 상태 — 기존 AgentActivity(4종)에 input/blocked/error를 더한 상위
@@ -92,7 +92,7 @@ export interface HmuxStateInput {
    * and backends omit it. */
   attentionSinceUnixMs?: number;
   /** Why the provider's last turn failed, beside `error`. */
-  turnFailure?: HmuxTurnFailure;
+  turnFailure?: TerminalTurnFailure;
   /** Host-owned observation authority. */
   source?:
     | "provider_event"
