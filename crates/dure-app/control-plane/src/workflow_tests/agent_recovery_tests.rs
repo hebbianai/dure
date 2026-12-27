@@ -4568,6 +4568,79 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
     );
 }
 
+/// A group that names the default login doesn't say whose login that is. While
+/// it has room, a start from the phone leaves it only when its plan is known.
+#[tokio::test]
+async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |state, home| {
+        logins_signed_in(state, home);
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[{
+                "credentialId":"home", "capturedAt":now-60, "attemptedAt":now-60, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":10.0, "resetsAt":now+600,
+                    "usedPercentWeekly":20.0, "weeklyResetsAt":now+22*3600}]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider,
+                expected_revision: policy.revision,
+                idempotency_key: "group-default-and-home".into(),
+                enabled: true,
+                accounts: policy.accounts,
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Both".into(),
+                    accounts: vec!["default".into(), "home".into()],
+                }],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let home = state.descriptor.database_path.parent().unwrap();
+    for (plan, kind, reason) in [
+        ("unrecognized", "provider_default", Value::Null),
+        ("plus", "credential_reference", json!("first")),
+    ] {
+        write_provider_login(home, "codex", None, "personal-source", plan);
+        let body = json!({"schemaVersion":1, "idempotencyKey":plan, "providerId":"codex",
+            "note":"Describe the changes", "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "place":{"kind":"project", "projectId":"child-result-project"}});
+        let phone = crate::agent_start::Source::Phone;
+        let result = crate::agent_start::start(&state, &authority, phone, &body)
+            .await
+            .unwrap();
+        assert_eq!(
+            result["receipt"]["plan"]["request"]["executionProfile"]["kind"], kind,
+            "{plan}"
+        );
+        assert_eq!(result["accountNotice"]["reason"], reason, "{plan}");
+    }
+}
+
 #[tokio::test]
 async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
     let now = now_ms().unwrap();

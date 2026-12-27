@@ -102,7 +102,11 @@ pub(super) async fn choose(
         // The system login can't be listed. A start that names it keeps it,
         // and one that names no account takes a listed one.
         let system = matches!(source, AgentExecutionProfileV1::ProviderDefault);
-        if choice != Choice::Automatic || existing.is_some() || (system && names_account) {
+        if choice != Choice::Automatic
+            || existing.is_some()
+            || (system && names_account)
+            || !login.allows_alternative(source)
+        {
             return None;
         }
         let (profile, notice) = first(state, request, model, now, root).await?;
