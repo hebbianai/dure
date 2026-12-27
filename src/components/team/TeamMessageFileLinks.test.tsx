@@ -92,7 +92,21 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	if (!("answer" in result) || result.answer !== "messages") throw new Error("Expected a message page");
 	show(result.messages[0]);
 	expect(screen.getByText("My question")).toBeTruthy();
-	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
+	expect(screen.queryByText(t("team.message.receipt.saved"))).toBeNull();
+});
+
+it.each([undefined, "sent", "read", "answered"] as const)("shows only the step wait while the page reports %s", (receipt) => {
+	show(message({
+		author: "mina", body: "Next task", receipt,
+		notDelivered: [{ agent: "theo", reason: "agent.step" }],
+	}));
+	expect(screen.getByText(t("team.notDelivered.agentStep", { agent: "Theo" }))).toBeTruthy();
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
+it.each(["sent", "read", "answered", "waits"] as const)("shows the %s receipt without a hold", (receipt) => {
+	show(message({ author: "mina", body: "Next task", receipt }));
+	expect(screen.getByText(t(`team.message.receipt.${receipt === "sent" ? "saved" : receipt}`))).toBeTruthy();
 });
 
 it.each(["Pocket", "Phone"])("shows the source of a sent card from %s", async (phoneName) => {
@@ -128,7 +142,7 @@ it("shows the sent card's own status without another delivery line", async () =>
 		{ secrets: { sent } } as unknown as TeamChannelsActions,
 	);
 	expect(await screen.findByText("Publish key")).toBeTruthy();
-	expect(screen.queryByText(t("team.message.receipt.sent"))).toBeNull();
+	expect(screen.queryByText(t("team.message.receipt.saved"))).toBeNull();
 });
 
 /** One message of the conversation between Mina and Theo, as Work shows it

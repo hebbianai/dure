@@ -22,6 +22,7 @@ import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { visibleReceipt } from "@/lib/team/deliveryWait";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
@@ -227,6 +228,7 @@ export function TeamMessageRow({
 		setMode("confirmTakeDown");
 	};
 	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
+	const receipt = visibleReceipt(message);
 	const content = (
 		<TeamMessageContent
 			body={message.body}
@@ -333,9 +335,9 @@ export function TeamMessageRow({
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
 				<NotDeliveredLines message={message} />
-				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
+				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && receipt && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
-						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
+						{t(`team.message.receipt.${receipt}`)}
 					</p>
 				)}
 				{mode === "confirmDelete" && controls.remove && (
