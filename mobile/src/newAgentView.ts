@@ -569,16 +569,15 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						attempt.hubId,
 						attempt.input.providerId,
 					);
+				// Only the start itself says which account Dure chose, not a status read later.
+				const accountNotice = answer.result.accountNotice ?? attempt.result?.accountNotice;
+				const result = { ...answer.result, accountNotice };
 				kept = {
 					...kept,
-					attempt: {
-						...kept.attempt!,
-						result: answer.result,
-						refusal: undefined,
-					},
+					attempt: { ...kept.attempt!, result, refusal: undefined },
 				};
 				if (!save()) return;
-				await goOn(attempt, answer.result);
+				await goOn(attempt, result);
 			}
 		} catch (error) {
 			notice =

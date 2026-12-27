@@ -8,6 +8,12 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 const CLAIM_CAPABILITY = "work_claim.v1";
+
+export async function requestClaim({ backend, requestBackend = performBackendProfileRequest, deadlineMs }, operation, body) {
+  const { result } = await requestBackend(backend.profile, { operation, body, requiredCapabilities: [CLAIM_CAPABILITY] },
+    deadlineMs === undefined ? backend.transportOptions : { ...backend.transportOptions, deadlineMs });
+  return result;
+}
 export const CLAIM_OVERLAP_EXIT_CODE = 3;
 const MAX_PATHS = 32;
 
@@ -387,14 +393,7 @@ export async function runClaimCommand(
       backendSpecified: parsed.backend !== undefined,
     });
     if (backend.error) throw backend.error;
-    const request = async (name, payload) =>
-      (
-        await requestBackend(
-          backend.profile,
-          { operation: name, body: payload, requiredCapabilities: [CLAIM_CAPABILITY] },
-          backend.transportOptions,
-        )
-      ).result;
+    const request = (name, payload) => requestClaim({ backend, requestBackend }, name, payload);
     if (parsed.action === "release") {
       const outcome = await releaseClaim(request, checkout, { named: parsed.holder, sessionId });
       output(

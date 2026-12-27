@@ -232,6 +232,21 @@ describe("SettingsDialog", () => {
     expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
   });
 
+  it.each([
+    "automations.title",
+    "settings.shortcuts.group.pinpoint",
+    "environments.title",
+  ])("shows the Beta notice when searching %s in Basic mode", (key) => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const label = t(key);
+    fireEvent.change(input, { target: { value: label } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText(t("settings.nav.beta", { label }))).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("settings.general.interfaceMode.title") })).toBeTruthy();
+    expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
+  });
+
   it("keeps the close control in a fixed header above the scrolling page", () => {
     const onClose = vi.fn();
     render(<SettingsDialog onClose={onClose} />);
