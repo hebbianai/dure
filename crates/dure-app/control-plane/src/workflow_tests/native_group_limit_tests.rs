@@ -308,7 +308,7 @@ async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
     assert_eq!(
         waits["limitsReached"],
         json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
-            "resetsAtMs": resets_s * 1000}])
+            "models": "Gemini Models", "resetsAtMs": resets_s * 1000}])
     );
     // Shown, never acted on: nothing waits, moves or types.
     assert_eq!(waits["waits"], json!([]));

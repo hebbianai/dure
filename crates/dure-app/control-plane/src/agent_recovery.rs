@@ -31,6 +31,8 @@ pub(crate) use native_scan::scan;
 pub(crate) use target_wait::TargetWatches;
 use target_wait::{TargetFacts, TargetStep};
 
+use crate::provider_login_observation::shown_limit_scope;
+
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
@@ -1284,6 +1286,7 @@ enum NativeObservationV1 {
 
 /// The reading that made an error a group's limit.
 struct GroupLimitReadV1 {
+    models: String,
     read_at_ms: i64,
     stamp: Option<crate::provider_login_observation::UsageCheckStampV1>,
 }
@@ -1488,6 +1491,7 @@ async fn observe_native_failure(
                 &inspection.terminal_epoch,
                 attention_id,
                 LimitDecisionV1::Reached {
+                    models: shown_limit_scope(used_up.group),
                     resets_at_ms: used_up.resets_at_ms,
                     read_at_ms: used_up.captured_at_ms,
                 },
@@ -1557,6 +1561,7 @@ async fn observe_native_failure(
         last_turn_finished_at_ms,
         passes: false,
         group: group.map(|used_up| GroupLimitReadV1 {
+            models: shown_limit_scope(used_up.group),
             read_at_ms: used_up.captured_at_ms,
             stamp,
         }),
@@ -1676,6 +1681,7 @@ fn note_group_limit(
             &failure.terminal_epoch,
             &failure.attention_id,
             LimitDecisionV1::Reached {
+                models: group.models,
                 resets_at_ms,
                 read_at_ms: group.read_at_ms,
             },

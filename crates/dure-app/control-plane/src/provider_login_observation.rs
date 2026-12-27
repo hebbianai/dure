@@ -258,16 +258,20 @@ pub(crate) struct LaunchLimit {
     pub(crate) resets_at_ms: i64,
 }
 
+/// A limit's model or group of models, as Dure may show the provider's name
+/// for it.
+pub(crate) fn shown_limit_scope(name: String) -> String {
+    if dure_provider_profile::login_usage::shown_model_name(&name) {
+        name
+    } else {
+        "this model".into()
+    }
+}
+
 impl LaunchLimit {
     fn new(window: &'static str, scope: Option<(&'static str, String)>, resets_at_ms: i64) -> Self {
         let identity = scope.clone();
-        let scope = scope.map(|(_, name)| {
-            if dure_provider_profile::login_usage::shown_model_name(&name) {
-                name
-            } else {
-                "this model".into()
-            }
-        });
+        let scope = scope.map(|(_, name)| shown_limit_scope(name));
         Self {
             window,
             identity,

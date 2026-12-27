@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
-use crate::limit_stop::chat_limit_stop;
+use crate::limit_stop::chat_reading;
 use crate::runtime_login_failures::wire_reason_code;
 use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
@@ -56,6 +56,10 @@ struct SessionChatRuntimeV1 {
     /// recovery is not about to continue the Agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_resets_at_ms: Option<i64>,
+    /// Beside that reset, the model or group of models whose limit it is, as
+    /// the provider names it (#4621). Absent for a limit of every model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_models: Option<String>,
     /// The runtime's code for the own login its runtime could not be
     /// reattached on, while it waits on that error (#2662): one of the codes
     /// a Resume refused for that login names as its `reasonCode`. A reader
@@ -146,15 +150,14 @@ async fn chat_runtime(
     let failure = failed
         .as_ref()
         .and_then(|page| page.latest_failure.as_ref());
-    let limit_resets_at_ms = match (&failed, failure) {
+    let limit = match (&failed, failure) {
         (Some(page), Some(failure)) => {
             let now = now_ms().ok()?;
-            chat_limit_stop(state, page, now)
+            chat_reading(state, page, now)
                 .await
                 .ok()
                 .flatten()
-                .filter(|stop| !stop.is_settling(failure.created_at_ms, now))
-                .and_then(|stop| stop.resets_at_ms)
+                .filter(|reading| !reading.stop.is_settling(failure.created_at_ms, now))
         }
         _ => None,
     };
@@ -170,7 +173,8 @@ async fn chat_runtime(
         execution_profile: binding.execution_profile,
         queued_inputs,
         turn_failure: failure.map(|failure| failure.reason.as_token()),
-        limit_resets_at_ms,
+        limit_resets_at_ms: limit.as_ref().and_then(|limit| limit.stop.resets_at_ms),
+        limit_models: limit.and_then(|limit| limit.window?.scope),
         reason_code,
         reason_check,
     })

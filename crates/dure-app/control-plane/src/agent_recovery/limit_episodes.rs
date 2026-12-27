@@ -25,7 +25,7 @@ use crate::provider_login_observation::UsageCheckStampV1;
 pub(crate) type Episode = (AgentIdV1, String, String);
 
 /// What the readings decided about one error episode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LimitDecisionV1 {
     /// No reading made it a limit: the reading captured at `read_at_ms`
     /// (`None`: there was none) said nothing, and only a newer one decides
@@ -41,19 +41,23 @@ pub(crate) enum LimitDecisionV1 {
     /// message of its own (#2662), or its provider error does not pass by
     /// itself (#4529).
     NeverALimit,
-    /// The model's group ran out and recovery does not continue the agent:
-    /// the reading captured at `read_at_ms` says it runs again at
+    /// The model's group, `models`, ran out and recovery does not continue
+    /// the agent: the reading captured at `read_at_ms` says it runs again at
     /// `resets_at_ms`, until a newer one says otherwise.
-    Reached { resets_at_ms: i64, read_at_ms: i64 },
+    Reached {
+        models: String,
+        resets_at_ms: i64,
+        read_at_ms: i64,
+    },
 }
 
 impl LimitDecisionV1 {
     /// The capture time of the reading it was decided on, when a newer
     /// reading may decide it again.
-    fn read_at_ms(self) -> Option<Option<i64>> {
+    fn read_at_ms(&self) -> Option<Option<i64>> {
         match self {
-            Self::Undecided { read_at_ms } => Some(read_at_ms),
-            Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
+            Self::Undecided { read_at_ms } => Some(*read_at_ms),
+            Self::Reached { read_at_ms, .. } => Some(Some(*read_at_ms)),
             Self::NeverALimit | Self::Unread { .. } => None,
         }
     }
@@ -68,6 +72,9 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) terminal_epoch: String,
     pub(crate) attention_id: String,
+    /// The group of models whose limit it is, as the provider names it.
+    /// Clients that predate it ignore it.
+    pub(crate) models: String,
     pub(crate) resets_at_ms: i64,
 }
 
@@ -302,15 +309,18 @@ impl LimitEpisodes {
     pub(crate) fn reached(&self, now_ms: i64) -> Vec<AgentLimitReachedV1> {
         self.decided()
             .iter()
-            .filter_map(|(agent_id, decided)| match decided.decision {
-                LimitDecisionV1::Reached { resets_at_ms, .. } if resets_at_ms > now_ms => {
-                    Some(AgentLimitReachedV1 {
-                        agent_id: agent_id.clone(),
-                        terminal_epoch: decided.terminal_epoch.clone(),
-                        attention_id: decided.attention_id.clone(),
-                        resets_at_ms,
-                    })
-                }
+            .filter_map(|(agent_id, decided)| match &decided.decision {
+                LimitDecisionV1::Reached {
+                    models,
+                    resets_at_ms,
+                    ..
+                } if *resets_at_ms > now_ms => Some(AgentLimitReachedV1 {
+                    agent_id: agent_id.clone(),
+                    terminal_epoch: decided.terminal_epoch.clone(),
+                    attention_id: decided.attention_id.clone(),
+                    models: models.clone(),
+                    resets_at_ms: *resets_at_ms,
+                }),
                 _ => None,
             })
             .collect()
@@ -331,6 +341,7 @@ mod tests {
 
     fn reached(resets_at_ms: i64) -> LimitDecisionV1 {
         LimitDecisionV1::Reached {
+            models: "Gemini Models".into(),
             resets_at_ms,
             read_at_ms: 1_000,
         }
@@ -445,6 +456,7 @@ mod tests {
                 agent_id: agent("a"),
                 terminal_epoch: "terminal-1".into(),
                 attention_id: "attention-1".into(),
+                models: "Gemini Models".into(),
                 resets_at_ms: 5_000,
             }
         );

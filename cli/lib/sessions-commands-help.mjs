@@ -161,9 +161,13 @@ that stopped them resets (see dure recovery --help), read from the backend
 that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
-cannot say. For a Chat agent stopped at a limit that recovery does not continue,
-CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
-reset alone starts nothing, so send the agent a message after it.`,
+cannot say. For an agent stopped at a limit that recovery does not continue,
+CONTINUES says no and when that limit resets, and limitStop ({models, resetsAtMs})
+has both: the reset alone starts nothing, so send the agent a message after it.
+models names the group of models whose limit it is, such as Gemini Models, and is
+null when it isn't known to be one group's. The login's other models still run:
+dure runtime switch AGENT_ID chat|terminal --model MODEL goes on with one of them.
+limitStop is null for an agent no such limit stopped.`,
     },
     {
       about: ["list", "show"],
