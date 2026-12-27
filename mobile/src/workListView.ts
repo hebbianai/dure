@@ -309,8 +309,11 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// Where its words stay, or say that delivery was not confirmed, a screen
 	// reader hears its state beside its name, as the desktop's row says it.
 	const away = workItemAway(item);
-	if (away && (!away.inPlace || (!item.failedStart && deliveryUnconfirmed(item))))
-		head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
+	const lost = !item.failedStart && deliveryUnconfirmed(item);
+	if (away && (!away.inPlace || lost)) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
+	// Nor do such words say that its turn failed.
+	else if (lost && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))
+		head.append(element("span", "work-row__spoken", `, ${t("agents.chat.lifecycle.turn_failed")}`));
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);

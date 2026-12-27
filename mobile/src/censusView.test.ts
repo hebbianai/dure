@@ -1170,6 +1170,22 @@ describe("a row whose agent stopped (#4550)", () => {
     expect(words(screen, "new")).toContain("Read this.");
   });
 
+  it("says that delivery was not confirmed before a failed turn, which a screen reader still hears (#4301)", () => {
+    const lost = (id: string) =>
+      said(id, "Run lint.", 4, {
+        newest: { seq: 4, atMs: NOW - 4 * MINUTE, author: "prn-reader", text: "Run lint.", files: 0 },
+        messagesUnconfirmed: true,
+      });
+    const screen = draw([failed("lost"), failed("limited", { limitResetsAtMs: NOW + 60 * MINUTE })], [lost("lost"), lost("limited")]);
+    const spoken = (id: string) => rowOf(screen, id)?.querySelector(".work-row__spoken")?.textContent;
+    expect(words(screen, "lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+    expect(spoken("lost")).toBe(`, ${t("agents.chat.lifecycle.turn_failed")}`);
+    // Its limit and when that resets stay before it.
+    expect(words(screen, "limited")).toMatch(/^Limit reached · resets at /);
+    expect(rowOf(screen, "limited")?.querySelector(".work-row__words")?.lastChild?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
+    expect(spoken("limited")).toBeUndefined();
+  });
+
   it("keeps an ended agent's last words, and says a failure through a rest and beside an account", () => {
     const ended = { ready: false, lifecycle: "exited" };
     const screen = draw(
