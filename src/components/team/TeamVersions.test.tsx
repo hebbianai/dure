@@ -47,11 +47,11 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the earlier versions under a message", () => {
-	it("are one closed line, and open on each one's words", () => {
+	it("are one closed line, and open on each one's words", async () => {
 		render(fold(TWO));
 		expect(screen.queryByText("First draft.")).toBeNull();
 		fireEvent.click(screen.getByText(t("team.versions", { count: 2 })));
-		expect(screen.getByText("First draft.")).toBeTruthy();
+		expect(await screen.findByText("First draft.")).toBeTruthy();
 		expect(screen.getByText("Wider columns.")).toBeTruthy();
 		expect(showEarlier).not.toHaveBeenCalled();
 	});
@@ -75,13 +75,17 @@ describe("the earlier versions under a message", () => {
 	});
 
 	it("take the person to the one that stays when none of those read is folded, or say they are gone", async () => {
-		showEarlier.mockResolvedValue({ taken: true, came: true });
+		// The page is on its way until the messages change.
+		showEarlier.mockReturnValue(new Promise(() => {}));
 		const { rerender } = render(fold({ messages: [], partial: true }, { earlier: true }));
 		fireEvent.click(screen.getByText(t("team.versions.some")));
+		await waitFor(() => expect(showEarlier).toHaveBeenCalled());
 		rerender(fold({ messages: [], partial: false, stays: 1 }));
 		await waitFor(() => expect(useChannelsView.getState().messageJump).toMatchObject({ conversation: KEY, seq: 1 }));
 		rerender(fold({ messages: [], partial: true }, { earlier: true }));
+		showEarlier.mockClear();
 		fireEvent.click(screen.getByText(t("team.versions.some")));
+		await waitFor(() => expect(showEarlier).toHaveBeenCalled());
 		rerender(fold({ messages: [], partial: false }));
 		await waitFor(() => expect(toast.showToast).toHaveBeenCalledWith(t("team.message.notHere")));
 	});
