@@ -10,14 +10,20 @@ import { dismissToast, showErrorToast, showToast } from "@/lib/toast";
 /** What was last said of each agent's restart, and the toast that says it. */
 const said = new Map<string, { id: number; text: string }>();
 
+export function clearRestartToast(agentId: string): void {
+	const before = said.get(agentId);
+	if (!before) return;
+	dismissToast(before.id);
+	said.delete(agentId);
+}
+
 export function sayRestart(
 	agentId: string,
 	text: string,
 	paneId?: string,
 	failed = false,
 ): void {
-	const before = said.get(agentId);
-	if (before) dismissToast(before.id);
+	clearRestartToast(agentId);
 	const report = failed ? showErrorToast : showToast;
 	const id = paneId ? report(text, { paneId }) : report(text);
 	said.set(agentId, { id, text });

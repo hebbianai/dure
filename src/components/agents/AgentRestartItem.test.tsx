@@ -81,7 +81,7 @@ afterEach(() => {
 });
 
 describe("an agent menu's Restart", () => {
-	it.each(["applying", "unavailable"] as const)("shows Restart for %s without a status warning", (state) => {
+	it.each(["applying", "unavailable"] as const)("names the restart action for %s without a status warning", (state) => {
 		useStore.setState({
 			agentRuntimeLaunchPresentation: {
 				[agent.id]: {
@@ -96,7 +96,7 @@ describe("an agent menu's Restart", () => {
 			},
 		});
 		show();
-		expect(entry()).toBe(t("agents.restart.action"));
+		expect(entry()).toBe(state === "applying" ? t("agents.restart.finish") : t("agents.restart.action"));
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
@@ -116,13 +116,17 @@ describe("an agent menu's Restart", () => {
 			showHeld("first");
 			show();
 			expect(entry()).toBeUndefined();
-			act(() => { vi.advanceTimersByTime(30_000); });
-			expect(entry()).toBe(t("agents.restart.action"));
+			act(() => { vi.advanceTimersByTime(29_999); });
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(1); });
+			expect(entry()).toBe(t("agents.restart.finish"));
 			act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
 			act(() => showHeld("second"));
 			expect(entry()).toBeUndefined();
-			act(() => { vi.advanceTimersByTime(30_000); });
-			expect(entry()).toBe(t("agents.restart.action"));
+			act(() => { vi.advanceTimersByTime(29_999); });
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(1); });
+			expect(entry()).toBe(t("agents.restart.finish"));
 		} finally {
 			vi.useRealTimers();
 		}

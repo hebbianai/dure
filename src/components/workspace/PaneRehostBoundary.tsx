@@ -36,14 +36,14 @@ export function PaneRehostBoundary({
 	replacement?: string;
 	replacementAction?: ReactNode;
 	/** The content says it is being replaced, as a status card does, and stays
-	 * in view; it only takes no input meanwhile. */
+	 * in view. It takes input only when it offers its own action. */
 	contentSpeaks?: boolean;
 	children: ReactNode;
 }) {
 	const rehosting = usePaneActionPending(pane.id, "rehost");
 	const pending = rehosting || replacement !== undefined;
 	const covered = pending && !contentSpeaks;
-	const content = useCoverFocus(pending, pane);
+	const content = useCoverFocus(pending && !(contentSpeaks && replacementAction), pane);
 	const retainFocus = () =>
 		beginPaneContentFocus(pane, currentPaneContentFocus(pane)?.selection);
 	return (
@@ -70,7 +70,7 @@ export function PaneRehostBoundary({
 						size="xs"
 						className="m-auto h-auto w-full max-w-xs gap-3 px-6 py-5 text-center"
 					>
-						<DureLoader decorative size={20} />
+						{!replacementAction && <DureLoader decorative size={20} />}
 						<div className="space-y-1">
 							<p className="text-sm font-medium text-foreground">
 								{replacement ?? t("workspace.rehost.progress")}

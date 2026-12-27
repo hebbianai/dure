@@ -170,7 +170,7 @@ describe("AgentPanel", () => {
 		expect(screen.getByText(t("common.unavailable"))).toBeTruthy();
 	});
 
-	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable", "refresh-unavailable", "skew", "busy", "ssh-busy", "in-flight"] as const)(
+	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable", "refresh-unavailable", "skew", "busy", "ssh-busy", "in-flight", "failed", "retry"] as const)(
 		"after 30 seconds a dead Host offers only its own operation, freshly read as %s",
 		async (answer) => {
 			const initial = useStore.getState();
@@ -209,6 +209,8 @@ describe("AgentPanel", () => {
 					busy: pending,
 					"ssh-busy": pending,
 					"in-flight": pending,
+					failed: pending,
+					retry: pending,
 					ssh: pending,
 					cleared: undefined,
 					changed: { ...pending, operationId: "held-2" },
@@ -267,14 +269,41 @@ describe("AgentPanel", () => {
 					render(<AgentPanel {...props()} />);
 				}
 				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
-				const name = t("agents.restart.action");
+				const name = t("agents.restart.finish");
 				act(() => { vi.advanceTimersByTime(999); });
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+				expect(screen.getByRole("status").querySelector(".dure-loader")).toBeTruthy();
 				expect(screen.queryByRole("button", { name })).toBeNull();
 				act(() => { vi.advanceTimersByTime(1); });
+				expect(screen.getByRole("status").querySelector(".dure-loader")).toBeNull();
+				expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+				expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
 				const button = screen.getByRole("button", { name });
+				expect(button.classList.contains("text-foreground")).toBe(true);
 				// The button stands there because the pane may not reconnect by itself.
 				expect(screen.queryByText(t("workspace.rehost.progressDescription"))).toBeNull();
 				expect(inspect).not.toHaveBeenCalled();
+				if (answer === "failed" || answer === "retry") {
+					const dismiss = vi.spyOn(toast, "dismissToast");
+					error.mockReturnValue(answer === "retry" ? 42 : 41);
+					inspect.mockRejectedValueOnce("lost reply");
+					await act(async () => { fireEvent.click(button); });
+					expect(button.hasAttribute("disabled")).toBe(false);
+					expect(finish).not.toHaveBeenCalled();
+					if (answer === "failed") {
+						expect(error).toHaveBeenCalledExactlyOnceWith(
+							t("agents.restart.finishFailed", { error: "lost reply" }),
+							{ paneId: props().api.id },
+						);
+					} else {
+						expect(error).toHaveBeenCalledOnce();
+						expect(dismiss).not.toHaveBeenCalledWith(42);
+						await act(async () => { fireEvent.click(button); });
+						expect(publish).toHaveBeenCalledOnce();
+						expect(dismiss).toHaveBeenCalledWith(42);
+					}
+					return;
+				}
 				if (answer === "refresh-unavailable") {
 					const pane = renderHook(() => usePaneRehostAction({
 						agent,
@@ -293,6 +322,9 @@ describe("AgentPanel", () => {
 					inspect.mockReturnValueOnce(gate.promise);
 					fireEvent.click(button);
 					expect(button.hasAttribute("disabled")).toBe(true);
+					expect(button.textContent).toBe(name);
+					expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+					expect(screen.getByRole("status").querySelector(".dure-loader")).toBeNull();
 					await act(async () => gate.resolve(await read()));
 					expect(button.hasAttribute("disabled")).toBe(false);
 				} else {
@@ -306,7 +338,7 @@ describe("AgentPanel", () => {
 					expect(inspect).toHaveBeenCalledTimes(2);
 					expect(publish).not.toHaveBeenCalled();
 					expect(ssh ? remoteFinish : finish).toHaveBeenCalledOnce();
-					expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+					expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
 					expect(button.hasAttribute("disabled")).toBe(false);
 					return;
 				}
@@ -344,7 +376,7 @@ describe("AgentPanel", () => {
 						expect(error).not.toHaveBeenCalled();
 					}
 					if (answer === "unavailable") {
-						expect(warning).toHaveBeenCalledWith(t("common.unverified"), { paneId: props().api.id });
+						expect(warning).toHaveBeenCalledWith(t("agents.restart.checkFailed"), { paneId: props().api.id });
 						expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
 					}
 					expect(useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost)

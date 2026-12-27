@@ -147,8 +147,8 @@ export function useAgentHostBuildReads(): void {
 export function useAgentUpdatingLine(
 	agentId: string,
 	paneId: string,
+	restartText: string | undefined,
 ): string | null {
-	const applying = useNativeRehostApplying(agentId);
 	const runTo = useSyncExternalStore(
 		subscribeAgentUpdateRun,
 		() =>
@@ -172,7 +172,8 @@ export function useAgentUpdatingLine(
 	// once the new Host is recorded, a moment before the request settles.
 	const paneTo = useRef<string | null>(null);
 	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
-	if (ended && (applying || restarting)) return t("agents.restart.restarting");
+	if (ended && (restartText || restarting))
+		return restartText ?? t("agents.restart.restarting");
 	const version = runTo !== null && ended ? runTo : paneTo.current;
 	return version === null ? null : t("agents.update.paneUpdating", { version });
 }
@@ -348,7 +349,7 @@ export function useAgentUpdateRows(
 				state: {
 					kind: "waiting",
 					reason: null,
-					message: t("agents.restart.restarting"),
+					message: "",
 				},
 			});
 		}

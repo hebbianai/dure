@@ -51,7 +51,8 @@ export interface TerminalAttachRecovery {
 	readonly transitioning?: boolean;
 	/** An ended terminal can continue the restart its Host already owns. */
 	readonly restart?: {
-		readonly ready: boolean;
+		readonly text: string;
+		readonly action: string | undefined;
 		readonly busy: boolean;
 		readonly finish: () => void;
 	};

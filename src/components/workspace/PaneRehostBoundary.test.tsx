@@ -68,6 +68,22 @@ it("keeps the pane mounted, blocks stale input, and restores it after Rehost", (
 	expect(view.queryByRole("status")).toBeNull();
 });
 
+it("keeps a compact card interactive when it presents the finish action", () => {
+	const view = render(
+		<PaneRehostBoundary
+			pane={pane("agent:compact")}
+			contentSpeaks
+			replacement={t("agents.restart.unfinished")}
+			replacementAction={<button type="button">{t("agents.restart.finish")}</button>}
+		>
+			<button type="button">{t("agents.restart.finish")}</button>
+		</PaneRehostBoundary>,
+	);
+	const action = view.getByRole("button", { name: t("agents.restart.finish") });
+	expect(action.closest("[inert]")).toBeNull();
+	expect(action.closest("[data-replaced]")).toBeNull();
+});
+
 it("covers the pane in the words of a replacement it didn't ask for, while that runs", () => {
 	const view = render(
 		<PaneRehostBoundary

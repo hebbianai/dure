@@ -1,4 +1,3 @@
-import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { Clock3 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
@@ -84,8 +83,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
-	const restart = useNativeRehostApplying(agent);
-	const finish = useFinishAgentRestart(agent);
+	const restart = useFinishAgentRestart(agent);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
@@ -360,7 +358,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						<div className="flex flex-wrap gap-2">
 							{restart && (
 								<span role="status" className="basis-full text-xs text-muted-foreground">
-									{t("agents.restart.restarting")}
+									{restart.text}
 								</span>
 							)}
 							<Button
@@ -403,9 +401,9 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 								</Button>
 							)}
 							{/* After Stop, so that it never appears under a press meant for Stop. */}
-							{finish?.ready && (
-								<Button type="button" variant="outline" size="sm" onClick={finish.finish} disabled={finish.busy}>
-									{t("agents.restart.action")}
+							{restart?.action && (
+								<Button type="button" variant="outline" size="sm" onClick={restart.finish} disabled={restart.busy}>
+									{restart.action}
 								</Button>
 							)}
 							{updatable && (

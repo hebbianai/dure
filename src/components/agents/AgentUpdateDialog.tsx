@@ -98,7 +98,7 @@ function AgentUpdateListRow({
 			<div
 				className={cn(
 					"flex items-center gap-2",
-					(restart?.ready || startable || scheduled || (canStopBackground && !showingConfirm)) &&
+					(restart?.action || startable || scheduled || (canStopBackground && !showingConfirm)) &&
 						"pe-2",
 				)}
 			>
@@ -148,13 +148,13 @@ function AgentUpdateListRow({
 							failed ? "text-destructive" : "text-muted-foreground",
 						)}
 					>
-						{agentUpdateRowText(row.state, {
+						{restart?.text ?? agentUpdateRowText(row.state, {
 							from: row.fromVersion,
 							to: row.toVersion,
 						})}
 					</span>
 				</button>
-				{restart?.ready ? (
+				{restart?.action ? (
 					<Button
 						type="button"
 						size="sm"
@@ -162,7 +162,7 @@ function AgentUpdateListRow({
 						disabled={restart.busy}
 						onClick={restart.finish}
 					>
-						{t("agents.restart.action")}
+						{restart.action}
 					</Button>
 				) : startable ? (
 					<Button

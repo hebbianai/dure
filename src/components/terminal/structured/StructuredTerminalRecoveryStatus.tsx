@@ -361,8 +361,9 @@ export function StructuredTerminalRecoveryStatus({
 		return (
 			<SessionMessage
 				placement={placement}
-				text={t("agents.restart.restarting")}
-				actions={restart.ready && (
+				text={restart.text}
+				keepActionInline
+				actions={restart.action && (
 					<Button
 						type="button"
 						variant="outline"
@@ -370,7 +371,7 @@ export function StructuredTerminalRecoveryStatus({
 						onClick={restart.finish}
 						disabled={restart.busy}
 					>
-						{t("agents.restart.action")}
+						{restart.action}
 					</Button>
 				)}
 			/>

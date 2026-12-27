@@ -3,7 +3,7 @@ import {
 	nativeRehostApplying,
 	restartReadyAt,
 } from "@/lib/agents/agentRuntimeLaunchPresentation";
-import { sayRestart } from "@/lib/agents/agentRestartToast";
+import { clearRestartToast, sayRestart } from "@/lib/agents/agentRestartToast";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { t } from "@/lib/i18n";
 import {
@@ -73,8 +73,12 @@ export function useFinishAgentRestart(
 		() => !!shown && restartInProgress(shown),
 	);
 	if (!agent || !shown) return undefined;
+	const text = ready
+		? t("agents.restart.unfinished")
+		: t("agents.restart.restarting");
 	return {
-		ready,
+		text,
+		action: ready ? t("agents.restart.finish") : undefined,
 		busy,
 		// Only a clear read of the same source can fall through to ordinary
 		// Refresh. The session or conversation may have moved during inspection.
@@ -99,14 +103,14 @@ export function useFinishAgentRestart(
 			if (restartInProgress(shown)) return;
 			try {
 				const result = await finishManagedAgentRehost(agent, shown);
+				if (result === "applied") clearRestartToast(agent.id);
 				if (result === "unchecked")
-					sayRestart(agent.id, t("common.unverified"), paneId);
-				if (result === "pending")
-					sayRestart(agent.id, t("agents.restart.restarting"), paneId);
+					sayRestart(agent.id, t("agents.restart.checkFailed"), paneId);
+				if (result === "pending") sayRestart(agent.id, text, paneId);
 			} catch (error) {
 				sayRestart(
 					agent.id,
-					t("workspace.rehost.failed", { error: String(error) }),
+					t("agents.restart.finishFailed", { error: String(error) }),
 					paneId,
 					true,
 				);

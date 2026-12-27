@@ -25,7 +25,7 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
 	const finish = useFinishAgentRestart(agent, props.api.id);
-	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id);
+	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id, finish?.text);
 	useFollowConversationInPane(agent, props);
 	if (!agent) {
 		return <PanelStatus>{t("common.unavailable")}</PanelStatus>;
@@ -33,10 +33,10 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	return (
 		<PaneRehostBoundary
 			pane={props.api}
-			contentSpeaks={statusCard.shown && !finish?.ready}
-			replacementAction={finish?.ready && (
+			contentSpeaks={statusCard.shown}
+			replacementAction={finish?.action && (
 				<Button type="button" variant="outline" size="sm" className="text-foreground" onClick={finish.finish} disabled={finish.busy}>
-					{t("agents.restart.action")}
+					{finish.action}
 				</Button>
 			)}
 			replacement={updating ?? undefined}

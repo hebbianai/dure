@@ -2037,12 +2037,15 @@ describe("AgentSessionWindowRoot", () => {
 				act(() => useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(lead) }));
 				expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
 				await end();
-				const button = { name: t("agents.restart.action") };
+				const button = { name: t("agents.restart.finish") };
 				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
 				expect(screen.queryByRole("button", { name: t("terminal.recovery.resume") })).toBeNull();
 				act(() => { vi.advanceTimersByTime(29_999); });
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
 				expect(screen.queryByRole("button", button)).toBeNull();
 				act(() => { vi.advanceTimersByTime(1); });
+				expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+				expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
 				expect(screen.getByRole("button", button)).toBeTruthy();
 			} finally {
 				vi.useRealTimers();

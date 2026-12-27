@@ -35,11 +35,11 @@ export function AgentRestartItem({
 			</Item>
 		);
 	}
-	if (finish && !finish.ready) return null;
+	if (finish && !finish.action) return null;
 	const onSelect = finish?.finish ?? (restart && (() => restartAgent(restart)));
 	return onSelect ? (
 		<Item onSelect={onSelect} disabled={finish?.busy}>
-			<RotateCw /> {t("agents.restart.action")}
+			<RotateCw /> {finish?.action ?? t("agents.restart.action")}
 		</Item>
 	) : null;
 }
