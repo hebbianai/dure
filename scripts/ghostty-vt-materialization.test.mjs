@@ -297,6 +297,16 @@ test("two builds with other bytes fail with both digests, and leave neither in t
   expect(libraryTexts(oddRoot)).toEqual(["odd", "odd too"]);
 });
 
+test("an odd library that can't be kept stops no second build and hides no digest", () => {
+  const good = proofFixture(["odd", "pinned"]);
+  fs.writeFileSync(good.oddRoot, "a file where the folder goes");
+  good.prepare();
+  expect(good.libraryTexts(good.artifacts)).toEqual(["pinned"]);
+  const bad = proofFixture(["odd", "odd too"]);
+  fs.writeFileSync(bad.oddRoot, "a file where the folder goes");
+  expect(bad.prepare).toThrow(sha256("odd too"));
+});
+
 test("without a folder for uploads, an odd library is kept beside the cache's artifacts", () => {
   const { cache, libraryTexts, prepare } = proofFixture(["odd", "pinned"]);
   prepare({ environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache } });
@@ -326,6 +336,7 @@ test("each job that builds a Linux musl proof uploads the libraries with other b
     ["windows-desktop", "supply", "ensure-ghostty-vt-proof.mjs --target aarch64-unknown-linux-musl"],
     ["public-repository", "hmux-linux", 'ensure-ghostty-vt-proof.mjs --target "$TARGET"', "matrix.target"],
     ["full-verification-of-main", "linux", 'full-verification.mjs "$PART"', "matrix.part == 'backend-on-demand'"],
+    ["claude-code-dialogs", "check", "claude-approval-dialogs.py"],
   ]) {
     const { steps } = parse(fs.readFileSync(path.resolve(`.github/workflows/${workflow}.yml`), "utf8")).jobs[job];
     const build = steps.findIndex((step) => step.run?.includes(builder));
@@ -341,7 +352,7 @@ test("each job that builds a Linux musl proof uploads the libraries with other b
     expect(uploads[0].with.name, workflow).toContain("${{ github.run_attempt }}");
     names.add(uploads[0].with.name);
   }
-  expect(names.size).toBe(4);
+  expect(names.size).toBe(5);
 });
 
 test("the proof script, the build wrapper and the core crate pin the same Zig for each host", () => {

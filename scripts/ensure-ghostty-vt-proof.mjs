@@ -520,17 +520,19 @@ function publishTargetPointer(cacheRoot, target, artifactRoot) {
 // for somebody to find out why (#1598). A workflow names a folder that it
 // uploads; elsewhere they stay beside the cache's artifacts.
 function keepOddLibrary(directory, target, cacheRoot, environment) {
-  const kept = path.join(
-    environment.DURE_GHOSTTY_VT_ODD_DIR || path.join(cacheRoot, "odd"),
-    target,
-    sha256File(path.join(directory, RECEIPT_NAME)),
-  );
-  fs.mkdirSync(kept, { recursive: true });
-  const library = path.join(directory, readReceipt(directory).get("library"));
-  for (const file of [library, path.join(directory, RECEIPT_NAME)]) {
-    fs.copyFileSync(file, path.join(kept, path.basename(file)));
+  const receipt = path.join(directory, RECEIPT_NAME);
+  const root = environment.DURE_GHOSTTY_VT_ODD_DIR || path.join(cacheRoot, "odd");
+  try {
+    const kept = path.join(root, target, sha256File(receipt));
+    fs.mkdirSync(kept, { recursive: true });
+    for (const file of [path.join(directory, readReceipt(directory).get("library")), receipt]) {
+      fs.copyFileSync(file, path.join(kept, path.basename(file)));
+    }
+    console.error(`Kept the library with other bytes in ${kept}`);
+  } catch (error) {
+    // Only evidence: without it the second build still decides.
+    console.error(`Could not keep the library with other bytes: ${error.message}`);
   }
-  console.error(`Kept the library with other bytes in ${kept}`);
 }
 
 // The same pinned inputs sometimes give a library with other bytes (#1598).
@@ -542,10 +544,8 @@ function rebuildOnce({ odd, bytes, target, expected, cacheRoot, environment, bui
   try {
     const aside = path.join(scratch, "odd");
     // Another build may have taken it out already.
-    unlessAbsent(() => {
-      fs.renameSync(odd, aside);
-      keepOddLibrary(aside, target, cacheRoot, environment);
-    });
+    unlessAbsent(() => fs.renameSync(odd, aside));
+    keepOddLibrary(aside, target, cacheRoot, environment);
     const output = path.join(scratch, "artifacts");
     const rebuilt = build(output);
     const again = oddBytes(rebuilt, expected);
