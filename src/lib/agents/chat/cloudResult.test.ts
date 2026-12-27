@@ -12,10 +12,10 @@ describe("readCloudResult", () => {
 			here: true,
 			copy: "agents.chat.cloudResult.here",
 		});
-		expect(readCloudResult(evidence({ branch, commit: "a", state: "local_kept" }))).toEqual({
+		expect(readCloudResult(evidence({ branch, commit: "a", state: "own_commits" }))).toEqual({
 			branch,
 			here: false,
-			copy: "agents.chat.cloudResult.localKept",
+			copy: "agents.chat.cloudResult.ownCommits",
 		});
 	});
 

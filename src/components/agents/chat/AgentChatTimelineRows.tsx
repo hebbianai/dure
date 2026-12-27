@@ -1,4 +1,4 @@
-import { Copy, GitBranch, Info } from "lucide-react";
+import { Copy, Info } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
@@ -10,6 +10,7 @@ import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
+import { ChatCloudResult } from "@/components/agents/chat/ChatCloudResult";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
@@ -336,21 +337,7 @@ function TimelineRow({
 			return <HistoryBoundaryRow itemId={projected.timeline.item.itemId} />;
 		case "provider_evidence": {
 			const result = readCloudResult(body);
-			if (result) {
-				return (
-					<ChatSystemRow
-						icon={GitBranch}
-						attention={!result.here}
-						disclosureKey={`cloud-result:${projected.key}`}
-						wraps
-						line={
-							<span data-selectable className="min-w-0 break-words">
-								{t(result.copy, { branch: result.branch })}
-							</span>
-						}
-					/>
-				);
-			}
+			if (result) return <ChatCloudResult result={result} rowKey={projected.key} />;
 			const skipped = readSkippedHooks(body);
 			return skipped ? (
 				<ChatSkippedHooks skipped={skipped} rowKey={projected.key} />

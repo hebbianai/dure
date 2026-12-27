@@ -10,7 +10,8 @@ const COPY = {
 	here: "agents.chat.cloudResult.here",
 	not_fetched: "agents.chat.cloudResult.notFetched",
 	different: "agents.chat.cloudResult.different",
-	local_kept: "agents.chat.cloudResult.localKept",
+	checked_out: "agents.chat.cloudResult.checkedOut",
+	own_commits: "agents.chat.cloudResult.ownCommits",
 } as const;
 
 type CloudResultState = keyof typeof COPY;

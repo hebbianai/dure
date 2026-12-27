@@ -38,17 +38,21 @@ async fn bring(project_root: &Path, branch: &str, commit: &str) -> Result<State,
     if found.as_deref() != Some(commit) {
         return Ok(State::Different);
     }
-    let change = match read_ref(project_root, &local).await? {
+    let before = read_ref(project_root, &local).await?;
+    let change = match &before {
         Some(at) if at == commit => String::new(),
         Some(at) => {
+            // An agent may also amend what it pushed before.
+            let untouched = read_ref(project_root, &given).await?.as_ref() == Some(at);
+            if !untouched && !is_ancestor(project_root, at, commit).await? {
+                return Ok(State::OwnCommits);
+            }
             let checked_out = list_worktrees(project_root)
                 .await?
                 .iter()
                 .any(|entry| entry.branch_ref.as_deref() == Some(local.as_str()));
-            // An agent may also amend what it pushed before.
-            let untouched = read_ref(project_root, &given).await?.as_ref() == Some(&at);
-            if checked_out || !(untouched || is_ancestor(project_root, &at, commit).await?) {
-                return Ok(State::LocalKept);
+            if checked_out {
+                return Ok(State::CheckedOut);
             }
             format!("update {local} {commit} {at}\n")
         }
@@ -64,10 +68,12 @@ async fn bring(project_root: &Path, branch: &str, commit: &str) -> Result<State,
     if changed.status.success() {
         return Ok(State::Here);
     }
-    Ok(match read_ref(project_root, &local).await? {
-        Some(_) => State::LocalKept,
+    let after = read_ref(project_root, &local).await?;
+    Ok(if after.is_some() && after != before {
+        State::OwnCommits
+    } else {
         // Such as a branch whose name is the first part of this one.
-        None => State::NotFetched,
+        State::NotFetched
     })
 }
 

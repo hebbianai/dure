@@ -22,9 +22,11 @@ pub enum AgentCloudResultStateV1 {
     NotFetched,
     /// `origin` holds another commit there than the one that was named.
     Different,
-    /// The project's own branch of that name is checked out or holds other
-    /// commits, so it stayed as it was.
-    LocalKept,
+    /// The project's branch of that name is checked out, so it did not move.
+    CheckedOut,
+    /// The project's branch of that name holds commits of somebody else, so it
+    /// stayed as it was.
+    OwnCommits,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -78,8 +80,11 @@ impl AgentCloudResultV1 {
             AgentCloudResultStateV1::Different => format!(
                 "Dure didn't take its branch `{branch}`: on origin it isn't at `{commit}`, the commit that was named. Ask the agent what it pushed."
             ),
-            AgentCloudResultStateV1::LocalKept => format!(
-                "Its changes are on origin, in branch `{branch}` at `{commit}`. The branch of that name in this project is checked out or has other commits, so Dure left it as it was."
+            AgentCloudResultStateV1::CheckedOut => format!(
+                "Its changes are on origin, in branch `{branch}` at `{commit}`. The branch of that name in this project is checked out, so Dure didn't move it."
+            ),
+            AgentCloudResultStateV1::OwnCommits => format!(
+                "Its changes are on origin, in branch `{branch}` at `{commit}`. The branch of that name in this project has commits of its own, so Dure left it as it was."
             ),
         }
     }
@@ -95,13 +100,13 @@ mod tests {
         let result = AgentCloudResultV1 {
             branch: "codex/dure-1".into(),
             commit: "a".repeat(40),
-            state: AgentCloudResultStateV1::LocalKept,
+            state: AgentCloudResultStateV1::CheckedOut,
         };
         let body = result.clone().into_body();
         assert_eq!(
             serde_json::to_value(&body).unwrap(),
             json!({"type":"provider_evidence","namespace":"dure","kind":"cloud_result",
-                "value":{"branch":"codex/dure-1","commit":"a".repeat(40),"state":"local_kept"}})
+                "value":{"branch":"codex/dure-1","commit":"a".repeat(40),"state":"checked_out"}})
         );
         assert_eq!(AgentCloudResultV1::read(&body), Some(result));
         let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = body else {

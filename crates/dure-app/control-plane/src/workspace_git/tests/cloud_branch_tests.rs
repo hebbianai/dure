@@ -87,7 +87,7 @@ async fn a_local_branch_with_its_own_commits_or_a_checkout_stays_as_it_is() {
     git(root.path(), &["checkout", "-q", BRANCH]).await;
     assert_eq!(
         bring_branch(root.path(), BRANCH, &next).await,
-        State::LocalKept
+        State::CheckedOut
     );
     assert_eq!(local(root.path()).await, Some(first));
     git(
@@ -96,11 +96,14 @@ async fn a_local_branch_with_its_own_commits_or_a_checkout_stays_as_it_is() {
     )
     .await;
     let own = local(root.path()).await;
-    git(root.path(), &["checkout", "-q", "--detach"]).await;
-    assert_eq!(
-        bring_branch(root.path(), BRANCH, &next).await,
-        State::LocalKept
-    );
+    // Its commits keep it, checked out or not.
+    for _ in 0..2 {
+        assert_eq!(
+            bring_branch(root.path(), BRANCH, &next).await,
+            State::OwnCommits
+        );
+        git(root.path(), &["checkout", "-q", "--detach"]).await;
+    }
     assert_eq!(local(root.path()).await, own);
 }
 
@@ -116,7 +119,7 @@ async fn an_amended_push_replaces_only_what_dure_gave_the_branch() {
     git(root.path(), &["checkout", "-q", BRANCH]).await;
     assert_eq!(
         bring_branch(root.path(), BRANCH, &amended).await,
-        State::LocalKept
+        State::CheckedOut
     );
     git(root.path(), &["checkout", "-q", "--detach"]).await;
     assert_eq!(
