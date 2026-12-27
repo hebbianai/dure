@@ -24,6 +24,7 @@
   },
   "bundle": {
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "dmg": {
         "background": "icons/dmg-background.tiff",
         "windowSize": { "width": 680, "height": 420 },

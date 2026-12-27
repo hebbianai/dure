@@ -70,6 +70,13 @@ test("the macOS build stages the CLI after the sidecars it carries, then the dic
   ].join(" "));
 });
 
+test("the macOS app is built for macOS 11, the first on Apple silicon", () => {
+  // Tauri builds native code for this version, 10.13 when none is given, and
+  // whisper.cpp needs 10.15. CI's own Cargo builds are for 11.0 either way.
+  const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"));
+  expect(config.bundle.macOS.minimumSystemVersion).toBe("11.0");
+});
+
 test("the macOS package links the Hmux programs to the one copy in its CLI payload (#4117)", () => {
   const tauriRoot = fileURLToPath(new URL("../src-tauri/", import.meta.url));
   const read = (name) => JSON.parse(readFileSync(join(tauriRoot, name), "utf8")).bundle;
