@@ -1757,6 +1757,7 @@ async fn a_late_message_before_a_partial_reply_keeps_the_stretch_start() {
 
 async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
     let source_authority = SourceLaunchAuthorityFixture {
+        credential_reference_id: (provider == "antigravity").then(|| "test".into()),
         source_provider_id: provider,
         agent_provider_id: ProviderIdV1::new(provider).unwrap(),
         ..SourceLaunchAuthorityFixture::default()
