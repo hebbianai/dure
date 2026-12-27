@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ReleasedTerminalWatch } from "@/components/terminal/ReleasedTerminalWatch";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import { notifyTerminalEnded } from "@/lib/terminal/terminalEndedNotice";
-import { useSpacesOfOtherWindows } from "@/lib/workspace/desktop/useSpacesOfOtherWindows";
+import { useSpacesOtherWindowsMount } from "@/lib/workspace/desktop/useSpacesOtherWindowsMount";
 import { useSavedLocalTerminals } from "@/lib/workspace/layout/useSavedLocalTerminals";
 import { whileAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { thisWindowShows } from "@/lib/workspace/window/spaceWindow";
@@ -33,8 +33,8 @@ function UnopenedSpaceWatch({ spaceId }: { spaceId: string }) {
 /** Follows the free terminals of the Spaces this window has not mounted, so
  * that a program in one still alerts: a mounted Space's panes do that
  * themselves. Every window has such Spaces, so only the one that shows the
- * app's alerts does it, and not for a Space another window opened: that window
- * goes on following it, and knows what the person has seen there. A terminal over SSH is left out:
+ * app's alerts does it, and not for a Space another window has mounted: that
+ * window follows it itself, and knows what the person has seen there. A terminal over SSH is left out:
  * Dure connects to a server once the person opens a pane on it. */
 export function UnopenedSpaceWatches({
 	spaces,
@@ -52,7 +52,7 @@ export function UnopenedSpaceWatches({
 			}),
 		[],
 	);
-	const elsewhere = useSpacesOfOtherWindows(getCurrentWebviewWindow().label);
+	const elsewhere = useSpacesOtherWindowsMount(getCurrentWebviewWindow().label);
 	if (!alerting) return null;
 	return spaces
 		.filter(

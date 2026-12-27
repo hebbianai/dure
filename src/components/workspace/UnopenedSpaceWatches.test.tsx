@@ -155,30 +155,34 @@ it("says nothing of a one-shot command that succeeded", () => {
 	expect(mocks.notifyTerminalEvent).toHaveBeenCalledOnce();
 });
 
-it("leaves a Space to the window that opened it until that one closes", () => {
+it("leaves a Space to another window for as long as that one has it mounted", () => {
 	const other = "win-popout-other";
 	const heard = () =>
 		window.dispatchEvent(new StorageEvent("storage", { key: null }));
-	const shows = (desktopId: string) =>
+	const mounts = (...mountedDesktopIds: string[]) =>
 		act(() => {
 			writeDesktopVisibilityLease({
 				schemaVersion: 1,
 				windowLabel: other,
-				desktopId,
+				desktopId: "open",
 				visible: true,
+				mountedDesktopIds,
 				updatedAtMs: Date.now(),
 			});
 			heard();
 		});
 	render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);
 	expect(mocks.watch).toHaveBeenCalledOnce();
-	shows("closed");
+	mounts("open", "closed");
 	expect(mocks.stop).toHaveBeenCalledOnce();
-	shows("open");
-	expect(mocks.watch).toHaveBeenCalledOnce();
+	// It gave the Space up, as it does when it has no more room.
+	mounts("open");
+	expect(mocks.watch).toHaveBeenCalledTimes(2);
+	mounts("open", "closed");
+	expect(mocks.stop).toHaveBeenCalledTimes(2);
 	act(() => {
 		removeDesktopVisibilityLease(other);
 		heard();
 	});
-	expect(mocks.watch).toHaveBeenCalledTimes(2);
+	expect(mocks.watch).toHaveBeenCalledTimes(3);
 });

@@ -24,6 +24,10 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 import { readDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/desktopVisibilityLeaseRuntime";
+import {
+	registerDockview,
+	unregisterDockview,
+} from "@/lib/workspace/dock/dockRegistry";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 import { useStore } from "@/store";
 
@@ -67,6 +71,18 @@ describe("desktop visibility lease publisher", () => {
 		});
 		dispose();
 		expect(readDesktopVisibilityLease("main")).toBeUndefined();
+	});
+
+	it("names every Space the window has mounted, also ones not in front", () => {
+		const behind = {} as Parameters<typeof registerDockview>[1];
+		registerDockview("desktop-2", behind);
+		const dispose = installDesktopVisibilityLeasePublisher();
+		expect(readDesktopVisibilityLease("main")).toMatchObject({
+			desktopId: "desktop-1",
+			mountedDesktopIds: ["desktop-2"],
+		});
+		dispose();
+		unregisterDockview("desktop-2", behind);
 	});
 
 	it("reports a minimized native window as off-screen", async () => {

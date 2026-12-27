@@ -11,6 +11,8 @@ export interface DesktopVisibilityLease {
 	desktopId: string;
 	/** Native window visibility: visible and not minimized. */
 	visible: boolean;
+	/** Every Space the window has mounted: it follows their terminals itself. */
+	mountedDesktopIds?: readonly string[];
 	updatedAtMs: number;
 }
 
@@ -66,11 +68,15 @@ export function parseDesktopVisibilityLease(
 		) {
 			return undefined;
 		}
+		const mounted: unknown = candidate.mountedDesktopIds;
 		return {
 			schemaVersion: 1,
 			windowLabel: candidate.windowLabel,
 			desktopId: candidate.desktopId,
 			visible: candidate.visible,
+			...(Array.isArray(mounted) && mounted.every(validIdentity)
+				? { mountedDesktopIds: mounted }
+				: {}),
 			updatedAtMs: candidate.updatedAtMs,
 		};
 	} catch {
