@@ -16,6 +16,7 @@
       "agent_conversation.enqueue_turn",
       "agent_conversation.inspect",
       "agent_conversation.inspect_input",
+      "agent_conversation.inspect_input.wait.v1",
       "agent_conversation.interrupt_turn",
       "agent_conversation.person_input.v1",
       "agent_conversation.read.v7",

@@ -1,7 +1,8 @@
 name: Windows desktop build
 
-# Builds the unsigned Windows x64 installer of one commit, then installs it on
-# another Windows machine as a person does, uses it and uninstalls it.
+# Builds the unsigned Windows x64 installer of one commit. On two other Windows
+# machines it is then installed as a person does, used and uninstalled, and the last
+# nightly build is updated to it.
 # windows-desktop.yml calls it every night and for pull requests, and
 # windows-release.yml for a finished release. The caller's run holds the inputs that
 # Windows can't build, as the artifact windows-desktop-supply-<run>.
@@ -146,9 +147,53 @@ jobs:
           path: ${{ runner.temp }}/windows-installer
       - name: Install, use and uninstall the app
         timeout-minutes: 15
-        env:
-          # The app makes both folders itself. One this step made would belong to
-          # the Administrators group, and Hmux opens no terminal in it.
-          DURE_HOME: ${{ runner.temp }}/dure-windows-home
-          HMUX_DISCOVERY_ROOT: ${{ runner.temp }}/hmux-windows-discovery
         run: node scripts/qa/windows-desktop-smoke.mjs "${{ runner.temp }}/windows-installer"
+
+  update:
+    name: Update from the last nightly build
+    needs: build
+    if: ${{ !cancelled() && needs.build.outputs.installer == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      # The installer of another run.
+      actions: read
+      contents: read
+    steps:
+      # The smoke of this workflow's own commit, whichever commit it built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64-installer-${{ github.run_id }}
+          path: ${{ runner.temp }}/windows-installer
+      - name: Download the last nightly installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # Also of a night that failed after it built: when a night's own updater is
+        # broken, the first night after the fix must be able to start from a newer one.
+        run: |
+          for night in $(gh run list --workflow windows-desktop.yml --branch main --event schedule --status completed \
+            --limit 14 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$night" --name "windows-x64-installer-$night" --dir "$RUNNER_TEMP/kept-installer"; then
+              echo "Updates from the installer of run $night."
+              exit 0
+            fi
+          done
+          echo "::error::No nightly run of the last 14 days keeps an installer to update from."
+          exit 1
+      - name: Update the app through its own updater
+        # The feed is this machine's own; the public one is never read.
+        timeout-minutes: 15
+        run: node scripts/qa/windows-update-smoke.mjs "${{ runner.temp }}/kept-installer" "${{ runner.temp }}/windows-installer"

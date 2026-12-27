@@ -1,8 +1,9 @@
 name: Windows release build
 
 # Builds the Windows installer of every finished release from the release's own
-# commit, and installs, uses and uninstalls it on hosted Windows (#1954). It
-# publishes nothing: no release, tag or update feed, only artifacts kept for 3 days.
+# commit, installs, uses and uninstalls it on hosted Windows, and updates the last
+# nightly build to it (#1954). It publishes nothing: no release, tag or update feed,
+# only artifacts kept for 3 days.
 #
 # Release never waits for it. It starts once Release has completed, in a
 # concurrency group of its own, and takes no hosted macOS runner: the inputs that
@@ -92,6 +93,8 @@ jobs:
     name: Windows installer
     needs: inputs
     permissions:
+      # The update smoke starts from the last nightly installer.
+      actions: read
       contents: read
     uses: ./.github/workflows/windows-desktop-build.yml
     with:
@@ -114,5 +117,6 @@ jobs:
       body: >-
         The [Windows build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ needs.inputs.outputs.tag || 'the last release' }} did not finish. It builds the release's Windows
-        installer, installs it, starts the app, opens a terminal and uninstalls it. The release itself is not
+        installer, installs it, starts the app, opens a terminal, uninstalls it, and updates the last nightly
+        build to it. The release itself is not
         affected, and no Windows installer is published yet.

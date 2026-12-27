@@ -1,7 +1,5 @@
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 
-/** The agent is mid-step and has not taken the message yet. */
-export const AGENT_STEP = "agent.step";
 /** The agent rests, and still nothing took the message up. */
 export const DELIVERY_WAITING = "delivery.waiting";
 /** Nobody knows whether the agent received it. */
@@ -23,7 +21,7 @@ export const canSendAgain = (reason: string): boolean => SEND_AGAIN.has(reason);
 export const sentAgainAs = (message: TeamMessage, agent: PrincipalId): string => `again-${message.id}-${agent}`;
 
 const WAITING = new Set([
-	AGENT_STEP,
+	"agent.step",
 	"agent.approval",
 	"agent.question",
 	DELIVERY_WAITING,

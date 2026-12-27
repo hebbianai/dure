@@ -44,7 +44,7 @@ import {
 } from "@/lib/agents/chat/providerHistoryPages";
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
-import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
 
 /** A Chat Agent's committed conversation, with the provider history older
@@ -156,14 +156,12 @@ export function AgentChatTranscript({
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
 	);
-	const wasUpdatingData = useRef(updatingData);
-	useEffect(() => {
-		const finishedUpgrade = wasUpdatingData.current && !updatingData;
-		wasUpdatingData.current = updatingData;
-		if (finishedUpgrade && !page && session.phase === "error") {
-			session.retryConnection();
-		}
-	}, [page, session, updatingData]);
+	const starting = useReadAtBackendStart(
+		session.draftIdentity.backendProfileId,
+		!page && session.phase === "error",
+		session.retryConnection,
+	);
+	const startFailed = useBackendStart(session.draftIdentity.backendProfileId) === "failed";
 	useEffect(() => {
 		if (session.phase !== "ready" || !page || readyReported.current) return;
 		readyReported.current = true;
@@ -181,8 +179,8 @@ export function AgentChatTranscript({
 	}
 	const wait = session.backendWait;
 	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
-	if (!page && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
-	if (!page && (wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
+	if (!page && !starting && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && (starting || wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
 		return (
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
@@ -191,7 +189,11 @@ export function AgentChatTranscript({
 		return (
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
-					<span>{words ?? session.error ?? t("agents.chat.loadFailed")}</span>
+					<span>
+						{startFailed
+							? t("agents.chat.backendNotStarted")
+							: (words ?? session.error ?? t("agents.chat.loadFailed"))}
+					</span>
 					<div className="flex flex-wrap items-center justify-center gap-2">
 						<Button
 							size="sm"

@@ -13,6 +13,8 @@ import { asRecord } from "@/lib/payloadGuards";
 /** One limit window that had not reset when the host looked. */
 export interface LoginUsageWindow {
 	usedPercent: number;
+	/** A model reading can predate the general windows. */
+	capturedAtMs?: number;
 	/** Epoch milliseconds; null when the provider did not say. */
 	resetsAtMs: number | null;
 }
@@ -97,9 +99,11 @@ function epochMs(value: unknown): number | null {
 
 function usageWindow(value: unknown): LoginUsageWindow | null {
 	const window = asRecord(value);
+	const capturedAtMs = epochMs(window?.capturedAtMs);
 	return window && Number.isFinite(window.usedPercent)
 		? {
 				usedPercent: window.usedPercent as number,
+				...(capturedAtMs !== null && { capturedAtMs }),
 				resetsAtMs: epochMs(window.resetsAtMs),
 			}
 		: null;

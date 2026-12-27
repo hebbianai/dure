@@ -1430,6 +1430,9 @@ describe("public CI workflow wiring", () => {
     expect(job.defaults).toBeUndefined();
     expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
     expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
+    // It makes a local account and a drive, so never on a machine that stays.
+    const privateFiles = job.steps.find((step) => step.run === "pnpm private-files:windows");
+    expect(privateFiles.if).toBe("runner.environment == 'github-hosted'");
     // The program the installer builds; the app's tests don't build on Windows.
     expect(packageScripts["app:windows:check"]).toBe(
       "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
