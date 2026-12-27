@@ -23,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 /// An allow-list, not a deny-list: an unknown algorithm name is a key we cannot
 /// fingerprint or reason about, and writing it into `authorized_keys` anyway
 /// would mean the file gained a line whose meaning we do not know.
-const ACCEPTED_ALGORITHMS: &[&str] = &[
+pub(super) const ACCEPTED_ALGORITHMS: &[&str] = &[
     "ssh-ed25519",
     "sk-ssh-ed25519@openssh.com",
     "ecdsa-sha2-nistp256",
@@ -204,8 +204,8 @@ impl AuthorizedKeyEntry {
             return Err(KeyRefusal::Malformed("a forced command must be one line"));
         }
         let line = format!(
-            "command=\"{}\",restrict {} {} {}",
-            escape_option_value(forced_command),
+            "{} {} {} {}",
+            pairing_options(forced_command),
             key.algorithm,
             key.encoded,
             device_comment(device_id),
@@ -218,6 +218,10 @@ impl AuthorizedKeyEntry {
     }
 }
 
+pub(super) fn pairing_options(command: &str) -> String {
+    format!("command=\"{}\",restrict", escape_option_value(command))
+}
+
 /// Comment naming the paired device, so `grep` on a server answers "whose key
 /// is this" without consulting the laptop that installed it.
 pub(crate) fn device_comment(device_id: &str) -> String {
@@ -226,13 +230,13 @@ pub(crate) fn device_comment(device_id: &str) -> String {
 
 /// Escapes a value for an `authorized_keys` `command="…"` option.
 ///
-/// sshd unescapes `\"` and `\\` inside the quoted value; leaving a raw quote in
-/// would terminate the option early and turn the remainder of the command into
-/// further option text.
+/// Only a quote needs escaping. OpenSSH preserves a backslash unless
+/// it immediately precedes a quote. A raw quote would terminate the
+/// option early and turn the rest of the command into option text.
 fn escape_option_value(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
-        if character == '"' || character == '\\' {
+        if character == '"' {
             escaped.push('\\');
         }
         escaped.push(character);
@@ -277,8 +281,7 @@ fn quoted_value(text: &str) -> Option<(String, &str)> {
         match character {
             '"' => return Some((value, &text[at + 1..])),
             '\\' if characters.peek().is_some_and(|(_, next)| *next == '"') => {
-                value.push('"');
-                characters.next();
+                value.push(characters.next()?.1);
             }
             character => value.push(character),
         }

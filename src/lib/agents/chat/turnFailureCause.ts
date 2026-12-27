@@ -7,6 +7,7 @@ import type {
 } from "@/lib/agents/chat/agentConversationTypes";
 import {
 	type AgentTimelineFailureV1,
+	parseTurnFailureReason,
 	turnErrorDetail,
 	type TurnFailureCause,
 	type TurnFailureReason,
@@ -16,6 +17,13 @@ import {
 export const TURN_FAILURE_CAUSE_EVIDENCE_KIND = "turn_failure_cause";
 /** dure_app::AGENT_PROVIDER_ERROR_CODE_V1 */
 const PROVIDER_ERROR_CODE = "provider_assistant_error";
+/** The codes an error row carries for a failure's own words: Claude's, the
+ * failure's reason where the provider's bridge knew it, or Codex's where it
+ * did not. */
+const isFailureWordsCode = (code: string): boolean =>
+	code === PROVIDER_ERROR_CODE ||
+	code === "codex_app_server_error" ||
+	parseTurnFailureReason(code) !== undefined;
 
 /** What a failed turn's cause is read from in a timeline row: the prompt the
  * row belongs to and its body. The phone's chat reads its rows as these. */
@@ -37,7 +45,7 @@ export function isTurnFailureCauseRow(
 	if (body.type === "provider_evidence") return body.kind === TURN_FAILURE_CAUSE_EVIDENCE_KIND;
 	// Keep a newer backend's cloud detail with the failure even if we
 	// don't have a translation for its code yet.
-	return body.type === "error" && (body.code === PROVIDER_ERROR_CODE || body.code.startsWith("cloud_"));
+	return body.type === "error" && (isFailureWordsCode(body.code) || body.code.startsWith("cloud_"));
 }
 
 /** The provider's cause of the failed turn that sent `clientMessageId`, from

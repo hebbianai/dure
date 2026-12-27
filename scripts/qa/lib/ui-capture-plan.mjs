@@ -136,6 +136,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
     about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
   },
+  "chat-failed-turn": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },

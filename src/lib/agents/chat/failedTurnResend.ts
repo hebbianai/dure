@@ -58,25 +58,51 @@ export function canResendFailedTurn(
 	session: AgentChatSettledSnapshot,
 	held = false,
 ): boolean {
+	return (
+		failureUnanswered(session) &&
+		canSendNow(session, held, Boolean(failedMessage(session.page?.latestFailure?.userInput)?.trim()))
+	);
+}
+
+/** Whether the latest failed turn was not answered yet, and nothing runs or
+ * waits in the conversation. */
+function failureUnanswered(session: AgentChatSettledSnapshot): boolean {
 	const failure = session.page?.latestFailure;
-	if (!failure || failure.itemId === session.resentFailureItemId) return false;
-	if (session.activeTurn || session.queuedMessages.length > 0) return false;
-	return canSendNow(session, held, Boolean(failedMessage(failure.userInput)?.trim()));
+	return (
+		Boolean(failure) &&
+		failure?.itemId !== session.resentFailureItemId &&
+		!session.activeTurn &&
+		session.queuedMessages.length === 0
+	);
+}
+
+/** Whether the session can tell its agent to go on from the latest failed
+ * turn (#4550), also from an answer the failure cut off. A conversation too
+ * long for its model would stop at once again, and a cloud's failure says
+ * what to do there first. */
+export function canGoOnFromFailedTurn(session: AgentChatSettledSnapshot, held = false): boolean {
+	return (
+		failureUnanswered(session) &&
+		session.page?.place?.kind !== "cloud" &&
+		session.page?.latestFailure?.reason !== "context_window_exceeded" &&
+		canSendNow(session, held)
+	);
 }
 
 /** Sends the latest failed turn's message again as the composer's send does
- * (`failedMessage`). The session records it before it sends, for every
+ * (`failedMessage`), or `goOn` in its place. The session records it before it sends, for every
  * surface of the window that shows the failure, so a second press sends
  * nothing. */
 export async function resendFailedTurn(
 	session: AgentChatSessionPort,
+	goOn?: string,
 ): Promise<void> {
 	const snapshot = session.snapshot();
 	const { page } = snapshot;
 	const failure = page?.latestFailure;
-	const message = failedMessage(failure?.userInput);
+	const message = goOn ?? failedMessage(failure?.userInput);
 	if (!page || !failure || !message) return;
-	if (!canResendFailedTurn(snapshot, page.liveText.length > 0)) return;
+	if (goOn === undefined ? !canResendFailedTurn(snapshot, page.liveText.length > 0) : !canGoOnFromFailedTurn(snapshot)) return;
 	session.update({ resentFailureItemId: failure.itemId });
 	await session.send(message, (_input, error) => {
 		// Nothing was sent or retained: the failure offers it again.

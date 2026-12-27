@@ -36,7 +36,7 @@ pub fn managed_rehost_preflight(
 ) -> Value {
     match managed_rehost_recipe(discovery_root, workspace_id, session_id) {
         Ok(Some(source)) => {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let home = std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from);
             let session = recorded_session(discovery_root, workspace_id, session_id);
             let launched_at_ms = session
                 .as_ref()
