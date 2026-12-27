@@ -1013,7 +1013,7 @@ fn run_session(
         }
     };
     let mut child = ChildGuard::new(launch.spawn()?)?;
-    let process = child.process.clone();
+    let process = ClaudeProcess::clone(&child.process);
     let process_id = child.child.id();
     let child_stdin = child.child.stdin.take();
     let stdout = child

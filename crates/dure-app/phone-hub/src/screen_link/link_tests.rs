@@ -26,7 +26,7 @@ use dure_hub_protocol::ssh_key_ask::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
