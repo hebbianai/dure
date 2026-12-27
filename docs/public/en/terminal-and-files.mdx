@@ -5,7 +5,7 @@ description: "Run shell commands, inspect code, and give an agent text, images o
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-New agents open in terminal panes by default. Each uses its provider's native CLI, so you can keep using that tool's commands and shortcuts alongside Dure's workspace controls.
+By default, new agents open in Chat when the provider and launch setup support it. Otherwise they open in terminal panes using the provider's native CLI, so you can keep using that tool's commands and shortcuts alongside Dure's workspace controls.
 
 ## Run checks in a shell
 
@@ -25,7 +25,7 @@ Use the commands your repository actually defines; `npm test` is an example, not
 
 ## Open and edit files
 
-Use the project file explorer to open a file in the built-in editor. Keep it beside the agent or a [Diff review](/en/review-and-feedback). Check **Settings → General** for auto-save preferences, and coordinate edits when you and an agent touch the same file.
+Use the project file explorer to open a file in the built-in editor. Keep it beside the agent or a [Diff review](/en/review-and-feedback). Check **Settings → Terminal & editor → Auto-save files** for auto-save preferences, and coordinate edits when you and an agent touch the same file.
 
 You can also open a file straight from terminal output. Hold **⌘** (**Ctrl** on Windows and Linux) and click a path such as `src/app.ts:12:3`: it opens in the built-in editor at that line, from the machine the pane runs on, so a path in an SSH pane opens on that host. Relative paths resolve against the pane's working folder. **⌘**-click a web address to open it in your browser, or add **Shift** to open a local file with its default app. In an SSH pane, a `localhost`, `127.0.0.1` or `0.0.0.0` address names the host. It opens in a Browser pane, which runs on Apple Silicon Macs: on that host when it is one and a configured SSH backend serves it, otherwise on this computer, through a forward of the port. On Linux and on an Intel Mac, the forwarded page opens in your browser. Dure forwards only ports your own processes listen on. Add **Shift** to open the address as it is, in your browser on this computer. While you hold the key, the path or address under the pointer is underlined, so you can see what a click opens.
 
@@ -41,6 +41,6 @@ You can also paste or drop screenshots into the **⌘N** task entry before start
 
 ## Terminal or chat view
 
-In the Beta interface, the pane's Terminal/Chat control can switch the interaction view for a provider/runtime combination that supports it. New agents start in Chat where the provider and launch setup support it, and in terminals otherwise or when **Settings → General → Default agent pane** is set to Terminal. Basic keeps each agent in the view it opened with. Check [provider capabilities](/en/providers) instead of assuming every CLI offers the same views or resume behavior.
+In the Beta interface, the pane's Terminal/Chat control can switch the interaction view for a provider/runtime combination that supports it. New agents start in Chat where the provider and launch setup support it, and in terminals otherwise or when **Settings → Agents → Default agent pane** is set to Terminal. Basic keeps each agent in the view it opened with. Check [provider capabilities](/en/providers) instead of assuming every CLI offers the same views or resume behavior.
 
-For text size and line height, see [appearance settings](/en/settings). For remote file preparation, see [SSH projects](/en/remote-and-ssh).
+For text size and line height, see [Settings → Terminal & editor → Terminal font](/en/settings). For remote file preparation, see [SSH projects](/en/remote-and-ssh).
