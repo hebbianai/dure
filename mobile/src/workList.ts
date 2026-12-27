@@ -59,10 +59,11 @@ import {
 
 export const FINISHED_GROUP = "finished";
 
-/** The phone only moves live (including resting) rows with a confirmed
- * turn. Ended and unlisted agents keep their existing places. A worker's
- * deadline will also reconsider its lead, even through nested teams. */
-export function quietWorkRows<R extends WorkConversationRow>(
+/** The rows that stand under Finished, by the desktop's rule: agents that
+ * ended or were removed at once, and live (including resting) ones with a
+ * confirmed turn from their deadline on. A worker's deadline will also
+ * reconsider its lead, even through nested teams. */
+export function finishedWorkRows<R extends WorkConversationRow>(
 	rows: readonly R[],
 	choices: WorkListChoices,
 	states: Readonly<Record<string, AgentDisplayState | undefined>>,
@@ -73,12 +74,11 @@ export function quietWorkRows<R extends WorkConversationRow>(
 	const active = collectActiveLeadKeys(rows, choices, states, facts);
 	const afterDeadlines = { ...facts, nowMs: Infinity };
 	for (const row of rows) {
-		const at = quietAt(row);
-		if (!Number.isFinite(at) || facts.turns.get(row.key) !== true) continue;
 		// Check all the same exclusions before arming a future deadline.
 		if (!isFinishedWorkRow(row, choices, states, active, afterDeadlines)) continue;
+		const at = row.agent?.session === "live" ? quietAt(row) : facts.nowMs;
 		if (at <= facts.nowMs) finished.push(row);
-		else if (nextFinish === undefined || at < nextFinish) nextFinish = at;
+		else if (at < (nextFinish ?? Infinity)) nextFinish = at;
 	}
 	return { finished, nextFinish };
 }
@@ -277,9 +277,10 @@ function workList(
 		// A lifecycle alone can look idle. A request for a lead and a
 		// recovering error also wear a waiting mark on the phone.
 		const at = view?.settledAtMs;
-		if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
-			moment(at) && at > 0 && at === quietSince(row) &&
-			!view.need && !view.asksLead && !view.switchingAccount && !view.heldPrompts && !view.terminalDialog &&
+		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog)) {
+			settled.set(row.key, false);
+		} else if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
+			moment(at) && at > 0 && at === quietSince(row) && !view.need &&
 			(view.displayState === "waiting" || view.restingSinceMs !== undefined) && workRowState(view) === "waiting") {
 			states[agent.id] = "waiting";
 			settled.set(row.key, true);
@@ -302,13 +303,11 @@ function workList(
 		const name = row.agent?.view.projectName ?? (talkedTo === undefined ? undefined : projectOfAgent.get(talkedTo));
 		return name ? { id: name, name } : undefined;
 	};
-	const { finished, nextFinish } = settled.size
-		? quietWorkRows(list.rows, choices, states, { nowMs: now, turns: settled })
-		: { finished: [], nextFinish: undefined };
-	const quiet = new Set(finished);
-	const organized = organizeWorkRows(quiet.size ? {
-		rows: list.rows.filter((row) => !quiet.has(row)),
-		every: list.every.filter((row) => !quiet.has(row)),
+	const { finished, nextFinish } = finishedWorkRows(list.rows, choices, states, { nowMs: now, turns: settled });
+	const folded = new Set(finished);
+	const organized = organizeWorkRows(folded.size ? {
+		rows: list.rows.filter((row) => !folded.has(row)),
+		every: list.every.filter((row) => !folded.has(row)),
 	} : list, choices, projectOf);
 	for (const row of organized.hidden) itemOf.delete(row);
 	if (finished.length) organized.groups.push({ key: FINISHED_GROUP, section: false, ...leadsFirst(finished) });

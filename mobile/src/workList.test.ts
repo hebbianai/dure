@@ -13,7 +13,7 @@ import type { HubSessions } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
 import {
 	projectWork,
-	quietWorkRows,
+	finishedWorkRows,
 	searchWork,
 	type WorkItem,
 	type WorkList,
@@ -761,8 +761,9 @@ describe("an ended agent on the Work list", () => {
 		expect(names(list.top)).toEqual(["Agent asked"]);
 		expect(list.top[0].waits).toBe(true);
 		expect(list.top[0].card?.status.kind).toBe("unexpected_exit");
-		// Its own words came last, or the person stopped it: plain, by time.
-		expect(grouped(list)).toEqual([["Atlas", "Agent answered", "Agent stopped"]]);
+		// The person stopped it before it had their message: plain, by time.
+		// Its own words came last: it is finished.
+		expect(grouped(list)).toEqual([["Atlas", "Agent stopped"], [undefined, "Agent answered"]]);
 		expect(inGroups(list).filter((item) => item.waits)).toEqual([]);
 		expect(list.waiting).toBe(1);
 		expect(workScopes(list).waiting).toBe(1);
@@ -786,7 +787,7 @@ describe("an ended agent on the Work list", () => {
 		expect(list.top[0].waits).toBe(true);
 		expect(grouped(list)).toEqual([
 			["(pinned)", "Agent kept"],
-			["Atlas", "Agent talked"],
+			[undefined, "Agent talked"],
 		]);
 		expect(inGroups(list).filter((item) => item.waits)).toEqual([]);
 		expect(list.others).toEqual([]);
@@ -881,7 +882,7 @@ describe("Finished on the phone", () => {
 			: test.marked ? changeRow(noChoices, lead, { operation: "unread" }) : noChoices;
 		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
 		const turns = new Map(rows.map((each) => [each.key, test.completed ?? true]));
-		const { finished } = quietWorkRows(rows, choices, states, { nowMs: now, turns });
+		const { finished } = finishedWorkRows(rows, choices, states, { nowMs: now, turns });
 		expect(finished).toEqual(test.finished ? rows : []);
 	});
 
@@ -1027,6 +1028,48 @@ describe("Finished on the phone", () => {
 			home.dispose();
 			localStorage.clear();
 		}
+	});
+
+	it("folds agents that ended or were removed at once, as the desktop does, unless something waits (#4436)", () => {
+		const gone = { ready: false, lifecycle: "exited" };
+		const removed = (id: string, options?: TalkOptions) => {
+			const row = talk(id, 5, "Done", options);
+			return { ...row, with: row.with.map((party) => ({ ...party, here: false, provider: "codex" })) };
+		};
+		const list = project(
+			[
+				agent("ended", "exited", { patch: gone }),
+				agent("received", "exited", { patch: gone }),
+				agent("unheard", "exited", { patch: gone }),
+				agent("unread", "exited", { patch: gone }),
+				agent("moving", "exited", { patch: { ...gone, presentation: { switchingAccount: true } } }),
+				agent("running", "waiting"),
+			],
+			[
+				talk("ended", 5, "Done"),
+				{ ...talk("received", 6, "Rebase it", { mine: true }), messagesReceived: true },
+				talk("unheard", 7, "Rebase it", { mine: true }),
+				talk("unread", 8, "Done", { unread: 1 }),
+				talk("moving", 9, "Done"),
+				talk("running", 10, "Done"),
+				removed("removed"),
+			],
+		);
+		expect(finished(list)).toEqual(["Agent ended", "Talk removed", "Agent received"]);
+		expect(names(list.top)).toEqual(["Agent unread"]);
+		expect(names(workItems(list))).toHaveLength(7);
+	});
+
+	it("keeps a lead that ended in its place while its worker still runs", () => {
+		const team = (state: string) => project(
+			[
+				agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } }),
+				agent("worker", state, { manager: "lead", patch: state === "exited" ? { ready: false, lifecycle: "exited" } : {} }),
+			],
+			[talk("lead", 5, "Done"), talk("worker", 6, "Done")],
+		);
+		expect(finished(team("working"))).toEqual([]);
+		expect(finished(team("exited"))).toEqual(["Agent lead", "Agent worker"]);
 	});
 
 	it("never takes a count, an old computer's missing state or a cached inbox for confirmation", () => {
