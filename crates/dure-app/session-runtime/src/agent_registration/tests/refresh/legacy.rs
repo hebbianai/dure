@@ -127,7 +127,7 @@ async fn mixed_version_source(
                 target,
                 None,
                 true,
-                AbandonedCreation::KeepForRefresh,
+                AbandonedCreation::Close,
                 move |creator, _| creator.replace_current_and_advance(request),
             )
             .await

@@ -119,7 +119,7 @@ impl CheckoutSessionRuntime {
         .await
     }
 
-    async fn execute_retained<T, E, F, Fut>(
+    pub(super) async fn execute_retained<T, E, F, Fut>(
         &self,
         request: ManagedCreateRequest,
         source_binding: Option<SessionCheckoutBindingV1>,
@@ -155,16 +155,24 @@ impl CheckoutSessionRuntime {
                 reconcile.session_id(),
                 reconcile.workspace_id(),
             );
+            let replacement = matches!(abandoned, AbandonedCreation::CloseReplacementOf(_));
+            let mut launched = false;
             let created = async {
-                runtime
+                let binding = runtime
                     .prepare_checkout(identity, request.provider_cwd(), source_binding, || {
                         runtime.reserve_creation(request.clone(), advance)
                     })
                     .await?;
+                if replacement {
+                    refuse_uncovered_directory(&binding, request.provider_cwd()).await?;
+                }
+                launched = true;
                 launch(request).await
             }
             .await;
-            if created.is_err() {
+            // A Refresh that never reached the runtime leaves its target to the
+            // next one: another Refresh may be launching the same target.
+            if created.is_err() && (launched || !replacement) {
                 runtime.reconcile_creation(reconcile, abandoned).await?;
             }
             created
@@ -311,6 +319,54 @@ pub(super) async fn claim_admission(
     let binding = admission.binding().clone();
     admission.finish().await?;
     Ok(binding)
+}
+
+/// Whether the claim this binding names protects `cwd` from removal. A linked
+/// worktree inside the claimed one is a checkout of its own. `None` when the
+/// Git metadata of `cwd` cannot tell, for example because it was removed.
+pub(super) async fn covers_directory(
+    binding: &SessionCheckoutBindingV1,
+    cwd: &Path,
+) -> Result<Option<bool>, SessionCheckoutError> {
+    let (binding, cwd) = (binding.clone(), cwd.to_path_buf());
+    Ok(
+        tokio::task::spawn_blocking(move || match &binding.registration {
+            Some(registration) => capture_git_checkout_registration(&cwd)
+                .ok()
+                .flatten()
+                .map(|live| live.instance.canonical_path == registration.instance.canonical_path),
+            None => {
+                let claimed = Path::new(&binding.working_directory);
+                Some(
+                    claimed == cwd
+                        || std::fs::canonicalize(claimed)
+                            .ok()
+                            .zip(std::fs::canonicalize(&cwd).ok())
+                            .is_some_and(|(claimed, cwd)| claimed == cwd),
+                )
+            }
+        })
+        .await?,
+    )
+}
+
+/// `claim_registration` can answer with a claim on the folder of an earlier
+/// launch. A Refresh must not start an agent under it.
+async fn refuse_uncovered_directory(
+    binding: &SessionCheckoutBindingV1,
+    cwd: &Path,
+) -> Result<(), SessionCheckoutError> {
+    if covers_directory(binding, cwd)
+        .await?
+        .unwrap_or_else(|| Path::new(&binding.working_directory) == cwd)
+    {
+        return Ok(());
+    }
+    Err(GitCheckoutInstanceError {
+        code: "worktree_identity_changed",
+        message: "an earlier launch of this session still holds another working directory".into(),
+    }
+    .into())
 }
 
 /// A binding keeps the checkout registration captured at its first launch. A

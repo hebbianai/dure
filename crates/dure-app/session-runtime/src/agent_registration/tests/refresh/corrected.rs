@@ -1,12 +1,12 @@
 //! A Refresh without a checkout to inherit launches a target that owns its
 //! claim. When its source is already gone, a failed launch comes back as an
-//! error and the failed-create cleanup runs. The next Refresh derives that
-//! same target, so the cleanup must leave it able to start.
+//! error and the failed-create cleanup closes that target. The next Refresh
+//! must still be able to start.
 
 use super::*;
 
 /// An agent the product never registered: only its runtime identity is known.
-fn unregistered_root() -> ManagedCreateReconcileRequest {
+pub(super) fn unregistered_root() -> ManagedCreateReconcileRequest {
     ManagedCreateReconcileRequest::new("plain-create", "plain-session", "workspace").unwrap()
 }
 
@@ -16,12 +16,15 @@ fn with_command(request: &ManagedCreateRequest, command: &[&str]) -> ManagedCrea
     serde_json::from_value(request).unwrap()
 }
 
-fn with_missing_provider(request: &ManagedCreateRequest, name: &str) -> ManagedCreateRequest {
+pub(super) fn with_missing_provider(
+    request: &ManagedCreateRequest,
+    name: &str,
+) -> ManagedCreateRequest {
     with_command(request, &[&format!("/nonexistent/{name}")])
 }
 
 /// The launch adds a line to the returned file each time its provider starts.
-fn with_counted_provider(
+pub(super) fn with_counted_provider(
     fixture: &Fixture,
     request: &ManagedCreateRequest,
 ) -> (ManagedCreateRequest, PathBuf) {
@@ -30,7 +33,7 @@ fn with_counted_provider(
     (with_command(request, &["/bin/sh", "-c", &script]), runs)
 }
 
-async fn assert_refresh_fails(fixture: &Fixture, request: ManagedCreateRequest) {
+pub(super) async fn assert_refresh_fails(fixture: &Fixture, request: ManagedCreateRequest) {
     let failed = fixture.runtime.replace_current_and_advance(request).await;
     assert!(
         !matches!(
@@ -124,7 +127,7 @@ async fn a_corrected_refresh_starts_an_agent_in_a_changed_folder() {
     fixture.store.close().await;
 }
 
-/// The kept target must not keep its folder: removing the checkout settles it.
+/// No failed target may keep its folder from being removed.
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME and the isolated Hmux process guardian"]
 async fn a_failed_refresh_leaves_its_checkout_removable() {
