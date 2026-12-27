@@ -107,6 +107,121 @@ pub fn find_antigravity_conversation(brain: &Path, conversation_id: &str) -> Opt
     path.is_file().then_some(path)
 }
 
+/// Completed explicit inputs. Keep references only, never the person's
+/// words. A contiguous tail proves absence back to its earliest timestamp.
+#[derive(Default)]
+pub struct AntigravityWorkInputs {
+    recorded: std::collections::BTreeSet<String>,
+    complete_from_ms: Option<i64>,
+    latest_digest_ms: Option<i64>,
+    latest_input_ms: Option<i64>,
+}
+
+struct CachedInputs {
+    file: same_file::Handle,
+    len: u64,
+    modified: std::time::SystemTime,
+    inputs: std::sync::Arc<AntigravityWorkInputs>,
+}
+
+impl AntigravityWorkInputs {
+    #[must_use]
+    pub fn read(brain: &Path, conversation_id: &str) -> Option<std::sync::Arc<Self>> {
+        use crate::MAX_TRANSCRIPT_PAGE_SOURCE_BYTES as LIMIT;
+        use std::sync::{Arc, Mutex};
+        static CACHE: Mutex<Vec<CachedInputs>> = Mutex::new(Vec::new());
+        let path = find_antigravity_conversation(brain, conversation_id)?;
+        let mut file = crate::transcript_file::TranscriptFile::open(&path).ok()?;
+        let len = file.metadata().len();
+        let modified = file.metadata().modified().ok()?;
+        let identity = same_file::Handle::from_path(&path).ok()?;
+        {
+            let cache = CACHE.lock().ok()?;
+            if let Some(entry) = cache.iter().find(|entry| {
+                entry.file == identity && entry.len == len && entry.modified == modified
+            }) {
+                return Some(Arc::clone(&entry.inputs));
+            }
+        }
+        let (start, bytes) = file.tail(None, 0, LIMIT, LIMIT + 1).ok()??.whole_records();
+        let mut inputs = Self {
+            complete_from_ms: (start == 0 && !bytes.is_empty()).then_some(i64::MIN),
+            ..Self::default()
+        };
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let Ok(step) = serde_json::from_slice::<Value>(line) else {
+                inputs.complete_from_ms = None;
+                continue;
+            };
+            if !line.ends_with(b"\n") || !step["type"].is_string() {
+                inputs.complete_from_ms = None;
+                continue;
+            }
+            let timestamp = || {
+                step["created_at"]
+                    .as_str()
+                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .map(|time| time.timestamp_millis())
+            };
+            if inputs.complete_from_ms.is_none() {
+                inputs.complete_from_ms = timestamp();
+            }
+            if step["type"] != "USER_INPUT" || antigravity_hidden_input(&step) {
+                continue;
+            }
+            if step["source"] != "USER_EXPLICIT" || step["status"] != "DONE" {
+                inputs.complete_from_ms = None;
+                continue;
+            }
+            let Some(raw) = step["content"].as_str() else {
+                inputs.complete_from_ms = None;
+                continue;
+            };
+            inputs.latest_input_ms = inputs.latest_input_ms.max(timestamp());
+            for wake in crate::InboxWake::joined(unwrap_user_request(raw)) {
+                if wake.messages > 1 {
+                    // Legacy digests named a whole backlog with one reference.
+                    inputs.latest_digest_ms = inputs.latest_digest_ms.max(timestamp());
+                }
+                inputs.recorded.insert(wake.reference);
+            }
+        }
+        let inputs = Arc::new(inputs);
+        let mut cache = CACHE.lock().ok()?;
+        cache.retain(|entry| entry.file != identity);
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push(CachedInputs {
+            file: identity,
+            len,
+            modified,
+            inputs: Arc::clone(&inputs),
+        });
+        Some(inputs)
+    }
+
+    /// A resumed agy can keep its old queue invisible until the next
+    /// explicit input. Restored messages retain their pre-stop timestamps.
+    #[must_use]
+    pub fn has_input_since(&self, at_ms: i64) -> bool {
+        self.latest_input_ms.is_some_and(|at| at >= at_ms)
+    }
+
+    /// The reference survives message edits and changed attachment paths.
+    #[must_use]
+    pub fn recorded(&self, reference: &str, sent_at_ms: i64) -> Option<bool> {
+        if self.recorded.contains(reference)
+            || self.latest_digest_ms.is_some_and(|at| at >= sent_at_ms)
+        {
+            return Some(true);
+        }
+        self.complete_from_ms
+            .filter(|start| *start <= sent_at_ms)
+            .map(|_| false)
+    }
+}
+
 #[cfg(test)]
 #[path = "antigravity_tests.rs"]
 mod tests;

@@ -1,7 +1,12 @@
 import { createContext, useContext } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useUsageLimitEpisode } from "@/components/agents/chat/useUsageLimitDecision";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
+import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
+import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { supportsAccounts } from "@/lib/agents/providers";
 import type { Agent } from "@/types";
@@ -30,4 +35,22 @@ export function useWorkTurnRecovery(agent: Agent, failedAtMs: number | undefined
 			answer?.kind === "pending" ||
 			(answer?.kind === "completed" && answer.continues)) && { answered: true }),
 	};
+}
+
+/** The one model whose own limit `agent`'s failed turn reached, for the work
+ * beside the conversation, which says it as the conversation's card does. */
+export function useWorkLimitedModel(
+	agent: Agent,
+	failure: LatestTurnFailure | undefined,
+	model: string | null,
+): string | undefined {
+	const { accounts, project } = useNativeAgentToolbarState(agent);
+	const choices = useAgentAccountChoices(agent, { accounts, project }, false);
+	return useFailureModelLimit({
+		provider: agent.provider,
+		currentCredentialId: choices.current(agentCredentialReferenceId(agent) ?? null)?.id,
+		model,
+		pool: choices.choices,
+		failure,
+	});
 }

@@ -131,6 +131,14 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
+/** The backend offers Resume on one generation of a terminal agent. */
+export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
+  if (!session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
+      session.presentation?.restingSinceMs !== undefined || session.failure?.code !== "provider_exited" ||
+      session.failure.terminal_epoch !== session.terminal_epoch) return undefined;
+  return session.presentation?.agentId?.trim() || undefined;
+}
+
 /** A resting terminal has no prompt. Only its computer's agent ID can open
  * the person's conversation, whether or not it also serves a transcript. */
 export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {

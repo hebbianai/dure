@@ -11,10 +11,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
+use dure_app::{
+    ProviderAccountWeekV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
+    ProviderRecoverySignedOutV1,
+};
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
-    UsageWindowV1, read_json, read_login_usage, shown_identifier,
+    ResetWindowKindV1, UsageWindowV1, read_json, read_login_usage, shown_identifier,
 };
 pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
 use serde::Serialize;
@@ -137,6 +140,33 @@ impl ProviderLoginObservationV1 {
             .into_iter()
             .flatten()
             .max_by_key(|limit| limit.resets_at_ms)
+    }
+
+    /// The login's week, for agents that run `models`. One that hasn't started,
+    /// or whose last one ended since the reading, loses nothing before a whole
+    /// week. An agent without a selected
+    /// model may run any, so it isn't sent to a login with a used-up model.
+    pub(crate) fn week(&self, models: &[Option<&str>], now: i64) -> Option<ProviderAccountWeekV1> {
+        let ends_at_ms = match self.usage.weekly {
+            Some(weekly) => weekly.resets_at_ms,
+            None => {
+                let mut ended = self.usage.reset_windows.iter();
+                ended.find(|window| window.kind == ResetWindowKindV1::Weekly)?;
+                None
+            }
+        };
+        let other_used_up = self
+            .usage
+            .model_weekly
+            .iter()
+            .any(|limited| limited.window.used_percent >= 100.0);
+        Some(ProviderAccountWeekV1 {
+            ends_at_ms: ends_at_ms.unwrap_or(now + ProviderAccountWeekV1::LENGTH_MS),
+            spares_other_model: other_used_up
+                && models
+                    .iter()
+                    .all(|model| model.is_some() && self.model_windows(*model).next().is_none()),
+        })
     }
 
     /// A general reading cannot stand in for a missing model or group

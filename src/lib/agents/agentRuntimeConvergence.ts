@@ -76,8 +76,9 @@ const isReadDeadline = (error: unknown) =>
  * a DureAgentRuntimeChangeRefusal when the runtime is still where the change
  * was asked from, so nothing changed; as a DureAgentRuntimeChangeInProgress
  * that is `under_way`, with its stage, when the backend still drives it, or
- * `unconfirmed` when no read answered in time; with `failure` as it is
- * otherwise, as a request lost on its way may still run. */
+ * `unconfirmed` when no read answered in time, or none told what became of
+ * a request lost on its way; with `failure` as it is otherwise, as a request
+ * lost on its way may still run. */
 export async function observeRuntimeChange(
 	client: Pick<DureAgentRuntimeObservationClient, "inspectChange">,
 	read: { agentId: string; routeAuthority: DureBackendRouteAuthorityV1 },
@@ -141,7 +142,12 @@ export async function observeRuntimeChange(
 				"under_way",
 				last.stage,
 			);
-		if (last.timedOut)
+		// The backend's answer was lost and no read told what became of the
+		// change: it may have gone ahead, as `dure` says of one (#2662, #2877).
+		if (
+			last.timedOut ||
+			(failure.failure.kind === "transport" && last.outcome === "unknown")
+		)
 			throw new DureAgentRuntimeChangeInProgress(failure, "unconfirmed");
 	}
 	throw failure;

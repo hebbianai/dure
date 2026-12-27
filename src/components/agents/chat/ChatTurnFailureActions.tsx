@@ -12,9 +12,10 @@ import type {
 	StructuredAgentPaneMoveV1,
 	StructuredAgentPaneRecoveryHeld,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
-import type {
-	TurnFailurePresentation,
-	TurnFailureRecovery,
+import {
+	limitedToModel,
+	type TurnFailurePresentation,
+	type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, t } from "@/lib/i18n";
@@ -45,6 +46,9 @@ export interface ChatTurnFailureRecovery {
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
 	readonly answered?: boolean;
+	/** The one model whose own limit the latest failed turn reached; the
+	 * account has room for others (#4493). */
+	readonly limitedModel?: string;
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
@@ -131,6 +135,22 @@ export function ChatTurnFailureSurfaceProvider({
 			{children}
 		</ChatTurnFailureSurfaceContext.Provider>
 	);
+}
+
+/** The one model whose own limit the surface's latest failed turn reached. */
+export function useLimitedModel(): string | undefined {
+	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limitedModel;
+}
+
+/** The latest failed turn as its surface words it: a limit it knows to be
+ * one model's says so and offers another model. */
+export function useLatestTurnFailure<T extends TurnFailurePresentation>(
+	failure: T | undefined,
+): T | undefined {
+	const model = useLimitedModel();
+	return failure && model
+		? { ...failure, ...limitedToModel(failure, model) }
+		: failure;
 }
 
 /** The account move recovery made for one failed item, when it made one. */
@@ -263,51 +283,58 @@ export function ChatTurnFailureActions({
 					reason: recovery.moveFailure.reason,
 				})
 			: recovery.moveFailure.reason);
+	// A move Dure couldn't learn of in time is offered again after its
+	// sentence, which says to check where the agent runs first (#2662).
+	const offeredAgain =
+		goOnWith !== undefined && recovery?.moveFailure?.failed === false;
+	const goOnWithActions = goOnWith
+		? [
+				{
+					kind: "go_on_with",
+					label: t(
+						moving
+							? "agents.chat.recovery.goOnWithMoving"
+							: "agents.chat.recovery.goOnWith",
+						{ provider: PROVIDERS[goOnWith.provider].label },
+					),
+					run: goOnWith.run,
+					...(!offeredAgain && {
+						note:
+							moveFailure ||
+							t("agents.chat.recovery.goOnWithNote", {
+								provider: PROVIDERS[goOnWith.provider].label,
+							}),
+					}),
+				},
+			]
+		: [];
+	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
+		const action = available[kind];
+		if (!action) return [];
+		const menu =
+			kind === "switch_account" &&
+			recovery?.switchAccount?.again &&
+			recovery.chooseAccount;
+		return [
+			{ kind, ...action },
+			...(menu
+				? [
+						{
+							kind: "choose_account",
+							label: t("agents.chat.recovery.chooseAccount"),
+							run: menu,
+						},
+					]
+				: []),
+		];
+	});
 	const actions = recovery?.answered
 		? []
-		: [
-				// With no account of its own left with room, the move is the
+		: offeredAgain
+			? [...failureActions, ...goOnWithActions]
+			: // With no account of its own left with room, the move is the
 				// step that works now.
-				...(goOnWith
-					? [
-							{
-								kind: "go_on_with",
-								label: t(
-									moving
-										? "agents.chat.recovery.goOnWithMoving"
-										: "agents.chat.recovery.goOnWith",
-									{ provider: PROVIDERS[goOnWith.provider].label },
-								),
-								run: goOnWith.run,
-								note:
-									moveFailure ||
-									t("agents.chat.recovery.goOnWithNote", {
-										provider: PROVIDERS[goOnWith.provider].label,
-									}),
-							},
-						]
-					: []),
-				...(failure?.recoveries ?? []).flatMap((kind) => {
-					const action = available[kind];
-					if (!action) return [];
-					const menu =
-						kind === "switch_account" &&
-						recovery?.switchAccount?.again &&
-						recovery.chooseAccount;
-					return [
-						{ kind, ...action },
-						...(menu
-							? [
-									{
-										kind: "choose_account",
-										label: t("agents.chat.recovery.chooseAccount"),
-										run: menu,
-									},
-								]
-							: []),
-					];
-				}),
-			];
+				[...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&
@@ -317,8 +344,9 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
-		// A failed move whose offer no longer holds still says why.
-		!goOnWith && !recovery?.answered && moveFailure,
+		// A failed move whose offer no longer holds still says why, and one
+		// offered again says it before the buttons.
+		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,
 	].filter((note): note is string => typeof note === "string");
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],

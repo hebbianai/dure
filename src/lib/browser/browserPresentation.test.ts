@@ -5,9 +5,11 @@ import {
 	type IDockviewPanel,
 } from "dockview-react";
 import { afterEach, expect, it, vi } from "vitest";
+import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { openOrFocusPanel } from "@/lib/workspace/dock/openOrFocusPanel";
 import { useStore } from "@/store";
 import {
+	openAndSaveBrowserPage,
 	parseBrowserPresentationRequest,
 	presentBrowserPage,
 } from "./browserPresentation";
@@ -74,8 +76,7 @@ function fixture(panels: IDockviewPanel[] = []) {
 		resolveRoute: vi.fn(async () => authority),
 		client: vi.fn(() => ({ observe })),
 		dockview: vi.fn(() => api),
-		prepareSpace: vi.fn(),
-		waitForSpace: vi.fn(async () => api),
+		mountSpace: vi.fn(async () => api),
 		open: vi.fn(
 			(
 				options: Parameters<
@@ -123,7 +124,7 @@ function mounted() {
 	});
 	const f = fixture();
 	f.spies.dockview.mockReturnValue(api);
-	f.spies.waitForSpace.mockResolvedValue(api);
+	f.spies.mountSpace.mockResolvedValue(api);
 	f.spies.open.mockImplementation(openOrFocusPanel);
 	return { ...f, api };
 }
@@ -139,6 +140,31 @@ it("allocates one neutral resource view and reuses its saved pane identity", asy
 	expect(f.api.activePanel?.id).toBe(id);
 	expect(f.api.panels).toHaveLength(2);
 	expect(f.api.getPanel("sibling")?.params).toEqual({ sessionId: "retained" });
+});
+
+it("saves the page's pane, and its next page, in a Space that is not in front", async () => {
+	const f = mounted();
+	dockviewRegistry.set(request.spaceId, f.api);
+	cleanups.push(() => dockviewRegistry.delete(request.spaceId));
+	const saveLayout = vi.fn();
+	vi.mocked(useStore.getState).mockReturnValue({
+		saveLayout,
+	} as unknown as ReturnType<typeof useStore.getState>);
+	const runtime = { ...f.runtime, open: openAndSaveBrowserPage };
+	const saved = () => saveLayout.mock.lastCall?.[1].panels;
+	const result = await presentBrowserPage(request, runtime);
+	const id = ("panelId" in result && result.panelId) || "";
+	expect(saveLayout).toHaveBeenLastCalledWith(
+		request.spaceId,
+		expect.anything(),
+	);
+	expect(saved()[id].params.browserBinding.pageId).toBe(request.pageId);
+	expect(saved().sibling).toBeDefined();
+
+	f.api.getPanel(id)?.api.updateParameters({ url: "https://example.com/old" });
+	await presentBrowserPage(request, runtime);
+	expect(saveLayout).toHaveBeenCalledTimes(2);
+	expect(saved()[id].params.url).toBe("https://example.com/new");
 });
 
 it("concurrent presentation and replay keep one exact view", async () => {
@@ -316,15 +342,14 @@ it("rejects a replaced backend, resource, missing page or failed observation bef
 
 it("revalidates the exact Space and mounted Dockview after asynchronous preparation", async () => {
 	const f = fixture();
-	f.spies.dockview.mockReturnValueOnce(undefined as unknown as DockviewApi);
-	f.spies.waitForSpace.mockImplementation(async () => {
+	f.spies.mountSpace.mockImplementation(async () => {
 		f.spies.dockview.mockReturnValue({ panels: [] } as unknown as DockviewApi);
 		return f.api;
 	});
 	await expect(presentBrowserPage(request, f.runtime)).rejects.toMatchObject({
 		code: "browser_presentation_workspace_changed",
 	});
-	expect(f.spies.prepareSpace).toHaveBeenCalledWith(request.spaceId);
+	expect(f.spies.mountSpace).toHaveBeenCalledWith(request.spaceId);
 	expect(f.spies.open).not.toHaveBeenCalled();
 });
 
@@ -362,9 +387,7 @@ it("prepares the exact Pro Space without opening a pane or requiring a page", as
 });
 
 it("refuses window authority failures before reading the Browser", async () => {
-	for (const code of [
-		"browser_presentation_window_changed",
-	]) {
+	for (const code of ["browser_presentation_window_changed"]) {
 		const f = fixture();
 		f.spies.assertSpace.mockImplementation(() => {
 			throw Object.assign(new Error(code), { code });

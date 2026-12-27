@@ -260,11 +260,11 @@ describe("the list", () => {
 	it("sends the person to the server's own row to update it", async () => {
 		servers.box.state = "needs_update";
 		await open();
-		await press(row("box").getByText(t("settings.mobile.servers.showInBackends")));
+		await press(row("box").getByText(t("settings.mobile.servers.showInBackends", { page: t("settings.nav.servers") })));
 		expect(onShowBackend.mock.calls).toEqual([["box"]]);
 	});
 
-	it("says of a server without Dure what Settings → Backends says, and leads there", async () => {
+	it("says of a server without Dure what Settings → Servers says, and leads there", async () => {
 		servers.box.online = false;
 		useBackendCompatibilityStore.setState({
 			backends: [{ profileId: "box", remote: ssh("box").target.remote, kind: "gone" }],
@@ -272,7 +272,7 @@ describe("the list", () => {
 		await open();
 		expect(row("box").getByText(t("settings.backends.host.gone"))).toBeTruthy();
 		expect(row("box").queryByText(t("common.retry"))).toBeNull();
-		await press(row("box").getByText(t("settings.mobile.servers.showInBackends")));
+		await press(row("box").getByText(t("settings.mobile.servers.showInBackends", { page: t("settings.nav.servers") })));
 		expect(onShowBackend.mock.calls).toEqual([["box"]]);
 		// Set up again, it is asked anew by itself.
 		servers.box.online = true;
