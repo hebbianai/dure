@@ -10,8 +10,6 @@ import {
   agentRuntimeHibernateBody,
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
-  agentRuntimeLaunchSelectionWith,
-  agentRuntimeLaunchSource,
   agentRuntimeRepairTarget,
   AGENT_RUNTIME_AT_REST_CAPABILITY,
   agentRuntimeTerminalSession,
@@ -91,7 +89,7 @@ export const RUNTIME_HELP = `Usage:
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
     [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
-    [--model MODEL] [--effort EFFORT]
+    [--model MODEL [--effort EFFORT]]
     [--account ACCOUNT_ID|default [--credential-generation ID] [--provider PROVIDER]]
   dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
@@ -134,9 +132,8 @@ when it is idle.
 with the others, which the first switch that keeps one needs. Without it such a
 switch is refused before anything stops; runs switch-account previews what changes.
 It is for a person to give: inside an agent's session it is refused.
---model and --effort go on with another model or effort in the same conversation,
-as the app's model menu does; the one not named stays, and so does the permission
-mode. Name both when the new model doesn't take the effort set now. They need the agent running or stopped, not resting. An agent stopped at the
+--model goes on with that model in the same conversation and permission mode.
+Without --effort the agent runs at the model's default effort. An agent stopped at the
 limit of one group of models can go on with a model of another group this way, on
 the same login: switch it, then dure send it a message. dure inspect names the group.
 An explicit --account changes credentials through that same transition. A named
@@ -266,7 +263,7 @@ export async function collectAgentRuntimeCommand({
   credentialGeneration,
   // The model, effort and permission mode a switch starts the agent with; without it they stay.
   launchSelection,
-  // Or a person's --model and --effort, laid over what the agent launches with now.
+  // Or a person's --model, with --effort or that model's default one.
   model, effort,
   onlyIfEnded = false,
   // A switch its backend keeps for the Agent's rest instead of refusing it
@@ -328,7 +325,7 @@ export async function collectAgentRuntimeCommand({
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
-    (changesLaunch && (action !== "switch" || provider !== undefined || launchSelection !== undefined ||
+    (changesLaunch && (action !== "switch" || provider !== undefined || launchSelection !== undefined || model === undefined ||
       invalidLaunchSelection({ model, effort }))) ||
     (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
     ((wakeAfterStop || stopBackgroundWork) && action !== "hibernate") ||
@@ -357,21 +354,6 @@ export async function collectAgentRuntimeCommand({
     agentId = whole.agentId;
     base.agentId = agentId;
   }
-  let targetLaunchSelection = launchSelection;
-  if (changesLaunch) {
-    // The backend resets what a selection leaves out, so the rest is named too.
-    const observed = await collectAgentRuntimeCommand({
-      args: ["get", agentId], resolveBackend: async () => backend, requestBackend });
-    if (!observed.ok) return failure(observed.error);
-    const source = agentRuntimeLaunchSource(observed.result)?.launchSelection;
-    if (!source) {
-      return failure({ code: "runtime_launch_source_unavailable",
-        message: "The backend doesn't say which model and effort this agent runs with now: it is resting, or its runtime " +
-          `is changing. Nothing was changed. Inspect it with dure runtime get ${agentId}, then try again.` });
-    }
-    targetLaunchSelection = agentRuntimeLaunchSelectionWith(
-      { ...(model && { model: { id: model } }), ...(effort && { effort: { id: effort } }) }, source);
-  }
   const operation =
     idle ? `agent_runtime.idle.${idleConfigure ? "configure" : "inspect"}` : action === "get" ? "agent_runtime.projection.inspect" :
       action === "switch" ? "agent_runtime.transition" : `agent_runtime.${action}`;
@@ -398,7 +380,9 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
-              targetLaunchSelection,
+              // Only what was named, so a replay sends the same request: the
+              // backend keeps the permission mode and resets the effort.
+              targetLaunchSelection: changesLaunch ? { model, effort: effort ?? null } : launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
               atRest,
             })

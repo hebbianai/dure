@@ -2191,7 +2191,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
         ["context_window_exceeded", null], [null, null], [null, null], [null, null],
       ]);
     expect(JSON.parse(json.stdout).sessions.slice(0, 4).map(({ limitStop }) => limitStop)).toEqual([
-      { models: null, resetsAtMs }, { models: null, resetsAtMs }, { models: "Gemini Models", resetsAtMs: 1 }, null,
+      { models: null, resetsAtMs }, null, { models: "Gemini Models", resetsAtMs: 1 }, null,
     ]);
   });
 

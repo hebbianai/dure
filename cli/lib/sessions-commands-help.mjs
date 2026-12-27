@@ -164,10 +164,12 @@ waits; CONTINUES shows unknown and recoveryWaits is null when that backend
 cannot say. For an agent stopped at a limit that recovery does not continue,
 CONTINUES says no and when that limit resets, and limitStop ({models, resetsAtMs})
 has both: the reset alone starts nothing, so send the agent a message after it.
-models names the group of models whose limit it is, such as Gemini Models, and is
-null when it isn't known to be one group's. The login's other models still run:
+models names the model or group of models whose limit it is, such as Gemini Models,
+and is null when it isn't known to be one's. The login's other models still run:
 dure runtime switch AGENT_ID chat|terminal --model MODEL goes on with one of them.
-limitStop is null for an agent no such limit stopped.`,
+limitStop is null for an agent recovery continues, and where the reset isn't known:
+always for a Claude or Codex terminal, whose ACTIVITY alone says error:rate_limit
+or error:usage_limit.`,
     },
     {
       about: ["list", "show"],

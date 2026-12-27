@@ -86,12 +86,12 @@ export function withRecoveryWaits(collect, {
         signal: query.signal,
       }),
     ]);
-    const attach = (session) => ({
-      ...session,
-      recoveryWaits: answer && answer.waits.filter((wait) =>
-        namingProjection(session).agents.some((agent) => agent.id === wait.agentId)),
-      limitStop: sessionLimitStop(session, answer?.limits),
-    });
+    const attach = (session) => {
+      const recoveryWaits = answer && answer.waits.filter((wait) =>
+        namingProjection(session).agents.some((agent) => agent.id === wait.agentId));
+      return { ...session, recoveryWaits,
+        limitStop: recoveryWaits?.length ? null : sessionLimitStop(session, answer?.limits) };
+    };
     return mapReportSessions(report, (sessions) => sessions.map(attach));
   };
 }

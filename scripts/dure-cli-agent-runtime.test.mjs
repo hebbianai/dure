@@ -938,39 +938,28 @@ describe("exact runtime account switch", () => {
   });
 
   // An agent stopped at one group's limit goes on with another model (#4621).
-  const switchModel = async (input, source = {}) => {
+  const switchModel = async (input) => {
     const calls = [];
-    const observed = { ...projection, receipt: { ...projection.receipt,
-      model: "claude-opus", effort: "high", permissionMode: "auto_edit", ...source } };
     const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "terminal"], requestId: "model-1", ...input,
       resolveBackend: async () => ({ profile: { id: "local" } }),
-      requestBackend: async (_profile, request) => {
-        calls.push(request);
-        return { result: request.operation === "agent_runtime.transition" ? receipt : observed };
-      } });
+      requestBackend: async (_profile, request) => { calls.push(request); return { result: receipt }; } });
     return { report, calls };
   };
 
   it.each([
-    [{ model: "gemini-4-neon" }, { model: "gemini-4-neon", effort: "high" }],
-    [{ effort: "low" }, { model: "claude-opus", effort: "low" }],
+    [{ model: "gemini-4-neon" }, { model: "gemini-4-neon" }],
     [{ model: "gemini-4-neon", effort: "low" }, { model: "gemini-4-neon", effort: "low" }],
-  ])("changes only what %j names and keeps the rest of the selection", async (input, selection) => {
+  ])("asks once for exactly what %j names, so a replay sends the same request", async (input, targetLaunchSelection) => {
     const { report, calls } = await switchModel(input);
     expect(report).toMatchObject({ ok: true, requestId: "model-1" });
-    expect(calls.map(({ operation }) => operation)).toEqual(["agent_runtime.projection.inspect", "agent_runtime.transition"]);
-    expect(calls[1].body).toEqual({ schemaVersion: 1, agentId: "agent-1", targetInteractionProfile: "native_cli",
-      targetLaunchSelection: { ...selection, permissionMode: "auto_edit" } });
-  });
-
-  it("changes nothing when the backend doesn't say what the agent runs with", async () => {
-    const { report, calls } = await switchModel({ model: "gemini-4-neon" }, { permissionMode: undefined });
-    expect(report).toMatchObject({ ok: false, error: { code: "runtime_launch_source_unavailable" } });
-    expect(calls).toHaveLength(1);
+    expect(calls.map(({ operation, body }) => [operation, body])).toEqual([["agent_runtime.transition",
+      { schemaVersion: 1, agentId: "agent-1", targetInteractionProfile: "native_cli", targetLaunchSelection }]]);
   });
 
   it.each([
-    { model: "" }, { model: "two words" }, { effort: "" },
+    { model: "" }, { model: "two words" }, { model: "gemini-4-neon", effort: "" },
+    // Alone it would take the model back to the default.
+    { effort: "low" },
     { args: ["get", "agent-1"], model: "gemini-4-neon" },
     { args: ["switch", "agent-1", "chat"], model: "gemini-4-neon", provider: "codex", account: "codex-work",
       credentialGeneration: "gen-1", expectedRevision: 1 },
