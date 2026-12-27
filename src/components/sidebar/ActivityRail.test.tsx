@@ -413,6 +413,17 @@ describe("ActivityRail", () => {
 		}
 	});
 
+	it("names the installed Dure version when only a restart remains", () => {
+		upsertUpdateNotice({
+			sourceRef: "dure.app", revision: "1", importance: "application",
+			appRelease: { version: "0.3.78", installed: true },
+			title: "Card", description: "", impact: "",
+			primaryAction: { label: "Restart", progressLabel: "Restarting", completion: "retain", run: vi.fn() },
+		});
+		render(<ActivityRail onOpenSettings={vi.fn()} />);
+		expect(screen.getByRole("button", { name: "Dure 0.3.78 설치됨" })).toBeTruthy();
+	});
+
 	it("marks a waiting update and opens and closes its card", () => {
 		act(() => {
 			upsertUpdateNotice({

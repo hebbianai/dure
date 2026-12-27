@@ -26,4 +26,5 @@ export const platformEnglishTranslations: Record<string, string> = {
 	"platform.updater.installFailed": "Installation failed: {error}. Try again.",
 	"platform.updater.restartFailed": "The update is installed, but Dure could not restart: {error}. Try restarting again.",
 	"platform.updater.reminder": "Dure {version} is ready",
+	"platform.updater.installed": "Dure {version} is installed",
 };

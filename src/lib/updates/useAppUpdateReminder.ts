@@ -1,9 +1,9 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
-import { resolveText, t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { appUpdateCheckSnapshot, subscribeAppUpdateChecks } from "@/lib/platform/updater";
 import { type AppUpdateReminder, planAppReminder } from "@/lib/updates/appUpdateReminder";
-import { performUpdateNoticeAction, type UpdateNoticeSnapshot } from "@/lib/updates/updateNotice";
+import { appReleaseMessageKey, performUpdateNoticeAction, type UpdateNoticeSnapshot } from "@/lib/updates/updateNotice";
 import { useStore } from "@/store";
 
 // Only the open state belongs to the window. It survives a WebView reload,
@@ -95,6 +95,7 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	if (held || !plan || plan.dueAt === null || !(continuing || plan.due) || !notice || !release) return null;
 	const shown = () => stamp(plan.record, true);
 	const dismiss = () => stamp(plan.record, false);
+	const [before, after] = tAround(appReleaseMessageKey(release), "version");
 	return {
 		silent: continuing && !announcing,
 		observe: continuing ? undefined : (node: HTMLDivElement | null) => {
@@ -106,8 +107,10 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 			observer.observe(node);
 			return () => observer.disconnect();
 		},
-		message: release.readyToRestart ? resolveText(notice.title) : t("platform.updater.reminder", { version: release.version }),
-		label: resolveText(notice.primaryAction.label),
+		before,
+		version: release.version,
+		after,
+		label: t(release.installed ? "platform.updater.restart" : "platform.updater.installRestart"),
 		dismiss,
 		install: () => {
 			dismiss();

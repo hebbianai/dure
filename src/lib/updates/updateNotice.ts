@@ -9,6 +9,15 @@ interface UpdateNoticeAction {
 	run: () => void | Promise<void>;
 }
 
+interface AppRelease {
+	version: string;
+	installed: boolean;
+}
+
+export function appReleaseMessageKey(release: AppRelease) {
+	return release.installed ? "platform.updater.installed" : "platform.updater.reminder";
+}
+
 /** A notice stays up across a language switch, so its copy is DeferredText
  * that the card resolves each time it draws. */
 export interface UpdateNotice {
@@ -21,7 +30,7 @@ export interface UpdateNotice {
 	/** Application releases surface ahead of optional tool maintenance. */
 	importance?: "application" | "maintenance";
 	/** The rail and reminder need the release without parsing card copy or revision. */
-	appRelease?: { version: string; readyToRestart: boolean };
+	appRelease?: AppRelease;
 	progress?: { label: DeferredText; percent?: number };
 	primaryAction: UpdateNoticeAction;
 	/** Stops the running action, while it still can be. */

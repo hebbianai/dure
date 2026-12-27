@@ -17,6 +17,7 @@ import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObserv
 import { checkForAppUpdates } from "@/lib/platform/updater";
 import * as reclaim from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { registerOpenModal } from "@/lib/ui/modalPresence";
+import { withPreparedAppRestart } from "@/lib/workspace/window/appRestart";
 import { RESTART_WOULD_INTERRUPT } from "@/lib/workspace/window/appRestartProtocol";
 import {
 	clearUpdateNotice, closeUpdateCard, openUpdateCard, resetUpdateNotices, updateNoticeSnapshot, upsertUpdateNotice,
@@ -27,13 +28,15 @@ import { DEFAULT_UI_PREFS, useStore } from "@/store";
 const day = 86_400_000;
 vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/window/appRestart")>()),
-	withPreparedAppRestart: async () => { throw new Error(RESTART_WOULD_INTERRUPT); },
+	withPreparedAppRestart: vi.fn(async () => { throw new Error(RESTART_WOULD_INTERRUPT); }),
 }));
 const now = Date.UTC(2026, 11, 27, 23);
 const version = "0.3.77";
 const saved = { version, firstSeenAt: now - day };
 const prefs = () => useStore.getState().uiPrefs.appUpdateReminder;
-const line = () => screen.queryByText(/^Dure .* is ready$/);
+const line = (pattern = /^Dure .* is ready$/) => screen.queryByText((_, element) =>
+	element?.getAttribute("data-slot") === "alert-description" && pattern.test(element.textContent ?? ""),
+);
 const offer = (next = "0.3.78", run = vi.fn()) => {
 	const update = new AppUpdate({ rid: 1, currentVersion: version, version: next });
 	new AppUpdateSession("dure.app", update, run).publish();
@@ -162,7 +165,7 @@ it("keeps the full day after a close across a language remount", () => {
 	fireEvent.click(screen.getByRole("button", { name: "Close" }));
 	setLang("ko");
 	view.rerender(<Toaster key="ko" />);
-	expect(screen.queryByText("Dure 0.3.78 준비됨")).toBeNull();
+	expect(line(/^Dure 0\.3\.78 준비됨$/)).toBeNull();
 	setLang("en");
 	view.rerender(<Toaster key="en" />);
 	expectQuietDay(ended);
@@ -383,13 +386,45 @@ it("keeps telemetry out of the reminder's corner while the window is hidden", ()
 	expect(question()).toBeNull();
 });
 
-it("uses the card's restart words once downloaded", async () => {
+it("gives only the version medium weight and keeps the action at the toast's text size", () => {
+	offer();
+	render(<Toaster />);
+	const number = screen.getByText("0.3.78");
+	expect(number.classList.contains("font-medium")).toBe(true);
+	expect(line()?.textContent).toBe("Dure 0.3.78 is ready");
+	const action = screen.getByRole("button", { name: "Install and restart" });
+	expect(action.classList.contains("text-meta")).toBe(true);
+	expect(action.classList.contains("font-normal")).toBe(true);
+});
+
+it("still offers installation after a download while the card keeps its restart words", async () => {
 	const update = new AppUpdate({ rid: 1, currentVersion: version, version: "0.3.78" });
 	vi.spyOn(update, "download").mockResolvedValue();
 	await new AppUpdateSession("dure.app", update, vi.fn()).advance();
 	render(<Toaster />);
+	expect(line()?.textContent).toBe("Dure 0.3.78 is ready");
+	expect(screen.getByRole("button", { name: "Install and restart" })).toBeTruthy();
+	act(openUpdateCard);
 	expect(screen.getByText("Ready to restart")).toBeTruthy();
 	expect(screen.getByRole("button", { name: "Restart Dure" })).toBeTruthy();
+});
+
+it.each([
+	["en", "Dure 0.3.78 is installed", "Restart Dure"],
+	["ko", "Dure 0.3.78 설치됨", "Dure 다시 시작"],
+] as const)("names the installed release while a restart is pending in %s", async (lang, message, action) => {
+	setLang(lang);
+	const update = new AppUpdate({ rid: 1, currentVersion: version, version: "0.3.78" });
+	vi.spyOn(update, "download").mockResolvedValue();
+	vi.spyOn(update, "install").mockResolvedValue();
+	vi.mocked(withPreparedAppRestart).mockImplementationOnce(async (commit) => {
+		await commit(async () => { throw new Error(RESTART_WOULD_INTERRUPT); });
+	});
+	await new AppUpdateSession("dure.app", update, vi.fn()).advance();
+	expect(update.install).toHaveBeenCalledOnce();
+	render(<Toaster />);
+	expect(line(/^Dure /)?.textContent).toBe(message);
+	expect(screen.getByRole("button", { name: action })).toBeTruthy();
 });
 
 it("leaves provider updates in the mark", () => {

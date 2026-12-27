@@ -1,4 +1,5 @@
 export const platform: Record<string, string> = {
+	"platform.updater.installed": "Dure {version} 已安装",
 	"platform.updater.reminder": "Dure {version} 已就绪",
 	"platform.updater.versionReady": "Dure {version} 已就绪。",
 	"platform.externalOpen.failed": "无法打开链接：{error}",

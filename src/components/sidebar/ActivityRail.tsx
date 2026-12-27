@@ -48,6 +48,7 @@ import {
 import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
 import { cn } from "@/lib/utils";
 import {
+	appReleaseMessageKey,
 	closeUpdateCard,
 	openUpdateCard,
 } from "@/lib/updates/updateNotice";
@@ -244,7 +245,7 @@ export function ActivityRail({
 	const updateLabel = updateCount !== 1
 		? t("sidebar.rail.updatesNeedAction", { count: updateCount })
 		: release
-			? t("platform.updater.reminder", { version: release.version })
+			? t(appReleaseMessageKey(release), { version: release.version })
 			: t("sidebar.rail.updatesNeedAction.one");
 
 	/** Opens a view; on the one already open, folds or unfolds the sidebar. */

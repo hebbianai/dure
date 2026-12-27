@@ -274,12 +274,12 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
                 className="gap-2"
                 dismiss={{ label: t("common.close"), onClick: reminder.dismiss }}
                 action={
-                  <Button size="xs" variant="ghost" onClick={reminder.install}>
+                  <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={reminder.install}>
                     {reminder.label}
                   </Button>
                 }
               >
-                {reminder.message}
+                {reminder.before}<span className="font-medium">{reminder.version}</span>{reminder.after}
               </Alert>
             </CornerNotice>
           )}
