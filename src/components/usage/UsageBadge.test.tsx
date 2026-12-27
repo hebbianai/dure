@@ -852,7 +852,7 @@ describe("UsageBadge", () => {
 		);
 		expect(limitRows).toHaveLength(1);
 		expect(limitRows[0]?.textContent).not.toContain("—");
-		expect(view.getByText(/에 재설정/)).toBeTruthy();
+		expect(view.getByText(/에 초기화/)).toBeTruthy();
 		expect(view.getByText("42%", { exact: false })).toBeTruthy();
 		expect(view.getByText("입력 · 출력 · 캐시 쓰기")).toBeTruthy();
 		expect(view.getByText("24h 총 토큰")).toBeTruthy();
@@ -1146,14 +1146,14 @@ describe("UsageBadge", () => {
 		});
 		expect(activeRow.getAttribute("aria-checked")).toBe("true");
 		expect(activeRow.textContent).toContain("22%");
-		expect(activeRow.textContent).toContain("1시간 30분 후 재설정");
+		expect(activeRow.textContent).toContain("1시간 30분 후 초기화");
 
 		const otherRow = screen.getByRole("menuitemradio", {
 			name: "Claude Code b@example.com",
 		});
 		// Weekly 90% is in the danger band and tighter than 5h 81%.
 		expect(otherRow.textContent).toContain("90%");
-		expect(otherRow.textContent).toContain("12시간 후 재설정");
+		expect(otherRow.textContent).toContain("12시간 후 초기화");
 		expect(
 			screen.getByRole("menuitemradio", { name: "Claude Code 기본" })
 				.textContent,
@@ -1212,7 +1212,7 @@ describe("UsageBadge", () => {
 		expect(modelLimits).toHaveLength(1);
 		expect(modelLimits[0]?.textContent).toContain("주간 · Fable 5.1");
 		expect(modelLimits[0]?.textContent).toContain("100%");
-		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 재설정");
+		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 초기화");
 		expect(
 			view.getByText(t("usage.source.checkedAgo", { ago: "1분" })),
 		).toBeTruthy();
@@ -1407,13 +1407,13 @@ describe("UsageBadge", () => {
 			name: "Codex codex-a",
 		});
 		expect(current.textContent).toContain("22%");
-		expect(current.textContent).toContain("1시간 30분 후 재설정");
+		expect(current.textContent).toContain("1시간 30분 후 초기화");
 		const retained = screen.getByRole("menuitemradio", {
 			name: "Codex codex-b",
 		});
 		// Weekly 90% is in the danger band and tighter than 5h 81%.
 		expect(retained.textContent).toContain("90%");
-		expect(retained.textContent).toContain("12시간 후 재설정");
+		expect(retained.textContent).toContain("12시간 후 초기화");
 	});
 
 	it("'기본' 행의 접근성 이름은 provider로 한정된다", async () => {
