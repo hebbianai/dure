@@ -1,23 +1,16 @@
 /**
- * 설정 → 모바일. Figma `dure-UI` 3326:87446(1/2) · 87594(2/2) · 87746(등록된 기기).
+ * Settings → Phone. Figma `dure-UI` 3326:87446, 87594 and 87746.
  *
- * # 무엇이 사라졌는지, 왜
- *
- * 이 자리에는 전송 계층의 조작반이 있었다 — 허브 켜기/끄기, 알릴 주소 고르기,
- * 릴레이 주소 입력과 등록 상태, 기기 이름 짓기, SSH 원격 로그인 자세와
- * `sshd_config` 처방, 페어링된 컴퓨터의 hmux 갱신. 그중 어느 것도 폰을 연결하려
- * 는 사람이 내려야 할 결정이 아니고, `hub_pairing_offer`가 이미 허브를 켜고
- * 릴레이에 등록될 때까지 기다린 뒤 제안을 돌려준다. 그래서 화면은 세 상태만
- * 남는다: 앱 받기 → 페어링 → 등록된 기기.
- *
- * The first phone starts with installation. Another phone starts there
- * only if the person has servers to choose from.
+ * The pairing offer starts the hub and waits for relay registration, so
+ * the person does not have to configure either to connect their phone.
+ * Installation is for the first phone. Whenever SSH servers are configured,
+ * choosing direct access is a separate step before drawing the code.
  *
  * # The backend hosts the hub
  *
  * The device list comes from the hub the Dure backend hosts; the app hosts
  * none (#1246). A failed read shows the failure instead of the wizard. When
- * phones cannot connect at all, one notice stands in for the three states
+ * phones cannot connect at all, one notice takes the place of the wizard and device list
  * (`PhoneConnectionNotice`). While nothing serves them yet, the page offers
  * nothing and says it is getting the connection ready. `mobilePageBody`
  * decides which.
@@ -37,6 +30,7 @@ import {
 	PairingServers,
 	SentenceWithLink,
 	Step,
+	StepActions,
 	StepCounter,
 } from "@/components/settings/PairingSteps";
 import { ServerPairStep } from "@/components/settings/ServerPairStep";
@@ -328,9 +322,8 @@ export function MobileConnectivityPage({
 	};
 
 	const { sshHosts } = servers;
-	const pairingServers = sshHosts.length > 0 && (
-		<PairingServers hosts={sshHosts} excluded={excluded} onChange={setExcluded} />
-	);
+	const hasServers = sshHosts.length > 0;
+	const steps = hasServers && devices.length === 0 ? 3 : 2;
 	const ids = sshHosts.filter(({ id }) => !excluded.has(id)).map(({ id }) => id);
 	// A pending replacement already captured the old IDs. Only the same
 	// choice can return to its step before the hub has answered.
@@ -342,6 +335,8 @@ export function MobileConnectivityPage({
 		setStage("pair");
 	};
 
+	const start = hasServers ? () => setStage("servers") : beginPairing;
+
 	const removalRows = removals.map((removal) => ({
 		removal,
 		retry: () => hubRemovalRetry(removal.deviceId),
@@ -350,7 +345,7 @@ export function MobileConnectivityPage({
 
 	const body = mobilePageBody({
 		host,
-		stage,
+		stage: stage === "servers" && !hasServers ? undefined : stage,
 		loaded,
 		deviceCount: devices.length,
 		readFailed: readError !== undefined,
@@ -374,7 +369,10 @@ export function MobileConnectivityPage({
 
 	return (
 		<>
-			<PageTitle title={t("settings.nav.phone")} desc={t("settings.mobile.subtitle")}>
+			<PageTitle
+				title={t("settings.nav.phone")}
+				desc={hasServers ? undefined : t("settings.mobile.subtitle")}
+			>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
 				{body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
 					<ConnectionOffNote route={host.route} />
@@ -407,24 +405,36 @@ export function MobileConnectivityPage({
 			) : body === "devices" ? (
 				<DeviceList
 					devices={devices}
-					adding={busy && sshHosts.length === 0}
-					onAdd={sshHosts.length ? () => setStage("install") : beginPairing}
+					adding={busy && !hasServers}
+					onAdd={start}
 					onRevoke={revoke}
 					revoking={revoking}
 				/>
 			) : body === "install" ? (
-				<InstallStep
-					onContinue={beginPairing}
-					busy={busy}
-					onBack={devices.length ? () => {
-						setExcluded(new Set());
-						setStage(undefined);
-					} : undefined}
-				>
-					{pairingServers}
-				</InstallStep>
+				<>
+					<InstallStep total={steps} />
+					<StepActions onContinue={start} busy={busy && !hasServers} />
+				</>
+			) : body === "servers" ? (
+				<>
+					<PairingServers
+						total={steps}
+						hosts={sshHosts}
+						excluded={excluded}
+						onChange={setExcluded}
+					/>
+					<StepActions
+						onContinue={beginPairing}
+						busy={busy}
+						onBack={() => {
+							if (devices.length) setExcluded(new Set());
+							setStage(undefined);
+						}}
+					/>
+				</>
 			) : (
 				<PairStep
+					total={steps}
 					offer={offer}
 					error={offerError}
 					missing={missing}
@@ -438,7 +448,7 @@ export function MobileConnectivityPage({
 						setOlderApp(older);
 						void mintOffer(true);
 					}}
-					onBack={() => setStage(devices.length && !sshHosts.length ? undefined : "install")}
+					onBack={() => setStage(hasServers ? "servers" : undefined)}
 					onDone={async () => {
 						if (!(await load())) return;
 						// The user finishes after confirming the connection on the phone.
@@ -449,11 +459,12 @@ export function MobileConnectivityPage({
 					}}
 				/>
 			)}
-			<StillBeingRemoved rows={removalRows} />
+			{body !== "servers" && <StillBeingRemoved rows={removalRows} />}
 			{/* Whatever this computer's own list says: a phone on a server doesn't
 			    depend on it, also while nothing serves this computer's phones. */}
 			{SERVER_PHONES_SINCE !== undefined &&
 				body !== "pair" &&
+				body !== "servers" &&
 				body !== "loading" && (
 				<ServerPhones
 					servers={servers}
@@ -540,18 +551,8 @@ function ConnectionOffNote({ route }: { route: string }) {
 	return <p className="text-sm text-muted-foreground">{t("settings.mobile.connectionOff")}</p>;
 }
 
-/** 1/2 — 앱 받기. QR은 고른 플랫폼의 설치 페이지를 나른다. */
-function InstallStep({
-	onContinue,
-	busy,
-	onBack,
-	children,
-}: {
-	onContinue: () => void;
-	busy: boolean;
-	onBack?: () => void;
-	children: React.ReactNode;
-}) {
+/** The install QR links to the selected platform's store. */
+function InstallStep({ total }: { total: number }) {
 	const [platform, setPlatform] = useState<MobilePlatform>("ios");
 	const [matrix, setMatrix] = useState<QrMatrix | undefined>();
 	const { status: copyStatus, copy } = useCopyFeedback({
@@ -579,8 +580,8 @@ function InstallStep({
 
 	return (
 		<>
-			<div className={cn("flex flex-col gap-2.5", children ? "pt-2" : "pt-6")}>
-				<StepCounter index={1} total={2} />
+			<div className="flex flex-col gap-2.5 pt-6">
+				<StepCounter index={1} total={total} />
 				<h3 className="text-xl leading-[26px] font-semibold text-foreground">
 					{t("settings.mobile.install.heading")}
 				</h3>
@@ -619,26 +620,13 @@ function InstallStep({
 				</ol>
 				<QrPanel matrix={matrix} label={t("settings.mobile.install.qrAlt")} />
 			</div>
-			{children}
-			<div className={cn("mt-auto flex flex-wrap justify-end gap-y-2", !children && "pt-8")}>
-				{onBack && (
-					<Button variant="ghost" size="lg" className="mr-auto" onClick={onBack}>
-						<ArrowRight data-icon="inline-start" className="rotate-180" />
-						{t("common.back")}
-					</Button>
-				)}
-				{busy && <span role="status" className="self-center px-3 text-sm">{t("settings.mobile.qr.building")}</span>}
-				<Button size="lg" className="h-10 px-8" disabled={busy} aria-busy={busy} onClick={onContinue}>
-					{onBack ? t("settings.mobile.pair.continue") : t("settings.mobile.install.pairCta")}
-					<ArrowRight data-icon="inline-end" />
-				</Button>
-			</div>
 		</>
 	);
 }
 
-/** 2/2 — 페어링 코드. 제안은 페이지가 들고, 이 단계는 그것을 그린다. */
+/** The page owns the offer. This last step displays it. */
 function PairStep({
+	total,
 	offer,
 	error,
 	missing,
@@ -650,6 +638,7 @@ function PairStep({
 	onBack,
 	onDone,
 }: {
+	total: number;
 	offer: Offer | undefined;
 	error: string | undefined;
 	missing: boolean;
@@ -706,7 +695,7 @@ function PairStep({
 	return (
 		<>
 			<div className="flex flex-col gap-2.5 pt-6">
-				<StepCounter index={2} total={2} />
+				<StepCounter index={total} total={total} />
 				<h3 className="text-xl leading-[26px] font-semibold text-foreground">
 					{t("settings.mobile.pair.heading")}
 				</h3>

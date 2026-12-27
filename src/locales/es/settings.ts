@@ -375,6 +375,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.heading": "Emparejar con este ordenador",
 	"settings.mobile.pair.servers": "Elige a qué servidores podrá conectarse directamente el teléfono, incluso con este ordenador apagado. El teléfono tendrá su propia clave SSH en cada uno.",
 	"settings.mobile.pair.updateRuntime": "Para conectar el teléfono directamente a los servidores, actualiza el entorno de ejecución de Dure en Configuración → Almacenamiento y actualizaciones en este ordenador.",
+	"settings.mobile.pair.allServers": "Todos los servidores ({count})",
 	"settings.mobile.pair.continue": "Continuar",
 	"settings.mobile.pair.serversChanged": "La lista de servidores ha cambiado. Vuelve atrás y elige de nuevo.",
 	"settings.mobile.pair.failed": "No se ha podido obtener un código de emparejamiento. Inténtalo de nuevo.",

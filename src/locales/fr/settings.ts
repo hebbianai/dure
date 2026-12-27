@@ -375,6 +375,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.heading": "Appairer à cet ordinateur",
 	"settings.mobile.pair.servers": "Choisissez les serveurs auxquels votre téléphone pourra se connecter directement, même si cet ordinateur est éteint. Il aura sa propre clé SSH sur chacun d’eux.",
 	"settings.mobile.pair.updateRuntime": "Pour connecter votre téléphone directement aux serveurs, mettez à jour l’environnement d’exécution de Dure sur cet ordinateur dans Paramètres → Stockage et mises à jour.",
+	"settings.mobile.pair.allServers": "Tous les serveurs ({count})",
 	"settings.mobile.pair.continue": "Continuer",
 	"settings.mobile.pair.serversChanged": "La liste des serveurs a changé. Revenez en arrière et faites à nouveau votre choix.",
 	"settings.mobile.pair.failed": "Impossible d’obtenir un code d’appairage. Réessayez.",

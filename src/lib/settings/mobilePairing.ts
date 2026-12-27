@@ -172,7 +172,7 @@ export function splitAroundPlaceholder(
 }
 
 /** A step of the pairing wizard the person opened themselves. */
-export type MobileStage = "install" | "pair";
+export type MobileStage = "install" | "servers" | "pair";
 
 /**
  * What the page body draws.

@@ -144,7 +144,7 @@ describe("mobilePageBody", () => {
 	const backend: HubHostState = { route: "backend", notice: null };
 
 	it("offers nothing but the waiting line while nothing serves the phones", () => {
-		for (const stage of [undefined, "install", "pair"] as const) {
+		for (const stage of [undefined, "install", "servers", "pair"] as const) {
 			for (const readFailed of [false, true]) {
 				expect(
 					mobilePageBody({ ...read, host: WAITING_HOST, stage, readFailed, deviceCount: 2 }),
@@ -171,7 +171,7 @@ describe("mobilePageBody", () => {
 		{ route: "backend", notice: { cause: "lock_failed", file: "/l", reason: "denied" } },
 		{ route: "backend", notice: { cause: "mutes_unreadable", reason: "busy" } },
 	] as const)("shows only the $notice.cause notice, even over an open pairing step", (host) => {
-		for (const stage of [undefined, "install", "pair"] as const) {
+		for (const stage of [undefined, "install", "servers", "pair"] as const) {
 			expect(mobilePageBody({ ...read, host, stage, deviceCount: 3 })).toBe("notice");
 		}
 	});
