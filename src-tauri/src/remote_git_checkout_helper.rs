@@ -1,5 +1,5 @@
 use crate::host_tools::{HostTool, HostTools};
-use dure_session_runtime::host_command::{HELPER_NAME, HELPER_OPERATIONS, HELPER_PROTOCOL};
+use dure_session_runtime::host_command::{HELPER_OPERATIONS, HELPER_PROTOCOL};
 use serde::Deserialize;
 
 const MAX_CAPABILITIES_BYTES: usize = 4 * 1024;
@@ -113,9 +113,10 @@ fn earlier(opts: &crate::ssh::SshOptions) -> Option<String> {
         "ls -1t \"$HOME/.local/share/dure/remote-tools/dure-git-checkout-helper\"",
     )
     .ok()?;
-    digests(&listing.stdout)
+    let found = digests(&listing.stdout)
         .take(MAX_EARLIER_HELPERS)
-        .find_map(|digest| installed(opts, digest))
+        .find_map(|digest| installed(opts, digest));
+    found
 }
 
 /// The names that are digests; they become part of a shell line.
