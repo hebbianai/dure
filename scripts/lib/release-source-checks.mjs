@@ -76,11 +76,13 @@ export function releaseSourceChecks({ gh, api, git, run, repository }) {
     ...evidence,
     contains,
     // A draft can be built from any source, and takes a version either way. What
-    // people get comes from main, and never lacks what the newest published
-    // release brought them.
-    requirePublishableSource(tag, sourceSha) {
+    // people get comes from main, also when somebody made the release public by
+    // hand and a feed is about to offer it. A draft never lacks what the newest
+    // published release brought them; a public one may be older than that.
+    requirePublishableSource(tag, sourceSha, { draft }) {
       assert(contains("main", sourceSha),
-        `release_source_outside_main: ${tag} was built from ${sourceSha}, which is not in main's history; it stays a draft`);
+        `release_source_outside_main: ${tag} was built from ${sourceSha}, which is not in main's history; only a release of main reaches people`);
+      if (!draft) return;
       const [newest] = releaseTagsNewestFirst(
         listReleases(api).filter((entry) => entry.draft === false).map((entry) => ({ ref: `refs/tags/${entry.tag_name}` })),
       );

@@ -13,7 +13,7 @@ Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한�
 에이전트가 에이전트를 관리하고, 당신은 리드와 이야기합니다.<br>
 폰에서든 데스크톱에서든, 이 컴퓨터와 서버의 에이전트에게.
 
-**[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [에이전트 안내 문서](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux 베타 · iPhone 앱 · 평소 쓰던 코딩 에이전트 CLI와 계정 그대로</sub>
 
@@ -110,6 +110,14 @@ Dure는 무료이고 Apache-2.0 오픈소스입니다. 이미 설치한 코딩 �
 설치된 코딩 에이전트 CLI와 기존 프로바이더 계정을 그대로 사용하세요. 모델 이용권, 구독, 사용 요금은 각 프로바이더에서 관리합니다.
 
 Claude Code, Codex, OpenCode, Pi, Antigravity는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
+
+## 쓰던 에이전트에게 물어보세요
+
+지금 쓰는 Claude Code, Codex, Gemini CLI에 붙여넣어 보세요. 짧은 [안내 문서](https://www.dureai.dev/start.md)를 읽고 내 작업 방식에 맞는지 먼저 알려 줍니다.
+
+```text
+https://www.dureai.dev/start.md 를 읽고 Dure가 무엇인지, 내 작업 방식에 도움이 될지 한국어로 알려줘. 설치하거나 설정을 바꾸기 전에는 꼭 먼저 물어봐.
+```
 
 ## 설치와 플랫폼별 지원 현황
 

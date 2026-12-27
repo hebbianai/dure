@@ -46,6 +46,35 @@ function useConversationWait(profile: string | undefined, onAgain?: () => void) 
 	};
 }
 
+/** Missing from the recent page does not mean this agent has never written.
+ * Each new page rejoins Work's rows. Finding a match unmounts this reader. */
+export function useFindWorkConversation(profile: string, agentId: string) {
+	const list = directConversations();
+	// A new status or another host's messages need not render a running
+	// session again. Only a known incomplete list needs this wait.
+	const source = useSyncExternalStore(list.subscribe, () =>
+		list.getState().sources.find((each) => each.profile === profile && each.next),
+	);
+	const workspace = source && list.workspaceOf(profile);
+	const [absent, setAbsent] = useState<{ workspace: typeof workspace; agentId: string }>();
+	const [tries, retry] = useState(0);
+	const first = absent?.agentId === agentId && absent.workspace === workspace;
+	const cursor = source?.state === "ready" && !first ? source.next : undefined;
+	useEffect(() => {
+		if (!cursor) return;
+		if (!workspace?.directWith) {
+			void list.more(profile);
+			return;
+		}
+		let selected = true;
+		void list.findWith(profile, agentId)?.then((missing) => {
+			if (selected && missing) setAbsent({ workspace, agentId });
+		});
+		return () => { selected = false; };
+	}, [list, profile, agentId, workspace, cursor, tries]);
+	return source && !first ? () => retry((count) => count + 1) : undefined;
+}
+
 /** In place of a conversation that is not read (#2651): that it is being
  * read, and, once that will not end by itself, why in plain words with the
  * way to try again. "Reading…" never stays. */
