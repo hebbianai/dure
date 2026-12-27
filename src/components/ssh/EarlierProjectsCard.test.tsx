@@ -264,8 +264,8 @@ it.each(["{", "7", "null"])("asks about nothing where its list reads %s", async 
 	const view = render(<Corner />);
 	await settled();
 	view.unmount();
-	expect(window.localStorage).toHaveLength(1);
-	const key = window.localStorage.key(0) as string;
+	const key = "dure-projects-from-before-server-trust-v1";
+	expect(JSON.parse(window.localStorage.getItem(key) ?? "")).toContain("box-cedar");
 	window.localStorage.setItem(key, entry);
 	render(<Corner />);
 	await connect(SERVER);
