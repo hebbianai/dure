@@ -7,7 +7,7 @@ use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
-use dure_team::host::{Answer, Command, Query, Refusal};
+use dure_team::host::{Answer, Command, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
@@ -25,12 +25,17 @@ tokio::task_local! {
     pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
 }
 
+/// How long an answer waits to learn its question's project.
+const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
 ///
 /// It names each form this backend keeps, so an agent need not find them in the
-/// guide (#4479). The block a response ends with is read by [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says the same.
+/// guide (#4479). The block a response ends with is read by
+/// [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says
+/// the same.
 pub(super) fn how_to_answer(auto_reply: bool) -> String {
     let (delivery, choice, instead) = if auto_reply {
         (
@@ -614,7 +619,10 @@ pub(crate) async fn conclude(
         let mut question = asking.question.clone();
         // As for `dure notify`, only this backend names the project.
         if let Some(sender) = super::notices::resolve(state, &claim).await {
-            question.project = super::notices::project_of(state, &sender).await;
+            // A disk that does not answer holds no answer back.
+            let project = super::notices::project_of(state, &sender);
+            let project = tokio::time::timeout(PROJECT_WITHIN, project).await;
+            question.project = project.ok().flatten();
         }
         said = (asking.body(MAX_BODY_BYTES), Some(question));
     }
@@ -631,7 +639,7 @@ pub(crate) async fn conclude(
         .await?;
     // A question the host does not take, such as one with a single choice,
     // is no reason to lose the answer: it goes as it was written.
-    if said.1.is_some() && matches!(posted, Decided::Refused(Refusal::InvalidAsk(_))) {
+    if said.1.is_some() && !matches!(posted, Decided::Done(_)) {
         said = (whole, None);
         posted = opened
             .answer_turn(home, agent_ref, received_at, said.clone(), client_id, next)

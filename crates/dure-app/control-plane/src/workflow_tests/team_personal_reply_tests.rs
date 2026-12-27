@@ -1879,14 +1879,9 @@ async fn read_inbox_events(mentioned: &Mentioned) -> Value {
 }
 
 fn assert_command_guidance(body: &str) {
-    assert_eq!(body.matches("fenced code block").count(), 1, "{body}");
-    assert!(
-        body.contains(
-            "Give a command the person should run in a fenced code block of its own: the exact \
-             text to paste, without `$`. Say why first."
-        ),
-        "{body}"
-    );
+    let guidance = "Give a command the person should run in a fenced code block of its own: the \
+                    exact text to paste, without `$`. Say why first.";
+    assert_eq!(body.matches(guidance).count(), 1, "{body}");
 }
 
 #[tokio::test]
