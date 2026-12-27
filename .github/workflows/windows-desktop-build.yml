@@ -1,7 +1,8 @@
 name: Windows desktop build
 
-# Builds the unsigned Windows x64 installer of one commit, then installs it on
-# another Windows machine as a person does, uses it and uninstalls it.
+# Builds the unsigned Windows x64 installer of one commit. On two other Windows
+# machines it is then installed as a person does, used and uninstalled, and the last
+# nightly build is updated to it.
 # windows-desktop.yml calls it every night and for pull requests, and
 # windows-release.yml for a finished release. The caller's run holds the inputs that
 # Windows can't build, as the artifact windows-desktop-supply-<run>.
@@ -180,10 +181,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        # Also of a night that failed after it built: when a night's own updater is
+        # broken, the first night after the fix must be able to start from a newer one.
         run: |
-          night=$(gh run list --workflow windows-desktop.yml --branch main --event schedule --status success \
-            --limit 1 --json databaseId --jq '.[].databaseId')
-          gh run download "${night:?no nightly build passed}" --name "windows-x64-installer-$night" --dir "$RUNNER_TEMP/kept-installer"
+          for night in $(gh run list --workflow windows-desktop.yml --branch main --event schedule --status completed \
+            --limit 14 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$night" --name "windows-x64-installer-$night" --dir "$RUNNER_TEMP/kept-installer"; then
+              echo "Updates from the installer of run $night."
+              exit 0
+            fi
+          done
+          echo "::error::No nightly run of the last 14 days keeps an installer to update from."
+          exit 1
       - name: Update the app through its own updater
         # The feed is this machine's own; the public one is never read.
         timeout-minutes: 15

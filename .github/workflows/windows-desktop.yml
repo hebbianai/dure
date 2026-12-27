@@ -210,5 +210,5 @@ jobs:
       body: >-
         The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ github.sha }} did not finish. It builds the Windows installer, starts the installed app and a terminal
-        in it, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
-        requests run it only with the label "ci: macos", so any change since the last good night can be the cause.
+        in it, updates the last kept nightly build to it through that build's own updater, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
+        requests run it only with the label "ci: macos", so any change since the last good night can be the cause; when only the update fails, also one in the kept build.

@@ -231,7 +231,8 @@ behind but the person's data.
 last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
 installs the last nightly build and updates it to the new one from the app, with
 a terminal open. It answers the update feed's address on its own machine and never
-reads the public feed. The workflow is not part of
+reads the public feed. The kept build's own updater does the work, so a change
+that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a

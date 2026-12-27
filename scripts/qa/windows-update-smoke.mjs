@@ -15,6 +15,7 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { RELEASE_FEEDS } from "../lib/release-feed.mjs";
+import { compareVersions } from "../lib/release-version.mjs";
 import {
   appProgram,
   attach,
@@ -35,6 +36,10 @@ import {
 
 const kept = installerIn(process.argv[2]);
 const next = installerIn(process.argv[3]);
+if (compareVersions(next.version, kept.version) < 0) {
+  console.log(`Dure ${next.version} is older than the kept ${kept.version}, so this is no update. Nothing is tested.`);
+  process.exit(0);
+}
 const feed = new URL(RELEASE_FEEDS.beta.url);
 const PACKAGE = "/next-setup.exe";
 const OLD_RUNTIME = "installed before the update";
@@ -97,7 +102,7 @@ const appProcess = () => /^dure\.exe \((\d+)\)$/m.exec(runningPrograms().join("\
 
 /** Opens the update card from the side rail's mark and presses its button until the app is gone. One press does it;
  * the app asks for a second when it would interrupt the person. */
-async function update({ page }) {
+async function update({ page }, publicKey) {
   const before = appProcess();
   const button = page.getByRole("button", { name: /^(Install and restart|Restart Dure)$/ });
   // The app looks for an update 30 seconds after it started.
@@ -113,6 +118,8 @@ async function update({ page }) {
     120,
   );
   expect(installedVersion() === next.version, `Windows lists Dure ${installedVersion()}, not ${next.version}`);
+  // Only the installed copy of the kept build holds this run's key.
+  expect(!fs.readFileSync(appProgram).includes(publicKey), "The update kept the old app");
   expect(!fs.readFileSync(hostProgram).includes(OLD_RUNTIME), "The update kept the old terminal runtime");
 }
 
@@ -130,7 +137,7 @@ try {
     await eventually("the command's output shows", async () => (await app.screen()).includes("before-on-Windows_NT"));
   });
   const [host] = terminalHosts();
-  await step(`Updated to Dure ${next.version} from the app`, () => update(app));
+  await step(`Updated to Dure ${next.version} from the app`, () => update(app, publicKey));
   expect(server.fetched.includes(PACKAGE), "The app did not fetch the installer from the local feed");
   expect(terminalHosts().join() === host, "The update ended the open terminal");
   app = await step("The new version shows its window", () => attach(appProcess()));
