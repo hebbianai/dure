@@ -334,6 +334,10 @@ const base = qaChatSessionView({
 			: hasTranscript
 				? [...talk, ...SCENES[scene]]
 				: [...talk, exit],
+	...(cloud &&
+		!followup && {
+			latestFailure: { itemId: SCENES[scene][3].item.itemId, createdAtMs: 7, reason: cloud.reason, userInput: UNREAD },
+		}),
 });
 if ((cloud || cloudResult || cloudPush || cloudQuestion) && base.page) {
 	base.page.binding.providerId = "codex";
@@ -356,6 +360,11 @@ function EndedChat() {
 		>
 			<AgentChatSurface
 				typography={typography}
+				recovery={
+					cloud?.code === "cloud_sign_in"
+						? { signIn: { label: t("agents.chat.recovery.signIn"), run: () => {} } }
+						: undefined
+				}
 				session={{
 					...base,
 					...(refused && { inputRefusedFor: base.page?.binding.runtime }),
@@ -411,6 +420,16 @@ createRoot(document.getElementById("root")!).render(
 	</TooltipProvider>,
 );
 
+if (variants.includes("later")) {
+	const timer = setInterval(() => {
+		const later = [...document.querySelectorAll("button")].find(
+			({ textContent }) => textContent === t("agents.chat.cloudQuestion.notNow"),
+		);
+		if (!later) return;
+		clearInterval(timer);
+		later.click();
+	}, 100);
+}
 if (scene === "starting" || scene === "refused" || followup) {
 	const timer = setInterval(() => {
 		const send = document.querySelector<HTMLButtonElement>(

@@ -1,5 +1,5 @@
-import { Copy, Info } from "lucide-react";
-import { memo, type ReactNode, useMemo } from "react";
+import { Cloud, Copy, Info } from "lucide-react";
+import { createContext, memo, type ReactNode, useContext, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -72,6 +72,8 @@ import {
 	readCloudPushRequest,
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
+import { useCloudStep } from "@/lib/agents/chat/cloudStep";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import {
 	type PlanStepState,
@@ -449,6 +451,10 @@ const TRANSCRIPT_GAP = {
 	turn: "pb-chat-turn",
 } as const;
 
+/** Whose missing cloud step the conversation asks for (`useCloudStepOwner`). None
+ * on a surface that can't ask. */
+export const ChatCloudStepOwner = createContext<string | null>(null);
+
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
 // canceled outcome; success is never announced. A failure leads with Dure's
@@ -470,6 +476,10 @@ function TurnFooter({
 	const move = useChatRecoveryMove(
 		turn.state === "failed" ? turn.failure?.itemId : undefined,
 	);
+	const step = useCloudStep(
+		useContext(ChatCloudStepOwner),
+		actionable && turn.state === "failed" ? turn.failure?.asks : undefined,
+	);
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say.
 	const outcome =
@@ -483,6 +493,33 @@ function TurnFooter({
 	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
 	const failure = turn.state === "failed" ? turn.failure : undefined;
+	if (step && failure?.asks) {
+		return (
+			<div
+				data-agent-turn-footer
+				className="flex items-start gap-1.5 text-[0.92em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5"
+			>
+				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0 text-status-warn" />
+				<div className="min-w-0">
+					<span data-selectable className="break-words text-pretty">
+						{t(failure.asks)}
+					</span>
+					<ChatTurnFailureActions failure={failure}>
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							wrap
+							className={CHAT_QUIET_ACTION}
+							onClick={step.notNow}
+						>
+							{t("agents.chat.cloudQuestion.notNow")}
+						</Button>
+					</ChatTurnFailureActions>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			data-agent-turn-footer

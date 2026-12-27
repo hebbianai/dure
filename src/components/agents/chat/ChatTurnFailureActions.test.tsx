@@ -14,9 +14,16 @@ import { useStore } from "@/store";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
+import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	checkForAppUpdatesInSettings: vi.fn(),
+	openExternalUrl: vi.fn(async () => {}),
+}));
+
+vi.mock("@/lib/platform/externalOpen", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/externalOpen")>()),
+	openExternalUrl: mocks.openExternalUrl,
 }));
 
 vi.mock("@/lib/platform/updater", async (importOriginal) => ({
@@ -613,6 +620,96 @@ describe("a failed turn's actions", () => {
 		// The model picker's own update check: Settings > General reports it.
 		fireEvent.click(button(t("settings.general.appUpdates.check"))!);
 		expect(mocks.checkForAppUpdatesInSettings).toHaveBeenCalledOnce();
+	});
+
+	describe("of a cloud start that waits for a step of the person's", () => {
+		const cloudSession = (code: string, reason: TurnFailureReason, message: string) => {
+			const rows = failedTurns({ reason, words: message });
+			const error = rows[rows.length - 2]!.item;
+			error.body = { type: "error", code, message };
+			return failedSession(rows);
+		};
+		const environment = () =>
+			cloudSession("cloud_environment_unavailable", "provider_error", "Fallback");
+		const offered = () =>
+			[...document.querySelectorAll("[data-turn-failure-actions] button")].map(
+				(action) => action.textContent,
+			);
+
+		beforeEach(() => {
+			localStorage.clear();
+			useStore.setState({ agents: [] });
+		});
+
+		it("ask for the environment, open its page and send the task again", () => {
+			const value = environment();
+			render(<AgentChatSurface session={value} />);
+			expect(screen.getByText(t("agents.chat.cloudStep.environment"))).toBeTruthy();
+			expect(screen.queryByText(t("agents.chat.turnFailure.providerError"))).toBeNull();
+			expect(offered()).toEqual([
+				t("agents.chat.cloudStep.setUp"),
+				t("common.retry"),
+				t("agents.chat.cloudQuestion.notNow"),
+			]);
+			fireEvent.click(button(t("agents.chat.cloudStep.setUp"))!);
+			expect(mocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith(
+				"https://chatgpt.com/cloud-environments/new",
+			);
+			expect(value.resendFailedTurn).not.toHaveBeenCalled();
+			fireEvent.click(button(t("common.retry"))!);
+			expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+		});
+
+		it("ask for the sign-in with the surface's own way to it", () => {
+			const recovery = recoveryHandlers();
+			render(
+				<AgentChatSurface
+					session={cloudSession("cloud_sign_in", "authentication_failed", "Fallback")}
+					recovery={recovery}
+				/>,
+			);
+			expect(screen.getByText(t("agents.chat.cloudStep.signIn"))).toBeTruthy();
+			expect(offered()).toEqual([
+				recovery.signIn!.label,
+				t("common.retry"),
+				t("agents.chat.cloudQuestion.notNow"),
+			]);
+		});
+
+		it("leave the plain line and its buttons for a day after Not now, for that account and project", () => {
+			vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
+			try {
+				const agent = { id: "agent-1", provider: "codex", projectId: "project-1" } as Agent;
+				const other = { ...agent, id: "agent-2" };
+				const elsewhere = { ...agent, id: "agent-3", projectId: "project-2" };
+				useStore.setState({ agents: [agent, other, elsewhere] });
+				const show = ({ id }: Agent) => {
+					cleanup();
+					const value = environment();
+					render(
+						<AgentChatSurface
+							session={{ ...value, draftIdentity: { ...value.draftIdentity, agentId: id } }}
+						/>,
+					);
+				};
+				const asks = () => screen.queryByText(t("agents.chat.cloudStep.environment")) !== null;
+				show(agent);
+				expect(asks()).toBe(true);
+				fireEvent.click(button(t("agents.chat.cloudQuestion.notNow"))!);
+				expect(asks()).toBe(false);
+				expect(screen.getByText(t("agents.chat.turnFailure.providerError"))).toBeTruthy();
+				expect(offered()).toEqual([t("agents.chat.cloudStep.setUp"), t("common.retry")]);
+				show(other);
+				expect(asks()).toBe(false);
+				show(elsewhere);
+				expect(asks()).toBe(true);
+				vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+				show(other);
+				expect(asks()).toBe(true);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
 	});
 
 	it("offer no model where the surface does not own the Agent's launch selection", () => {
