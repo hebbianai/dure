@@ -12,6 +12,11 @@ const restingTerminal = {
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
 };
 
+const agentUpdate = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["large-update-en", "large-update-ko"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -125,6 +130,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...restingTerminal,
     viewport: { width: 440, height: 760 },
     about: "The same resting terminal in a narrow Work window",
+  },
+  "agent-update-1100": {
+    ...agentUpdate,
+    viewport: { width: 1100, height: 760 },
+    about: "A working terminal agent's update offer in its large window in English and Korean",
+  },
+  "agent-update-720": {
+    ...agentUpdate,
+    viewport: { width: 720, height: 760 },
+    about: "The same large-window update offer at 720px",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",

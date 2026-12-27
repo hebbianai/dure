@@ -39,6 +39,7 @@ import {
 	agentSessionWindowCommandRefusal,
 } from "./agentSessionWindowCommandRefusal";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
+import type { AgentSessionRehostResult } from "./agentSessionWindowRehost";
 import {
 	type AgentSessionPaneChannelStep,
 	agentSessionPaneChannelStep,
@@ -152,6 +153,7 @@ export type AgentSessionWindowCommandResult =
 	| AgentSessionProjectMoveResult
 	| AgentSessionLaunchSelectionResult
 	| AgentSessionChatPaneResult
+	| AgentSessionRehostResult
 	| { kind: "drafted" }
 	| AgentChatDraftMoveReceipt
 	| AgentChatPaneMoveResult;
@@ -809,6 +811,7 @@ function commandExecution(
 			return { ...target, ...agentSessionProjectMoveStep(payload) };
 		case "launch_selection":
 		case "chat_pane":
+		case "agent_rehost":
 			return {
 				...target,
 				...agentSessionPaneChannelStep(payload),

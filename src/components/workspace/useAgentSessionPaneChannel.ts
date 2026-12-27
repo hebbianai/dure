@@ -35,12 +35,13 @@ export function useAgentSessionPanePublication<Surface>(
 }
 
 /** Large window side: the presentation the source pane publishes, followed
- * for as long as this mirror is current; null until one arrives. Followed
+ * for as long as this mirror is current. Undefined until the first answer,
+ * null when the source explicitly publishes nothing. Followed
  * from a layout effect, so one this window already holds is in the first
  * paint: a view that offers something else without it doesn't flash that. */
 export function useAgentSessionPaneMirror<Presentation, Command, Outcome>(
 	mirror: AgentSessionPaneChannelMirror<Presentation, Command, Outcome> | undefined,
-): Presentation | null {
+): Presentation | null | undefined {
 	const [followed, setFollowed] = useState<{
 		mirror: typeof mirror;
 		presentation: Presentation | null;
@@ -50,5 +51,7 @@ export function useAgentSessionPaneMirror<Presentation, Command, Outcome>(
 			mirror?.watch((presentation) => setFollowed({ mirror, presentation })),
 		[mirror],
 	);
-	return followed && followed.mirror === mirror ? followed.presentation : null;
+	return followed && followed.mirror === mirror
+		? followed.presentation
+		: undefined;
 }

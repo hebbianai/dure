@@ -25,6 +25,7 @@ import type {
 } from "./agentSessionWindowCommand";
 import { executeAgentSessionChatPaneStep } from "./agentSessionWindowChatPane";
 import { executeAgentSessionLaunchSelectionStep } from "./agentSessionWindowLaunchSelection";
+import { agentSessionRehost } from "./agentSessionWindowRehost";
 import { activateLargeViewSourcePane } from "./largeViewSourcePane";
 import { revalidateMountedPaneWindow } from "./mountedPaneWindow";
 
@@ -86,6 +87,8 @@ function sourceAgentMismatch(
 			return "launch selection command source Agent mismatch";
 		case "chat_pane":
 			return "chat pane command source Agent mismatch";
+		case "agent_rehost":
+			return "agent update command source Agent mismatch";
 		default:
 			return "credential command source Agent mismatch";
 	}
@@ -247,21 +250,19 @@ export async function executeAgentSessionWindowCommand(
 		return projectMove.executeHeldAgentProjectMoveStep(command);
 	}
 
-	if (command.action === "launch_selection") {
-		// The source pane's own launch pills: the large window watches the
-		// presentation it publishes and runs pill commands on its handlers.
-		// Unwatching only forgets the sender, also after the pane moved on.
+	if (
+		command.action === "launch_selection" ||
+		command.action === "chat_pane" ||
+		command.action === "agent_rehost"
+	) {
+		// Only the pane's current agent can be watched or changed. Unwatch
+		// still releases the sender after the pane has closed or moved on.
 		if (command.step !== "unwatch")
 			requireSourceAgent(command, presentationRuntime);
-		return executeAgentSessionLaunchSelectionStep(command);
-	}
-
-	if (command.action === "chat_pane") {
-		// The source Chat pane's own toolbar, recovery and new-conversation
-		// handlers: the large window watches the presentation the pane
-		// publishes and runs every command on that pane.
-		if (command.step !== "unwatch")
-			requireSourceAgent(command, presentationRuntime);
+		if (command.action === "agent_rehost")
+			return agentSessionRehost.execute(command);
+		if (command.action === "launch_selection")
+			return executeAgentSessionLaunchSelectionStep(command);
 		return executeAgentSessionChatPaneStep(command);
 	}
 

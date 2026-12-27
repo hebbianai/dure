@@ -24,7 +24,7 @@ import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelect
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
+import type { AgentRehostSurface } from "@/lib/workspace/window/agentSessionWindowRehost";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -55,7 +55,7 @@ export function NativeAgentChatComposer({
 	state,
 	chat,
 	notices,
-	paneId,
+	rehost,
 	launchSelection,
 	onContinueInTerminal,
 	placeholder,
@@ -69,9 +69,8 @@ export function NativeAgentChatComposer({
 	/** What the conversation above has to say, shown before the composer's
 	 * own notices. */
 	notices?: ReactNode;
-	/** The pane that presents this agent in this window, through which the
-	 * composer can rehost it; absent where it has none. */
-	paneId?: string;
+	/** The source pane's update strip, where it can be reached. */
+	rehost?: AgentRehostSurface;
 	/** The launch selection of the pane that owns the agent's runtime, which
 	 * runs its commands; absent where none is offered. The view gives way to
 	 * the terminal while a runtime transition it knows of runs, so the pills
@@ -132,13 +131,9 @@ export function NativeAgentChatComposer({
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),
 	});
-	const updateAgentId = managedAgentBuildRehostSource(agent);
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
-	const rehostStrip =
-		reason?.remedy === "rehost" && updateAgentId && paneId
-			? { agentId: updateAgentId, paneId }
-			: undefined;
+	const rehostStrip = reason?.remedy === "rehost" && rehost;
 
 	const submit = async () => {
 		// A paste still being read joins the send once it lands.
@@ -205,7 +200,7 @@ export function NativeAgentChatComposer({
 						<NativeAgentRehostNotice
 							id={reasonId}
 							message={reason.text}
-							{...rehostStrip}
+							surface={rehostStrip}
 						/>
 					)}
 					<ChatComposerAttachments

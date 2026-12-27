@@ -31,6 +31,7 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import { agentSessionRehost } from "@/lib/workspace/window/agentSessionWindowRehost";
 import {
 	agentFixture,
 	managedBindingFixture,
@@ -422,6 +423,28 @@ function mountedAgent(index: number): Agent {
 }
 
 describe("NativeAgentPanel mount", () => {
+	it.each(["local", "ssh"])("publishes a strip only for a local Conversation, even as a status card (%s)", async (host) => {
+		const agent = mountedAgent(host === "local" ? 0 : 1);
+		const props = panelProps(agent.id);
+		const command = {
+			action: "agent_rehost", panelId: props.api.id, replyWindowLabel: "win-large-view",
+		} as const;
+		const view = render(<NativeAgentPanel
+			agent={agent} backendManaged panelProps={props} statusCard
+			launchSelection={launchSelection()} switchCredential={vi.fn()} switchToStructuredChat={vi.fn()}
+		/>);
+		try {
+			const watch = () => agentSessionRehost.execute({ ...command, step: "watch" });
+			await expect(watch()).resolves.toMatchObject({
+				presentation: host === "local" ? { version: null, refreshing: false, refused: false, rowText: null } : null,
+			});
+			view.unmount();
+			await expect(watch()).resolves.toMatchObject({ presentation: null });
+		} finally {
+			await agentSessionRehost.execute({ ...command, step: "unwatch" });
+		}
+	});
+
 	it.each([
 		["right", 0],
 		["below", 0],
