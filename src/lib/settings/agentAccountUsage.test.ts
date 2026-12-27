@@ -37,13 +37,17 @@ it("uses the selected model's quota group to decide whether an account is full",
 });
 
 it("places an account by the fullest share its rows show when limits are not per group", () => {
-	const seen = reading({
+	const none = {
+		input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0,
+		usedPercent: null, usedPercentWeekly: null, resetsAt: null, weeklyResetsAt: null, rateLimits: [],
+	};
+	const login = servedLogin("desk", {
 		capturedAt: now - 60,
 		separateLimits: [
 			{ name: "Spark", fiveHour: { usedPercent: 10, resetsAt: now + 300 }, weekly: { usedPercent: 60, resetsAt: now + 600 } },
 		],
 	});
-	const use = agentAccountUsage("codex", "desk", now, null, seen);
+	const use = agentAccountUsage("codex", "desk", now, { claude: none, codex: none, codexAccounts: [], codexLogins: [login] });
 	expect(use?.lines.map(({ pct }) => pct)).toEqual([60]);
 	expect(use?.used).toBe(60);
 });
