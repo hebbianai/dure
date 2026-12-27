@@ -42,6 +42,7 @@ mod trust_made;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
+pub mod usage_scan;
 
 pub use cloud_push::{
     CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,

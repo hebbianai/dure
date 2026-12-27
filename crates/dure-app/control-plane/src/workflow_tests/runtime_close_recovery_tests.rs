@@ -537,3 +537,47 @@ async fn a_stop_ends_a_wait_on_a_person() {
         None
     );
 }
+
+/// A close whose stop kept the source answers a replay of the same request
+/// as it answered the first time, with the same code, words and reason, and
+/// stops nothing again (#2662). Before store version 104 a replay said only
+/// that the source was kept.
+#[tokio::test]
+async fn a_kept_close_answers_its_replay_with_the_same_reason() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let (source, _) = initialize_structured_source(&state).await;
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            source.provider_id.clone(),
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stop_count),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error: Some(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                ),
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let body = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: source.agent_id.clone(),
+    };
+
+    let first = agent_runtime_close_apply::apply(&state, "close-kept", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(first.code, "agent_runtime_source_retained", "{first:?}");
+    assert_eq!(
+        first.details,
+        Some(json!({ "reasonCode": "busy_structured_runtime_source_busy" }))
+    );
+    let replay = agent_runtime_close_apply::apply(&state, "close-kept", body)
+        .await
+        .unwrap_err();
+    assert_eq!(format!("{replay:?}"), format!("{first:?}"));
+    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
+}

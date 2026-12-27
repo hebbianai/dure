@@ -113,6 +113,69 @@ fn a_working_agents_read_after_its_cursor_takes_only_what_was_appended() {
     );
 }
 
+#[test]
+fn a_follow_resumes_through_a_split_record() {
+    let fixture = AgentFixture::start();
+    fixture.report(AgentRuntimeActivity::Working, false);
+    let first = fixture.ask(None);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.transcript_path())
+        .unwrap();
+    let line = agent_record("Reading the logs.").to_string();
+    let (head, tail) = line.split_at(line.len() / 2);
+    // The first answer on a new stream reads the file as it stands. Hold
+    // each write there until that answer, even the one missing only LF.
+    let mut streams = Vec::new();
+    for part in [head, tail] {
+        file.write_all(part.as_bytes()).unwrap();
+        let stream = fixture.follow_for(&fixture.fence(), Some(&first["cursor"]));
+        let watching = stream.next(Duration::from_secs(10)).unwrap();
+        assert_eq!(watching["signal"], "watching");
+        assert_eq!(watching["answer"]["outcome"], "unchanged", "{watching}");
+        assert_eq!(watching["answer"]["cursor"], first["cursor"]);
+        assert!(texts(&watching["answer"]).is_empty());
+        streams.push(stream);
+    }
+    writeln!(file).unwrap();
+    for stream in streams {
+        let next = stream.next(Duration::from_secs(10)).unwrap();
+        assert_eq!(next["signal"], "changed");
+        assert_eq!(next["answer"]["outcome"], "appended", "{next}");
+        assert_eq!(texts(&next["answer"]), ["Reading the logs."]);
+        assert_eq!(
+            next["answer"]["cursor"]["transcript"]["offset"],
+            file.metadata().unwrap().len()
+        );
+    }
+}
+
+#[test]
+fn a_follow_reads_a_replacement_whole_then_only_what_finishes() {
+    let fixture = AgentFixture::start();
+    fixture.report(AgentRuntimeActivity::Working, false);
+    let first = fixture.ask(None);
+    let path = fixture.transcript_path();
+    let replacement = path.with_extension("new");
+    let prefix = format!("{}\n", agent_record("Restarted."));
+    std::fs::write(&replacement, format!("{prefix}{}", agent_record("Ready."))).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    let stream = fixture.follow_for(&fixture.fence(), Some(&first["cursor"]));
+    let whole = stream.next(Duration::from_secs(10)).unwrap();
+    let answer = &whole["answer"];
+    assert_eq!(answer["outcome"], "transcript");
+    assert_eq!(texts(answer), ["Restarted."]);
+    let position = &answer["cursor"]["transcript"];
+    assert_ne!(position["file"], first["cursor"]["transcript"]["file"]);
+    assert_eq!(position["offset"], prefix.len());
+
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file).unwrap();
+    let next = stream.next(Duration::from_secs(10)).unwrap();
+    assert_eq!(next["answer"]["outcome"], "appended", "{next}");
+    assert_eq!(texts(&next["answer"]), ["Ready."]);
+}
+
 /// One stream for the turn: it resumes from the phone's cursor, carries each
 /// append as it is written, answers the turn's end whole, and then ends by
 /// itself within one quiet interval, without the phone letting go.

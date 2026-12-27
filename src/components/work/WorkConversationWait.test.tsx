@@ -91,6 +91,77 @@ describe("WorkConversationWait", () => {
 		expect(onAgain).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps reading while this computer's backend starts, however long that takes (#4418)", () => {
+		vi.useFakeTimers();
+		try {
+			const start = (start: "starting" | "up" | "failed") =>
+				act(() =>
+					usePreviousBackendStore.setState({
+						shown: { ...NO_PREVIOUS_BACKEND, start },
+					}),
+				);
+			start("starting");
+			render(<WorkConversationWait profile="local" />);
+			act(() => vi.advanceTimersByTime(30_000));
+			act(() => setSources([{ profile: "local", state: "unreachable" }]));
+			expect(screen.getByRole("status").textContent).toBe(
+				t("work.conversation.reading"),
+			);
+			expect(screen.queryByRole("button")).toBeNull();
+
+			// The start failed: now it says why, with the way to try again.
+			start("failed");
+			expect(screen.getByRole("status").textContent).toContain(
+				t("agents.quickDispatch.unreachableHere"),
+			);
+			expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+			expect(mocks.again).not.toHaveBeenCalled();
+
+			// A later attempt worked: it is asked again by itself.
+			start("up");
+			expect(mocks.again).toHaveBeenCalledExactlyOnceWith("local");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("gives a read its whole time again once the backend is up", () => {
+		vi.useFakeTimers();
+		try {
+			const start = (start: "starting" | "up") =>
+				act(() =>
+					usePreviousBackendStore.setState({
+						shown: { ...NO_PREVIOUS_BACKEND, start },
+					}),
+				);
+			start("starting");
+			render(<WorkConversationWait />);
+			act(() => vi.advanceTimersByTime(30_000));
+			start("up");
+			expect(screen.getByRole("status").textContent).toBe(
+				t("work.conversation.reading"),
+			);
+			act(() => vi.advanceTimersByTime(10_000));
+			expect(screen.getByRole("status").textContent).toContain(
+				t("work.conversation.notRead"),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows a server that can't be reached while this computer's backend starts", () => {
+		act(() =>
+			usePreviousBackendStore.setState({
+				shown: { ...NO_PREVIOUS_BACKEND, start: "starting" },
+			}),
+		);
+		setSources([{ profile: "ssh-prod", state: "unreachable", server: "prod" }]);
+		render(<WorkConversationWait profile="ssh-prod" />);
+		expect(screen.getByRole("status").textContent).toContain("prod");
+		expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+	});
+
 	it("does not replace remote conversation wait status with local Updating your data", () => {
 		act(() =>
 			usePreviousBackendStore.setState({
