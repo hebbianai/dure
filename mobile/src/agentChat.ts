@@ -26,6 +26,7 @@ import {
   type TurnFailurePresentation,
   type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
+import { isDeliveryUnconfirmedRow } from "@/lib/agents/chat/unconfirmedDelivery";
 import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import type { ToolRunCall } from "./chatTools";
@@ -105,8 +106,9 @@ export function mergeNewest(
 /**
  * An item as the desktop's timeline readers read a row, for the rules the
  * chat shares with them: which message a summary stands in for
- * (`summarizedPrompt`), and what a failed turn's provider reported
- * (`turnFailureCause`). None for an item neither reads.
+ * (`summarizedPrompt`), what a failed turn's provider reported
+ * (`turnFailureCause`), and that a message's delivery could not be confirmed
+ * (`isDeliveryUnconfirmedRow`). None for an item none of them reads.
  */
 function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
   const row = (prompt: string | null | undefined, body: AgentTimelineItemBodyV1): TurnFailureCauseRow => ({
@@ -147,15 +149,32 @@ function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
  * the rows drawn with it rather than as rows of their own. */
 interface FailedTurn {
   readonly sequence: number;
+  /** The message that began it, by its client message ID. */
+  readonly prompt: string | null;
   readonly presentation: TurnFailurePresentation;
   readonly folded: readonly AgentChatItem[];
 }
 
-/** The error rows right before `index`. */
+/** The message whose delivery `item` says could not be confirmed (#4513), by
+ * its client message ID; none for any other row. */
+export function unconfirmedMessage(item: AgentChatItem): string | undefined {
+  const row = timelineRow(item);
+  return row && isDeliveryUnconfirmedRow(row) ? (row.item.clientMessageId ?? undefined) : undefined;
+}
+
+/** Every message whose delivery could not be confirmed, by its client message ID. */
+export function unconfirmedMessages(items: readonly AgentChatItem[]): ReadonlySet<string> {
+  return new Set(items.flatMap((item) => unconfirmedMessage(item) ?? []));
+}
+
+/** The error rows right before `index`. That a delivery could not be
+ * confirmed is about a message, never a failure's words. */
 function errorsBefore(items: readonly AgentChatItem[], index: number) {
   let start = index;
   while (start > 0 && items[start - 1]?.kind === "error") start -= 1;
-  return items.slice(start, index).flatMap((item) => (item.kind === "error" ? [item] : []));
+  return items
+    .slice(start, index)
+    .flatMap((item) => (item.kind === "error" && unconfirmedMessage(item) === undefined ? [item] : []));
 }
 
 /**
@@ -180,7 +199,7 @@ function failedTurns(
       const words = errorsBefore(items, index);
       const detail = words.map((error) => error.message).join("\n");
       const presentation: TurnFailurePresentation = { copy: "agentChat.status.turnFailed", detail: detail || null, recoveries: [] };
-      return [{ sequence: item.sequence, presentation, folded: words }];
+      return [{ sequence: item.sequence, prompt, presentation, folded: words }];
     }
     const cause = (other: number) => {
       const row = rows[other];
@@ -188,6 +207,7 @@ function failedTurns(
     };
     return [{
       sequence: item.sequence,
+      prompt,
       presentation: presentTurnFailure(reason, turnFailureCause(read, prompt)),
       folded: items.filter((_, other) => cause(other)),
     }];
@@ -217,6 +237,8 @@ function withCurrentSkippedHooks(items: readonly AgentChatItem[]): readonly Agen
  * summary's row, not a message of its own (`summarizedPrompt`). What a failed
  * turn's provider reported is drawn with its failure (`failedTurns`). Of the
  * hooks a provider skips, only what is true now (`withCurrentSkippedHooks`).
+ * That a message's delivery could not be confirmed is said under that message,
+ * and is a row of its own only while the message is not among the rows.
  * It reads every page the chat holds, so the rows of one rule may arrive in
  * different answers.
  */
@@ -228,7 +250,8 @@ export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatI
     const row = rows[index];
     return !folded.has(item) && !(row && stands(row.item));
   });
-  return withCurrentSkippedHooks(shown);
+  const messages = new Set(shown.flatMap((item) => (item.kind === "message" ? (item.client_message_id ?? []) : [])));
+  return withCurrentSkippedHooks(shown.filter((item) => !messages.has(unconfirmedMessage(item) ?? "")));
 }
 
 /** The statuses that end a turn without an answer. */
@@ -278,14 +301,16 @@ const PHONE_RECOVERIES: {
 
 /**
  * Each failed turn as the chat draws it, by its status row's sequence. Only
- * the conversation's latest failure offers what to do, while no turn runs.
+ * the conversation's latest failure offers what to do, while no turn runs, and
+ * never for a message that may have reached the agent (`unconfirmedMessages`).
  */
 export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, AgentChatTurnFailure> {
   const latest = timeline.turn ? undefined : (timeline.latest_failure ?? undefined);
+  const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
-    failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, presentation }) => {
+    failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
       const { copy, detail, recoveries } = presentation;
-      const offered = latest?.sequence === sequence
+      const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
         ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
         : [];
       return [sequence, { copy, detail, recoveries: offered }];

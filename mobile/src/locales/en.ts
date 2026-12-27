@@ -1021,6 +1021,7 @@ export const en: Record<string, string> = {
   "agentChat.status.sessionFailed": "The agent could not run.",
   "agentChat.status.sessionExited": "The agent stopped.",
   "agentChat.status.unknown": "The agent's state changed.",
+  "ipc.agentConversation.deliveryUnconfirmed": "Message delivery could not be confirmed. Check the conversation before sending again.",
   "work.cloud.signIn": "Sign in to {provider} with a ChatGPT account that has access to {name}.",
   "work.cloud.publish": "Check the environment ID and publish the environment in {provider}.",
   "agents.chat.cloudContactLost.check": "Check the thread in Codex before asking again.",
