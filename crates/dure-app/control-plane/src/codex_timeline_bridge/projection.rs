@@ -708,6 +708,12 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
     }
 }
 
+fn stream_broke(turn: &Value) -> bool {
+    turn.pointer("/error/message")
+        .and_then(Value::as_str)
+        .is_some_and(|words| words.starts_with("stream disconnected before completion"))
+}
+
 /// Why the turn failed, when that fault passes by itself, so that recovery can
 /// go on with the turn (#4529): Codex got no answer, or the provider answered
 /// with a server error or was overloaded.
@@ -720,6 +726,9 @@ pub(crate) fn passing_failure_cause(turn: &Value) -> Option<AgentTurnFailureCaus
             "serverOverloaded" => ("overloaded", None),
             // Codex names an HTTP 500 so, and leaves its status out.
             "internalServerError" => ("server_error", Some(500)),
+            // Codex 0.180 classifies a broken stream only while it still
+            // tries again. The turn it then gives up on says so in its words.
+            "other" if stream_broke(turn) => ("server_error", None),
             _ => return None,
         },
         Value::Object(info) => {
@@ -1181,6 +1190,25 @@ mod turn_failure_reason_tests {
             passing_failure_cause(&failed(json!({ "message": "m" }))),
             None
         );
+        // As Codex 0.180 ends a turn whose stream broke, and one the provider
+        // refused.
+        for (message, expected) in [
+            (
+                "stream disconnected before completion: Transport error: network error: error \
+                 decoding response body",
+                Some(ConnectionLost),
+            ),
+            ("{\"error\":{\"message\":\"bad\"}}", None),
+        ] {
+            let cause = passing_failure_cause(&failed(
+                json!({ "message": message, "codexErrorInfo": "other" }),
+            ));
+            assert_eq!(
+                cause.and_then(|cause| cause.passing()),
+                expected,
+                "{message}"
+            );
+        }
     }
 
     #[test]

@@ -102,10 +102,10 @@ async fn cut_off() -> (
 /// The one fault the backend lists as repaired by itself.
 async fn fault(state: &ServiceState) -> Value {
     let body = json!({ "schemaVersion": 1 });
-    crate::provider_recovery_api::invoke(state, "agent_recovery.waits", &body)
+    let listed = crate::provider_recovery_api::invoke(state, "agent_recovery.waits", &body)
         .await
-        .unwrap()["faults"][0]
-        .take()
+        .unwrap();
+    listed["faults"][0].clone()
 }
 
 /// It waits, asks whether the provider answers, and only then tells the agent
