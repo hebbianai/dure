@@ -1,3 +1,5 @@
+mod attention_response;
+
 use crate::connection::{
     AcceptedRecord, BufferedRecordRead, TerminalInputWriterCapability, TerminalProjectionHandle,
     TerminalSurfaceDetachHandle,
@@ -846,28 +848,6 @@ impl TerminalSurfaceAttachment {
         };
         let _ = surface.detach();
         sent
-    }
-
-    /// Opens one exact local managed generation to answer the attention it
-    /// is waiting on. An answer is the person's input, so it attaches as the
-    /// person's terminal surface does, without a managed authorization proof
-    /// (Hosts admit one only for a provider stop, a state report or an agent
-    /// prompt); the Host's attention fence decides whether it is written.
-    #[cfg(feature = "local-runtime")]
-    fn connect_local_attention_response(
-        catalog: &LocalSessionCatalog,
-        expected: &SessionFence,
-    ) -> Result<Self, ClientError> {
-        let session = open_exact_local_managed(
-            catalog,
-            expected,
-            "hmux_attention_response_requires_managed",
-            "an attention response requires a managed session",
-        )?;
-        let options = Self::connection_options(TerminalSurfaceAccess::ReadOnly, None)
-            .with_terminal_attention_response_input();
-        let connection = session.connect_with_options(options)?;
-        Self::from_connection(connection)
     }
 
     /// Installs the complete viewport frame consumed during the real attach
@@ -1774,64 +1754,6 @@ impl TerminalSurfaceAttachment {
         }
     }
 
-    /// Answers the attention `expected_attention_id` names with these keys,
-    /// written as one Host transaction. The Host refuses with nothing written
-    /// (`hmux_attention_response_changed`) unless that attention is still
-    /// the current one and no key input reached the terminal since it was
-    /// raised, so a stale view can never type into a later prompt. A Host
-    /// that predates the operation refuses before anything is sent
-    /// (`hmux_attention_response_unavailable`). There is no retry.
-    fn send_attention_response_confirmed(
-        &mut self,
-        expected_attention_id: &str,
-        keys: &[(&str, &str)],
-        timeout: Duration,
-    ) -> Result<InputReceipt, ClientError> {
-        validate_timeout(timeout)?;
-        let keys = keys
-            .iter()
-            .map(|(key, code)| KeyInputIntent {
-                key: (*key).to_owned(),
-                code: (*code).to_owned(),
-                modifiers: 0,
-                repeat: false,
-            })
-            .collect();
-        if !self
-            .input_writer
-            .as_ref()
-            .is_some_and(TerminalInputWriterCapability::supports_attention_response_input)
-        {
-            return Err(ClientError::transport(
-                "hmux_attention_response_unavailable",
-                "this session's Host cannot answer an attention from here; nothing was written",
-            ));
-        }
-        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-            ClientError::transport(
-                "hmux_attention_response_deadline_invalid",
-                "attention response deadline overflowed",
-            )
-        })?;
-        let expected_attention_id = expected_attention_id.to_owned();
-        let receipt = self.send_intent_before(
-            move |_| InputIntent {
-                intent: Some(input_intent::Intent::AttentionResponse(
-                    AttentionResponseInputIntent {
-                        expected_attention_id,
-                        keys,
-                    },
-                )),
-            },
-            ReceiptKind::Input,
-            deadline,
-        )?;
-        let TerminalIntentReceipt::Input(input) = receipt else {
-            unreachable!("attention response always expects an input receipt")
-        };
-        require_written_attention_response(input)
-    }
-
     /// Delivers a fresh managed-agent prompt as one capability-gated Host
     /// operation. The Host encodes body plus submit and admits the one-shot
     /// write only from provider-event state inside its serialized PTY transaction.
@@ -2599,7 +2521,8 @@ fn require_written_input(receipt: InputReceipt) -> Result<InputReceipt, ClientEr
                 failed.reason
             ),
         )),
-        None => Err(ClientError::transport(
+        // Only answers are handed over, and those are not written.
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(ClientError::transport(
             "hmux_terminal_input_receipt_invalid",
             "Hmux Host returned a semantic input receipt without a final outcome",
         )),
@@ -2720,19 +2643,6 @@ fn attention_response_changed() -> ClientError {
 /// The caller's own rule turns the answer down: nothing was written.
 fn attention_response_not_admitted(message: &'static str) -> ClientError {
     ClientError::transport("hmux_attention_response_not_admitted", message)
-}
-
-/// An attention that moved on is a definite not-written outcome with its own
-/// stable code: the person may already have answered it in the terminal.
-fn require_written_attention_response(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
-    if matches!(
-        receipt.outcome.as_ref(),
-        Some(input_receipt::Outcome::Refused(refused))
-            if refused.reason == InputRefusalReason::AttentionChanged as i32
-    ) {
-        return Err(attention_response_changed());
-    }
-    require_written_input(receipt)
 }
 
 /// Guarded keys as the guarded write carries them: a plain Enter that ends
@@ -2913,7 +2823,7 @@ fn require_written_agent_prompt(
             "hmux_agent_prompt_failed",
             format!("Hmux Host failed the agent prompt ({})", failed.reason),
         )),
-        None => Err(ClientError::transport(
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(ClientError::transport(
             "hmux_agent_prompt_receipt_invalid",
             "Hmux Host returned an agent prompt receipt without a final outcome",
         )),
@@ -3096,9 +3006,8 @@ mod tests {
             approval_request: None,
             question_request: Some(Box::new(AgentQuestionRequest {
                 questions: vec![question.clone()],
-                dialog: None,
-                drawing: None,
                 dialog_name: Some("answer: Which database? (PostgreSQL · SQLite)".into()),
+                ..Default::default()
             })),
             held_prompts: None,
             turn_failure: None,

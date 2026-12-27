@@ -13,6 +13,14 @@ const WAITING = new Set([
 	"delivery.unconfirmed",
 ]);
 
+/** A hold is evidence about this particular message. The page's default
+ * status and conversation-wide read and reply positions can run ahead of it. */
+export function visibleReceipt(message: TeamMessage) {
+	if (message.notDelivered?.length || message.receipt === "none") return undefined;
+	// The Host starts every stored message at "sent", even before a wake.
+	return message.receipt === "sent" ? "saved" : message.receipt;
+}
+
 export function hasDeliveryWait(messages: readonly TeamMessage[]): boolean {
 	return messages.some((message) => message.notDelivered?.some(({ reason }) => WAITING.has(reason)));
 }

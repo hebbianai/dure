@@ -440,6 +440,9 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         agentExited && !hmuxHealth?.recovery,
       )
     : null;
+  // An agent's pane says it in its content; a plain terminal only stops.
+  const terminalEnded =
+    component === "terminal" && hmuxHealth?.state === "ended";
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
     component,
@@ -624,6 +627,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             description={t("agents.progress.unconfirmedDescription")} />
         )}
       <ProgramStatusBadge runtime={sessionAgentRuntimeState} />
+      {terminalEnded && <SessionStatusBadge status={t("common.exited")} />}
       <HeldPromptsBadge
         runtime={sessionAgentRuntimeState}
         paneId={paneRuntimeId}

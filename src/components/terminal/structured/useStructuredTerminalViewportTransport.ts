@@ -12,6 +12,7 @@ import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachCon
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
 import {
+	endedTerminalViewport,
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
 	reduceStructuredTerminalViewportRecord,
@@ -661,7 +662,7 @@ export function useStructuredTerminalViewportTransport({
 			// paint is the session's last screen: show it before the end.
 			const exited = record.kind === "control" && record.body?.kind === "exit";
 			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
-				commitPresentation(attachment, replicaRef.current);
+				commitPresentation(attachment, exited ? endedTerminalViewport(replicaRef.current) : replicaRef.current);
 			}
 			if (record.kind === "provider_conversation_identity") {
 				const { sessionId, providerId } = record.identity;
@@ -692,11 +693,10 @@ export function useStructuredTerminalViewportTransport({
 				return false;
 			} else if (record.kind === "control" && record.body?.kind === "error") {
 				// Deliberately not retirable: a control error body carries only
-				// `kind` and `message` (structuredTerminalRecordAdapter.ts:331).
-				// A Host refusal that ends the stream arrives as a `closed`
-				// record instead and does carry its posture; this branch is what
-				// is left when one does not, so reporting it as permanent stays
-				// the safe reading.
+				// `kind` and `message`. A Host refusal that ends the stream
+				// arrives as a `closed` record instead and does carry its posture;
+				// this branch is what is left when one does not, so reporting it
+				// as permanent stays the safe reading.
 				reportAttachmentFailure(
 					attachment,
 					record.body.message ?? "structured terminal Host error",

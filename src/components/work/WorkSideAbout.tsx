@@ -12,6 +12,7 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
@@ -82,6 +83,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
+	const restart = useFinishAgentRestart(agent);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
@@ -354,6 +356,11 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						/>
 					) : (
 						<div className="flex flex-wrap gap-2">
+							{restart && (
+								<span role="status" className="basis-full text-xs text-muted-foreground">
+									{restart.text}
+								</span>
+							)}
 							<Button
 								type="button"
 								variant="outline"
@@ -370,7 +377,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							>
 								{t("work.detail.showInSpace")}
 							</Button>
-							{isStopped ? (
+							{isStopped && !restart ? (
 								<Button
 									type="button"
 									variant="outline"
@@ -391,6 +398,12 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 									onClick={onStopClick}
 								>
 									{t("work.side.about.stop")}
+								</Button>
+							)}
+							{/* After Stop, so that it never appears under a press meant for Stop. */}
+							{restart?.action && (
+								<Button type="button" variant="outline" size="sm" onClick={restart.finish} disabled={restart.busy}>
+									{restart.action}
 								</Button>
 							)}
 							{updatable && (

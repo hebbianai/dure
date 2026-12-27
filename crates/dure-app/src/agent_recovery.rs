@@ -648,8 +648,11 @@ pub trait AgentRecoveryStore: Send + Sync {
         attempt_id: &'a str,
     ) -> DomainStoreFuture<'a, bool>;
 
-    /// Atomically retains the exact continuation and admits its existing
-    /// turn effect. Replays never receive a fresh execution claim. A wait for
+    /// Atomically retains the continuation and admits its turn effect. What
+    /// it gives the agent is read then, as the preparation read it: the
+    /// failure can name another message by now
+    /// (`AgentTimelineFailureV1::is_still`). Replays never receive a fresh
+    /// execution claim. A wait for
     /// a reset also outlives what `agent_recovery_wait_unwritten` names: the
     /// caller has checked that the conversation scheduled those turns.
     fn prepare_agent_recovery_turn<'a>(

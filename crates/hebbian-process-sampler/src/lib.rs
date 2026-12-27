@@ -9,30 +9,37 @@
 //! - `server` serves that census on a per-user socket; `client` asks the
 //!   socket peer, starts a server when nobody serves it, and falls back to a
 //!   private census when the peer cannot serve this build.
-//! - `wire` is the frame format between the two.
+//! - `wire` is the frame format between the two. On Windows there is neither:
+//!   the client answers from this process's own census.
 //! - `os` reads one live process's cwd, argv, start time, CPU time and
 //!   resources, finds the processes that name something, and lists the
 //!   programs this user runs with their arguments and environment.
 
-#[cfg(not(unix))]
-compile_error!("hebbian-process-sampler requires Unix process and socket APIs");
+#[cfg(not(any(unix, windows)))]
+compile_error!("hebbian-process-sampler requires Unix or Windows process APIs");
 
 mod agents;
 mod census;
+#[cfg(unix)]
+mod client;
+#[cfg(windows)]
+#[path = "client/windows.rs"]
 mod client;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "../../dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod os;
+#[cfg(unix)]
 mod server;
 #[cfg(test)]
 mod test_sources;
+#[cfg(unix)]
 mod wire;
 
 pub use client::{DEFAULT_FRESHNESS, SharedProcessSampler};
 pub use hebbian_agent_provider::AgentProvider;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub use os::listing::process_has_ended;
 pub use os::naming::processes_naming;
 pub use os::programs::{RunningProgram, running_programs};
@@ -72,6 +79,9 @@ pub struct ProcessTreeUsage {
 pub struct ProcessRecord {
     pub pid: u32,
     pub parent_pid: u32,
+    /// 0 for every process on Windows, which has no such sessions: a caller
+    /// there must tell programs apart another way.
+    ///
     /// POSIX process-session id (`sid`), sampled on the Host that owns the
     /// process. A remote client must never infer this from its local process
     /// table.

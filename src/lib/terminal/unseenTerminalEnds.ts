@@ -62,8 +62,16 @@ export function keepUnseenTerminalEnd(
 		}
 		// The session's own facts are old by then; its picture is not.
 		const { session: _session, ...receipt } = readReceipt();
+		const { body } = carrier.record;
+		const exit = {
+			...carrier,
+			record: {
+				...carrier.record,
+				body: { ...body, payload: { ...body.payload, repeated: true as const } },
+			},
+		};
 		ends.delete(key);
-		ends.set(key, { receipt, records: [unanswered(picture), carrier] });
+		ends.set(key, { receipt, records: [unanswered(picture), exit] });
 		const oldest = ends.keys().next();
 		if (ends.size > MAX_UNSEEN_ENDS && !oldest.done) ends.delete(oldest.value);
 	};

@@ -33,6 +33,8 @@ export interface ListAgent {
 	/** When it was last active, the time its rows show; absent when nobody
 	 * saw it. */
 	activityAt?: number;
+	/** Since when its backend has it at rest (#3928); absent while it runs. */
+	restingSince?: number;
 	/** When it was made; absent on agents recorded before that was kept. */
 	startedAt?: number;
 }
