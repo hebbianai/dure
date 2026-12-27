@@ -95,6 +95,15 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
         ));
         assert!(chat.provider.heard().is_empty());
         assert!(chat.queue().await.is_empty());
+        // Nobody knows whether the provider has it: that is no proof.
+        assert_eq!(
+            chat.state
+                .store
+                .agent_input_taken(&binding.agent_id, &prepared.intent.client_message_id)
+                .await
+                .unwrap(),
+            Some(false)
+        );
     }
 }
 
@@ -222,7 +231,9 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
     };
     let watched = personal::watch(&chat.state, None).await;
     for id in queue.iter().rev() {
-        assert!(recent().await.get("messagesWithdrawn").is_none());
+        let waits = recent().await;
+        assert!(waits.get("messagesWithdrawn").is_none());
+        assert!(waits.get("messagesReceived").is_none());
         change(
             CANCEL_QUEUED_TURN_OPERATION,
             json!({
@@ -238,6 +249,7 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
     assert_eq!(resumed["gap"], true, "{resumed}");
     let after = recent().await;
     assert_eq!(after["messagesWithdrawn"], true, "{after}");
+    assert!(after.get("messagesReceived").is_none(), "{after}");
     let lookup = dure_team::host::Query::DirectWith {
         agent_id: dure_team::id::AgentRef::new(binding.agent_id.as_str()).unwrap(),
     };
@@ -257,7 +269,9 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
     let edit = format!("{}-edited-1", queue[1]);
     let result = change(DELIVER_INPUT_OPERATION, chat.body(&edit, TEXT)).await;
     assert_eq!(result["delivery"], "queued");
-    assert!(recent().await.get("messagesWithdrawn").is_none());
+    let edited = recent().await;
+    assert!(edited.get("messagesWithdrawn").is_none());
+    assert!(edited.get("messagesReceived").is_none());
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     for _ in 0..2 {
         chat.state
@@ -268,5 +282,20 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
             .unwrap();
     }
     assert!(chat.queue().await.is_empty());
-    assert!(recent().await.get("messagesWithdrawn").is_none());
+    // The agent has the edited one, and the other was taken back.
+    let received = recent().await;
+    assert!(received.get("messagesWithdrawn").is_none());
+    assert_eq!(received["messagesReceived"], true, "{received}");
+
+    // It still has it once it runs no more. A later message waits.
+    chat.state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    assert_eq!(recent().await["messagesReceived"], true);
+    personal::command(&chat.state, None, &personal::post(&dm, TEXT, "third"))
+        .await
+        .unwrap();
+    let waits = recent().await;
+    assert!(waits.get("messagesReceived").is_none(), "{waits}");
 }
