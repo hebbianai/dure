@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use crate::prepare_reviewed_overlay as refresh_fixture;
+#[cfg(windows)]
+use crate::windows_tests::refresh as refresh_fixture;
 use serde_json::json;
 
 const KEY: [u8; 32] = [7; 32];
@@ -49,9 +53,22 @@ impl Accounts {
         self.copy_chosen(&chosen)
     }
 
+    fn copy_settings(
+        &self,
+        work: &Path,
+        personal: &Path,
+        chosen: &[ChosenServer],
+    ) -> Result<Vec<CopiedServer>, String> {
+        #[cfg(unix)]
+        return self.servers().copy(work, personal, chosen);
+        // The public Windows entry point refuses even before it reads settings.
+        #[cfg(windows)]
+        self.servers().copy_settings(work, personal, chosen)
+    }
+
     fn copy_chosen(&self, chosen: &[ChosenServer]) -> Vec<(String, CopyOutcome)> {
         let [work, personal] = ["work", "personal"].map(|name| self.folder(name));
-        let copied = self.servers().copy(&work, &personal, chosen).unwrap();
+        let copied = self.copy_settings(&work, &personal, chosen).unwrap();
         copied.into_iter().map(|it| (it.name, it.outcome)).collect()
     }
 
@@ -63,7 +80,7 @@ impl Accounts {
     fn launch(&self, name: &str) {
         let policy = reviewed_overlay_policy("codex").unwrap();
         let fault = FaultInjection::default();
-        prepare_reviewed_overlay(self.0.path(), &self.folder(name), policy, fault, None).unwrap();
+        refresh_fixture(self.0.path(), &self.folder(name), policy, fault, None).unwrap();
     }
 }
 
@@ -320,7 +337,10 @@ command = "left"
     assert_eq!(accounts.config("personal"), copied);
     assert_eq!(accounts.config("work"), before);
     let path = accounts.folder("personal").join("config.toml");
+    dure_private_files::assert_owner_regular_file(&path).unwrap();
+    #[cfg(unix)]
     let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    #[cfg(unix)]
     assert_eq!(mode & 0o777, 0o600);
     let left: Vec<_> = accounts.list().into_iter().map(|it| it.name).collect();
     assert_eq!(left, ["left"]);
@@ -505,8 +525,7 @@ fn a_file_with_a_mistake_is_left_alone() {
     for error in [
         accounts.servers().list(&work, None).unwrap_err(),
         accounts
-            .servers()
-            .copy(&work, &personal, &chosen)
+            .copy_settings(&work, &personal, &chosen)
             .unwrap_err(),
     ] {
         assert!(error.starts_with("credential_overlay_"), "{error}");

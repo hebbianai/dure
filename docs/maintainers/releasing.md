@@ -174,6 +174,24 @@ the variable, or set it to `on`, to use the profile again. Any other value
 stops the build. An installed app that still starts updates to the unentitled
 build as usual. An app that can't start has to be replaced from the DMG by hand.
 
+### Dictation helper
+
+macOS counts every program in Dure's terminals as Dure, so the app itself never
+holds the microphone. "Dure Dictation" does, a small app in
+`Contents/Resources/resources/dictation`. `scripts/stage-dictation-helper.mjs`
+builds it before the app is bundled and signs it with
+`APPLE_SIGNING_IDENTITY`, the hardened runtime and one entitlement, the
+microphone. It serves only a running app that the system says is
+`io.hebbian.ade`, signed with this team's Developer ID.
+
+`validate-release-assets.mjs` refuses a release when the helper is missing, was
+built for a checkout's unsigned app, or claims anything but the microphone, and
+when any other program in the bundle claims the microphone, the main executable
+included. Changing the app's identifier or team means changing the rule in
+[`caller.rs`](../../crates/dure-app/dictation/src/helper/caller.rs) too. The
+person's permission belongs to the helper's identifier and team, so an update
+keeps it.
+
 ## Reconcile versions after each release
 
 A release never changes `main`. The version job commits the seven version

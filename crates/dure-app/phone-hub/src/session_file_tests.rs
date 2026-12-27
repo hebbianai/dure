@@ -427,8 +427,8 @@ impl crate::host::RemoteBoxes for PastedBox {
         _: &RemoteHost,
         _: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<crate::host::RemoteGateway, String> {
-        Err("not opened here".into())
+    ) -> Result<crate::host::RemoteGateway, crate::host::GatewayError> {
+        Err("not opened here".to_string().into())
     }
 
     fn takes_pastes(&self) -> bool {

@@ -241,7 +241,7 @@ impl RemoteBoxes for RemoteRows {
         host: &RemoteHost,
         writable: bool,
         asked: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         self.boxes.gateway(host, writable, asked)
     }
 }

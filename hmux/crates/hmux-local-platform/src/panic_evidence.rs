@@ -46,7 +46,8 @@ fn source_file(path: &str) -> String {
             .get(at + folders.len() + then..)
             .filter(|rest| !rest.is_empty())
     };
-    let known = if within.is_relative() {
+    // Not `is_relative`: on Windows that is also a path without a drive.
+    let known = if !within.has_root() {
         Some(&names[..])
     } else if path.starts_with("/rustc") {
         names.get(2..)

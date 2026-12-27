@@ -301,6 +301,7 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
             .gateway(&host, true, &PhonePermission::always())
             .err()
             .expect("refused")
+            .detail
     };
     assert_eq!(refusal(REMOTE_BOX), NO_SCREEN);
     let (desktop, _reached) = desktop();
@@ -789,8 +790,8 @@ impl crate::host::RemoteBoxes for OwnWay {
         host: &RemoteHost,
         _writable: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        Err(format!("the hub's own way to {}", host.id))
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        Err(format!("the hub's own way to {}", host.id).into())
     }
 }
 
@@ -831,7 +832,7 @@ fn the_hub_reaches_a_box_itself_only_without_a_screen() {
         .gateway(&host, false, &PhonePermission::always())
         .err()
         .unwrap();
-    assert_eq!(own, format!("the hub's own way to {REMOTE_BOX}"));
+    assert_eq!(own.detail, format!("the hub's own way to {REMOTE_BOX}"));
 
     let (desktop, _reached) = desktop();
     let (_screen, _) = hub.attach(desktop);
@@ -867,14 +868,16 @@ impl crate::host::RemoteBoxes for Asleep {
         host: &RemoteHost,
         _writable: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         if self.opens.load(std::sync::atomic::Ordering::Relaxed) {
             let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
             let open = RemoteGateway::over(ours, ()).unwrap();
             let interrupt = Arc::new(Ends(self.asked.clone()));
             return Ok(RemoteGateway { interrupt, ..open });
         }
-        self.catalog(host, Duration::ZERO).map(|_| unreachable!())
+        self.catalog(host, Duration::ZERO)
+            .map(|_| unreachable!())
+            .map_err(Into::into)
     }
 }
 
@@ -911,7 +914,12 @@ fn stopping_the_hub_waits_for_no_box() {
     was_asked.recv().unwrap();
     let dialing = {
         let (boxes, host) = (Arc::clone(&boxes), host("b"));
-        std::thread::spawn(move || boxes.gateway(&host, true, &PhonePermission::always()).err())
+        std::thread::spawn(move || {
+            boxes
+                .gateway(&host, true, &PhonePermission::always())
+                .err()
+                .map(|why| why.detail)
+        })
     };
     was_asked.recv_timeout(Duration::from_millis(200)).ok();
     let held = reach.hold();
@@ -938,7 +946,8 @@ fn stopping_the_hub_waits_for_no_box() {
     assert_eq!(
         boxes
             .gateway(&host("c"), true, &PhonePermission::always())
-            .err(),
+            .err()
+            .map(|why| why.detail),
         stopping
     );
 }

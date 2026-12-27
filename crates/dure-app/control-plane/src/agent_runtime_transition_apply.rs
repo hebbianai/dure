@@ -62,6 +62,7 @@ pub(crate) use session_settings::limit_message;
 pub(super) mod source_background_work;
 mod successor_prompt;
 pub(crate) use provider_handover::newest_step;
+pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
 pub(crate) use successor_prompt::tell_restored_session;

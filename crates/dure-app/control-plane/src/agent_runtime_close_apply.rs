@@ -54,7 +54,11 @@ pub(super) async fn drive_locked(
     match close.state {
         AgentRuntimeCloseStateV1::SourceRetained => {
             unblock_retained_structured_source(state, close)?;
-            return Ok(CloseDriveOutcome::SourceRetained(None));
+            // A replay answers as the first answer did; a close kept before
+            // store version 104 kept no reason.
+            return Ok(CloseDriveOutcome::SourceRetained(
+                close.retained_reason.clone(),
+            ));
         }
         AgentRuntimeCloseStateV1::Stopped => {
             super::agent_runtime_remove_apply::finish_locked(state, close).await?;
@@ -204,7 +208,7 @@ async fn retain_source(
     advance_close(
         state,
         close,
-        AgentRuntimeCloseAdvanceV1::SourceRetained,
+        AgentRuntimeCloseAdvanceV1::source_retained(reason.as_deref()),
         None,
     )
     .await?;

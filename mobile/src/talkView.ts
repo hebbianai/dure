@@ -25,6 +25,7 @@ import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workin
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
+import { questionApart } from "@/lib/team/messageContent";
 import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
@@ -130,6 +131,10 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["agent.approval", "talk.delivery.approval"],
 	["agent.question", "talk.delivery.question"],
 	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
+	// A first prompt its agent never got (#4363).
+	["delivery.person_prompt", "team.notDelivered.personPrompt"],
+	["delivery.agent_exited", "team.notDelivered.agentExited"],
+	["delivery.write_failed", "team.notDelivered.writeFailed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -378,13 +383,19 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const body = sent && message.editedAtMs === undefined
 							? (secret ? "" : t("talk.secret.value"))
 							: message.body;
+						// Text, files, question, choices.
+						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
+							? questionApart(body)
+							: { words: body, question: "" };
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : apart.words,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
+							undefined,
+							apart.question,
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??

@@ -23,6 +23,10 @@
 //! records of its projects, which hold what is allowed there: the others learn
 //! only that a project exists (`conversation_projects`).
 
+#[path = "conversation_sharing/common.rs"]
+mod common;
+pub use common::*;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -50,47 +54,6 @@ const KEPT_FOLDER: &str = "before-sharing";
 /// Says that copies may already have their names in the shared folders.
 const MARKER: &str = ".dure-sharing-v1";
 const SHARED_LOCK: &str = "shared-conversations-v1";
-
-/// What a provider keeps per conversation, as a row of data. Each path is
-/// inside the provider's state folder, and each entry in a folder is named by
-/// its conversation.
-struct ConversationFolders {
-    provider: &'static str,
-    /// The provider's state folder, in an account's folder or the home.
-    state: &'static str,
-    /// One lock file per conversation, held while a provider has it open.
-    locks: &'static str,
-    /// The folders whose entries are copied when an account's own are shared.
-    records: &'static [&'static str],
-    /// The one among them without which there is no conversation.
-    databases: &'static str,
-    /// The records of the projects that conversations name, in an account's
-    /// folder or the home. Never shared: each also says what is allowed there.
-    projects: &'static str,
-}
-
-/// agy (1.5.30 to 1.6.0) continues a conversation by its ID from its database
-/// and its artifacts; `annotations` holds its title and read state. Its index
-/// of summaries stays with each account: agy rebuilds it.
-const CONVERSATION_FOLDERS: &[ConversationFolders] = &[ConversationFolders {
-    provider: "antigravity",
-    state: ".gemini/antigravity-cli",
-    locks: "presence",
-    records: &["brain", "annotations", "conversations"],
-    databases: "conversations",
-    projects: ".gemini/config/projects",
-}];
-
-fn folders_of(provider: &str) -> Option<&'static ConversationFolders> {
-    CONVERSATION_FOLDERS
-        .iter()
-        .find(|folders| folders.provider == provider)
-}
-
-/// Whether `provider` finds a conversation by the account folder it runs on.
-pub fn keeps_conversations_in_accounts(provider: &str) -> bool {
-    folders_of(provider).is_some()
-}
 
 /// One entry of an account's own folder on its way to the shared one.
 struct Copy {
@@ -174,43 +137,6 @@ fn io_failure(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
         ),
         kind => failure("account_conversations_io", format!("{what}: {kind}")),
     }
-}
-
-/// What a refusal before the change is about, as data beside its sentence.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RefusalFact {
-    /// Bytes the copies need free, and what is.
-    Room { needed: u64, free: u64 },
-    /// The conversation that two folders have different content of.
-    Conversation(String),
-}
-
-/// Why accounts can't share, as `code: sentence`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Refusal {
-    pub check: String,
-    pub fact: Option<RefusalFact>,
-}
-
-impl From<String> for Refusal {
-    fn from(check: String) -> Self {
-        Self { check, fact: None }
-    }
-}
-
-impl From<Refusal> for String {
-    fn from(refusal: Refusal) -> Self {
-        refusal.check
-    }
-}
-
-/// The refusal while a conversation of the account is open.
-pub fn in_use() -> String {
-    failure(
-        "account_conversations_in_use",
-        "a conversation of this account is open, so its conversations can't be shared now; \
-         close it and try again",
-    )
 }
 
 impl Account {
@@ -975,17 +901,6 @@ fn create_parent(path: &Path) -> std::io::Result<()> {
     })
 }
 
-/// What an account that doesn't share the person's conversations yet keeps
-/// to itself once it does.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OwnConversations {
-    /// The folder that will hold its own folders as they were.
-    pub kept: PathBuf,
-    /// How many files will be in that folder only, since the shared folder
-    /// has others by their names. No conversation is ever among them.
-    pub stays_behind: usize,
-}
-
 /// None for an account that shares the person's conversations, and for a
 /// provider whose conversations are not in its account folders.
 pub fn own_conversations(
@@ -1164,28 +1079,6 @@ fn report(result: Result<(), String>, undone: LeftUndone) {
     if let Err(error) = result {
         left_undone::report(undone, &error);
     }
-}
-
-/// The lock file of one conversation.
-fn lock_name(conversation: &OsStr) -> OsString {
-    let mut name = conversation.to_os_string();
-    name.push(".lock");
-    name
-}
-
-/// Whether a provider has `conversation` open in `root`, an account's folder
-/// or the home, by the lock the provider holds on it. The file alone says
-/// nothing: it stays when its process is killed. One that can't be tried
-/// counts as held.
-pub fn conversation_is_open(provider: &str, root: &Path, conversation: &str) -> bool {
-    folders_of(provider).is_some_and(|folders| {
-        is_held(
-            &root
-                .join(folders.state)
-                .join(folders.locks)
-                .join(lock_name(OsStr::new(conversation))),
-        )
-    })
 }
 
 /// Tries the lock without waiting for it.

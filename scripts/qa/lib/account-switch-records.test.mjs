@@ -6,7 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { readTransition, switchReport, turnWindows } from "./account-switch-records.mjs";
-import { openStoreReadOnly, readSwitchRecords, storeUrl } from "./account-switch-store.mjs";
+import { openStoreReadOnly, storeUrl } from "../../../cli/lib/backend-records.mjs";
+import { readSwitchRecords } from "./account-switch-store.mjs";
 
 const COMMAND = fileURLToPath(new URL("../account-switch-records.mjs", import.meta.url));
 
@@ -54,6 +55,12 @@ describe("the account-switch records report", () => {
       .toMatchObject({ moved: true, kind: "Codex, Chat", toChat: true });
     expect(readTransition(transitionRow({ operation: "op-5", from: "structured_protocol", to: "native_cli" })).kind)
       .toBe("Claude, Chat → terminal");
+    // Another provider's login is another account, also when both sides use the provider's own login.
+    const provider = transitionRow({ operation: "op-8", fromLogin: DEFAULT, toLogin: DEFAULT });
+    const toCodex = JSON.parse(provider.record_json);
+    toCodex.intent.targetProviderId = "codex";
+    expect(readTransition(provider).moved).toBe(false);
+    expect(readTransition({ ...provider, record_json: JSON.stringify(toCodex) }).moved).toBe(true);
     expect(readTransition({ ...transitionRow({ operation: "op-6" }), record_json: "{" })).toEqual({ unreadable: true });
     expect(readTransition(transitionRow({ operation: "op-7", toLogin: { kind: "something_new" } }))).toEqual({ unreadable: true });
   });
@@ -198,9 +205,9 @@ describe("reading a backend's store", () => {
     expect(storeUrl(file).href).toBe(`${pathToFileURL(path.resolve(file)).href}?mode=ro`);
   });
 
-  test("reads a live store read-only, with each Chat's turn on its new login", () => {
+  test("reads a live store read-only, with each Chat's turn on its new login", async () => {
     const file = store({ keepOpen: true });
-    const db = openStoreReadOnly(file);
+    const db = await openStoreReadOnly(file);
     try {
       expect(() => db.exec("DELETE FROM agent_runtime_transitions")).toThrow(/readonly/u);
       const records = readSwitchRecords(db, START);
@@ -230,8 +237,8 @@ describe("reading a backend's store", () => {
     expect(wrong.stderr).toContain("usage: node scripts/qa/account-switch-records.mjs");
   });
 
-  test("a store without Chat turns leaves them unknown, and one without switch records is refused", () => {
-    const db = openStoreReadOnly(store({ timeline: false }));
+  test("a store without Chat turns leaves them unknown, and one without switch records is refused", async () => {
+    const db = await openStoreReadOnly(store({ timeline: false }));
     try {
       expect(readSwitchRecords(db, START).finished.size).toBe(0);
     } finally {
@@ -241,7 +248,7 @@ describe("reading a backend's store", () => {
     folders.push(folder);
     const file = path.join(folder, "empty.sqlite3");
     new DatabaseSync(file).close();
-    const empty = openStoreReadOnly(file);
+    const empty = await openStoreReadOnly(file);
     try {
       expect(() => readSwitchRecords(empty, START)).toThrow("this store holds no switch records");
     } finally {

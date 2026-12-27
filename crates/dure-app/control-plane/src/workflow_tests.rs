@@ -88,9 +88,11 @@ mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
+mod first_prompt_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
 mod managed_create_reconcile_tests;
@@ -1754,6 +1756,7 @@ async fn fixture_with_source_launch_authority(
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         typed_messages: crate::agent_inbox::TypedMessages::default(),
+        first_prompts: crate::first_prompt::FirstPrompts::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -2059,6 +2062,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         typed_messages: crate::agent_inbox::TypedMessages::default(),
+        first_prompts: crate::first_prompt::FirstPrompts::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -6022,7 +6026,7 @@ async fn closed_reporting_agent_candidate_is_terminal_without_mutating_dispatch(
         ),
         (
             "source-retained",
-            Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+            Some(AgentRuntimeCloseAdvanceV1::source_retained(None)),
             "orchestration_generation_conflict",
             "unassigned",
         ),

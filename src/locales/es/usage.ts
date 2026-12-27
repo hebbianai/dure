@@ -105,6 +105,7 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithWorking": "24 h {total} · {n} trabajando",
 	"usage.window.fiveHour": "5 horas",
 	"usage.window.weekly": "Semanal",
+	"usage.window.monthly": "Mensual",
 	"usage.window.weeklyAllModels": "Semanal · Todos los modelos",
 	"usage.credits.remaining": "Créditos del espacio de trabajo: {balance}",
 	"usage.credits.unlimited": "Créditos del espacio de trabajo ilimitados",

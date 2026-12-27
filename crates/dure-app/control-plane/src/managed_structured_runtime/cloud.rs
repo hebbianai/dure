@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod push_request;
 pub(crate) mod repository;
 use dure_app::{
     AgentCloudResultV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
@@ -129,6 +130,9 @@ pub(crate) fn without_push_request(input: &str) -> String {
         .find_map(|request| input.split_once(request))
         .expect("the first message says what to publish");
     let (_, later) = rest.split_once("at `COMMIT`").expect("its last line");
+    let later = later
+        .split_once("Changes not pushed.")
+        .map_or(later, |(_, later)| later);
     assert!(!later.contains("at `COMMIT`"), "said twice");
     format!("{message}{later}")
 }

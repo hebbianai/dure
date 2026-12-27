@@ -1219,8 +1219,8 @@ pub trait CatalogSource: Send + Sync + 'static {
         _host: &super::layout::RemoteHost,
         _writable: bool,
         _asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        Err("this hub reaches no remote box".to_string())
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        Err("this hub reaches no remote box".to_string().into())
     }
 
     /// Paste `picture` into the session `target` names on a remote box this
@@ -1525,7 +1525,7 @@ impl CatalogSource for LocalSessions {
         host: &super::layout::RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         self.remotes.gateway(host, writable, asked)
     }
 
@@ -1650,7 +1650,14 @@ pub(super) fn serve_one(
         // records it.
         let _ = registry.record_connection(&hello.device.device_id);
     }
-    if listener::write_ack(&mut tls, hello.device).is_err() {
+    let outcome = matches!(
+        hello.request,
+        HubRequest::Attach {
+            attach_outcome: true,
+            ..
+        }
+    );
+    if listener::write_ack_for(&mut tls, hello.device, outcome).is_err() {
         return;
     }
 
@@ -1706,7 +1713,7 @@ mod tests {
             _: &RemoteHost,
             _: bool,
             _: &PhonePermission,
-        ) -> Result<RemoteGateway, String> {
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
             unreachable!("no phone attaches")
         }
     }

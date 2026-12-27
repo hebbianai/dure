@@ -1,14 +1,31 @@
-import type { TeamMessage } from "@/lib/team/teamModel";
+import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 
 /** The agent rests, and still nothing took the message up. */
 export const DELIVERY_WAITING = "delivery.waiting";
+/** Nobody knows whether the agent received it. */
+export const DELIVERY_UNCONFIRMED = "delivery.unconfirmed";
+
+/** The agent will never get it, or nobody can tell: the person may send it
+ * again. */
+const SEND_AGAIN: ReadonlySet<string> = new Set([
+	DELIVERY_UNCONFIRMED,
+	"delivery.person_prompt",
+	"delivery.agent_exited",
+	"delivery.write_failed",
+]);
+
+export const canSendAgain = (reason: string): boolean => SEND_AGAIN.has(reason);
+
+/** The client id `message` is sent again to `agent` under: always the same, so
+ * however often it is sent again, its words stand there once more only. */
+export const sentAgainAs = (message: TeamMessage, agent: PrincipalId): string => `again-${message.id}-${agent}`;
 
 const WAITING = new Set([
 	"agent.step",
 	"agent.approval",
 	"agent.question",
 	DELIVERY_WAITING,
-	"delivery.unconfirmed",
+	DELIVERY_UNCONFIRMED,
 ]);
 
 /** A hold is evidence about this particular message. The page's default

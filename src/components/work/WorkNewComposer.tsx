@@ -211,6 +211,7 @@ function NewComposer({
 			...state.choices,
 			// What the menu doesn't offer here isn't sent either.
 			...(state.isRepo ? {} : { checkouts: undefined }),
+			// `made_by_new` (agent_start.rs) knows a person's start by this form.
 			requestId: crypto.randomUUID(),
 			body: current.body,
 			files: current.files,

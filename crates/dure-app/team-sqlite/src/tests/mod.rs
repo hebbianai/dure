@@ -17,6 +17,7 @@ mod kept;
 mod members;
 mod old_stores;
 mod plans;
+mod search;
 mod steps;
 mod store;
 mod support;

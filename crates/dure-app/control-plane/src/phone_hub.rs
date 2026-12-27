@@ -59,6 +59,7 @@
 //! is paired or may still redeem a code (`kept_boxes.rs`).
 
 mod alerts;
+mod answer_block;
 mod chat_watch;
 mod chats;
 mod held_pushes;
