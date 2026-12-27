@@ -56,11 +56,12 @@ pub(crate) async fn queued(
          WHERE delivery.delivery_state <> 'acknowledged'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'queued_until_next_turn'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN ({reasons})
-           AND (json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') <> ?
+           AND (json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') NOT IN (?, ?, ?)
                 OR delivery.delivery_state = 'queued')
            AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') <= ?
-           AND MAX(json_extract(event.event_json, '$.recordedAtMs'),
+           AND (MAX(json_extract(event.event_json, '$.recordedAtMs'),
                    COALESCE(delivery.wake_held_at_ms, 0)) >= ?
+                OR json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN (?, ?))
          ORDER BY json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs'), delivery.event_cursor
          LIMIT ?"
     );
@@ -72,8 +73,12 @@ pub(crate) async fn queued(
     }
     statement
         .bind(UNREAD_WAKE_REASON)
+        .bind(WORK_REBOUND_WAKE_REASON)
+        .bind(WORK_CHECK_AT_REST)
         .bind(queued_before_ms)
         .bind(window_opened_after_ms)
+        .bind(WORK_REBOUND_WAKE_REASON)
+        .bind(WORK_CHECK_AT_REST)
         .bind(i64::from(limit))
         .fetch_all(pool)
         .await

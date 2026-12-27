@@ -129,3 +129,97 @@ async fn an_incomplete_record_holds_the_burst_until_the_first_message_can_be_che
     assert_eq!(all[3].handoff, first[1].handoff);
     assert_eq!(all[4].handoff, first[2].handoff);
 }
+
+#[tokio::test]
+async fn a_reply_settles_every_unread_message_even_when_the_log_only_names_a_digest() {
+    use dure_provider_profile::transcript::inbox_wake::{DigestReads, InboxWake};
+    let (mentioned, conversation) = burst().await;
+    let first = mentioned.wakes.requests();
+    let digest = InboxWake::digest(
+        &InboxWake::read(&first[0].handoff).unwrap().reference,
+        3,
+        "2026-12-01",
+        "the person",
+        DigestReads::OldestFirst,
+    );
+    fs::write(transcript(&mentioned), recorded(&digest)).unwrap();
+    post(
+        &mentioned,
+        &conversation,
+        Some(AGENT),
+        "said",
+        "All three are done",
+    )
+    .await;
+    let now = crate::now_ms().unwrap();
+    let state = &mentioned.state;
+    let resumed =
+        super::super::super::inbox_digest_tests::resume_inbox(state, &first[0].session, now).await;
+    let sessions = BTreeSet::from([SessionWatchKey::of_session(&resumed)]);
+    flush_session_wakes(state, now + 600, &sessions, &mut Default::default()).await;
+    assert_eq!(mentioned.wakes.requests().len(), 3);
+    assert_eq!(waits(&mentioned, &conversation).await, [false; 4]);
+}
+
+#[tokio::test]
+async fn two_minutes_after_rest_an_ambiguous_first_message_releases_the_next_two() {
+    let (mentioned, conversation) = burst().await;
+    let first = mentioned.wakes.requests();
+    let state = &mentioned.state;
+    let reference = first[1]
+        .delivery_idempotency_key
+        .strip_prefix("wake:")
+        .unwrap();
+    let second = state
+        .store
+        .orchestration_wake_messages(reference)
+        .await
+        .unwrap()[0]
+        .recorded_at_ms;
+    let timestamp = chrono::DateTime::from_timestamp_millis(second)
+        .unwrap()
+        .to_rfc3339();
+    let tail = json!({"type":"GENERIC", "created_at":timestamp});
+    fs::write(transcript(&mentioned), format!("broken\n{tail}\n")).unwrap();
+    let now = crate::now_ms().unwrap();
+    let resumed =
+        super::super::super::inbox_digest_tests::resume_inbox(state, &first[0].session, now).await;
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", resumed.session_id));
+    let mut ready: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ready["agentRuntimeState"] = json!({
+        "terminal_epoch": resumed.terminal_epoch, "revision":"5",
+        "observed_through_output_seq":"1", "turn_completed_count":"1",
+        "source":"provider_event", "lifecycle":"running", "activity":"waiting",
+        "attention":"none", "attention_id":null, "background_work":false
+    });
+    fs::write(path, serde_json::to_vec(&ready).unwrap()).unwrap();
+    let sessions = BTreeSet::from([SessionWatchKey::of_session(&resumed)]);
+    flush_session_wakes(state, now + 600, &sessions, &mut Default::default()).await;
+    assert_eq!(mentioned.wakes.requests().len(), 3);
+    let held = state
+        .store
+        .queued_orchestration_wakes(
+            &[crate::interaction_wake::work::CHECK_AT_REST],
+            i64::MAX,
+            0,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 1);
+    let deadline = held[0].delivery.wake.as_ref().unwrap().updated_at_ms + 120_000;
+    flush_session_wakes(state, deadline - 1, &sessions, &mut Default::default()).await;
+    assert_eq!(mentioned.wakes.requests().len(), 3);
+    for _ in 0..2 {
+        flush_session_wakes(state, deadline, &sessions, &mut Default::default()).await;
+    }
+    let all = mentioned.wakes.requests();
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[3].handoff, first[1].handoff);
+    assert_eq!(all[4].handoff, first[2].handoff);
+    let page = messages(&mentioned, &conversation).await;
+    assert_eq!(page[0]["notDelivered"][0]["limit"], "delivery.unconfirmed");
+}

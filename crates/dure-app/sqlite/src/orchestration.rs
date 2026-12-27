@@ -58,6 +58,7 @@ pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
 
 /// A Work prompt whose provider record must be checked before replay.
 pub const WORK_REBOUND_WAKE_REASON: &str = "work_rebound";
+pub const WORK_CHECK_AT_REST: &str = "work_check_at_rest";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2139,7 +2140,7 @@ fn rebind_worker_session_state(
     state: &mut StoreState,
     target: &InteractionTarget,
     session_identity: SessionIdentityRef,
-    provider: &ProviderIdV1,
+    queues_input: bool,
     rebound_at_ms: i64,
 ) -> Result<Vec<DeliveryReceiptId>, StoreError> {
     state.validate()?;
@@ -2186,7 +2187,7 @@ fn rebind_worker_session_state(
         // this same move. The sender checks the conversation before any
         // write. Leave ordinary inbox coalescing alone.
         let mut work = BTreeSet::new();
-        if provider.as_str() == "antigravity" {
+        if queues_input {
             let ids: BTreeSet<_> = state
                 .interactions
                 .iter()
@@ -2209,6 +2210,10 @@ fn rebind_worker_session_state(
                     wake.state == DeliveryWakeState::QueuedUntilNextTurn
                         && !wake.superseded()
                         && !wake.rides_with_earlier_wake()
+                        && !wake.reason_code.as_ref().is_some_and(|reason| {
+                            reason.as_str()
+                                == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+                        })
                 })
         });
         let rebound_reason = WakeReasonCode::new(SESSION_REBOUND_WAKE_REASON)
@@ -2387,7 +2392,10 @@ async fn move_dispatch_session(
             &mut snapshot.state,
             &source.target,
             session_identity(&request.target)?,
-            &request.target.provider_id,
+            dure_provider_hooks::program_status::queued_message_key(
+                request.target.provider_id.as_str(),
+            )
+            .is_some(),
             request.rebound_at_ms,
         )
         .map_err(|error| map_orchestration_store("rebind worker Session", error))?;

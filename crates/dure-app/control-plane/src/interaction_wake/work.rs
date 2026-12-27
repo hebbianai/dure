@@ -11,7 +11,7 @@ pub(crate) fn queues(provider: &ProviderIdV1) -> bool {
 pub(super) async fn handoff(
     state: &ServiceState,
     receipt: &str,
-) -> Result<(String, bool), BackendDispatchError> {
+) -> Result<(String, Option<person::WorkMessage>), BackendDispatchError> {
     person::include(
         state,
         InboxWake::for_message(wake_reference(receipt)),
@@ -25,7 +25,7 @@ pub(crate) async fn inputs(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     conversation: &str,
-) -> Option<AntigravityWorkInputs> {
+) -> Option<Arc<AntigravityWorkInputs>> {
     let roots = crate::agent_runtime_native_io::native_transcript_roots(state, selection)
         .await
         .ok()?;
@@ -42,6 +42,8 @@ pub(crate) async fn inputs(
 pub(super) async fn recorded_on_resume(
     state: &ServiceState,
     request: &WorkflowPromptDeliveryRequestV1,
+    reference: &str,
+    sent_at_ms: i64,
 ) -> Option<bool> {
     let session = &request.session;
     let owners = crate::agent_runtime_session_lookup::session_owners(
@@ -68,16 +70,29 @@ pub(super) async fn recorded_on_resume(
     }
     inputs(state, &selection, conversation)
         .await?
-        .recorded(&request.handoff)
+        .recorded(wake_reference(reference), sent_at_ms)
 }
 
-pub(crate) async fn recorded(
+pub(crate) use dure_app_sqlite::WORK_CHECK_AT_REST as CHECK_AT_REST;
+pub(super) const CHECK_WINDOW_MS: i64 = 120_000;
+
+/// Start the two-minute clock only at a confirmed rest. Its durable wake
+/// timestamp survives a control-plane restart.
+pub(super) async fn ambiguous(
     state: &ServiceState,
-    inputs: &AntigravityWorkInputs,
-    receipt: &str,
-) -> bool {
-    let Ok((handoff, true)) = handoff(state, receipt).await else {
-        return false;
-    };
-    inputs.recorded(&handoff) == Some(true)
+    session: &WorkflowSessionGenerationV1,
+    after_window: bool,
+) -> &'static str {
+    if after_window {
+        return agent_orchestration::contract::UNCONFIRMED_WAKE_REASON;
+    }
+    if observe_session(state, session)
+        .await
+        .and_then(|host| host.agent_runtime_state)
+        .is_some_and(|runtime| runtime.ready_for_wake(&session.terminal_epoch))
+    {
+        CHECK_AT_REST
+    } else {
+        WORK_REBOUND_WAKE_REASON
+    }
 }

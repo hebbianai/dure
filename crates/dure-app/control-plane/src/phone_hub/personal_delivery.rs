@@ -289,47 +289,65 @@ async fn inbox_wait(
     delivery: &Delivery,
     event: bool,
     work_receipts: Option<&mut Vec<String>>,
-) -> bool {
+) -> Option<&'static str> {
     let ids = mention_ids(&opened.organization, &delivery.id);
-    let Ok(progress) = state
+    let progress = state
         .store
         .orchestration_message_progress(&ids.interaction_id)
         .await
-    else {
-        return false;
-    };
-    // A post wakes both the route and the watch. Even Uncertain is the
-    // route's claim while it writes the wake. Only an explicit deferral
-    // can put a wait on the event. Pages keep their existing queue rules.
+        .ok()?;
     if progress.is_empty() {
-        // A terminal without an inbox never creates a wake. Taken ends
-        // its wait, while real queued inbox receipts still speak below.
-        return !event && delivery.state != DeliveryState::Taken;
+        return (!event && delivery.state != DeliveryState::Taken).then_some("delivery.waiting");
+    }
+    if progress
+        .iter()
+        .any(|entry| entry.receipt.state != InboxState::Queued)
+    {
+        return None;
     }
     if let Some(receipts) = work_receipts
         && delivery.sender.author == opened.person
     {
-        if progress
-            .iter()
-            .any(|entry| entry.receipt.state != InboxState::Queued)
+        if opened
+            .reply_status(delivery.conversation.clone())
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|reply| reply.answered >= delivery.seq)
         {
-            return false;
+            return None;
         }
         receipts.extend(
             progress
                 .iter()
                 .map(|entry| entry.receipt.receipt_id.to_string()),
         );
-        return true;
+        if progress.iter().any(|entry| {
+            entry
+                .receipt
+                .wake
+                .as_ref()
+                .and_then(|wake| wake.reason_code.as_ref())
+                .is_some_and(|reason| {
+                    reason.as_str() == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+                })
+        }) {
+            return Some(UNCONFIRMED);
+        }
+        return Some("delivery.waiting");
     }
-    progress.iter().all(|entry| {
-        entry.receipt.state == InboxState::Queued
-            && match entry.receipt.wake.as_ref().map(|wake| wake.state) {
+    // On a watched post a claim can be in flight. Only an explicit
+    // deferral adds a wait to the event.
+    progress
+        .iter()
+        .all(
+            |entry| match entry.receipt.wake.as_ref().map(|wake| wake.state) {
                 Some(DeliveryWakeState::Triggered) => false,
                 Some(DeliveryWakeState::QueuedUntilNextTurn) => true,
                 _ => !event,
-            }
-    })
+            },
+        )
+        .then_some("delivery.waiting")
 }
 
 type Wait<'a> = (&'a Delivery, &'static str);
@@ -381,10 +399,11 @@ async fn waiting<'a>(
             {
                 for delivery in ordinary {
                     let mut receipts = Vec::new();
-                    if inbox_wait(state, opened, delivery, event, Some(&mut receipts)).await
+                    if let Some(reason) =
+                        inbox_wait(state, opened, delivery, event, Some(&mut receipts)).await
                         && !receipts.is_empty()
                     {
-                        waits.push((delivery, "delivery.waiting"));
+                        waits.push((delivery, reason));
                     }
                 }
             }
@@ -399,8 +418,8 @@ async fn waiting<'a>(
     for delivery in ordinary {
         let mut receipts = Vec::new();
         let evidence = work::queues(&selection.provider_id).then_some(&mut receipts);
-        if inbox_wait(state, opened, delivery, event, evidence).await {
-            waits.push((delivery, "delivery.waiting"));
+        if let Some(reason) = inbox_wait(state, opened, delivery, event, evidence).await {
+            waits.push((delivery, reason));
             if !receipts.is_empty() {
                 pending.push((delivery, receipts));
             }
@@ -423,7 +442,11 @@ async fn waiting<'a>(
     {
         for (delivery, receipts) in pending {
             for receipt in receipts {
-                if work::recorded(state, &inputs, &receipt).await {
+                if inputs.recorded(
+                    crate::interaction_wake::wake_reference(&receipt),
+                    delivery.created_at_ms,
+                ) == Some(true)
+                {
                     waits.retain(|(item, _)| item.id != delivery.id);
                     break;
                 }
@@ -436,7 +459,9 @@ async fn waiting<'a>(
     if let Some(runtime) = host.agent_runtime_state.as_ref() {
         let reason = terminal_wait_reason(runtime);
         for (_, why) in waits.iter_mut() {
-            *why = reason;
+            if *why != UNCONFIRMED {
+                *why = reason;
+            }
         }
     }
     if let Some((delivery, receipt)) = note

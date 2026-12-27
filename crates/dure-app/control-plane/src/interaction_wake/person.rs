@@ -12,12 +12,18 @@ const MAX_PREVIEW_BYTES: usize = 12 * 1024;
 const MAX_WORD_BYTES: usize = 2048;
 pub(super) const UNAVAILABLE: &str = "provider_wake_person_message_unavailable";
 
+#[derive(Clone, Copy)]
+pub(super) struct WorkMessage {
+    pub sent_at_ms: i64,
+    pub answered: bool,
+}
+
 pub(super) async fn include(
     state: &ServiceState,
     handoff: String,
     reference: &str,
     through: Option<u64>,
-) -> Result<(String, bool), BackendDispatchError> {
+) -> Result<(String, Option<WorkMessage>), BackendDispatchError> {
     let messages = match through {
         Some(through) => {
             state
@@ -29,11 +35,11 @@ pub(super) async fn include(
     }
     .map_err(orchestration_store_error)?;
     if !messages.iter().any(|message| origin(message).is_some()) {
-        return Ok((handoff, false));
+        return Ok((handoff, None));
     }
     let (opened, _) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let mut preview = String::new();
-    let mut work_message = false;
+    let mut work_message = None;
     let mut seen = std::collections::BTreeSet::new();
     'previews: for message in &messages {
         let Some(origin) = origin(message) else {
@@ -99,7 +105,18 @@ pub(super) async fn include(
                 preview.push_str("[More messages are in the inbox.]\n");
                 break 'previews;
             }
-            work_message |= dure_app_sqlite::owner_work_message(&message.interaction);
+            if dure_app_sqlite::owner_work_message(&message.interaction) {
+                let answered = through.is_none()
+                    && opened
+                        .reply_status(person.conversation.clone())
+                        .await
+                        .map_err(|_| BackendDispatchError::from(UNAVAILABLE))?
+                        .is_some_and(|status| status.answered >= person.seq);
+                work_message = Some(WorkMessage {
+                    sent_at_ms: message.recorded_at_ms,
+                    answered,
+                });
+            }
             preview.push_str(&part);
         }
     }
@@ -109,7 +126,7 @@ pub(super) async fn include(
             work_message,
         ));
     }
-    Ok((handoff, false))
+    Ok((handoff, None))
 }
 
 fn origin(message: &WokenInteractionV1) -> Option<&agent_orchestration::domain::ChannelOrigin> {

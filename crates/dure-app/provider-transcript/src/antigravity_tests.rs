@@ -336,16 +336,51 @@ fn work_needs_the_recorded_person_input_in_the_same_conversation() {
         records.push(step);
     }
     let path = write_log(brain.path(), "conversation", &records[..3]);
-    assert_eq!(read().unwrap().recorded(&text), Some(false));
-    records.extend([
-        input(&bare),
-        input(&text.replace("The words", "Other words")),
-    ]);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), Some(false));
     write_log(brain.path(), "conversation", &records);
-    assert_eq!(read().unwrap().recorded(&text), None);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), None);
+    records.push(input(&text.replace("The words", "Other words")));
+    write_log(brain.path(), "conversation", &records);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), Some(true));
     fs::write(&path, format!("{}\n{{", input("unrelated"))).unwrap();
-    assert_eq!(read().unwrap().recorded(&text), None);
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), None);
     records.push(input(&text));
     write_log(brain.path(), "conversation", &records);
-    assert_eq!(read().unwrap().recorded(&text), Some(true));
+    assert_eq!(read().unwrap().recorded("0123456789ab", 0), Some(true));
+}
+
+#[test]
+fn a_readable_tail_after_old_damage_covers_new_work_and_is_cached() {
+    let brain = tempfile::tempdir().unwrap();
+    let path = write_log(brain.path(), "conversation", &[]);
+    let record = json!({"created_at":"2026-12-21T00:00:00Z","type":"GENERIC"});
+    let read = || AntigravityWorkInputs::read(brain.path(), "conversation").unwrap();
+    let after = 1_798_358_400_000;
+    for large in [false, true] {
+        let mut contents = format!("broken\n{record}\n");
+        if large {
+            let step = format!(
+                "{}\n",
+                json!({
+                    "type":"GENERIC","content":"x".repeat(2000),
+                    "created_at":"2026-12-21T00:00:00Z"
+                })
+            );
+            let count = (crate::MAX_TRANSCRIPT_PAGE_SOURCE_BYTES as usize).div_ceil(step.len());
+            contents.push_str(&step.repeat(count));
+        }
+        fs::write(&path, contents).unwrap();
+        let start = std::time::Instant::now();
+        let inputs = read();
+        let cold = start.elapsed();
+        let start = std::time::Instant::now();
+        assert!(std::sync::Arc::ptr_eq(&inputs, &read()));
+        eprintln!(
+            "Work record {} bytes, first {cold:?}, cached {:?}",
+            fs::metadata(&path).unwrap().len(),
+            start.elapsed()
+        );
+        assert_eq!(inputs.recorded("absent", after), Some(false));
+        assert_eq!(inputs.recorded("absent", 0), None);
+    }
 }

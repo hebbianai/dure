@@ -185,6 +185,7 @@ fn advertised_capabilities() -> Vec<String> {
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
             // Its keys share the guarded transaction and its encoding.
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+            hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
             // A write over the draft reads the same Host hold, all but the
             // draft (`DraftGuardScope::OverDraft`).
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,

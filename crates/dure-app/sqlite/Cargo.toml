@@ -10,6 +10,7 @@ description = "SQLite adapter for Dure durable application state"
 [dependencies]
 agent-orchestration = { path = "../../../orchestration" }
 dure-app = { path = ".." }
+dure-provider-hooks = { path = "../provider-hooks" }
 # The level SQLx reports slow statements at (`slow_statements`).
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

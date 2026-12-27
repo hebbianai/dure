@@ -867,7 +867,11 @@ impl TerminalSurfaceAttachment {
             "hmux_managed_key_requires_managed",
             "guarded key input requires a managed session",
         )?;
-        let options = Self::connection_options(TerminalSurfaceAccess::Writer, None);
+        let options = Self::connection_options_with_capabilities(
+            TerminalSurfaceAccess::Writer,
+            None,
+            &[hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY],
+        );
         let mut surface = Self::from_connection(session.connect_with_options(options)?)?;
         let keys = vec![KeyInputIntent {
             key: key.0.to_owned(),
@@ -880,9 +884,9 @@ impl TerminalSurfaceAttachment {
                 "hmux_managed_key_not_admitted",
                 "the expected conversation is not working",
             ))
-        } else if !surface.supports_draft_guarded_keys(&keys) {
+        } else if !surface.supports_queued_message_key(&keys) {
             Err(ClientError::MissingCapability {
-                capability: "draft_guarded_key_input_v1",
+                capability: hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
             })
         } else {
             surface
@@ -891,6 +895,14 @@ impl TerminalSurfaceAttachment {
         };
         let _ = surface.detach();
         result
+    }
+
+    #[cfg(feature = "local-runtime")]
+    pub(crate) fn supports_queued_message_key(&self, keys: &[KeyInputIntent]) -> bool {
+        self.supports_draft_guarded_keys(keys)
+            && self.selected_capabilities().iter().any(|capability| {
+                capability == hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY
+            })
     }
 
     #[cfg(feature = "local-runtime")]

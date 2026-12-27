@@ -282,6 +282,9 @@ pub const TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY: &str = "terminal_draft_guarde
 /// and grants nothing without it. Records use the base minor.
 pub const TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY: &str =
     "terminal_draft_guarded_keys_input_v1";
+/// The Host guards the provider's queued-message shortcut and treats it
+/// as a command. Older Hosts may count the chord as draft text.
+pub const TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY: &str = "terminal_queued_message_key_v1";
 /// Lets a draft-guarded intent go over the person's unsubmitted draft
 /// (`over_draft`): its text joins that draft and its submit sends both, while
 /// an open question or approval prompt, a dialog the program reports, a
@@ -447,7 +450,8 @@ pub fn terminal_viewport_wheel_permitted(selected_capabilities: &[String]) -> bo
 
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 6] = [
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 7] = [
+    TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,

@@ -107,70 +107,99 @@ pub fn find_antigravity_conversation(brain: &Path, conversation_id: &str) -> Opt
     path.is_file().then_some(path)
 }
 
-/// Explicit, completed inputs in one conversation. A tail can prove a
-/// match. Only a complete, readable record can prove a message was lost.
+/// Completed explicit inputs. Keep references only, never the person's
+/// words. A contiguous tail proves absence back to its earliest timestamp.
 #[derive(Default)]
 pub struct AntigravityWorkInputs {
     recorded: std::collections::BTreeSet<String>,
-    complete: bool,
+    complete_from_ms: Option<i64>,
+}
+
+struct CachedInputs {
+    file: same_file::Handle,
+    len: u64,
+    modified: std::time::SystemTime,
+    inputs: std::sync::Arc<AntigravityWorkInputs>,
 }
 
 impl AntigravityWorkInputs {
     #[must_use]
-    pub fn read(brain: &Path, conversation_id: &str) -> Option<Self> {
+    pub fn read(brain: &Path, conversation_id: &str) -> Option<std::sync::Arc<Self>> {
         use crate::MAX_TRANSCRIPT_PAGE_SOURCE_BYTES as LIMIT;
+        use std::sync::{Arc, Mutex};
+        static CACHE: Mutex<Vec<CachedInputs>> = Mutex::new(Vec::new());
         let path = find_antigravity_conversation(brain, conversation_id)?;
         let mut file = crate::transcript_file::TranscriptFile::open(&path).ok()?;
+        let len = file.metadata().len();
+        let modified = file.metadata().modified().ok()?;
+        let identity = same_file::Handle::from_path(&path).ok()?;
+        {
+            let cache = CACHE.lock().ok()?;
+            if let Some(entry) = cache.iter().find(|entry| {
+                entry.file == identity && entry.len == len && entry.modified == modified
+            }) {
+                return Some(Arc::clone(&entry.inputs));
+            }
+        }
         let (start, bytes) = file.tail(None, 0, LIMIT, LIMIT + 1).ok()??.whole_records();
         let mut inputs = Self {
-            complete: start == 0 && !bytes.is_empty(),
+            complete_from_ms: (start == 0 && !bytes.is_empty()).then_some(i64::MIN),
             ..Self::default()
         };
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
             let Ok(step) = serde_json::from_slice::<Value>(line) else {
-                inputs.complete = false;
+                inputs.complete_from_ms = None;
                 continue;
             };
             if !line.ends_with(b"\n") || !step["type"].is_string() {
-                inputs.complete = false;
+                inputs.complete_from_ms = None;
                 continue;
+            }
+            if inputs.complete_from_ms.is_none() {
+                inputs.complete_from_ms = step["created_at"]
+                    .as_str()
+                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .map(|time| time.timestamp_millis());
             }
             if step["type"] != "USER_INPUT" || antigravity_hidden_input(&step) {
                 continue;
             }
             if step["source"] != "USER_EXPLICIT" || step["status"] != "DONE" {
-                inputs.complete = false;
+                inputs.complete_from_ms = None;
                 continue;
             }
             let Some(raw) = step["content"].as_str() else {
-                inputs.complete = false;
+                inputs.complete_from_ms = None;
                 continue;
             };
-            let text = unwrap_user_request(raw);
-            if crate::InboxWake::read(text).is_some_and(|wake| wake.messages == 1) {
-                inputs.recorded.insert(text.to_owned());
+            if let Some(wake) = crate::InboxWake::read(unwrap_user_request(raw)) {
+                inputs.recorded.insert(wake.reference);
             }
         }
+        let inputs = Arc::new(inputs);
+        let mut cache = CACHE.lock().ok()?;
+        cache.retain(|entry| entry.file != identity);
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push(CachedInputs {
+            file: identity,
+            len,
+            modified,
+            inputs: Arc::clone(&inputs),
+        });
         Some(inputs)
     }
 
-    /// Compare the entire verified handoff, including the person's words.
-    /// An echoed reference or the generic inbox instruction proves nothing.
+    /// The reference survives message edits and changed attachment paths.
     #[must_use]
-    pub fn recorded(&self, handoff: &str) -> Option<bool> {
-        if self.recorded.contains(handoff) {
+    pub fn recorded(&self, reference: &str, sent_at_ms: i64) -> Option<bool> {
+        if self.recorded.contains(reference) {
             return Some(true);
         }
-        // A changed preview or attachment path is ambiguous on resume.
-        let wake = crate::InboxWake::read(handoff)?;
-        if !self.complete
-            || self.recorded.iter().any(|other| {
-                crate::InboxWake::read(other).is_some_and(|found| found.reference == wake.reference)
-            })
-        {
-            return None;
-        }
-        Some(false)
+        self.complete_from_ms
+            .filter(|start| *start <= sent_at_ms)
+            .map(|_| false)
     }
 }
 

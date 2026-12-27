@@ -5191,6 +5191,11 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
         ],
     );
     assert!(surface.supports_draft_guarded_keys(&keys()));
+    // Older Hosts accept messages and general guarded keys, but scanning
+    // the queue key there would create a draft. No extra write precedes
+    // the ordinary guarded requests below (record IDs 1 and 2).
+    #[cfg(feature = "local-runtime")]
+    assert!(!surface.supports_queued_message_key(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
     else {
