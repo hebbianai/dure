@@ -17,7 +17,7 @@ import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 // backend returns counts as delivered; a Chat runtime's terminal never does.
 
 const INSPECT = "agent_conversation.inspect";
-export const INSPECT_INPUT = "agent_conversation.inspect_input";
+const INSPECT_INPUT = "agent_conversation.inspect_input";
 const INPUT_WAIT = "agent_conversation.inspect_input.wait.v1";
 export const READ = "agent_conversation.read";
 export const READ_CAPABILITY = "agent_conversation.read.v7";
