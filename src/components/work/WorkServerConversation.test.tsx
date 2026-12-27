@@ -376,6 +376,54 @@ describe("a saved Work conversation outside the first page (#4415)", () => {
 		stop();
 	});
 
+	it("opens the saved DM beyond 1,000 on a supporting host without paging through other agents", async () => {
+		const there = olderConversation(20);
+		there.status = vi.fn(async () => ({ ...OPEN, directWith: true as const }));
+		const { query } = there.calls;
+		const reads: unknown[] = [];
+		there.calls.query = async (asked) => {
+			const { read, after } = asked as { read: string; after?: unknown };
+			if (read === "direct_with") {
+				reads.push(asked);
+				return query({ read: "recent", after: { atMs: 1_797_760_009_001 } });
+			}
+			if (read === "recent" && after) reads.push(asked);
+			return query(asked);
+		};
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(2_000);
+		render(<SelectedAgent id={app.id} />);
+		await pass(2_000);
+		expect(messages()[0]).toContain("Deployed the install page.");
+		expect(reads).toEqual([{ read: "direct_with", agentId: app.id }]);
+		expect(list.getState().rows).toHaveLength(51);
+		expect(there.commands.every((op) => (op as { do: string }).do === "mark_read")).toBe(true);
+		stop();
+	});
+
+	it("offers the first write for an empty indexed answer without opening or sending", async () => {
+		const there = olderConversation(20);
+		there.status = vi.fn(async () => ({ ...OPEN, directWith: true as const }));
+		const { query } = there.calls;
+		const reads: unknown[] = [];
+		there.calls.query = async (asked) => {
+			if ((asked as { read: string }).read !== "direct_with") return query(asked);
+			reads.push(asked);
+			return { answer: { answer: "recent", with: { items: [] } } };
+		};
+		useStore.setState({ agents: [{ ...app, provider: "gemini" }] });
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(2_000);
+		render(<SelectedAgent id={app.id} />);
+		await pass(2_000);
+		expect(reads).toEqual([{ read: "direct_with", agentId: app.id }]);
+		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(there.commands).toEqual([]);
+		stop();
+	});
+
 	it("keeps a failed lookup open for recovery without offering to write first", async () => {
 		const there = olderConversation();
 		const list = listOf(there);

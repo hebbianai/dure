@@ -13,7 +13,7 @@ Give an agent work the way you'd message a person, in a chat.<br>
 Agents manage agents, and you talk to the lead.<br>
 From your phone or your desktop, to agents on this computer and on your servers.
 
-**[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [Agent start guide](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux beta · iPhone app · Bring your own coding-agent CLIs and accounts</sub>
 
@@ -110,6 +110,14 @@ Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you
 Use your installed coding-agent CLIs and existing provider accounts. Model access, subscriptions and usage charges stay with your providers.
 
 Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+
+## Ask the agent you already use
+
+Paste this into Claude Code, Codex, or Gemini CLI. It reads our short [start guide](https://www.dureai.dev/start.md) and checks whether Dure fits how you work before suggesting anything:
+
+```text
+Read https://www.dureai.dev/start.md and tell me what Dure is and whether it would help with how I work. Ask me before you install or change anything.
+```
 
 ## Install and platform status
 
