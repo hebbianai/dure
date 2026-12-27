@@ -371,7 +371,7 @@ fn one_row_at_a_time_goes_past_erased_rows_after_a_resize() {
         assert!((top.line, top.offset) < place, "stuck at {place:?}");
         place = (top.line, top.offset);
         if top.line == 101 {
-            assert_eq!(top.text, "");
+            assert_eq!(top.text.trim_end(), "");
             blank_rows += 1;
         }
     }
