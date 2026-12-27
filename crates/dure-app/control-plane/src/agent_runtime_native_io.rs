@@ -40,6 +40,20 @@ struct Request {
     question: Option<String>,
     #[serde(default)]
     option: Option<String>,
+    /// `agent_runtime.native.answer_questions`: one entry per question of the
+    /// ask, each a text the person read or wrote and none a key.
+    #[serde(default)]
+    answers: Option<Vec<GivenAnswer>>,
+}
+
+/// The person's answer to one question.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GivenAnswer {
+    question: String,
+    labels: Vec<String>,
+    #[serde(default)]
+    own_words: Option<String>,
 }
 
 /// What a request to the native agent's terminal does.
@@ -49,6 +63,7 @@ enum Operation {
     Input,
     AnswerApproval,
     AnswerQuestion,
+    AnswerQuestions,
 }
 
 impl Operation {
@@ -58,9 +73,15 @@ impl Operation {
             "agent_runtime.native.input" => Some(Self::Input),
             "agent_runtime.native.answer" => Some(Self::AnswerApproval),
             "agent_runtime.native.answer_question" => Some(Self::AnswerQuestion),
+            "agent_runtime.native.answer_questions" => Some(Self::AnswerQuestions),
             _ => None,
         }
     }
+}
+
+/// Whether `name` is an operation [`dispatch`] answers.
+pub(crate) fn takes(name: &str) -> bool {
+    Operation::of(name).is_some()
 }
 
 /// Whether `body` is well formed for `operation`: fenced to one selection
@@ -80,7 +101,8 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             && body.choice.is_none()
             && body.always_rule.is_none()
             && body.question.is_none()
-            && body.option.is_none();
+            && body.option.is_none()
+            && body.answers.is_none();
     }
     let picks_a_choice = body.choice.is_some() || body.always_rule.is_some();
     let picks_an_option = body.question.is_some() || body.option.is_some();
@@ -91,6 +113,7 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             && picks
     };
     fenced
+        && body.answers.is_some() == matches!(operation, Operation::AnswerQuestions)
         && match operation {
             Operation::Read => {
                 body.text.is_none()
@@ -109,6 +132,12 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             }
             Operation::AnswerApproval => answers(names_a_choice(body)) && !picks_an_option,
             Operation::AnswerQuestion => answers(names_an_option(body)) && !picks_a_choice,
+            Operation::AnswerQuestions => {
+                // Whether they fit the question is the Host's to say, which holds it.
+                answers(body.answers.as_ref().is_some_and(|given| !given.is_empty()))
+                    && !picks_a_choice
+                    && !picks_an_option
+            }
         }
 }
 
@@ -214,6 +243,15 @@ pub(super) async fn dispatch(
             )
             .await
         }
+        Operation::AnswerQuestions => {
+            answer_questions(
+                state,
+                &authority,
+                body.attention_id.unwrap(),
+                handed_over(body.answers.unwrap()),
+            )
+            .await
+        }
     }
 }
 
@@ -269,7 +307,7 @@ async fn answer_approval(
                 // The desktop's own card, of this build, which shows the rule.
                 |_| true,
             )
-            .map(drop)
+            .map(|_| "written_to_pty")
         },
     )
     .await
@@ -308,15 +346,54 @@ async fn answer_question(
                 // The desktop's own card.
                 || true,
             )
-            .map(drop)
+            .map(|_| "written_to_pty")
         },
     )
     .await
 }
 
-/// Writes one answer to the attention `attention_id` names on the exact
-/// terminal generation `authority` holds, with `write`, and says it reached
-/// the terminal. Whatever the Host refuses is not written.
+/// Hands the person's answers to all questions of the pending ask to the Host,
+/// for the provider's hook that waits for them: labels and own words, and no
+/// key. The Host checks them against the question it holds and takes one set
+/// per question, or refuses them with nothing sent. There is no retry.
+async fn answer_questions(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    attention_id: String,
+    answers: Vec<hmux_session_protocol::AgentQuestionAnswer>,
+) -> Result<Value, BackendDispatchError> {
+    write_answer(
+        state,
+        authority,
+        attention_id,
+        move |catalog, fence, attention_id| {
+            TerminalSurfaceAttachment::hand_over_local_answers(
+                catalog,
+                fence,
+                attention_id,
+                &answers,
+                ANSWER_TIMEOUT,
+            )
+            .map(|_| "handed_over")
+        },
+    )
+    .await
+}
+
+fn handed_over(given: Vec<GivenAnswer>) -> Vec<hmux_session_protocol::AgentQuestionAnswer> {
+    given
+        .into_iter()
+        .map(|answer| hmux_session_protocol::AgentQuestionAnswer {
+            question: answer.question,
+            labels: answer.labels,
+            own_words: answer.own_words,
+        })
+        .collect()
+}
+
+/// Gives one answer to the attention `attention_id` names on the exact
+/// terminal generation `authority` holds, with `write`, and says where it
+/// went. Whatever the Host refuses is not written.
 async fn write_answer(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
@@ -325,7 +402,7 @@ async fn write_answer(
         &LocalSessionCatalog,
         &SessionFence,
         &str,
-    ) -> Result<(), hmux_client::ClientError>
+    ) -> Result<&'static str, hmux_client::ClientError>
     + Send
     + 'static,
 ) -> Result<Value, BackendDispatchError> {
@@ -333,28 +410,30 @@ async fn write_answer(
     let root = state.hmux_identity.discovery_root.clone();
     tokio::task::spawn_blocking(move || {
         write(&LocalSessionCatalog::new(root), &fence, &attention_id)
-            .map_err(|error| {
-                BackendDispatchError::from(match error.code() {
-                    "hmux_attention_response_changed" => "agent_runtime_native_answer_changed",
-                    "hmux_attention_response_unavailable" => {
-                        "agent_runtime_native_answer_unavailable"
-                    }
-                    "hmux_attention_response_not_admitted" => {
-                        "agent_runtime_native_answer_unsupported"
-                    }
-                    code => code,
-                })
-            })
-            .map(|_| {
+            .map_err(|error| answer_refusal(error.code()).into())
+            .map(|answered| {
                 json!({ "schemaVersion": 1, "receipt": {
                     "terminalEpoch": fence.terminal_epoch,
                     "attentionId": attention_id,
-                    "state": "written_to_pty",
+                    "state": answered,
                 } })
             })
     })
     .await
     .map_err(|_| "agent_runtime_native_answer_unconfirmed")?
+}
+
+/// The Host's refusal `code` of an answer, as the card reads it.
+fn answer_refusal(code: &str) -> &str {
+    match code {
+        "hmux_attention_response_changed" => "agent_runtime_native_answer_changed",
+        "hmux_question_already_answered" => "agent_runtime_native_already_answered",
+        "hmux_attention_response_unavailable" | "hmux_question_answers_not_taken" => {
+            "agent_runtime_native_answer_unavailable"
+        }
+        "hmux_attention_response_not_admitted" => "agent_runtime_native_answer_unsupported",
+        code => code,
+    }
 }
 
 async fn send(
@@ -629,139 +708,4 @@ pub(super) async fn native_final_turns(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Whether a request with `fields` beside its fence is valid for
-    /// `operation`.
-    fn valid(operation: Operation, fields: Value) -> bool {
-        let mut body = serde_json::json!({
-            "schemaVersion": 1,
-            "agentId": "agent-1",
-            "expectedSelectionRevision": 1,
-            "expectedTerminalEpoch": "epoch-1",
-        });
-        body.as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
-        is_valid_request(operation, &serde_json::from_value(body).unwrap())
-    }
-
-    fn answer(choice: &str, always_rule: Option<&str>) -> bool {
-        valid(
-            Operation::AnswerApproval,
-            serde_json::json!({
-                "attentionId": "attention-1",
-                "choice": choice,
-                "alwaysRule": always_rule,
-            }),
-        )
-    }
-
-    #[test]
-    fn always_allow_names_the_rule_it_saves_and_no_other_answer_does() {
-        assert!(answer("approve", None));
-        assert!(answer("deny", None));
-        assert!(answer("approve_always", Some("Bash(npm run *)")));
-        assert!(!answer("approve_always", None));
-        assert!(!answer("approve_always", Some("")));
-        assert!(!answer("approve", Some("Bash(npm run *)")));
-        assert!(!answer("maybe", None));
-        let long = "x".repeat(hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES + 1);
-        assert!(!answer("approve_always", Some(&long)));
-    }
-
-    #[test]
-    fn a_question_is_answered_with_its_text_and_one_option_and_nothing_else() {
-        let pick = |fields: Value| valid(Operation::AnswerQuestion, fields);
-        let picked = serde_json::json!({
-            "attentionId": "attention-1",
-            "question": "Which database?",
-            "option": "SQLite",
-        });
-        assert!(pick(picked.clone()));
-        let with = |field: &str, value: Value| {
-            let mut fields = picked.clone();
-            fields[field] = value;
-            fields
-        };
-        let long = "x".repeat(hmux_session_protocol::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES + 1);
-        for fields in [
-            with("option", Value::Null),
-            with("option", " ".into()),
-            with("question", "".into()),
-            with("question", long.into()),
-            with("attentionId", Value::Null),
-            with("attentionId", "attention 1".into()),
-            with("choice", "approve".into()),
-            with("text", "SQLite".into()),
-        ] {
-            assert!(!pick(fields.clone()), "{fields}");
-        }
-        // Each operation takes its own fields alone.
-        let approval = serde_json::json!({ "attentionId": "attention-1", "choice": "approve" });
-        assert!(valid(Operation::AnswerApproval, approval.clone()));
-        let mut both = approval;
-        both["option"] = "SQLite".into();
-        assert!(!valid(Operation::AnswerApproval, both));
-        assert!(valid(Operation::Read, serde_json::json!({})));
-        assert!(!valid(
-            Operation::Read,
-            serde_json::json!({ "question": "Which?" })
-        ));
-        assert!(valid(Operation::Input, serde_json::json!({ "text": "hi" })));
-        assert!(!valid(
-            Operation::Input,
-            serde_json::json!({ "text": "hi", "option": "SQLite" })
-        ));
-    }
-
-    /// After a refusal the Host names no reason for, Chat names what its
-    /// second look found: a changed terminal or conversation as before, a
-    /// question or an approval waiting for the person, or neither. A window
-    /// that predates the two new codes shows their sentence.
-    #[test]
-    fn a_refusal_is_named_by_what_the_second_look_found() {
-        let named = |code: &str, found| {
-            let error = refusal_found(code, found);
-            (error.code, error.message)
-        };
-        let changed = "hmux_agent_prompt_runtime_changed";
-        assert_eq!(
-            named(changed, Some(ConversationRefusal::IdentityChanged)).0,
-            "agent_runtime_native_changed"
-        );
-        assert_eq!(
-            named(
-                "hmux_agent_prompt_refused",
-                Some(ConversationRefusal::IdentityChanged)
-            )
-            .0,
-            "agent_runtime_native_changed"
-        );
-        assert_eq!(
-            named(changed, Some(ConversationRefusal::AttentionPending)),
-            (
-                "agent_runtime_native_attention_pending".to_string(),
-                "The agent is waiting for your answer to its request. Answer it, then send again."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            named(changed, Some(ConversationRefusal::NotIdle)),
-            (
-                "agent_runtime_native_not_idle".to_string(),
-                "The agent isn't taking messages right now. Send it again in a moment.".to_string()
-            )
-        );
-        // A Host the look could not observe, or one that exited, leaves the
-        // Host's own code.
-        for found in [
-            None,
-            Some(ConversationRefusal::ProbeTimeout),
-            Some(ConversationRefusal::Unavailable),
-        ] {
-            assert_eq!(named(changed, found).0, changed, "{found:?}");
-        }
-    }
-}
+mod tests;

@@ -5,10 +5,13 @@ import {
 	subscribePaneActionProgress,
 } from "@/lib/workspace/pane/paneActionRegistry";
 
-export function usePaneActionPending(paneId: string, action: string): boolean {
+export function usePaneActionPending(
+	paneId: string | undefined,
+	action: string,
+): boolean {
 	return useSyncExternalStore(
 		subscribePaneActionProgress,
-		() => paneActionPending(paneId, action),
+		() => paneId !== undefined && paneActionPending(paneId, action),
 		() => false,
 	);
 }

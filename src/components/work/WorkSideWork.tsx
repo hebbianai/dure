@@ -7,6 +7,7 @@ import {
 	NativeAgentRequestCards,
 	useNativeAgentRequests,
 } from "@/components/agents/NativeAgentRequestCards";
+import { useNativeAgentQuestionAnswering } from "@/components/agents/useNativeAgentQuestionAnswering";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useWorkSideWork } from "@/components/work/useWorkSideWork";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
@@ -191,7 +192,7 @@ function NativeTopAttentionCard({
 	});
 	const cardRef = useRef<HTMLDivElement>(null);
 	useFocusTopCard(cardRef, requests.answersHere, focusCardToken);
-	if (!requests.answersHere) return null;
+	if (!requests.answersHere && !requests.stage) return null;
 	return (
 		<div
 			ref={cardRef}
@@ -254,10 +255,12 @@ export function WorkSideWork({
 		onTerminalShown?.(terminalShown);
 		return () => onTerminalShown?.(undefined);
 	}, [onTerminalShown, terminalShown]);
+	const answering = useNativeAgentQuestionAnswering(agent, runtime);
+	const request = nativeAgentRequests(runtime, undefined, answering);
 	const showNativeTopCard =
 		surface.kind === "terminal" &&
 		!surface.showsTerminal &&
-		nativeAgentRequests(runtime, undefined).answersHere;
+		(request.answersHere || request.stage !== undefined);
 	const showChatTopCard =
 		surface.kind === "chat" &&
 		(CHAT_ATTENTION_STATES.has(displayState) || focusCardToken !== undefined);

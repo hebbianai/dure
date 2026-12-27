@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { AgentToolbarSurfaceProvider } from "@/components/agents/useAgentToolbarControls";
 import { WorkMain } from "@/components/work/WorkMain";
 import {
 	NativeAgentToolbar,
@@ -25,6 +26,7 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 	stopFenceFixture,
@@ -63,6 +65,8 @@ const workspaceId = "fixture-workspace";
 const terminalEpoch = "fixture-epoch";
 const conversationId = "fixture-conversation";
 const working = scene.includes("pending");
+// The large window follows the source pane's offer for a pre-update Host.
+const largeUpdate = scene.startsWith("large-update-");
 const refused = scene.includes("refused");
 const busy = scene.includes("busy");
 const chatMove = scene.startsWith("chat-");
@@ -205,10 +209,11 @@ const hostState = {
 	source: "provider_event" as const,
 	lifecycle: "running" as const,
 	activity:
-		working || background || scene.startsWith("chat-waits")
+		working || largeUpdate || background || scene.startsWith("chat-waits")
 			? ("working" as const)
 			: ("waiting" as const),
 	attention: "none" as const,
+	...(largeUpdate ? { programStatus: { state: "working" as const } } : {}),
 	turnCompletedCount: "2",
 	...(background ? { backgroundWork: true as const } : {}),
 	...(scheduled ? { scheduledOnly: true as const } : {}),
@@ -246,6 +251,9 @@ useStore.setState({
 		},
 	],
 	sessionAgentRuntimeState: resting ? {} : { [sessionId]: hostState },
+	...(largeUpdate ? {
+		hmuxSessionMetadata: hmuxSessionMetadataFixture({ sessionId, workspaceId, terminalEpoch, capabilities: [] }),
+	} : {}),
 	// Work's box shows the agent's own launch settings: what a read of its
 	// backend left in this window.
 	...(workView && !resting
@@ -337,7 +345,7 @@ const launchSelection: AgentLaunchSelectionSurface = {
 	run: async () => {},
 };
 const runtime: NativeAgentToolbarRuntime = {
-	surface: "pane",
+	surface: largeUpdate ? "large_window" : "pane",
 	// The pane's own pills lock while it is busy, before this change too.
 	transitioning: busy,
 	setTransitioning: () => {},
@@ -371,7 +379,10 @@ function Pane() {
 			<div className="relative min-h-0 flex-1">
 				<NativeAgentResponseView
 					agent={shown}
-					paneId={paneId}
+					rehost={largeUpdate ? {
+						presentation: { version: "0.3.81", refreshing: false, refused: false, rowText: null },
+						run: async () => {},
+					} : undefined}
 					launchSelection={launchSelection}
 					setView={runtime.view.setView}
 				>
@@ -409,7 +420,11 @@ if (workView) {
 		.select(agentKey(LOCAL_BACKEND_PROFILE, agent.id));
 }
 createRoot(document.getElementById("root") as HTMLElement).render(
-	workView ? <Work /> : <Pane />,
+	workView ? <Work /> : (
+		<AgentToolbarSurfaceProvider value={runtime.surface}>
+			<Pane />
+		</AgentToolbarSurfaceProvider>
+	),
 );
 if (scene.endsWith("-menu")) {
 	const label = t("agents.runtime.viewLabel");

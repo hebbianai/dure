@@ -51,6 +51,7 @@ export function SettingsSection({
  *  붙이고, 상자형 컨트롤(선택·탭·인풋)은 두 줄 높이의 가운데에 놓는다. */
 export function SettingRow({
   title,
+  shownTitle = title,
   desc,
   leading,
   align = "start",
@@ -58,6 +59,8 @@ export function SettingRow({
   children,
 }: {
   title: string;
+  /** The title as drawn, where it is a name that breaks in its own way. */
+  shownTitle?: React.ReactNode;
   /** A string, or a node when the value wants its own type (a mono path). */
   desc?: React.ReactNode;
   /** In a narrow container, puts the control below a title that doesn't fit
@@ -94,7 +97,7 @@ export function SettingRow({
         >
           {leading}
           <span className={cn("min-w-0 break-words", wrapsNarrow && "@max-md:wrap-anywhere")}>
-            {title}
+            {shownTitle}
           </span>
         </span>
         {desc && (
