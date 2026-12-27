@@ -157,7 +157,7 @@ async function main() {
   } });
   const probe = values["check-storage"];
   if (probe) assert.ok(!values.home && !values.agy);
-  const bin = fs.realpathSync(values.bin);
+  const source = fs.realpathSync(values.bin);
   const agy = probe ? undefined : fs.realpathSync(values.agy);
   process.umask(0o077);
   // Keep the local backend socket below the macOS path limit.
@@ -169,7 +169,19 @@ async function main() {
   const work = path.join(root, "project");
   const discovery = path.join(root, "discovery");
   const dureHome = path.join(root, "dure");
-  for (const directory of [work, discovery, dureHome]) fs.mkdirSync(directory);
+  // A managed session resolves the agent's dure command beside the
+  // backend's bin directory. Assemble that layout only in this run.
+  const bin = path.join(root, "bin");
+  const commands = path.join(root, "commands");
+  for (const directory of [work, discovery, dureHome, bin, commands]) fs.mkdirSync(directory);
+  for (const name of ["dure-control-plane", "hmux", "hmux-runtime"]) {
+    const file = path.join(bin, name);
+    fs.copyFileSync(path.join(source, name), file, fs.constants.COPYFILE_FICLONE);
+    fs.chmodSync(file, 0o700);
+  }
+  const cli = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
+  fs.writeFileSync(path.join(commands, "dure"),
+    `#!/bin/sh\nexec ${quoted(process.execPath)} ${quoted(cli)} "$@"\n`, { mode: 0o700, flag: "wx" });
 
   const environment = {
     HOME: home, DURE_HOME: dureHome, DURE_ANTIGRAVITY_CONFIG_DIR: home,
@@ -194,10 +206,9 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
   const execute = promisify(execFile);
   const command = async (file, args) => (await execute(file, args, { env: environment, cwd: work,
     maxBuffer: 8 * 1024 * 1024 })).stdout;
-  const cli = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
   const dure = async (...args) => {
     try {
-      return JSON.parse(await command(process.execPath, [cli, ...args, "--json"]));
+      return JSON.parse(await command(path.join(root, "commands/dure"), [...args, "--json"]));
     } catch (error) {
       if (probe) {
         const code = error.stdout?.match(/"code"\s*:\s*"([a-z_]+)"/u)?.[1] ?? "unavailable";
