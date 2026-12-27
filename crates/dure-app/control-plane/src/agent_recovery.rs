@@ -1605,7 +1605,7 @@ async fn limit_dialog(
     let unread = unread(unread_since, observed_at_ms);
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(authority, inspection)
-            .ok_or(unread)?;
+            .ok_or_else(|| unread.clone())?;
     agent_runtime_transition_apply::limit_message(state, source, &conversation)
         .await
         .ok_or(unread)?;
