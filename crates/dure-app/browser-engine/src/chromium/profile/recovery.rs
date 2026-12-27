@@ -3,9 +3,7 @@
 //! from a missing PID, an empty Browser list or an absent lock symlink.
 use super::*;
 use evidence::{Launch, NativeClaim, Restart, unconfirmed};
-use hmux_client::{
-    LocalProcessGenerationStatus, local_boot_identity, probe_local_process_generation,
-};
+use hmux_client::{LocalProcessGenerationStatus, probe_local_process_generation};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -51,7 +49,7 @@ impl Recovery {
         if claim.boot.as_deref().is_some_and(|boot| !valid_boot(boot)) {
             return Err(unconfirmed("invalid claim boot identity"));
         }
-        let boot = local_boot_identity().map_err(unconfirmed)?;
+        let boot = session::boot_identity()?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let state = if let Some(old_boot) = &claim.boot {
             if old_boot != &boot {
@@ -95,9 +93,7 @@ impl Recovery {
                 // companion-record update finished. Acquire uses create_new.
                 evidence::same_file(&self.file, &self.path)?;
                 fs::remove_file(&self.path).map_err(unconfirmed)?;
-                File::open(root)
-                    .and_then(|file| file.sync_all())
-                    .map_err(unconfirmed)
+                sync_directory(root).map_err(unconfirmed)
             }
             RecoveryState::RestartRequired => {
                 evidence::publish(
@@ -130,7 +126,7 @@ fn current_boot_state(
             process: Some(process),
             ..
         }) => {
-            if hmux_client::local_process_session_is_stably_empty(&process).map_err(unconfirmed)? {
+            if session::writers_retired(&process)? {
                 Ok(RecoveryState::Recoverable)
             } else {
                 Ok(RecoveryState::Live)
