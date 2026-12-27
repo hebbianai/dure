@@ -13,12 +13,14 @@ import {
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { download, duration, emptyDirectory, sleep } from "./lib/release-download.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
-import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
+import { releaseSelectionReader, releaseVersionFloor, versionCommitMessage } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
+import { hostToolArchive, MAC_HOST } from "./lib/host-tools.mjs";
+import { verifyMacosHostTools } from "./lib/macos-distribution-verification.mjs";
 import { normalizeFullCommitSha } from "./lib/release-gate.mjs";
 import { BETA_SOURCE_DEPTH, releaseSourceChecks } from "./lib/release-source-checks.mjs";
 import {
@@ -115,15 +117,15 @@ const output = (values) => {
     );
 };
 
-function admission(source, current) {
+/** The newest version a release run reserved, or null, read once per command. */
+function versionFloor() {
   const log = (line) => console.error(`release version: ${line}; the next version comes from main's files`);
   const readSelection = releaseSelectionReader((runId, directory) =>
     gh("run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory));
-  const published = releaseVersionFloor({
+  return releaseVersionFloor({
     api: (route) => api(route, { absent: true }),
     readSelection,
     repository: RELEASE_REPOSITORY,
-    sourceSha: source,
     workflowSha: process.env.GITHUB_SHA,
     // Only a rerun of the version step can find the tag it pushed before.
     currentRunId: command === "version" && Number(process.env.GITHUB_RUN_ATTEMPT || 1) > 1 ? process.env.GITHUB_RUN_ID : null,
@@ -131,7 +133,6 @@ function admission(source, current) {
     attempts: command === "version" ? 6 : 3,
     log,
   });
-  return environmentReleaseAdmission(process.env, source, current, published);
 }
 
 function sourceRef() {
@@ -162,7 +163,9 @@ function requireReleaseAdmin() {
   }
 }
 
-const { exactCi, newestBetaSource, releaseCommitsCi, firstParents, sourceCi } = releaseSourceChecks({
+const {
+  contains, exactCi, newestBetaSource, releaseCommitsCi, requirePublishableSource, firstParents, followedTag, sourceCi,
+} = releaseSourceChecks({
   gh, api, git, run, repository: RELEASE_REPOSITORY,
 });
 
@@ -217,6 +220,7 @@ function preflight() {
   const versionsAt = (sha) => VERSION_FILES.map((file) =>
     readVersionText(file, run("git", ["show", `${sha}:${file.path}`])),
   );
+  const published = versionFloor();
   let sourceSha;
   if (!["main", "refs/heads/main"].includes(ref)) {
     sourceSha = normalizeFullCommitSha(
@@ -225,11 +229,9 @@ function preflight() {
   } else if (process.env.RELEASE_VERIFICATION === "beta") {
     // A Beta of main builds main's newest checked commit, so no merge waits
     // for a release (#2866). The version a Beta follows decides whether the
-    // checks changed since: the published one main's head follows, as its
-    // commits do, or else the commit's own.
-    const { published } = admission(workflowSha, versionsAt(workflowSha)[0]);
+    // checks changed since: the newest release in main's history.
     sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
-      since: (sha) => `v${published ?? versionsAt(sha)[0]}`,
+      since: (sha) => followedTag(published ?? versionsAt(sha)[0], workflowSha),
       log: (line) => console.error(line),
     });
   } else {
@@ -240,14 +242,14 @@ function preflight() {
   );
   const versions = versionsAt(sourceSha);
   assert.equal(new Set(versions).size, 1, "release_source_inventory_mismatch");
-  const selected = { ...admission(sourceSha, versions[0]), sourceRef: ref };
+  const selected = { ...environmentReleaseAdmission(process.env, sourceSha, versions[0], published), sourceRef: ref };
   assert.equal(
     git("status", "--porcelain", "--untracked-files=all"),
     "",
     "release_clean_source_required",
   );
   sourceCi({
-    beta: selected.verification === "beta", since: `v${selected.published ?? versions[0]}`, sourceSha, workflowSha,
+    beta: selected.verification === "beta", since: followedTag(published ?? versions[0], sourceSha), sourceSha, workflowSha,
   });
   // A release of main's own history hands its compiled dependencies on (#2866).
   const releaseOfMain = firstParents(workflowSha).includes(sourceSha);
@@ -285,7 +287,9 @@ function preflight() {
 function version() {
   assert.equal(args.length, 1, "version requires the candidate directory");
   requireReleaseAdmin();
-  const selected = admission(process.env.RELEASE_SOURCE_SHA, readUnifiedVersion());
+  const selected = environmentReleaseAdmission(
+    process.env, process.env.RELEASE_SOURCE_SHA, readUnifiedVersion(), versionFloor(),
+  );
   assert.equal(
     git("rev-parse", "HEAD"), selected.sourceSha, "release_checkout_mismatch",
   );
@@ -378,7 +382,7 @@ function version() {
     "commit.gpgsign=false",
     "commit",
     "-m",
-    `release: ${selected.tag}`,
+    versionCommitMessage(selected.tag, process.env.GITHUB_RUN_ID),
   );
   const sha = git("rev-parse", "HEAD");
   checkVersionCommit(sha, selected.sourceSha, selected.tag);
@@ -469,9 +473,7 @@ const cleanToolingSha = () => git("status", "--porcelain", "--untracked-files=no
 function reviewedRecoveryTooling(sha, operator) {
   assert.equal(api(`repos/${RELEASE_REPOSITORY}/collaborators/${operator}/permission`).permission,
     "admin", "release_recovery_admin_required");
-  const comparison = api(`repos/${RELEASE_REPOSITORY}/compare/${sha}...main`);
-  assert.equal(comparison.base_commit.sha, sha, "release_recovery_tooling_unreviewed");
-  assert(["identical", "ahead"].includes(comparison.status), "release_recovery_tooling_unreviewed");
+  assert(contains("main", sha), "release_recovery_tooling_unreviewed");
   exactCi(sha);
 }
 
@@ -641,6 +643,8 @@ function comparedDraft({ tag, proof, current, linux, recovery, recovering, publi
     expected.assets,
     "release_build_asset_mismatch",
   );
+  const macTools = path.join(copy("draft"), hostToolArchive(releaseVersion(tag), MAC_HOST));
+  if (process.platform === "darwin" && fs.existsSync(macTools)) verifyMacosHostTools(macTools);
   return { assets: expected.assets, current };
 }
 
@@ -747,6 +751,7 @@ function promote() {
     proof.sourceSha,
   );
   checkVersionCommit(proof.tagSha, proof.sourceSha, tag);
+  if (current.draft && ["verify", "publish"].includes(command)) requirePublishableSource(tag, proof.sourceSha);
   releaseCommitsCi(proof);
   const publicKey = JSON.parse(
     run("git", ["show", `${proof.tagSha}:src-tauri/tauri.conf.json`]),

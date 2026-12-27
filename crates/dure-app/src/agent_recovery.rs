@@ -137,6 +137,9 @@ fn hold(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentNativeTurnFailureV1 {
     pub terminal_epoch: String,
+    /// The Host's attention the failure stood in. For Claude's limit dialog
+    /// it stays the dialog's after the dialog was closed, though the Host
+    /// then shows none.
     pub attention_id: String,
     pub reason: AgentTurnFailureReasonV1,
     pub observed_at_ms: i64,

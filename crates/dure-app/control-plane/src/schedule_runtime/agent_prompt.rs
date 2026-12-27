@@ -46,8 +46,8 @@ enum Prompt {
     /// A turn took it, or the agent's terminal has it. What became of that
     /// turn is the conversation's to show.
     Taken,
-    /// It is not sent, and why.
-    NotSent(&'static str),
+    /// Delivery was refused, withdrawn or could not be confirmed.
+    Failed(&'static str),
 }
 
 impl From<Handed> for Prompt {
@@ -55,7 +55,7 @@ impl From<Handed> for Prompt {
         match handed {
             Handed::Waits => Self::Waits,
             Handed::Taken => Self::Taken,
-            Handed::Withdrawn => Self::NotSent(WITHDRAWN),
+            Handed::Withdrawn => Self::Failed(WITHDRAWN),
         }
     }
 }
@@ -74,7 +74,7 @@ pub(super) async fn send(
     let (sent, why_not) = match hand(state, &occurrence, &prompt, ids).await {
         Prompt::Waits => return Execution::Waits,
         Prompt::Taken => (Some(sent_as.as_str()), None),
-        Prompt::NotSent(why) => (None, Some(why)),
+        Prompt::Failed(why) => (None, Some(why)),
     };
     let at_ms = now_ms().unwrap_or(observed_at_ms);
     let key = &occurrence.idempotency_key;
@@ -154,8 +154,16 @@ async fn hand(
     };
     match inbox.hand(state, message).await {
         Ok(handed) => handed.into(),
-        // It can't start a turn of its own now.
-        Err(_) => Prompt::Waits,
+        Err(error) => delivery_error(error),
+    }
+}
+
+fn delivery_error(error: crate::BackendDispatchError) -> Prompt {
+    match error.code.as_str() {
+        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => {
+            Prompt::Failed(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        }
+        _ => Prompt::Waits,
     }
 }
 
@@ -180,9 +188,17 @@ async fn give_up(
     why: &'static str,
 ) -> Prompt {
     match agent_inbox::withdraw(state, &prompt.agent_id, ids).await {
-        Ok(None) => Prompt::NotSent(why),
+        Ok(None) => Prompt::Failed(why),
         Ok(Some(handed)) => handed.into(),
-        Err(_) => Prompt::Waits,
+        // The client needs the reason the schedule turned itself off,
+        // even when the withdrawn prompt may have reached the agent.
+        Err(error)
+            if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                && matches!(why, AGENT_ENDED | AGENT_NOT_FOUND) =>
+        {
+            Prompt::Failed(why)
+        }
+        Err(error) => delivery_error(error),
     }
 }
 

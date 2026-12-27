@@ -392,6 +392,60 @@ test.each([
   expect(value.state().release.draft).toBe(true);
 });
 
+describe("what people get comes from main and contains the newest published release (#1598)", () => {
+  const at = (route) => `repos/hebbianai/dure/${route}`;
+  const [publishedTag, publishedSource] = ["1".repeat(40), "2".repeat(40)];
+  // A staged draft, beside the published v0.2.28, a newer draft and another
+  // product's release; `main` and `published` answer the two comparisons.
+  const staged = ({ main = "ahead", published = "ahead" } = {}) => {
+    const value = fixture();
+    success(stage(value));
+    const compared = (base, head, status) => ({ [at(`compare/${base}...${head}`)]: { base_commit: { sha: base }, status } });
+    value.change({
+      extraReleases: [
+        { id: 70, tag_name: "v0.2.27", draft: false },
+        { id: 71, tag_name: "v0.2.28", draft: false },
+        { id: 72, tag_name: "v0.2.30", draft: true },
+        { id: 73, tag_name: "mobile-v9.0.0", draft: false },
+      ],
+      routes: {
+        [at("git/ref/tags/v0.2.28")]: { object: { type: "commit", sha: publishedTag } },
+        [at(`commits/${publishedTag}`)]: { parents: [{ sha: publishedSource }] },
+        ...compared(value.sourceSha, "main", main),
+        ...compared(publishedSource, value.sourceSha, published),
+      },
+    });
+    return value;
+  };
+
+  test.each([
+    ["is a branch's", { main: "diverged" }, "release_source_outside_main: v0.2.29 was built from "],
+    ["lacks the newest published release's source", { published: "diverged" }, "release_source_lacks_published: v0.2.29 was built from "],
+    ["is older than the newest published release's", { published: "behind" }, "release_source_lacks_published: v0.2.29 was built from "],
+  ])("verify and publish refuse a draft whose source %s, before any download", (_, answers, refusal) => {
+    const value = staged(answers);
+    const before = writes(value).length;
+    for (const command of ["verify", "publish"]) {
+      const result = value.run(script, command, "v0.2.29");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(refusal);
+    }
+    expect(value.calls().some((args) => args[1] === "download")).toBe(false);
+    expect(writes(value)).toHaveLength(before);
+    expect(value.state().release.draft).toBe(true);
+  });
+
+  test("a release of main that contains it is verified and published, and stays verifiable", () => {
+    const value = staged();
+    success(value.run(script, "verify", "v0.2.29"));
+    success(value.run(script, "publish", "v0.2.29"));
+    expect(value.state().release.draft).toBe(false);
+    // Once public, a later release doesn't make its files unverifiable.
+    value.change({ extraReleases: [{ id: 74, tag_name: "v0.2.31", draft: false }] });
+    success(value.run(script, "verify", "v0.2.29"));
+  });
+});
+
 test("keeps downloaded copies after a failed comparison and only the receipt after success", () => {
   const value = fixture();
   success(stage(value));
@@ -626,6 +680,8 @@ test("independently reconstructs a version-only commit and atomically pushes onl
   success(value.run(script, "version", value.candidate));
   const sha = value.git("rev-parse", "HEAD");
   expect(value.git("show", "-s", "--format=%P", sha)).toBe(value.sourceSha);
+  // It names its run, so the next release's version floor finds that run at once.
+  expect(value.git("show", "-s", "--format=%B", sha)).toBe("release: v0.2.29\n\nRelease-Run: 239");
   expect(value.git("ls-remote", "--refs", "origin", "refs/heads/main")).toBe(
     `${value.sourceSha}\trefs/heads/main`,
   );
@@ -666,12 +722,11 @@ describe("the next version follows the newest release tag a verified run reserve
     prerelease: true,
     body: `notes\n\n<!-- dure-release-v2 ${JSON.stringify(proof(version))} -->`,
   });
-  // The release runs created before a tag commit of this date, newest first.
+  // The newest release runs created before a tag commit of this date.
   const tagDate = "2026-12-13T12:00:00Z";
   const runsBefore =
     "repos/hebbianai/dure/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&created=" +
-    encodeURIComponent(`${new Date(Date.parse(tagDate) - 35 * 86_400_000).toISOString()}..${new Date(tagDate).toISOString()}`) +
-    "&per_page=100&page=1";
+    `${encodeURIComponent(`<=${new Date(tagDate).toISOString()}`)}&per_page=10`;
   // GitHub's answers for a release the release workflow made from main: its tag,
   // its published release, and its run among the release runs before its tag.
   const made = (value, version, { published = true } = {}) => ({
@@ -706,7 +761,6 @@ describe("the next version follows the newest release tag a verified run reserve
     [`repos/hebbianai/dure/contents/package.json?ref=${proof(version).tagSha}`]: {
       content: Buffer.from(`{"version":"${version}"}\n`).toString("base64"),
     },
-    [`repos/hebbianai/dure/compare/${"b".repeat(40)}...${value.sourceSha}`]: { status: "ahead" },
   });
   // The record the release run's source job wrote for that tag.
   const selection = (version) => ({
@@ -1068,6 +1122,61 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
     value.git("tag", "-d", "v0.2.28");
     value.change({ ciConclusions: {} });
     expect(value.run(script, "preflight").stderr).toContain(`(what changed since v0.2.28 is unreadable)`);
+  });
+
+  test("a branch's draft takes a version, and the checks still compare with main's last release", () => {
+    const { value, green, first, head } = beta({ changing: "scripts/public-ci.mjs" });
+    // v0.2.28 as a release of main makes it: a version commit on main's green.
+    // Then a branch from first, below the head, got a draft: v0.2.29.
+    const versionCommit = (tag, source) => {
+      value.git("switch", "--quiet", "--detach", source);
+      value.git("-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", `release: ${tag}`);
+      value.git("tag", "--force", tag);
+      return value.git("rev-parse", "HEAD");
+    };
+    versionCommit("v0.2.28", green);
+    value.git("switch", "--quiet", "--detach", first);
+    value.git("-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "a branch's own work");
+    const branch = value.git("rev-parse", "HEAD");
+    const tagSha = versionCommit("v0.2.29", branch);
+    value.git("switch", "--quiet", "--detach", head);
+    const workflowSha = "d".repeat(40);
+    const at = (route) => `repos/hebbianai/dure/${route}`;
+    const routes = {
+      ...checks({ main: [green], queue: [[first, green], [head, first]] }),
+      [at("git/matching-refs/tags/v")]: ["v0.2.28", "v0.2.29"].map((tag) => ({ ref: `refs/tags/${tag}` })),
+      [at("git/ref/tags/v0.2.29")]: { object: { type: "commit", sha: tagSha } },
+      [at(`contents/package.json?ref=${tagSha}`)]: { content: Buffer.from('{"version":"0.2.29"}').toString("base64") },
+      [at(`commits/${tagSha}`)]: { commit: { message: "release: v0.2.29\n\nRelease-Run: 4242" }, parents: [{ sha: branch }] },
+      [at("actions/runs/4242")]: {
+        id: 4242, repository: { full_name: "hebbianai/dure" }, path: ".github/workflows/release.yml",
+        event: "workflow_dispatch", head_branch: "main", head_sha: workflowSha,
+        actor: { login: "release-admin" }, triggering_actor: { login: "release-admin" },
+      },
+      [at("actions/runs/4242/jobs?per_page=100")]: { jobs: [{ name: "version", conclusion: "success" }] },
+    };
+    value.change({
+      routes,
+      selections: { 4242: {
+        schemaVersion: 1, runId: "4242", sourceRef: "a-branch", workflowSha, sourceSha: branch, tag: "v0.2.29", verification: "beta",
+      } },
+    });
+    // The branch left main above the change to the checks. Compared with its
+    // draft, that change would pass unseen; compared with v0.2.28 it doesn't.
+    const refused = value.run(script, "preflight");
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(`release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs)`);
+    expect(refused.stderr).not.toContain("not following");
+    value.change({ ciConclusions: { [head]: "success" } });
+    const before = value.calls().length;
+    const result = value.run(script, "preflight");
+    success(result);
+    expect(JSON.parse(result.stdout)).toMatchObject({ sourceSha: head, tag: "v0.2.30", published: "0.2.29" });
+    // One read of the floor serves both the choice of the source and its version.
+    const reads = value.calls().slice(before).map((args) => args[1]);
+    expect(reads.filter((route) => route === at("git/matching-refs/tags/v"))).toHaveLength(1);
+    expect(reads.filter((route) => route === at("actions/runs/4242"))).toHaveLength(1);
+    expect(writes(value)).toEqual([]);
   });
 
   test("refuses without a green run of main within reach, and when GitHub can't be read", () => {

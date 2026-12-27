@@ -978,6 +978,6 @@ async fn a_person_can_withdraw_a_claim_before_the_restarted_backend_attaches() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(chat.send("note").await["delivery"], "withdrawn");
+    assert_eq!(chat.send("note").await["delivery"], "unconfirmed");
     assert_eq!(chat.read("attempts"), "First\n");
 }
