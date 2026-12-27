@@ -1056,7 +1056,7 @@ describe("AccountsPage sign-in state", () => {
 	it("shows since when and the last thing Dure saw for a signed-out account", async () => {
 		setLang("en");
 		try {
-			const now = new Date();
+			const now = new Date(Date.now());
 			const sinceMs = new Date(
 				now.getFullYear(),
 				now.getMonth(),
