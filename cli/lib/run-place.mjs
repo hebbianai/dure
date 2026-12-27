@@ -6,10 +6,9 @@ import { startPlace } from "./agent-start-query.mjs";
 import { cloudStep } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
+import { CHOOSE_PLACE, chosenPlace } from "./contracts/start-place.mjs";
 import { validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
-
-export const CHOOSE_PLACE = "agent_spawn.choose_place.v1";
 
 const CLOUDS = { codex: "Codex Cloud", claude: "Claude's cloud" };
 
@@ -111,11 +110,6 @@ function accountWords(receipt, { leftPercent, resetsAtMs }, nowMs) {
 
 const here = (why) => ({ kind: "here", why });
 
-function validDestination(value) {
-  return value?.kind === "cloud" ||
-    (value?.kind === "here" && typeof value.why?.reason === "string");
-}
-
 /** Asks once, before anything starts, and turns `opts` into the start with
  * --cloud where the cloud can run it. */
 export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, ...context }) {
@@ -137,8 +131,8 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
       place: startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified }) },
   }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).catch(() => ({}));
   if (result === undefined) return choice(here({ reason: "unchecked" }));
-  const destination = result?.destination;
-  if (result?.schemaVersion !== 1 || !validDestination(destination)) return choice(here({ reason: "backend" }));
+  const destination = chosenPlace(result);
+  if (!destination) return choice(here({ reason: "backend" }));
   if (destination.kind === "cloud") {
     opts.cloud = true;
     // Without a saved environment the start would look for the last one.

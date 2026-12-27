@@ -57,12 +57,29 @@ export function describeLaunchAccount(
 	};
 }
 
-export function launchAccountNote(account: LaunchAccountNotice, replied: boolean, expired: boolean) {
+/** The name a start's line gives the login `id`. */
+export function launchAccountName(
+	id: string,
+	provider: Provider,
+	accounts: readonly AccountProfile[],
+	registry?: BackendLoginRegistry,
+): string | null {
+	return describeLaunchAccount({ reason: "planned" }, id, id, provider, accounts, registry).chosen;
+}
+
+export interface StartNote {
+	text: string;
+	/** The parts a line break must not cut: the account's name and the time. */
+	whole?: readonly string[];
+	suggestion?: LaunchAccountNotice["suggestion"];
+	warning?: string;
+}
+
+export function launchAccountNote(account: LaunchAccountNotice, replied: boolean, expired: boolean): StartNote {
 	const { notice, selected, chosen, suggestion } = account;
 	if (expired) return { text: t("work.new.accountSwitched", { chosen: chosen ?? t("work.new.defaultAccount") }) };
 	return {
 		text: launchAccountMessage(account),
-		/** The parts a line break must not cut: the account's name and the time. */
 		whole: notice.reason === "first"
 			? [chosen ?? "", ...(notice.resetsAtMs === undefined ? [] : [timeUntil(notice.resetsAtMs)])]
 			: undefined,
