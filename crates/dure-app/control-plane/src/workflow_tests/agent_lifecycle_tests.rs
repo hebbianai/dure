@@ -539,6 +539,87 @@ async fn sweep_blocks_on_active_goal_managed_children_and_working_runtime() {
     assert_eq!(removed_after, vec![has_goal.clone()]);
 }
 
+/// The agent that opened a pull request is done with it when it merges, also
+/// when the merge falls into another agent's later Run on the branch.
+#[tokio::test]
+async fn sweep_removes_the_opener_after_a_merge_under_another_agents_run() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let (opener_chat, _) = chat_agent(
+        &state,
+        "worker-opener",
+        "Opening worker",
+        "conv-opener",
+        "int-opener",
+    )
+    .await;
+    let (later_chat, _) = chat_agent(
+        &state,
+        "worker-later",
+        "Later worker",
+        "conv-later",
+        "int-later",
+    )
+    .await;
+    let opener = &opener_chat.binding.agent_id;
+    let later = &later_chat.binding.agent_id;
+    let merge_at = 1_700_000_000_000_i64;
+    let after_grace = merge_at + DEFAULT_AUTO_REMOVE_AFTER_MERGE_MS as i64;
+
+    lifecycle_request(
+        &state,
+        agent_lifecycle::PUT_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "agentId": opener.as_str(),
+            "mode": "ephemeral",
+        }),
+    )
+    .await
+    .unwrap();
+    for agent_id in [opener, later] {
+        stop_and_keep_agent(&state, agent_id).await;
+    }
+    state
+        .store
+        .record_pull_request_events(&[pr_event(
+            PullRequestEventKindV1::Opened,
+            opener,
+            "run-opener",
+            20,
+            merge_at - 60_000,
+        )])
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_lifecycle::sweep_candidate_for_test(&state, opener, after_grace).await,
+        agent_lifecycle::SweepOutcome::Skipped("pr_missing_or_unmerged")
+    );
+
+    state
+        .store
+        .record_pull_request_events(&[pr_event(
+            PullRequestEventKindV1::Merged,
+            later,
+            "run-later",
+            20,
+            merge_at,
+        )])
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_lifecycle::sweep_candidate_for_test(&state, opener, after_grace - 1).await,
+        agent_lifecycle::SweepOutcome::Skipped("within_grace_window")
+    );
+    assert_eq!(
+        agent_lifecycle::sweep_once(&state, after_grace).await,
+        vec![opener.clone()]
+    );
+    assert!(read_from(&state.store, opener).await.unwrap().is_removed());
+    // The later agent keeps the default mode and stays.
+    assert!(!read_from(&state.store, later).await.unwrap().is_removed());
+}
+
 #[tokio::test]
 async fn sweep_does_nothing_without_mutation_authority() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
