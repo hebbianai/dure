@@ -116,7 +116,8 @@ async function update({ page }, publicKey) {
   const before = appProcess();
   const button = page.getByRole("button", { name: /^(Install and restart|Restart Dure)$/ });
   // The app looks for an update 30 seconds after it started.
-  await page.getByRole("button", { name: /updates need action$/ }).click({ timeout: 60_000 });
+  // A kept build names the mark by its count, or by the one release that is ready.
+  await page.getByRole("button", { name: /updates need action$|^Dure \S+ is ready$/ }).click({ timeout: 60_000 });
   await button.first().waitFor();
   await eventually(
     "the updated app runs",
