@@ -155,6 +155,7 @@ export function useWorkSideAboutLaunch(
 	selectedBackendProfileId?: string,
 ): {
 	readonly facts: AboutLaunchFacts;
+	readonly currentModel: string | null;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
 	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
@@ -434,6 +435,7 @@ export function useWorkSideAboutLaunch(
 
 	return {
 		facts,
+		currentModel: selection?.model ?? null,
 		computerChoices:
 			launchTarget.kind === "choose_computer"
 				? launchTarget.choices
