@@ -2451,7 +2451,10 @@ async fn a_read_says_when_the_provider_has_no_stop() {
 
     assert_eq!(with_a_stop.get("stops"), None);
     assert_eq!(without["stops"], json!(false));
-    assert_eq!(without["read"]["page"]["activeTurn"]["turnId"], "turn-taken");
+    assert_eq!(
+        without["read"]["page"]["activeTurn"]["turnId"],
+        "turn-taken"
+    );
 }
 
 /// A Resume whose launch fails has replaced the runtime all the same, and
