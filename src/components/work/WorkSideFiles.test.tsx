@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -23,6 +24,7 @@ import {
 	type TeamAttachment,
 	type TeamChannelsActions,
 	type TeamChannelsSnapshot,
+	type TeamChannelsSource,
 	type TeamMessage,
 } from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -313,6 +315,16 @@ function buildSource(extraAttachments: TeamAttachment[] = []) {
 	return { snapshot, actions };
 }
 
+function preview({ actions, snapshot }: TeamChannelsSource, attachment: TeamAttachment) {
+	return (
+		<TooltipProvider>
+			<TeamChannelsProvider source={{ actions, snapshot: { ...snapshot } }}>
+				<WorkSideFiles conversation={CONV_KEY} previewFile={{ conversation: CONV_KEY, attachment, seq: 2 }} />
+			</TeamChannelsProvider>
+		</TooltipProvider>
+	);
+}
+
 const row: WorkRow = {
 	key: `local\n${agent.id}`,
 	waits: false,
@@ -554,6 +566,45 @@ describe("WorkSideFiles", () => {
 				t("files.message.cut", { size: formatBytes(TEXT_PREVIEW_BYTES) }),
 			),
 		).toBeTruthy();
+	});
+
+	it("keeps one image read and its zoom through activity, but reads again on a new source", async () => {
+		const source = buildSource([imageFile]);
+		const view = render(preview(source, imageFile));
+		// Another snapshot can arrive before the first read resolves.
+		view.rerender(preview(source, imageFile));
+		const image = await screen.findByRole("img", { name: imageFile.name });
+		Object.defineProperties(image, {
+			naturalWidth: { value: 1200 },
+			naturalHeight: { value: 800 },
+			clientWidth: { value: 400 },
+		});
+		fireEvent.load(image);
+		fireEvent.doubleClick(image);
+		expect(image.style.width).toBe("1200px");
+		for (let i = 0; i < 10; i++) view.rerender(preview(source, imageFile));
+		expect(mocks.readAttachment).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole("img", { name: imageFile.name })).toBe(image);
+		expect(image.style.width).toBe("1200px");
+
+		view.rerender(preview(buildSource([imageFile]), imageFile));
+		expect(await screen.findByRole("img", { name: imageFile.name })).not.toBe(image);
+		expect(mocks.readAttachment).toHaveBeenCalledTimes(2);
+	});
+
+	it("ignores a late image read after switching to a text file", async () => {
+		const source = buildSource([imageFile]);
+		let finish!: () => void;
+		mocks.readAttachment.mockImplementationOnce(() => new Promise((resolve) => {
+			finish = () => resolve({ mime: imageFile.mediaType, dataB64: bytesToBase64(VALID_PNG_BYTES) });
+		}));
+		const view = render(preview(source, imageFile));
+		view.rerender(preview(source, notesFile));
+		const heading = await screen.findByText("Ship");
+		await act(async () => finish());
+		view.rerender(preview(source, notesFile));
+		expect(screen.getByText("Ship")).toBe(heading);
+		expect(mocks.readAttachmentHead).toHaveBeenCalledTimes(1);
 	});
 
 	it("validates image bytes via inlineImage and renders ImageViewerBody, rejecting invalid bytes", async () => {

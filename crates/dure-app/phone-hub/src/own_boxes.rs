@@ -129,6 +129,33 @@ impl Unreached {
     }
 }
 
+impl From<Unreached> for crate::host::GatewayError {
+    fn from(why: Unreached) -> Self {
+        use dure_hub_protocol::attach::Failure;
+        let failure = match why {
+            Unreached::NotTold => Failure::NotTold,
+            Unreached::Password => Failure::Password,
+            Unreached::RsaHostKey => Failure::RsaHostKey,
+            Unreached::RsaLogin => Failure::RsaLogin,
+            Unreached::NoKeyFile => Failure::NoKeyFile,
+            Unreached::KeyLocked => Failure::KeyLocked,
+            Unreached::KeyUnusable => Failure::KeyUnusable,
+            Unreached::Untrusted => Failure::Untrusted,
+            Unreached::Revoked => Failure::Revoked,
+            Unreached::Route => Failure::Route,
+            Unreached::OtherHostKey => Failure::OtherHostKey,
+            Unreached::LoginRefused => Failure::LoginRefused,
+            Unreached::Unreachable => Failure::Unreachable,
+            Unreached::Failed("hmux_ssh_not_wanted") => return why.to_string().into(),
+            Unreached::Failed(_) => Failure::OtherHost,
+        };
+        Self {
+            detail: why.to_string(),
+            failure: Some(failure),
+        }
+    }
+}
+
 impl From<Untrusted> for Unreached {
     fn from(why: Untrusted) -> Self {
         match why {
@@ -412,10 +439,9 @@ impl RemoteBoxes for OwnBoxes {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        let ssh = self.open(host, writable, asked).map_err(|why| {
-            other_host_not_opened(asked, Some(why.code()), &why);
-            why.to_string()
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        let ssh = self.open(host, writable, asked).inspect_err(|why| {
+            other_host_not_opened(asked, Some(why.code()), why);
         })?;
         Ok(RemoteGateway {
             reader: Box::new(ssh.reader),

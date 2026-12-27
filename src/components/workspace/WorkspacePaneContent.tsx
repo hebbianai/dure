@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { BriefToasts } from "@/components/Toaster";
 import { ShimmerMoves } from "@/components/ui/text-shimmer";
 import { paneShowsOwnToasts } from "@/lib/toast";
+import { PaneShownContext } from "./PaneShownContext";
 import { useDockviewGroupActive } from "./useDockviewGroupActive";
 import { usePaneVisible } from "./usePaneVisible";
 import { useWorkspaceRuntimeActive } from "./WorkspaceRuntimeContext";
@@ -37,6 +38,22 @@ function PaneToastColumn({ api }: { api: IDockviewPanelProps["api"] }) {
 	);
 }
 
+/** Tells what is in the pane when its tab is hidden, and reaches only what
+ * asks, as the shimmer does. */
+function PaneShown({
+	api,
+	children,
+}: {
+	api: IDockviewPanelProps["api"];
+	children: React.ReactNode;
+}) {
+	return (
+		<PaneShownContext.Provider value={usePaneVisible(api)}>
+			{children}
+		</PaneShownContext.Provider>
+	);
+}
+
 /** Lets the working line's light move only in the pane in focus. A change of
  * focus reaches the shimmering lines alone, not the pane around them. */
 function PaneShimmer({
@@ -67,7 +84,9 @@ export function activateOnPointerDown<P extends IDockviewPanelProps>(
 			}}
 		>
 			<PaneShimmer api={props.api}>
-				<Component {...props} />
+				<PaneShown api={props.api}>
+					<Component {...props} />
+				</PaneShown>
 			</PaneShimmer>
 			{/* The pane's own toast column: a report made in this pane lands at
           this pane's bottom edge, not the workspace's. */}

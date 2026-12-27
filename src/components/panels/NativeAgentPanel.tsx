@@ -154,7 +154,6 @@ export function NativeAgentPanel({
     sessionId: agent.sessionId,
     conversationId: recoveryConversationId,
   });
-  useDetachedTerminalPane(paneId, isHmux ? paneContext : undefined);
   // TerminalView does the same for the pane while it presents the terminal.
   useHmuxPaneHealthLifetime(
     statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
@@ -183,6 +182,8 @@ export function NativeAgentPanel({
   const restart = useNativeRehostApplying(agent);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;
+  const inputDisabled = runtimeTransitioning || activity === "exited";
+  useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined, inputDisabled);
   // A reserved restart can still have a live, interactive source Host.
   const recoveryBusy = restart || runtimeTransitioning;
   useNamedPaneAction(
@@ -633,7 +634,7 @@ export function NativeAgentPanel({
                 }}
                 kind={terminalKind}
                 binding={binding}
-                inputDisabled={runtimeTransitioning || activity === "exited"}
+                inputDisabled={inputDisabled}
                 onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
                 runtimeWorkingDirectory={agent.worktreePath}
                 paneApi={props.api}

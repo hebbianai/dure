@@ -1,0 +1,274 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::{DictationError, Engine};
+
+/// The model file an engine runs, and how to tell it arrived whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelDescriptor {
+    pub file_name: &'static str,
+    /// Names one fixed revision, so that the publisher's next upload is
+    /// not what a person downloads.
+    pub url: &'static str,
+    /// Lowercase hex SHA-256 of the file.
+    pub sha256: &'static str,
+    /// The file's length: what a person is told before the download, the
+    /// scale of its progress, and where a longer body is cut off.
+    pub bytes: u64,
+}
+
+/// How a model's bytes arrive: HTTPS in the app, a fixture in a test.
+pub trait Fetch: Send + Sync {
+    /// Hands the body at `url` to `sink` in order, stopping at its first error.
+    fn fetch(
+        &self,
+        url: &str,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
+    ) -> Result<(), DictationError>;
+}
+
+/// The directory models are kept in, one folder for each engine.
+#[derive(Debug, Clone)]
+pub struct ModelStore {
+    root: PathBuf,
+}
+
+impl ModelStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn path(&self, engine: &dyn Engine) -> PathBuf {
+        self.root.join(engine.id()).join(engine.model().file_name)
+    }
+
+    /// Whether a file of the model's length has its name. What is in it counts
+    /// when it is read.
+    pub fn installed(&self, engine: &dyn Engine) -> bool {
+        fs::metadata(self.path(engine))
+            .is_ok_and(|found| found.is_file() && found.len() == engine.model().bytes)
+    }
+
+    /// The model's bytes, checked against its digest. The caller loads these
+    /// and not the file, which any program of the person's may change. A file
+    /// that is not the model is removed, as if it had never been fetched.
+    pub fn read(&self, engine: &dyn Engine) -> Result<Vec<u8>, DictationError> {
+        let model = engine.model();
+        if !self.installed(engine) {
+            return Err(DictationError::ModelMissing);
+        }
+        let path = self.path(engine);
+        let mut bytes = Vec::with_capacity(usize::try_from(model.bytes).unwrap_or_default());
+        File::open(&path)
+            .and_then(|file| file.take(model.bytes + 1).read_to_end(&mut bytes))
+            .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
+        if hex(Sha256::digest(&bytes)) != model.sha256 {
+            let _ = fs::remove_file(&path);
+            return Err(DictationError::ModelMissing);
+        }
+        Ok(bytes)
+    }
+
+    /// Fetches the model beside its final place, checks its digest, and only
+    /// then gives it its name. `progress` hears the bytes
+    /// received so far. A file that fails the check is removed.
+    pub fn install(
+        &self,
+        engine: &dyn Engine,
+        fetch: &dyn Fetch,
+        progress: &dyn Fn(u64),
+    ) -> Result<PathBuf, DictationError> {
+        let model = engine.model();
+        let path = self.path(engine);
+        if self.installed(engine) {
+            return Ok(path);
+        }
+        let failed = |error: std::io::Error| DictationError::ModelDownloadFailed(error.to_string());
+        let dir = path.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(dir).map_err(failed)?;
+        let partial = dir.join(format!("{}.part", model.file_name));
+        let result = fetch_checked(&partial, model, fetch, progress)
+            .and_then(|()| fs::rename(&partial, &path).map_err(failed));
+        if result.is_err() {
+            let _ = fs::remove_file(&partial);
+        }
+        result.map(|()| path)
+    }
+}
+
+fn fetch_checked(
+    partial: &Path,
+    model: &ModelDescriptor,
+    fetch: &dyn Fetch,
+    progress: &dyn Fn(u64),
+) -> Result<(), DictationError> {
+    let failed = |error: std::io::Error| DictationError::ModelDownloadFailed(error.to_string());
+    let mut file = File::create(partial).map_err(failed)?;
+    let mut digest = Sha256::new();
+    let mut received = 0u64;
+    fetch.fetch(model.url, &mut |chunk| {
+        received += chunk.len() as u64;
+        // A longer body is not the model: stop before the disk fills with it.
+        if received > model.bytes {
+            return Err(DictationError::ModelCorrupt);
+        }
+        digest.update(chunk);
+        file.write_all(chunk).map_err(failed)?;
+        progress(received);
+        Ok(())
+    })?;
+    file.sync_all().map_err(failed)?;
+    if hex(digest.finalize()) != model.sha256 {
+        return Err(DictationError::ModelCorrupt);
+    }
+    Ok(())
+}
+
+fn hex(digest: impl AsRef<[u8]>) -> String {
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    const BODY: &[u8] = b"hello dictation";
+    const MODEL: ModelDescriptor = ModelDescriptor {
+        file_name: "test.bin",
+        url: "https://models.invalid/test.bin",
+        // `printf "hello dictation" | sha256sum`
+        sha256: "bd5cd9f3d688aa07c8d1800eddc68c1ad73a67816bbfeb6ed4509d749ddc6d19",
+        bytes: BODY.len() as u64,
+    };
+
+    struct Fake;
+
+    impl Engine for Fake {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn model(&self) -> &'static ModelDescriptor {
+            &MODEL
+        }
+        fn load(&self, _: &[u8]) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+            unreachable!("a store loads nothing")
+        }
+    }
+
+    struct Serves(&'static [u8]);
+
+    impl Fetch for Serves {
+        fn fetch(
+            &self,
+            url: &str,
+            sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
+        ) -> Result<(), DictationError> {
+            assert_eq!(url, MODEL.url);
+            self.0.chunks(4).try_for_each(sink)
+        }
+    }
+
+    struct Refuses;
+
+    impl Fetch for Refuses {
+        fn fetch(
+            &self,
+            _: &str,
+            _: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
+        ) -> Result<(), DictationError> {
+            Err(DictationError::ModelDownloadFailed("offline".into()))
+        }
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_model_that_arrives_whole_is_installed_under_its_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        assert!(!store.installed(&Fake));
+        let seen = RefCell::new(Vec::new());
+        let path = store
+            .install(&Fake, &Serves(BODY), &|n| seen.borrow_mut().push(n))
+            .unwrap();
+        assert_eq!(path, root.path().join("fake").join("test.bin"));
+        assert_eq!(fs::read(&path).unwrap(), BODY);
+        assert!(store.installed(&Fake));
+        assert_eq!(*seen.borrow(), vec![4, 8, 12, 15]);
+        // Installed already: nothing is fetched again.
+        store.install(&Fake, &Refuses, &|_| {}).unwrap();
+    }
+
+    #[test]
+    fn a_model_that_was_changed_or_cut_after_its_download_is_not_read_and_is_fetched_again() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        let path = store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        assert_eq!(store.read(&Fake).unwrap(), BODY);
+        // Same length, one byte changed.
+        fs::write(&path, b"hello dictatioN").unwrap();
+        assert_eq!(store.read(&Fake), Err(DictationError::ModelMissing));
+        assert!(!path.exists());
+        store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        fs::write(&path, b"hello").unwrap();
+        assert!(!store.installed(&Fake));
+        assert_eq!(store.read(&Fake), Err(DictationError::ModelMissing));
+        store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        assert_eq!(store.read(&Fake).unwrap(), BODY);
+    }
+
+    #[test]
+    fn a_file_with_another_digest_is_refused_and_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        // Same length, other bytes.
+        let result = store.install(&Fake, &Serves(b"HELLO DICTATION"), &|_| {});
+        assert_eq!(result, Err(DictationError::ModelCorrupt));
+        assert!(files_in(&root.path().join("fake")).is_empty());
+    }
+
+    #[test]
+    fn a_cut_body_and_one_that_never_ends_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        // The second is past the model's length before it ends.
+        for body in [
+            &b"hello"[..],
+            &b"hello dictation and a great deal more than that"[..],
+        ] {
+            let result = store.install(&Fake, &Serves(body), &|_| {});
+            assert_eq!(result, Err(DictationError::ModelCorrupt));
+            assert!(files_in(&root.path().join("fake")).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_fetch_that_fails_says_so_and_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        let result = store.install(&Fake, &Refuses, &|_| {});
+        assert_eq!(
+            result,
+            Err(DictationError::ModelDownloadFailed("offline".into()))
+        );
+        assert!(files_in(&root.path().join("fake")).is_empty());
+        assert!(!store.installed(&Fake));
+    }
+}
