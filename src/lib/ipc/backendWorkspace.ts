@@ -34,6 +34,8 @@ const SEARCHES = "search.v1";
  * gives one command of an agent's (#2843). A server's is never given one. */
 const HOLDS_SECRETS = "team.personal_secret.v1";
 const RELEASE_ONCE = "agent_secret.release_once.v1";
+/** What it lists once it ends all of a kept value's use when told (#4625). */
+const ENDS_KEPT = "agent_secret.kept.v1";
 /** What a backend from before the request itself comes to: this computer's,
  * and a server's. */
 const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.server_update"]);
@@ -60,10 +62,20 @@ export type WorkspaceStatus =
 			/** A value the person gives one command of an agent's can be
 			 * given there: this computer's backend only. */
 			secrets?: SecretSupport;
+			/** A value can be kept for a project and given again. */
+			keepsSecrets?: true;
 	  }
 	| { says: "empty" }
 	| { says: "old" }
 	| { says: "unreachable" };
+
+/** Whether this computer's backend takes kept values, its workspace open yet
+ * or not. */
+export async function keepsSecretsHere(): Promise<boolean> {
+	const answered = await askWorkspace({ profile: LOCAL_BACKEND_PROFILE }, "status", {}).catch(() => undefined);
+	const features = record(record(answered)?.personal)?.features;
+	return Array.isArray(features) && features.includes(ENDS_KEPT);
+}
 
 // An open transcript and the list can lose the same connection together.
 // Share only the outstanding check, never a previous answer.
@@ -102,7 +114,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),
 			...(offered.includes(SEARCHES) ? { search: true as const } : {}),
-			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: release } : {}),
+			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: release, ...(offered.includes(ENDS_KEPT) ? { keepsSecrets: true as const } : {}) } : {}),
 		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }

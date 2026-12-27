@@ -1,9 +1,12 @@
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormField } from "@/components/common/FormField";
+import { keptFailed, KeptPicker } from "@/components/team/KeptValues";
 import { t } from "@/lib/i18n";
-import { pastesLines, secretValueProblem } from "@/lib/team/askCard";
+import { pastesLines, secretLabelProblem, secretValueProblem } from "@/lib/team/askCard";
+import type { GivenSecret, KeptChoices, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import { noticeText } from "@/lib/team/teamNotices";
 
 /** Why the typed value can't be given, by the words that say so. */
 const VALUE_PROBLEM = {
@@ -13,12 +16,19 @@ const VALUE_PROBLEM = {
 	long: "team.secret.valueLong",
 } as const;
 
-export function SecretForm({ label, off, ready = true, give, giveText, cancel, cancelText }: {
+export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, give, giveText, cancel, cancelText }: {
 	label: string;
 	off: boolean;
 	ready?: boolean;
 	giveText?: ReactNode;
-	give: (value: string) => void;
+	/** What is kept for the agent's project, where a value can be. */
+	kept?: KeptChoices;
+	/** The label to keep a value under: suggested here for the person to
+	 * change, or read from a box the caller has. */
+	keepAs?: string | (() => string);
+	/** Tells which kept value stands in the field, by its label. */
+	onChosen?: (label: string | undefined) => void;
+	give: (secret: GivenSecret) => Promise<TeamOutcome | undefined> | void;
 	cancel: () => void;
 	cancelText: string;
 }) {
@@ -37,21 +47,62 @@ export function SecretForm({ label, off, ready = true, give, giveText, cancel, c
 		filled: false,
 	});
 	const { problem } = typed;
+	// Nothing until the person chooses: the only value of the project stands
+	// in the field from the start, one of several never does.
+	const [choice, choose] = useState<{ id?: string }>();
+	const [keep, setKeep] = useState(false);
+	const [keptNotice, setKeptNotice] = useState<TeamNotice>();
+	const keepLabel = useRef<HTMLInputElement>(null);
+	const values = kept?.taken ? kept.values : [];
+	const chosen = values.find(({ id }) => id === (choice ? choice.id : values.length === 1 ? values[0].id : undefined));
+	const typing = chosen === undefined && (choice !== undefined || values.length === 0);
+	const chosenLabel = chosen?.label;
+	useEffect(() => onChosen?.(chosenLabel), [onChosen, chosenLabel]);
+	const send = (secret: GivenSecret) => {
+		setKeptNotice(undefined);
+		void Promise.resolve(give(secret)).then((outcome) => {
+			if (!outcome || outcome.taken || !keptFailed(outcome)) return;
+			// The field is open for typing whatever became of the kept one.
+			setKeptNotice(outcome.notice);
+			choose({});
+		});
+	};
 	return (
 		<form
 			className="flex flex-col gap-1.5"
 			onSubmit={(event) => {
 				event.preventDefault();
 				event.stopPropagation();
+				if (chosen) {
+					if (!off && ready) send({ project: chosen.project, entry: chosen.id });
+					return;
+				}
 				const value = box.current?.value ?? "";
 				if (off || !ready || value === "" || secretValueProblem(value) !== undefined) return;
+				const name = typeof keepAs === "function" ? keepAs() : keepLabel.current?.value ?? "";
+				if (keep && (secretLabelProblem(name) || name.trim() === value)) {
+					setKeptNotice({ reason: "hosting.kept_label" });
+					return;
+				}
 				// Clear the box before handing the value to the submitter.
 				if (box.current) box.current.value = "";
 				setTyped({ filled: false });
-				give(value);
+				send(keep && kept?.taken ? { project: kept.project, value, keep: name.trim() } : value);
 			}}
 		>
-			<FormField label={label}>
+			{values.length > 0 && (
+				<FormField label={label}>
+					<KeptPicker values={values} chosen={chosen} typing={typing} off={off} choose={(id) => {
+						setKeptNotice(undefined);
+						// A box that comes back is empty.
+						if (id) setTyped({ filled: false });
+						choose({ id });
+					}} />
+				</FormField>
+			)}
+			{kept && !kept.taken && <p className="m-0">{noticeText(kept.notice, undefined)}</p>}
+			{keptNotice && <p className="m-0" role="status">{noticeText(keptNotice, undefined)}</p>}
+			{typing && <><FormField label={values.length > 0 ? t("team.secret.value") : label}>
 				<Input
 					type="password"
 					autoComplete="off"
@@ -69,6 +120,8 @@ export function SecretForm({ label, off, ready = true, give, giveText, cancel, c
 					}}
 					onChange={(event) => {
 						const value = event.target.value;
+						// What is kept can be read after typing began: the box stays.
+						if (!choice) choose({});
 						setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
 					}}
 				/>
@@ -76,13 +129,24 @@ export function SecretForm({ label, off, ready = true, give, giveText, cancel, c
 			{problem !== undefined && (
 				<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[problem])}</p>
 			)}
+			{kept?.taken && keepAs !== undefined && (
+				<label className="flex items-start gap-2">
+					<input type="checkbox" className="mt-0.5 shrink-0" checked={keep} disabled={off} onChange={(event) => setKeep(event.target.checked)} />
+					{t("team.secret.keep")}
+				</label>
+			)}
+			{keep && typeof keepAs === "string" && (
+				<FormField label={t("team.secret.keepLabel")}>
+					<Input ref={keepLabel} defaultValue={keepAs} disabled={off} autoComplete="off" />
+				</FormField>
+			)}</>}
 			<div className="@container flex flex-wrap gap-1.5">
 				<Button
 					type="submit"
 					size="xs"
 					wrap={!giveText}
 					className="text-[length:inherit] leading-[inherit]"
-					disabled={off || !ready || !typed.filled || problem !== undefined}
+					disabled={off || !ready || (!chosen && (!typing || !typed.filled || problem !== undefined))}
 				>
 					{giveText ?? t("team.secret.give")}
 				</Button>

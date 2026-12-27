@@ -409,7 +409,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		holds?: () => TeamHeldSecret[],
 		server?: string,
 		release: TeamSecretActions["release"] = "once",
-		more?: Pick<TeamSecretActions, "check" | "sent">,
+		more?: Pick<TeamSecretActions, "check" | "sent" | "kept">,
 	) {
 		const answer = vi.fn<TeamChannelsActions["answer"]>(async () => ({ taken: true }));
 		const secrets = holds && {
@@ -455,6 +455,24 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		fireEvent.change(picker, { target: { value: "2026-01-03T11:10" } });
 		fireEvent.click(button(t("team.secret.give")));
 		await waitFor(() => expect(secrets?.give.mock.calls[0]?.[3]).toBe(new Date(2026, 0, 3, 11, 10).getTime()));
+	});
+
+	it("puts who asks and the whole command apart from the kept value, and gives it with one press", async () => {
+		const project = "/work/app/.git";
+		const kept = vi.fn(async () => ({ taken: true as const, project, values: [{ id: "a", label: "My key", project }] }));
+		const { secrets } = showsSecret(asked(), [], () => [], undefined, "once", { kept });
+		expect(await screen.findByText(`agent · app · ${t("common.backend.thisComputer")}`)).toBeTruthy();
+		expect(kept).toHaveBeenCalledExactlyOnceWith(key, { seq: 3 });
+		expect(screen.getByText("npm publish --tag next").textContent).not.toContain("My key");
+		expect(screen.getByText(t("team.secret.canCopy"))).toBeTruthy();
+		fireEvent.click(button(t("team.secret.give")));
+		await waitFor(() => expect(secrets?.give).toHaveBeenCalledExactlyOnceWith(key, 3, { project, entry: "a" }));
+	});
+
+	it("asks for nothing kept and says no more on an older backend", () => {
+		showsSecret(asked(), [], () => []);
+		expect(screen.queryByText(t("team.secret.canCopy"))).toBeNull();
+		expect(screen.queryByRole("checkbox")).toBeNull();
 	});
 
 	it("waits for room before accepting an answer and still allows declining", async () => {
