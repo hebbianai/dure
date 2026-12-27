@@ -105,6 +105,14 @@ impl RemoteHmuxRuntimeLocation {
         &self.executable
     }
 
+    /// The `hmux` of the same build, installed beside the runtime.
+    pub(crate) fn cli(&self) -> Result<RemotePosixPath, String> {
+        self.executable
+            .parent()
+            .ok_or_else(|| "remote runtime has no folder".to_string())?
+            .join_relative("hmux")
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(home: &str, executable: &str) -> Self {
         Self {

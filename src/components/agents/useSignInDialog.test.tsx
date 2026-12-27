@@ -2,23 +2,33 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-const { close, openStartSignIn } = vi.hoisted(() => {
+const { close, openStartSignIn, terminalProps, runBackendSignIn } = vi.hoisted(() => {
 	const close = vi.fn(async () => {});
 	return {
 		close,
 		openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close })),
+		terminalProps: vi.fn(),
+		runBackendSignIn: vi.fn(),
 	};
 });
 vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn }));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn,
+}));
 vi.mock("@/components/terminal/TerminalView", () => ({
-	TerminalView: ({ onHmuxSessionExit, onFirstPaint }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void; onFirstPaint?: () => void }) => (
-		<>
-			<textarea aria-label="terminal" data-terminal-input="" />
-			<button type="button" onClick={onFirstPaint}>paint</button>
-			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
-			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
-		</>
-	),
+	TerminalView: (props: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void; onFirstPaint?: () => void; plainClickLinks?: boolean }) => {
+		terminalProps(props);
+		const { onHmuxSessionExit, onFirstPaint } = props;
+		return (
+			<>
+				<textarea aria-label="terminal" data-terminal-input="" />
+				<button type="button" onClick={onFirstPaint}>paint</button>
+				<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
+				<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
+			</>
+		);
+	},
 }));
 
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
@@ -143,4 +153,44 @@ it("says a removal started when its page went away before its terminal was there
 	expect(close).not.toHaveBeenCalled();
 	expect(await starting(false)).toBe(false);
 	expect(close).toHaveBeenCalledOnce();
+});
+
+it("passes plainClickLinks to the sign-in terminal", async () => {
+	render(<Page />);
+	fireEvent.click(screen.getByText("run"));
+	await screen.findByText("paint");
+	expect(terminalProps).toHaveBeenCalledWith(
+		expect.objectContaining({ plainClickLinks: true }),
+	);
+});
+
+it("renders BackendSignInDialog for backend sign-in targets and notifies on close after sign-in", async () => {
+	let emit: ((state: { kind: "done"; name: string }) => void) | undefined;
+	const cancel = vi.fn();
+	runBackendSignIn.mockImplementation((_target, onState) => {
+		emit = onState;
+		return { answer: vi.fn(async () => {}), cancel };
+	});
+	render(<Page />);
+	const run = screen.getByText("run");
+	run.focus();
+	let done!: Promise<boolean>;
+	act(() => {
+		done = openLater({
+			label: "Sign in to Antigravity · work",
+			action: { kind: "backend", directory: "antigravity-work" },
+			login: { profileId: "local", provider: "antigravity", account: "work" },
+			onSignedIn: worked,
+		});
+	});
+	expect(
+		await screen.findByRole("dialog", { name: t("common.loginWithName", { provider: "Antigravity", name: "work" }) }),
+	).toBeTruthy();
+	expect(openStartSignIn).not.toHaveBeenCalled();
+	act(() => emit?.({ kind: "done", name: "work" }));
+	expect(worked).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
+	expect(await done).toBe(true);
+	expect(worked).toHaveBeenCalledOnce();
+	await waitFor(() => expect(document.activeElement).toBe(run));
 });

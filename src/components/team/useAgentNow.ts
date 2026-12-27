@@ -85,6 +85,7 @@ export function useAppAgentNow(
 		}),
 	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
+	const restsAfterFailure = useAgentAttention((facts) => id !== undefined && facts.restingAfterFailure[id] === true);
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
@@ -92,6 +93,7 @@ export function useAppAgentNow(
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,
+		restsAfterFailure,
 		error,
 		recovery,
 	});

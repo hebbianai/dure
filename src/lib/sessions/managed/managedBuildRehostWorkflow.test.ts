@@ -6,7 +6,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
-import type { Agent } from "@/types";
+import { type Agent, PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	dockParams: vi.fn(),
@@ -43,7 +43,9 @@ vi.mock("@/lib/workspace/dock", () => ({
 	resolvePaneReference: mocks.resolvePane,
 }));
 
+import { t } from "@/lib/i18n";
 import { rehostManagedBuild } from "@/lib/sessions/managed/managedBuildRehostWorkflow";
+import * as toast from "@/lib/toast";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -479,6 +481,28 @@ describe("managed build rehost workflow", () => {
 				}),
 			}),
 		);
+	});
+
+	it("says when an older server could not keep the model and effort", async () => {
+		const binding = terminalOwnedRemoteBinding();
+		const panelId = "term:remote-old";
+		installTerminalOwnedRemoteFixture(binding, panelId);
+		mocks.remoteBrokerRehost.mockResolvedValueOnce({
+			...terminalOwnedRemoteReceipt(binding),
+			settingsNotKept: true,
+		});
+		const said = vi.spyOn(toast, "showToast").mockReturnValue(1);
+
+		await rehostManagedBuild(binding, panelId);
+
+		// No Agent owns this pane, so the line names the program.
+		expect(said.mock.calls.map(([text]) => text)).toEqual([
+			t("agents.restart.settingsNotKept", { name: PROVIDERS.codex.label }),
+		]);
+		expect(mocks.updateParameters).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionId: "remote-new" }),
+		);
+		said.mockRestore();
 	});
 
 	it("replays a durable terminal-owned rehost without repeating first-admission input checks", async () => {

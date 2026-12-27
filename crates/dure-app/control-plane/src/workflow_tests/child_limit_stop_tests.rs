@@ -3,14 +3,16 @@
 //! whether account recovery continues the Run by itself.
 use super::child_result_delivery_tests::{
     ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, move_child_to_chat, parent_message,
-    report_child, spawn_linked_child,
+    report_child, report_claude_child, spawn_child_linked_to,
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
 use dure_app::{
+    AgentNativeFailureObservationV1, AgentNativeTurnFailureV1, AgentRecoveryStopV1,
     AgentRecoveryStore as _, AgentSpawnJournalReceiptV1, AgentSpawnParentV1,
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelineMutationV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    AgentTimelineMutationV1, AgentTurnFailureReasonV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore as _,
 };
 
 const MINUTE_MS: i64 = 60 * 1_000;
@@ -68,13 +70,30 @@ struct LimitedChild {
 
 impl LimitedChild {
     async fn new() -> Self {
-        let (root, state, _launcher, prompts) = fixture_with_delivery(
+        Self::of("codex").await
+    }
+
+    /// A Run of `provider`.
+    async fn of(provider: &str) -> Self {
+        let (root, mut state, _launcher, prompts) = fixture_with_delivery(
             vec![LaunchOutcome::Succeed],
             vec![DeliveryOutcome::Succeed; 4],
         )
         .await;
         let (context, _) = prepare_exact_session_run(&state).await;
-        let (child, repository) = spawn_linked_child(&state).await;
+        if provider == "claude" {
+            state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+                provider, "/bin/sh", false,
+            ));
+        }
+        let (child, repository) = spawn_child_linked_to(
+            &state,
+            json!({
+                "parent": { "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE },
+                "providerId": provider,
+            }),
+        )
+        .await;
         let deliveries = ChildResultDeliveries::new(&state);
         Self {
             _root: root,
@@ -85,6 +104,34 @@ impl LimitedChild {
             prompts,
             deliveries,
         }
+    }
+
+    async fn authority(&self) -> AgentCheckpointBindingAuthorityV1 {
+        self.state
+            .store
+            .agent_checkpoint_binding_authority(&self.child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The Host of the Claude child shows a turn that settled on a provider
+    /// error; its outcome's marker.
+    async fn shows_a_provider_error(&self) -> String {
+        let authority = self.authority().await;
+        let attention = ("error", Some("attention-3"));
+        report_claude_child(&self.state, &authority, "3", attention, "0");
+        let shown = self
+            .state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id));
+        let mut host: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+        host["agentRuntimeState"]["turn_failure"] = json!("provider_error");
+        host["capabilities"] =
+            json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]);
+        fs::write(&shown, host.to_string()).unwrap();
+        format!("error:{}:0:attention-3", authority.terminal_epoch)
     }
 
     async fn in_chat(&self) -> ChatConversation {
@@ -188,6 +235,70 @@ async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
         body.starts_with("Your child Run **fix-12** stopped on an error and is waiting.\n"),
         "{body}"
     );
+}
+
+/// A Claude terminal's provider error may be one recovery goes on after, so
+/// its lead hears of it only once recovery had the time to take it up.
+#[tokio::test]
+async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
+    let mut run = LimitedChild::of("claude").await;
+    let marker = run.shows_a_provider_error().await;
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+    run.deliveries.minutes_later(1);
+    run.tick().await;
+    let (title, _) = run.message(&marker).await;
+    assert_eq!(title, "fix-12 stopped on an error");
+    assert_eq!(run.told(), 1);
+}
+
+/// While recovery goes on after the error the lead hears nothing, and once
+/// when it gives up (#4529).
+#[tokio::test]
+async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
+    let mut run = LimitedChild::of("claude").await;
+    let marker = run.shows_a_provider_error().await;
+    run.tick().await;
+    let now = now_ms().unwrap();
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: run.authority().await.terminal_epoch,
+        attention_id: "attention-3".into(),
+        reason: AgentTurnFailureReasonV1::ProviderError,
+        observed_at_ms: now,
+        turn_completed_count: Some(0),
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let attempt = run
+        .state
+        .store
+        .prepare_agent_recovery(
+            &run.child.plan.agent_id,
+            now,
+            Some(AgentNativeFailureObservationV1 {
+                passes: true,
+                ..(&failure).into()
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    run.deliveries.minutes_later(5);
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+
+    run.state
+        .store
+        .stop_agent_recovery(attempt.attempt_id(), &AgentRecoveryStopV1::Exhausted)
+        .await
+        .unwrap();
+    run.deliveries.minutes_later(1);
+    for _ in 0..2 {
+        run.tick().await;
+        assert_eq!(run.told(), 1);
+    }
+    let (title, _) = run.message(&marker).await;
+    assert_eq!(title, "fix-12 stopped on an error");
 }
 
 /// With recovery on, what it does with the stop decides what the lead

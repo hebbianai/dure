@@ -101,16 +101,19 @@ function useAgentWords(
 	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
-		const said = !resting
-			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
-			: now.messageWaits
-				? t("work.conversations.restingMessageWaits")
-				: resting;
+		const said = now.restsAfterFailure
+			? stopWords({}).text
+			: !resting
+				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+				: now.messageWaits
+					? t("work.conversations.restingMessageWaits")
+					: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
 			...(resting ? { resting: true as const } : {}),
+			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
@@ -252,7 +255,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? (said.stopped ? "error" : "waiting") : waitsForLead ? "waiting" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

@@ -105,9 +105,7 @@ pub(crate) async fn read_chat_input(
 ) -> Result<ChatInputProgress, BackendDispatchError> {
     let session = &binding.interaction_session_id;
     let original = AgentClientMessageIdV1::new(input_id).map_err(unreadable)?;
-    let original_effect = state
-        .store
-        .agent_input_effect(session, &original)
+    let original_effect = agent_start::delivery_effect(state, binding, &original)
         .await
         .map_err(unreadable)?;
     // A refused steer keeps its journal and queues one second ID. Read that
@@ -147,9 +145,7 @@ pub(crate) async fn read_chat_input(
             let effect = if id == original {
                 original_effect
             } else {
-                state
-                    .store
-                    .agent_input_effect(session, &id)
+                agent_start::delivery_effect(state, binding, &id)
                     .await
                     .map_err(unreadable)?
             };
@@ -450,21 +446,25 @@ async fn last_terminal(
 async fn chat_wait(
     state: &ServiceState,
     opened: &Opened,
-    page: &AgentTimelinePageV1,
+    binding: &AgentInteractionBindingV1,
+    page: Option<&AgentTimelinePageV1>,
     delivery: &Delivery,
 ) -> Result<Option<&'static str>, BackendDispatchError> {
     let ids = mention_ids(&opened.organization, &delivery.id);
-    let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
-    // A recorded input is not provider acceptance. Keep the
-    // delivery notice after a crash leaves its effect uncertain.
-    if progress.effect.as_ref().is_some_and(|effect| {
-        matches!(
-            effect.state,
-            AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
-        ) || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
-    }) {
-        return Ok(Some("delivery.unconfirmed"));
+    let progress = read_chat_input(state, binding, &ids.input_id).await?;
+    // Send again is available for a lost reply, never for an open one.
+    if let Some(effect) = &progress.effect {
+        if effect.state == AgentTurnEffectStateV1::Prepared {
+            return Ok(Some("delivery.waiting"));
+        }
+        if effect.state == AgentTurnEffectStateV1::Uncertain
+            || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+        {
+            return Ok(Some(UNCONFIRMED));
+        }
     }
+    // Only a running Chat has activity that explains a queue wait.
+    let Some(page) = page else { return Ok(None) };
     let waiting = match &progress.input {
         Some(AgentInputReceiptV1::Queued { receipt }) => {
             receipt.state == AgentQueuedTurnStateV1::Queued
@@ -538,7 +538,7 @@ type Wait<'a> = (&'a Delivery, &'static str);
 
 /// Resolve the cheap delivery facts before asking this recipient's Host.
 /// A missing Host cannot undo a known hold or a durable settlement.
-async fn waiting<'a>(
+pub(crate) async fn waiting<'a>(
     state: &ServiceState,
     opened: &Opened,
     agent: AgentIdV1,
@@ -551,11 +551,22 @@ async fn waiting<'a>(
     for delivery in deliveries {
         if !agent_start::is_note_delivery(&delivery.id) {
             ordinary.push(delivery);
-        } else if delivery.state == DeliveryState::Held
-            && let Some(receipt) = agent_start::terminal_note(state, &agent, &delivery.id).await
-            && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
+        } else if matches!(delivery.state, DeliveryState::Held | DeliveryState::Dropped)
+            && let Some(receipt) = agent_start::start_note(state, &agent, &delivery.id).await
         {
-            note = Some((delivery, receipt));
+            if let Some((_, _, status)) = agent_start::structured_prompt(state, &receipt).await {
+                match status {
+                    AgentTurnEffectStateV1::Accepted => {}
+                    AgentTurnEffectStateV1::Failed => waits.push((delivery, "delivery.failed")),
+                    AgentTurnEffectStateV1::Prepared => waits.push((delivery, "delivery.waiting")),
+                    AgentTurnEffectStateV1::Uncertain => waits.push((delivery, UNCONFIRMED)),
+                }
+            } else if delivery.state == DeliveryState::Held
+                && agent_spawn_apply::structured_binding(&receipt).is_err()
+                && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
+            {
+                note = Some((delivery, receipt));
+            }
         }
     }
     if note.is_none() && ordinary.is_empty() {
@@ -567,7 +578,9 @@ async fn waiting<'a>(
             // On an event the message may still be on its way.
             if !event && let Ok(Some(page)) = read_tail(&state.store, &binding, 1).await {
                 for delivery in ordinary {
-                    if let Ok(Some(reason)) = chat_wait(state, opened, &page, delivery).await {
+                    if let Ok(Some(reason)) =
+                        chat_wait(state, opened, &binding, Some(&page), delivery).await
+                    {
                         waits.push((delivery, reason));
                     }
                 }
@@ -575,6 +588,7 @@ async fn waiting<'a>(
             return;
         }
         Ok(status @ (ChildRuntime::Stopped { .. } | ChildRuntime::Changing)) => {
+            use dure_app::{AgentInteractionProfileV1, AgentTimelineStore as _};
             if matches!(status, ChildRuntime::Stopped { .. })
                 && let Some((delivery, receipt)) = &note
             {
@@ -585,7 +599,22 @@ async fn waiting<'a>(
             }
             // Unobserved Work receipts still wait in the inbox across
             // the gap before a resume.
-            if let Some((selection, authority)) = last_terminal(state, &agent).await
+            let selection = state.store.agent_runtime_selection(&agent).await;
+            if !event
+                && let Ok(Some(selection)) = selection
+                && selection.interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+            {
+                let chat = state.store.agent_interaction_for_agent(&agent).await;
+                if let Ok(Some(binding)) = chat {
+                    for delivery in ordinary {
+                        if let Ok(Some(reason)) =
+                            chat_wait(state, opened, &binding, None, delivery).await
+                        {
+                            waits.push((delivery, reason));
+                        }
+                    }
+                }
+            } else if let Some((selection, authority)) = last_terminal(state, &agent).await
                 && work::queues(&selection.provider_id)
             {
                 let inputs = recorded_inputs(state, &selection, &authority).await;
@@ -602,6 +631,8 @@ async fn waiting<'a>(
         }
         _ => return,
     };
+    // Only the terminal's own waits depend on its current activity.
+    let terminal_from = waits.len();
     if let Some((delivery, _)) = &note {
         waits.push((*delivery, "delivery.waiting"));
     }
@@ -615,7 +646,7 @@ async fn waiting<'a>(
             }
         }
     }
-    if waits.is_empty() {
+    if waits.len() == terminal_from {
         return;
     }
     let host = inspect_terminal(state, &selection, &authority)
@@ -642,7 +673,7 @@ async fn waiting<'a>(
     };
     if let Some(runtime) = host.agent_runtime_state.as_ref() {
         let reason = terminal_wait_reason(runtime);
-        for (_, why) in waits.iter_mut() {
+        for (_, why) in &mut waits[terminal_from..] {
             if *why != UNCONFIRMED {
                 *why = reason;
             }
@@ -879,10 +910,12 @@ pub(crate) async fn annotate(
     }
     let mut recipients = BTreeMap::<_, Vec<_>>::new();
     for delivery in &deliveries {
-        if matches!(
+        if (matches!(
             delivery.state,
             DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
-        ) && let Ok(agent) = AgentIdV1::new(delivery.agent.as_str())
+        ) || delivery.state == DeliveryState::Dropped
+            && agent_start::is_note_delivery(&delivery.id))
+            && let Ok(agent) = AgentIdV1::new(delivery.agent.as_str())
         {
             recipients.entry(agent).or_default().push(delivery);
         }

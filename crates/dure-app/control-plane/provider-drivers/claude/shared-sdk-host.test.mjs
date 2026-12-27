@@ -1738,6 +1738,44 @@ test("uncommitted turn receipts are bounded and released by canonical acknowledg
 	client.detach();
 });
 
+test("steers of a running turn are bounded and released by canonical acknowledgement", async () => {
+	const steered = [];
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-steer-receipts-1",
+		createQuery: async (options) => ({
+			...await fakeQueryFactory()(options),
+			startTurn: () => new Promise(() => {}),
+			steerTurn: ({ clientMessageId }) => { steered.push(clientMessageId); },
+		}),
+	});
+	const client = attach(host, "client-steer-receipts-1");
+	const prepared = binding(11);
+	const { identity } = prepared;
+	await client.bind(prepared);
+	client.startTurn(identity, { clientMessageId: "long-turn", input: "work" });
+	const steer = (index) =>
+		client.steerTurn(identity, { clientMessageId: `steer-${index}`, input: `message-${index}` });
+	// The running turn holds one of the 128 receipts.
+	const accepted = Array.from({ length: 127 }, (_, index) => steer(index));
+	assert.throws(() => steer(127), /dure_claude_sdk_host_turn_receipt_capacity_exceeded/u);
+	// Until its acceptance is acknowledged, a repeat is the same message.
+	client.ack(identity, accepted[125].acceptedEventSequence);
+	assert.deepEqual(steer(126), accepted[126]);
+	assert.equal(steered.length, 127);
+
+	client.ack(identity, accepted[126].acceptedEventSequence);
+	for (let index = 127; index < 400; index += 1) {
+		client.ack(identity, steer(index).acceptedEventSequence);
+	}
+	assert.equal(new Set(steered).size, 400);
+	// The turn's own receipt outlives the acknowledged steers.
+	assert.throws(
+		() => client.startTurn(identity, { clientMessageId: "long-turn", input: "other" }),
+		/dure_claude_sdk_host_message_id_conflict/u,
+	);
+	client.detach();
+});
+
 test("owner loss retains a running turn and uncommitted replay until its successor releases them", async () => {
 	let finishTurn;
 	const host = createSharedClaudeSdkHost({

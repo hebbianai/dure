@@ -8,6 +8,7 @@ import {
 import type { TerminalEvent } from "@/contracts/terminalStateProtocol";
 import { isHmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { hmux } from "@/lib/ipc";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import {
 	createTerminalViewportEventCursor,
 	observeTerminalViewportEventHighWater,
@@ -42,6 +43,11 @@ export interface ReleasedTerminalWatchRequest {
 	readonly onConnecting: () => void;
 }
 
+/** At the start of the app every terminal of every Space not opened yet is
+ * watched at once. Each server has its own line: one that doesn't answer
+ * holds up no other. */
+const attachInTurn = createKeyedConcurrencyLimit(4);
+
 /** Reads one attachment to its end. Resolves once the session exited and
  * throws when the connection has to be made again. */
 async function follow(
@@ -50,17 +56,19 @@ async function follow(
 	signal: AbortSignal,
 	attached: () => void,
 ): Promise<void> {
-	const attachment = await attachStructuredTerminalRecords({
-		observerId,
-		surfaceId: request.surfaceId,
-		access: "alerts",
-		takesExit: true,
-		binding: request.binding,
-		sshHosts: request.sshHosts(),
-		signal,
-		isCurrent: () => !signal.aborted,
-		requireInitialViewportFrame: true,
-	});
+	const attachment = await attachInTurn(request.binding.hostId, () =>
+		attachStructuredTerminalRecords({
+			observerId,
+			surfaceId: request.surfaceId,
+			access: "alerts",
+			takesExit: true,
+			binding: request.binding,
+			sshHosts: request.sshHosts(),
+			signal,
+			isCurrent: () => !signal.aborted,
+			requireInitialViewportFrame: true,
+		}),
+	);
 	let cursor = createTerminalViewportEventCursor();
 	/** True once the session exited. */
 	const consume = (carrier: StructuredTerminalCarrierRecord): boolean => {
