@@ -16,25 +16,32 @@ const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
 const DISCARDED = "agent_spawn_discarded";
 /** The provider was asked and never confirmed the message (`agent_input_is_unconfirmed`). */
 const UNCONFIRMED = "agent_conversation_turn_unconfirmed";
-/** What the records can't say yet, so that nobody takes the counts for all. */
-const GAPS = [
-  // A refused attachment, connection or disabled button, a request the backend
-  // refused before it read what it asks, and a message that another part refused:
-  // the CLI, a phone's hub before it asked the backend, or the agent's provider. A start
-  // stopped outside its stages, and a message the backend refused, have a record
-  // only from the release that began it.
-  "refusals_before_a_record",
-  // Whether someone wanted the start, or only a look at its plan.
-  "refused_preview_or_start",
-  // Only messages and refusals outside a start's stages name these two.
-  "deciding_release",
-  // Who asked, or took the next step: a person, an agent or Dure itself. A
-  // kept sleep can also be a restart someone asked for.
-  "request_origin",
-  // A wait for an idle agent can ask again under a new request key, and a
-  // message sent again from the app's composer is a new message.
-  "retries_under_a_new_request",
-];
+/** What isn't counted, and why, so that nobody takes the counts for all. */
+const GAPS = {
+  file_attachments: "a file that can't be attached mostly fails in the app, before the backend sees it",
+  server_connections: "each program that connects to a server, such as the app or the CLI, fails there by itself",
+  disabled_buttons: "a disabled button gets no click",
+  refusals_outside_the_backend: "a start or message that the app, the CLI, a phone's hub or the agent's provider refused, or that reached no backend",
+  refusals_by_older_releases: "a start stopped outside its stages, or a message, has a record only from the release that began it",
+  refused_preview_or_start: "a refused plan doesn't say whether someone wanted the start or only a look at it",
+  deciding_release: "only messages and starts stopped outside their stages name it",
+  request_origin: "most records don't say whether a person, an agent or Dure itself asked",
+  tries_under_a_new_key: "a message sent again from the app, and some account switches asked for again, are new requests and count one by one",
+};
+const UNREADABLE = "unreadable_records";
+
+/** The start of `dure diagnostics --since DATE` in ms, or undefined without one. Throws for any other argument. */
+export function refusalsSince(args) {
+  if (args.length === 0) return undefined;
+  const [option, date, ...more] = args;
+  // JavaScript reads 2026-02-31 as 3 March.
+  const isDay = (day) => new Date(`${day}T00:00Z`).getUTCDate() === Number(day.slice(8));
+  // A day alone begins at midnight here, not in UTC.
+  const at = option === "--since" && more.length === 0 && /^\d{4}-\d{2}-\d{2}(T.+)?$/u.test(date ?? "") && isDay(date.slice(0, 10))
+    ? new Date(date.includes("T") ? date : `${date}T00:00`).getTime() : NaN;
+  if (Number.isNaN(at)) throw new Error("diagnostics takes --since with a date such as 2026-12-28 or 2026-12-28T09:30, and no other argument.");
+  return at;
+}
 
 function reasonCode(...candidates) {
   return candidates.find((value) => typeof value === "string" && REASON_CODE.test(value)) ?? "unknown";
@@ -70,7 +77,7 @@ function readStart(state, outcomes) {
   };
 }
 
-function readStarts(store, sinceMs, refusedBefore) {
+function readStarts(store, sinceMs, { starts: refusedBefore, earlier }) {
   const receipts = store.prepare(`
     SELECT operation_id, idempotency_key, state, last_sequence, receipt_json ->> '$.plan.launch.interactionProfile' AS profile
     FROM agent_spawn_receipts WHERE created_at_ms >= ?
@@ -90,6 +97,7 @@ function readStarts(store, sinceMs, refusedBefore) {
   const unplanned = new Map(refusedBefore);
   const starts = receipts.map((receipt) => {
     const link = refusalLink(receipt.idempotency_key);
+    if (earlier.has(link)) return null;
     const before = (refusedBefore.get(link) ?? [])
       .filter((refusal) => !(receipt.profile === "structured_protocol" && fellBackToChat(refusal)));
     unplanned.delete(link);
@@ -175,16 +183,16 @@ function readTransition(row) {
   };
 }
 
-/** Account moves, restarts and wakes as actions: a retry the records link to a refused try belongs to its action. */
-function transitionActions(transitions) {
+/** Account moves, restarts and wakes as actions: a retry the records link to a refused try belongs to its action. `older` finds a record from before the window by its ID. */
+function transitionActions(transitions, older) {
   const byId = new Map(transitions.map((transition) => [transition.id, transition]));
   // An account move that replaces a failed wake or restart is also a request of its own.
   const retries = (later, earlier) => earlier.refused && !(later.operation === "account_move" && earlier.operation !== "account_move");
   const actions = [];
   for (const first of transitions) {
     if (first.operation === "sleep") continue;
-    // An earlier try that isn't here began before the window, or can't be read.
-    const earlier = byId.get(first.predecessor);
+    // One that can't be read may have been an earlier try.
+    const earlier = first.predecessor && (byId.get(first.predecessor) ?? older(first.predecessor));
     if (first.predecessor && (!earlier || retries(first, earlier))) continue;
     const tries = [first];
     for (let next = byId.get(first.successor); next && !tries.includes(next) && retries(next, tries.at(-1));) {
@@ -220,7 +228,7 @@ function countAskedBy(blocked) {
   return { person: count("person"), agent: count("agent"), unknown: count(undefined) };
 }
 
-function summarize({ actions, sleeps, unreadable }) {
+function summarize({ actions, sleeps, unreadable, since }) {
   const total = { blockedActions: 0, rawRefusals: 0, nextTry: noTries() };
   const rows = new Map();
   const blocked = actions.filter((action) => action.refusals > 0);
@@ -240,8 +248,9 @@ function summarize({ actions, sleeps, unreadable }) {
   return {
     schemaVersion: 1,
     windowDays: WINDOW_DAYS,
+    ...(since === undefined ? {} : { since: new Date(since).toISOString() }),
     coverage: "partial",
-    gaps: [...GAPS, ...(unreadable > 0 ? ["unreadable_records"] : [])],
+    gaps: [...Object.keys(GAPS), ...(unreadable > 0 ? [UNREADABLE] : [])],
     ...total,
     askedBy: countAskedBy(blocked),
     rows: [...rows.values()].sort((a, b) => b.blockedActions - a.blockedActions || b.rawRefusals - a.rawRefusals),
@@ -260,8 +269,8 @@ function summarize({ actions, sleeps, unreadable }) {
   };
 }
 
-/** The refusals of the last 30 days in the backend store at `storePath`. It never throws: what can't be read is `unavailable`. */
-export async function inspectLocalRefusals({ storePath, now = Date.now(), timeout = 1_000 }) {
+/** The refusals of the last 30 days, or of those from `since` on, in the backend store at `storePath`. It never throws: what can't be read is `unavailable`. */
+export async function inspectLocalRefusals({ storePath, since, now = Date.now(), timeout = 1_000 }) {
   const unavailable = (reason) => ({ schemaVersion: 1, windowDays: WINDOW_DAYS, coverage: "unavailable", gaps: [reason] });
   if (!existsSync(storePath)) return unavailable("no_store");
   let store;
@@ -271,20 +280,25 @@ export async function inspectLocalRefusals({ storePath, now = Date.now(), timeou
       if (!["agent_spawn_receipts", "agent_spawn_events", "agent_runtime_transitions"].every((name) => hasTable(store, name))) {
         return unavailable("unsupported_store");
       }
-      const sinceMs = now - WINDOW_DAYS * DAY_MS;
+      const sinceMs = Math.max(now - WINDOW_DAYS * DAY_MS, since ?? 0);
       const read = store.prepare(`
         SELECT operation_id, agent_id, state, record_json FROM agent_runtime_transitions
         WHERE created_at_ms >= ? ORDER BY created_at_ms, operation_id
       `).all(sinceMs).map(readTransition);
       const transitions = read.filter(Boolean);
+      const olderTransition = (id) => {
+        const row = store.prepare("SELECT operation_id, agent_id, state, record_json FROM agent_runtime_transitions WHERE operation_id = ?").get(id);
+        return row && readTransition(row);
+      };
       const refused = readRefusals(storePath, sinceMs);
       return summarize({
         actions: [
-          ...readStarts(store, sinceMs, refused.starts), ...transitionActions(transitions),
+          ...readStarts(store, sinceMs, refused), ...transitionActions(transitions, olderTransition),
           ...readSends(store, refused.sends),
         ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),
         unreadable: read.length - transitions.length + refused.unreadable,
+        since,
       });
     });
   } catch (error) {
@@ -304,12 +318,13 @@ function tries({ succeeded, refused, unknown, notObserved }) {
 
 export function formatRefusalLines(refusals) {
   if (!refusals) return [];
-  const head = ["refusals:", `  window: last ${refusals.windowDays} days`, `  coverage: ${refusals.coverage}`];
+  const head = ["refusals:", `  window: last ${refusals.windowDays} days${refusals.since ? `, from ${refusals.since}` : ""}`, `  coverage: ${refusals.coverage}`];
   if (refusals.coverage === "unavailable") return [...head, `  reason: ${refusals.gaps.join(", ")}`];
   const { askedBy, reliability, rows, sleep } = refusals;
   return [
     ...head,
-    `  not_recorded: ${refusals.gaps.join(", ")}`,
+    "  not_recorded:",
+    ...refusals.gaps.map((gap) => `    - ${gap}: ${GAPS[gap] ?? "some records can't be read"}`),
     `  blocked_actions: ${refusals.blockedActions} (${refusals.rawRefusals} refusals)`,
     `  next_try: ${tries(refusals.nextTry)}`,
     `  asked_by: ${askedBy.person} person, ${askedBy.agent} agent, ${askedBy.unknown} unknown`,

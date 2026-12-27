@@ -160,6 +160,7 @@ describe("agentNow", () => {
 		expect(reportedError(chat, state({ s: error }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { there: { a: said({}) } }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { here: { a: said({}) } }))).toEqual({});
+		expect(reportedError(chat, state({}, { here: { a: said({ attentionSinceUnixMs: 5 }) } }))).toEqual({ sinceMs: 5 });
 		expect(reportedError(chat, state({}, { here: { a: said({ interactionSessionId: "before" }) } }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { here: { a: said({ wait: { kind: "resume" } }) } }))).toEqual({ promptWaits: true });
 	});

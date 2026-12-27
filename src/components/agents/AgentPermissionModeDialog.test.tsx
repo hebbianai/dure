@@ -83,7 +83,7 @@ describe("Agent permission-mode dialog", () => {
 		).toBe("true");
 		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 		expect(
-			screen.getByText("Provider 프로세스가 다시 시작됩니다"),
+			screen.getByText("프로바이더 프로세스가 다시 시작됩니다"),
 		).toBeTruthy();
 		expect(
 			screen.getByText(
