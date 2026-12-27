@@ -241,18 +241,16 @@ export function useRepositoryQuickAdd(
 					throw cause;
 				}
 			} catch (cause) {
+				const again = hostToolsFailure(cause) && {
+					action: { label: t("common.retry"), run: () => void add(desktopId, target, provider) },
+				};
 				await showSshFailureToast(
 					cause,
 					(e) =>
 						cause instanceof DureAgentRunError
 							? quickDispatchFailureMessage(cause, targetHost(target)?.name ?? null)
 							: t("spaces.repository.startFailed", { e }),
-					{
-						...(paneId ? { paneId } : {}),
-						...(hostToolsFailure(cause)
-							? { action: { label: t("common.retry"), run: () => void add(desktopId, target, provider) } }
-							: {}),
-					},
+					paneId || again ? { ...(paneId ? { paneId } : {}), ...again } : undefined,
 				);
 			}
 		},

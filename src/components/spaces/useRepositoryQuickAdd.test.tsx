@@ -421,6 +421,18 @@ describe("repository quick Add Agent action", () => {
 		);
 	});
 
+	it("starts again from the message when a Host's tools couldn't be downloaded", async () => {
+		mocks.prepare.mockRejectedValue(new Error("host_tools_unreachable: x"));
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
+		await act(() =>
+			result.current.onAddRepositoryAgent("space-1", target, "claude"),
+		);
+		const { action } = mocks.showErrorToast.mock.lastCall?.[1] ?? {};
+		const before = mocks.prepare.mock.calls.length;
+		await act(async () => action.run());
+		await vi.waitFor(() => expect(mocks.prepare.mock.calls.length).toBe(before + 1));
+	});
+
 	it("settles a failed launch without waiting for native modal acknowledgement", async () => {
 		let acknowledge: (() => void) | undefined;
 		mocks.message.mockImplementation(
