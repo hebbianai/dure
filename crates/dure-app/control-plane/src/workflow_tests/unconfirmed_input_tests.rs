@@ -291,15 +291,23 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     assert_eq!(queue.len(), 1);
     assert_eq!(says(&row().await), [false; 3]);
 
-    // The person takes that one back while its hand-over is being made and
-    // nobody awaits it. Nobody knows whether a provider had it by then, and
-    // the row waits for nothing, as for any message taken back.
+    // Its hand-over is being made: it waits while its provider can still
+    // answer. Once that provider is gone, nobody knows whether it arrived
+    // (#3633), as the conversation says under it.
     let (store, session) = (&chat.state.store, &binding.interaction_session_id);
     store
         .prepare_queued_agent_steer(session, &binding.runtime, now_ms().unwrap())
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(says(&row().await), [false; 3]);
+    let runtimes = &chat.state.agent_conversation_runtimes;
+    assert!(runtimes.retire(session, &binding.runtime).unwrap());
+    assert_eq!(says(&row().await), [true, false, false]);
+
+    // The person takes that one back, and nobody awaits it. Nobody knows
+    // whether a provider had it by then, and the row waits for nothing, as
+    // for any message taken back.
     let taken_back = dure_app::AgentCancelQueuedTurnV1 {
         schema_version: 1,
         interaction_session_id: session.clone(),
@@ -310,9 +318,11 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
         .cancel_queued_agent_turn_unless(&taken_back, now_ms().unwrap(), &|_| false)
         .await
         .unwrap();
-    let unconfirmed =
-        store.agent_input_unconfirmed(&binding.agent_id, &taken_back.client_message_id);
-    assert!(unconfirmed.await.unwrap());
+    let effect = store.agent_input_effect(session, &taken_back.client_message_id);
+    assert_eq!(
+        effect.await.unwrap().unwrap().state,
+        dure_app::AgentTurnEffectStateV1::Uncertain
+    );
     // Of what they wrote since the last answer, the agent has the second.
     assert_eq!(says(&row().await), [false, true, false]);
 }

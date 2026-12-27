@@ -349,12 +349,7 @@ async fn has(
         .await
         .map_err(unreadable)?
     {
-        let unconfirmed = !taken
-            && state
-                .store
-                .agent_input_unconfirmed(agent, &input)
-                .await
-                .map_err(unreadable)?;
+        let unconfirmed = !taken && chat_unconfirmed(state, opened, agent, delivery).await?;
         return Ok(Has::or_unconfirmed(taken, unconfirmed));
     }
     let progress = state
@@ -559,6 +554,22 @@ async fn chat_wait(
         _ if page.active_turn.is_some() => "agent.step",
         _ => "delivery.waiting",
     }))
+}
+
+/// Whether the conversation says under a Chat's message that its delivery
+/// could not be confirmed ([`chat_wait`]), also once its agent runs no more.
+async fn chat_unconfirmed(
+    state: &ServiceState,
+    opened: &Opened,
+    agent: &AgentIdV1,
+    delivery: &Delivery,
+) -> Result<bool, BackendDispatchError> {
+    use dure_app::AgentTimelineStore as _;
+    let chat = state.store.agent_interaction_for_agent(agent).await;
+    let Some(binding) = chat.map_err(unreadable)? else {
+        return Ok(false);
+    };
+    Ok(chat_wait(state, opened, &binding, None, delivery).await? == Some(UNCONFIRMED))
 }
 
 /// Whether a wake of the message ended with nobody knowing if the program
