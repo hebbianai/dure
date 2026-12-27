@@ -8,6 +8,7 @@ import {
 	History,
 	LayoutGrid,
 	MessagesSquare,
+	Pin,
 	Plug,
 	Settings,
 	Workflow,
@@ -262,11 +263,6 @@ export function ActivityRail({
 			showPluginView(containerKey);
 		}
 	};
-	/** "More" opens what it lists and keeps its icon on the rail. */
-	const openFromMore = (key: string, open: () => void) => {
-		views.keep(key);
-		open();
-	};
 
 	const viewItem = (view: (typeof RAIL_VIEWS)[number]) => {
 		const { id, label } = view;
@@ -348,10 +344,25 @@ export function ActivityRail({
 		label: string,
 		open: () => void,
 	) => (
-		<DropdownMenuItem key={key} onSelect={() => openFromMore(key, open)}>
-			{icon}
-			{label}
-		</DropdownMenuItem>
+		<div key={key} className="flex items-center gap-0.5">
+			<DropdownMenuItem className="min-w-0 flex-1" onSelect={open}>
+				{icon}
+				<span className="truncate">{label}</span>
+			</DropdownMenuItem>
+			<Titled title={t("sidebar.rail.pin")} side="right">
+				<button
+					type="button"
+					className="my-0.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-glass-menu-hover hover:text-popover-foreground focus-visible:bg-glass-menu-hover focus-visible:text-popover-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+					aria-label={t("sidebar.rail.pinItem", { name: label })}
+					onClick={(event) => {
+						event.stopPropagation();
+						views.keep(key);
+					}}
+				>
+					<Pin className="size-3" />
+				</button>
+			</Titled>
+		</div>
 	);
 	const moreViewItem = (view: (typeof RAIL_VIEWS)[number]) => {
 		const Icon = RAIL_ICONS[view.id];

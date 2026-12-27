@@ -50,5 +50,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "すべてのビューを表示しています。アイコンを右クリックすると非表示にできます。",
 	"sidebar.rail.hide": "非表示",
 	"sidebar.rail.hideWhenNothingWaits": "待っているものがなくなったら非表示",
+	"sidebar.rail.pin": "レールに固定",
+	"sidebar.rail.pinItem": "{name} をレールに固定",
 	"sidebar.recentFiles.title": "最近のファイル",
 };
