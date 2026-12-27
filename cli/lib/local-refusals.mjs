@@ -117,16 +117,20 @@ function readTakenMessages(store, links) {
       if (links.has(link)) became.set(link, nextTry);
     }
   };
-  for (const turn of store.prepare(`
-    SELECT interaction_session_id AS session, client_message_id AS id, state, provider_receipt_json ->> '$.errorCode' AS error_code
-    FROM agent_turn_effects
-  `).iterate()) {
-    const taken = turn.state === "accepted" ? "succeeded" : "unknown";
-    // A provider's refusal may be what the backend's own refusal came after.
-    if (turn.state !== "failed" || turn.error_code === UNCONFIRMED) keep(turn, taken);
-  }
   for (const queued of store.prepare("SELECT interaction_session_id AS session, client_message_id AS id FROM agent_queued_turns").iterate()) {
     keep(queued, "succeeded");
+  }
+  // The turn that took a message says more than the queue it waited in.
+  for (const turn of store.prepare(`
+    SELECT turn.interaction_session_id AS session, turn.client_message_id AS id, turn.state,
+      turn.provider_receipt_json ->> '$.errorCode' AS error_code, queued.client_message_id IS NOT NULL AS was_queued
+    FROM agent_turn_effects AS turn
+    LEFT JOIN agent_queued_turns AS queued USING (interaction_session_id, client_message_id)
+  `).iterate()) {
+    if (turn.state === "accepted") keep(turn, "succeeded");
+    else if (turn.state !== "failed" || turn.error_code === UNCONFIRMED) keep(turn, "unknown");
+    // Else its provider refused it, maybe before the backend did.
+    else if (turn.was_queued) keep(turn, "refused");
   }
   return became;
 }
