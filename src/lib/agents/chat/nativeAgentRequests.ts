@@ -5,6 +5,12 @@ import {
 	pendingApproval,
 } from "@/lib/agents/approvalRequest";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import {
+	type NativeAgentQuestionAnswering,
+	type NativeAgentQuestionStage,
+	nativeAgentQuestionStage,
+	type OLDER_BACKEND,
+} from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import {
 	type AgentQuestion,
@@ -21,8 +27,12 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 export interface NativeAgentRequests {
 	readonly approval?: PendingApproval;
 	readonly question?: PendingQuestion;
-	/** The question the card answers, when it answers one. */
+	/** The question the card answers with a key, when it answers one so. */
 	readonly answerable?: AgentQuestion;
+	/** Where the person's answers to the whole ask stand, while the Host takes
+	 * them or this window gave them; else the question is answered with a key
+	 * or in the terminal. */
+	readonly stage?: NativeAgentQuestionStage;
 	/** The card takes an answer here. */
 	readonly answersHere: boolean;
 	/** A request is shown and only the terminal answers it: the card says so
@@ -34,29 +44,51 @@ export interface NativeAgentRequests {
 	readonly answer?: NativeAgentRequestAnswer;
 }
 
+/** The stages with an answer still to give in the terminal. */
+const STAGES_IN_TERMINAL: ReadonlySet<NativeAgentQuestionStage> = new Set([
+	"not_taken",
+	"failed",
+	"terminal",
+]);
+
 /** The request `runtime` waits on, shown until this surface's answer to it
- * (`requestAnswer`) reached the terminal; the Host then moves on by itself. */
+ * (`requestAnswer`) reached the terminal; the Host then moves on by itself.
+ * `answering` is what this window holds of answers to a whole ask. */
 export function nativeAgentRequests(
 	runtime: HmuxAgentRuntimeState | undefined,
 	requestAnswer: NativeAgentRequestAnswer | undefined,
+	answering?: NativeAgentQuestionAnswering | typeof OLDER_BACKEND,
 ): NativeAgentRequests {
 	const shown = <T extends { readonly attentionId: string }>(
 		pending: T | undefined,
 	) => (pendingRequestShown(pending, requestAnswer) ? pending : undefined);
 	const approval = shown(pendingApproval(runtime));
-	const question = shown(pendingQuestion(runtime));
+	const { question, stage } = approval
+		? {}
+		: nativeAgentQuestionStage(
+				runtime,
+				shown(pendingQuestion(runtime)),
+				answering,
+			);
 	const asked = approval ?? question;
-	const answerable = question && answerableQuestion(question.request);
+	const answerable =
+		question && !stage ? answerableQuestion(question.request) : undefined;
 	const answersHere =
 		(approval !== undefined && approval.request.choices.length > 0) ||
-		answerable !== undefined;
+		answerable !== undefined ||
+		stage === "open" ||
+		stage === "sending";
 	const unshown = approval && approvalUnshown(approval.request);
 	return {
 		...(approval ? { approval } : {}),
 		...(question ? { question } : {}),
 		...(answerable ? { answerable } : {}),
+		...(stage ? { stage } : {}),
 		answersHere,
-		answersInTerminal: asked !== undefined && !answersHere,
+		answersInTerminal:
+			asked !== undefined &&
+			!answersHere &&
+			(!stage || STAGES_IN_TERMINAL.has(stage)),
 		...(unshown ? { unshown } : {}),
 		...(asked && requestAnswer?.attentionId === asked.attentionId
 			? { answer: requestAnswer }
