@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { t } from "@/lib/i18n";
 import { prepareTrustedSshTarget, remoteHmuxProvision } from "@/lib/ipc/sessions";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
-import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { dialledAddress } from "@/lib/ssh/sshKeyAsks";
 import { formatBytes } from "@/lib/usage/systemResources";
 import type { SshHostConfig } from "@/types";
@@ -46,7 +46,7 @@ export function useHostToolsNote(host: SshHostConfig): { text: string; failed: b
 	const download = useDownloads((all) => all[dialledAddress(host)]);
 	if (!download) return undefined;
 	const { received, total, error } = download;
-	if (error) return { text: hostToolsFailure(error)?.message ?? error, failed: true };
+	if (error) return { text: hostToolsSentence(error) ?? error, failed: true };
 	return {
 		text: total && received
 			? t("ssh.hostTools.progress", { received: formatBytes(received), total: formatBytes(total) })

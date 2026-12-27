@@ -237,6 +237,17 @@ fn a_list_with_anything_but_a_digest_is_refused_whole() {
 }
 
 #[test]
+fn only_a_full_disk_is_called_one() {
+    let full = not_written(std::io::ErrorKind::StorageFull.into());
+    assert!(full.starts_with("host_tools_disk_full: "), "{full}");
+    let refused = not_written(std::io::ErrorKind::PermissionDenied.into());
+    assert_eq!(
+        refused,
+        "host_tools_not_kept: Dure couldn't keep the downloaded tools on this computer: permission denied"
+    );
+}
+
+#[test]
 fn only_this_versions_tools_stay_on_disk() {
     let _alone = alone();
     let app = app("http://127.0.0.1:9".into());

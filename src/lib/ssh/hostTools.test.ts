@@ -34,9 +34,9 @@ describe("a Host's tools", () => {
 		const other = renderHook(() => useHostToolsNote({ ...host, user: "root" }));
 		expect(result.current).toBeUndefined();
 		act(() => noteHostTools(said));
-		expect(result.current).toEqual({ text: "Downloading its tools…", failed: false });
+		expect(result.current).toEqual({ text: "Downloading Dure's tools…", failed: false });
 		act(() => noteHostTools({ ...said, received: 5 * 1024 * 1024, total: 18 * 1024 * 1024 }));
-		expect(result.current?.text).toBe("Downloading its tools: 5MB of 18MB");
+		expect(result.current?.text).toBe("Downloading Dure's tools: 5MB of 18MB");
 		expect(other.result.current).toBeUndefined();
 		act(() => noteHostTools({ ...said, done: true }));
 		expect(result.current).toBeUndefined();
@@ -46,7 +46,7 @@ describe("a Host's tools", () => {
 		const { result } = renderHook(() => useHostToolsNote(host));
 		act(() => noteHostTools({ ...said, error: UNREACHABLE }));
 		expect(result.current).toEqual({
-			text: "This host's tools couldn't be downloaded from GitHub.",
+			text: "Dure's tools for this host couldn't be downloaded from GitHub. Check this computer's internet connection, then try again.",
 			failed: true,
 		});
 		provision.mockRejectedValueOnce(new Error("unreachable host"));
@@ -57,14 +57,29 @@ describe("a Host's tools", () => {
 		expect(result.current).toBeUndefined();
 	});
 
+	it("blames the disk only when it is full, and names any other reason", () => {
+		expect(hostToolsFailure("host_tools_disk_full: Dure couldn't keep the downloaded tools: this computer's disk is full")).toEqual({
+			message: "Dure couldn't save the tools for this host: this computer's disk is full.",
+			step: "Free some space, then try again.",
+		});
+		expect(
+			hostToolsFailure(
+				"host_tools_not_kept: Dure couldn't keep the downloaded tools on this computer: Permission denied (os error 13)",
+			),
+		).toEqual({
+			message: "Dure couldn't save the tools for this host on this computer: Permission denied (os error 13).",
+			step: "Try again.",
+		});
+	});
+
 	it("gives every screen of an SSH failure the same sentence and what to do", async () => {
 		const wrapped = `remote_git_checkout_capability_unavailable: ${UNREACHABLE}`;
 		expect(await sshRefusalOf(wrapped)).toEqual({
-			message: "This host's tools couldn't be downloaded from GitHub.",
+			message: "Dure's tools for this host couldn't be downloaded from GitHub.",
 			steps: [{ text: "Check this computer's internet connection, then try again." }],
 		});
 		const said =
-			"This host's tools couldn't be downloaded from GitHub. Check this computer's internet connection, then try again.";
+			"Dure's tools for this host couldn't be downloaded from GitHub. Check this computer's internet connection, then try again.";
 		// A new agent, one that comes back, and one that moves to another account.
 		expect(quickDispatchFailureMessage(new Error(UNREACHABLE), null)).toBe(said);
 		expect(sessionStartFailureReason(UNREACHABLE)).toBe(said);

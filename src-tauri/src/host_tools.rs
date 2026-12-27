@@ -127,10 +127,19 @@ fn wrong(detail: impl std::fmt::Display) -> String {
     format!("host_tools_wrong: The downloaded tools aren't the ones this app lists: {detail}")
 }
 
-fn not_kept(detail: impl std::fmt::Display) -> String {
+/// The window reads the reason after the last words here.
+fn not_kept(reason: impl std::fmt::Display) -> String {
     format!(
-        "host_tools_not_kept: Dure couldn't keep the downloaded tools on this computer: {detail}"
+        "host_tools_not_kept: Dure couldn't keep the downloaded tools on this computer: {reason}"
     )
+}
+
+fn not_written(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return "host_tools_disk_full: Dure couldn't keep the downloaded tools: this computer's disk is full"
+            .into();
+    }
+    not_kept(error)
 }
 
 /// The tools for one Host.
@@ -368,16 +377,17 @@ impl HostTools {
             |failure| match failure {
                 Failure::Unreachable(detail) => unreachable(detail),
                 Failure::TooLarge => wrong("the archive is too large"),
-                Failure::NotWritten(error) => not_kept(error),
+                Failure::NotWritten(error) => not_written(error),
             },
         )?;
         let programs = unpack(&archive, list, room)?;
         let folder = self.folder(triple);
-        std::fs::create_dir_all(&folder).map_err(not_kept)?;
+        std::fs::create_dir_all(&folder).map_err(not_written)?;
         for (name, bytes) in programs {
-            let mut file = tempfile::NamedTempFile::new_in(&folder).map_err(not_kept)?;
-            file.write_all(&bytes).map_err(not_kept)?;
-            file.persist(folder.join(name)).map_err(not_kept)?;
+            let mut file = tempfile::NamedTempFile::new_in(&folder).map_err(not_written)?;
+            file.write_all(&bytes).map_err(not_written)?;
+            file.persist(folder.join(name))
+                .map_err(|failed| not_written(failed.error))?;
         }
         Ok(())
     }
