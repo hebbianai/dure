@@ -92,9 +92,9 @@ function zigHostBuilds(zigHost, target) {
 // What a Linux musl proof holds wherever it is built. A hosted Mac and Linux
 // x86_64 build these same bytes from the same pinned inputs (#2866), so a proof
 // with any other library, or headers other than the ones Cargo checks against
-// `headers_sha256` before it links, fails here instead of shipping. A new
-// Ghostty pin brings new values: build both proofs and take them from their
-// receipts.
+// `headers_sha256` before it links, never ships: it is built once more
+// (rebuildOnce), and other bytes again fail. A new Ghostty pin brings new
+// values: build both proofs and take them from their receipts.
 export const LINUX_PROOF_BYTES = {
   "x86_64-unknown-linux-musl": {
     library: "28548c02161440eac1d01cc115c6b65dae53cc83691dcf42bd9dd88f63b5e3be",
@@ -106,21 +106,28 @@ export const LINUX_PROOF_BYTES = {
   },
 };
 
-function requireProofBytes(directory, target, expectedBytes) {
-  const expected = expectedBytes[target];
-  if (!expected) return directory;
-  const fields = readReceipt(directory);
-  const library = sha256File(path.join(directory, fields.get("library")));
-  const headers = fields.get("headers_sha256");
-  if (library !== expected.library || headers !== expected.headers) {
-    throw new Error(
-      `The Ghostty VT proof for ${target} in ${directory} holds library ${library} and headers ${headers}, ` +
-        `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins. ` +
-        "This host's toolchain builds other bytes, so nothing is built from them. " +
-        "If the Ghostty pin changed, update LINUX_PROOF_BYTES in scripts/ensure-ghostty-vt-proof.mjs.",
-    );
-  }
-  return directory;
+/** What a proof holds when that is not what its pins name; a target without
+ * pins has nothing to differ from. */
+function oddBytes(directory, expected) {
+  if (!expected) return undefined;
+  const bytes = unlessAbsent(() => {
+    const fields = readReceipt(directory);
+    return fields && {
+      library: sha256File(path.join(directory, fields.get("library"))),
+      headers: fields.get("headers_sha256"),
+    };
+  }) ?? {};
+  return bytes.library === expected.library && bytes.headers === expected.headers ? undefined : bytes;
+}
+
+function otherBytesError({ directory, target, bytes, expected, again = "" }) {
+  return new Error(
+    `The Ghostty VT proof for ${target} in ${directory} holds library ${bytes.library} and headers ${bytes.headers}, ` +
+      `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins. ` +
+      again +
+      "This host's toolchain builds other bytes, so nothing is built from them. " +
+      "If the Ghostty pin changed, update LINUX_PROOF_BYTES in scripts/ensure-ghostty-vt-proof.mjs.",
+  );
 }
 
 /** Whether this host builds the proof for `target`. */
@@ -439,7 +446,7 @@ function prepareInputs(cacheRoot, zigHost, environment, runCommand) {
   }
 }
 
-function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
+function stageArtifact(output, target, inputs, environment, runCommand) {
   const objcopyArguments = inputs.objcopy
     ? ["--objcopy", inputs.objcopy]
     : [];
@@ -471,11 +478,11 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
       "--target",
       target,
       "--output",
-      path.join(cacheRoot, "artifacts"),
+      output,
     ],
     { environment },
   );
-  const output = runCommand(build.command, build.args, {
+  const report = runCommand(build.command, build.args, {
     cwd: REPOSITORY_ROOT,
     encoding: "utf8",
     env: {
@@ -488,7 +495,7 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
     maxBuffer: 1024 * 1024,
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const artifactRoot = output
+  const artifactRoot = report
     .split("\n")
     .find((line) => line.startsWith("artifact_root="))
     ?.slice("artifact_root=".length);
@@ -509,6 +516,63 @@ function publishTargetPointer(cacheRoot, target, artifactRoot) {
   fs.renameSync(temporary, path.join(directory, `${target}.txt`));
 }
 
+// Keeps the library and the receipt of a proof with other bytes than the pins,
+// for somebody to find out why (#1598). A workflow names a folder that it
+// uploads; elsewhere they stay beside the cache's artifacts.
+function keepOddLibrary(directory, target, cacheRoot, environment) {
+  const receipt = path.join(directory, RECEIPT_NAME);
+  const root = environment.DURE_GHOSTTY_VT_ODD_DIR || path.join(cacheRoot, "odd");
+  try {
+    const kept = path.join(root, target, sha256File(receipt));
+    fs.mkdirSync(kept, { recursive: true });
+    for (const file of [path.join(directory, readReceipt(directory).get("library")), receipt]) {
+      fs.copyFileSync(file, path.join(kept, path.basename(file)));
+    }
+    console.error(`Kept the library with other bytes in ${kept}`);
+  } catch (error) {
+    // Only evidence: without it the second build still decides.
+    console.error(`Could not keep the library with other bytes: ${error.message}`);
+  }
+}
+
+// The same pinned inputs sometimes give a library with other bytes (#1598).
+// Takes the odd proof out of the cache, builds the target once more in an empty
+// folder and moves that proof into the cache only if it has the pinned bytes.
+function rebuildOnce({ odd, bytes, target, expected, cacheRoot, environment, build }) {
+  console.error(`The Ghostty VT proof for ${target} has other bytes than its pins; building it once more…`);
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(cacheRoot, ".rebuild-")));
+  try {
+    const aside = path.join(scratch, "odd");
+    // Another build may have taken it out already.
+    unlessAbsent(() => fs.renameSync(odd, aside));
+    keepOddLibrary(aside, target, cacheRoot, environment);
+    const output = path.join(scratch, "artifacts");
+    const rebuilt = build(output);
+    const again = oddBytes(rebuilt, expected);
+    if (again) {
+      keepOddLibrary(rebuilt, target, cacheRoot, environment);
+      throw otherBytesError({
+        directory: odd,
+        target,
+        bytes,
+        expected,
+        again: `A second build in an empty folder gave library ${again.library} and headers ${again.headers}. `,
+      });
+    }
+    const artifact = path.join(cacheRoot, "artifacts", path.relative(output, rebuilt));
+    fs.mkdirSync(path.dirname(artifact), { recursive: true, mode: 0o700 });
+    try {
+      fs.renameSync(rebuilt, artifact);
+    } catch (error) {
+      // Another build put the same proof there first.
+      if (!reusable(artifact, target)) throw error;
+    }
+    return artifact;
+  } finally {
+    fs.rmSync(scratch, { force: true, recursive: true });
+  }
+}
+
 export function ensureGhosttyVtProof({
   arch = process.arch,
   environment = process.env,
@@ -516,6 +580,7 @@ export function ensureGhosttyVtProof({
   runCommand = runDefault,
   target,
   expectedBytes = LINUX_PROOF_BYTES,
+  buildInputs = prepareInputs,
 }) {
   if (!SUPPORTED_TARGETS.has(target)) {
     throw new Error(
@@ -527,8 +592,11 @@ export function ensureGhosttyVtProof({
   }
   const cacheRoot = defaultCacheRoot(environment, platform);
   const cached = cachedArtifact(cacheRoot, target);
-  if (cached) return requireProofBytes(cached, target, expectedBytes);
+  const expected = expectedBytes[target];
+  let bytes = cached && oddBytes(cached, expected);
+  if (cached && !bytes) return cached;
   if (!buildsGhosttyProof({ platform, arch, target })) {
+    if (cached) throw otherBytesError({ directory: cached, target, bytes, expected });
     throw new Error(
       notBuiltHere({
         subject: `the Ghostty VT proof for ${target}`,
@@ -538,7 +606,7 @@ export function ensureGhosttyVtProof({
       }),
     );
   }
-  const inputs = prepareInputs(
+  const inputs = buildInputs(
     cacheRoot,
     ZIG_HOSTS[`${platform} ${arch}`],
     environment,
@@ -547,15 +615,18 @@ export function ensureGhosttyVtProof({
   if (target === "x86_64-pc-windows-msvc") {
     inputs.objcopy = reviewedRustObjcopy(environment, runCommand);
   }
-  console.error(`Building the cached Ghostty VT proof for ${target}…`);
-  const artifactRoot = stageArtifact(
-    cacheRoot,
-    target,
-    inputs,
-    environment,
-    runCommand,
-  );
-  requireProofBytes(artifactRoot, target, expectedBytes);
+  const build = (output) => {
+    console.error(`Building the cached Ghostty VT proof for ${target}…`);
+    return stageArtifact(output, target, inputs, environment, runCommand);
+  };
+  let artifactRoot = cached;
+  if (!artifactRoot) {
+    artifactRoot = build(path.join(cacheRoot, "artifacts"));
+    bytes = oddBytes(artifactRoot, expected);
+  }
+  if (bytes) {
+    artifactRoot = rebuildOnce({ odd: artifactRoot, bytes, target, expected, cacheRoot, environment, build });
+  }
   publishTargetPointer(cacheRoot, target, artifactRoot);
   return artifactRoot;
 }
