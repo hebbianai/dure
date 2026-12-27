@@ -34,6 +34,7 @@ use tokio::sync::watch;
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
+use crate::timeline_turns::RowTurns;
 use crate::{BackendDispatchError, ServiceState, now_ms, private_record};
 
 use super::notices::Sender;
@@ -540,10 +541,10 @@ fn extract_active_turn_progress(
     let mut finding: Option<(String, i64)> = None;
     let mut last_activity_at_ms: Option<i64> = None;
 
-    for row in &chat.rows {
+    for (row, turn) in chat.rows.iter().zip(RowTurns::of_page(chat, None)) {
         if row.cursor.epoch.as_str() != anchor_epoch
             || row.cursor.sequence <= anchor_seq
-            || row.item.turn_id.as_ref() != Some(turn_id)
+            || turn.as_ref() != Some(turn_id)
         {
             continue;
         }
