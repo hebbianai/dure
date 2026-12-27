@@ -8,9 +8,9 @@
 use crate::native_approval::{ClaudePermissionPrompt, claude_permission_prompt};
 use hmux_session_protocol::{
     AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
-    AgentApprovalChoice, AgentApprovalRequest, AgentQuestionRequest, AgentRuntimeActivity,
-    AgentRuntimeAttention, AgentStartupGate, AgentStateReport, AgentStateReportCausality,
-    AgentTurnFailure, ProviderConversationIdentityReport,
+    AgentApprovalChoice, AgentApprovalRequest, AgentCompaction, AgentQuestionRequest,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentStartupGate, AgentStateReport,
+    AgentStateReportCausality, AgentTurnFailure, ProviderConversationIdentityReport,
 };
 use serde_json::{Map, Value};
 use std::fmt;
@@ -69,6 +69,8 @@ impl std::error::Error for ClaudeHookError {}
 enum HookState {
     /// At its prompt, with nothing for a person to attend to.
     Waiting,
+    /// Its own context is being compacted, or just finished compacting.
+    Compaction(AgentCompaction),
     /// A turn runs. `background` work is a subagent's, which starts no turn
     /// of the provider's own.
     Working { background: bool },
@@ -172,9 +174,13 @@ pub fn claude_hook_report(
         question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     match state {
         HookState::Waiting => {}
+        // An ordered waiting report cannot settle another turn on older
+        // Hosts. In particular, keep SessionStart's identity announcement.
+        HookState::Compaction(phase) => report.compaction = Some(phase),
         // A turn ends at a complete semantic boundary, never at a timer, so
         // working reports hold the lease for the protocol maximum, like the
         // Codex and Pi reporters: a single long tool call, or a long think
@@ -245,6 +251,17 @@ fn hook_state(
     stop_may_complete: bool,
 ) -> Result<Option<HookState>, ClaudeHookError> {
     Ok(Some(match name {
+        "PreCompact" | "Stop" | "StopFailure" | "SessionStart" | "UserPromptSubmit" if subagent => {
+            return Ok(None);
+        }
+        "PreCompact" => match object.get("trigger").and_then(Value::as_str) {
+            Some("manual") => HookState::Compaction(AgentCompaction::Started),
+            Some("auto") => HookState::Compaction(AgentCompaction::Pending),
+            _ => return Ok(None),
+        },
+        "SessionStart" if object.get("source").and_then(Value::as_str) == Some("compact") => {
+            HookState::Compaction(AgentCompaction::Ended)
+        }
         "SessionStart" => HookState::Waiting,
         // UserPromptSubmit opens the turn and PreToolUse re-reports it, so
         // the Host keeps one fresh working lease per tool call. A subagent's
@@ -287,7 +304,6 @@ fn hook_state(
         // and Claude does not retry it: nothing runs until someone sends
         // input again. A subagent's failure ends only its own work; the
         // parent's turn reports its own end.
-        "StopFailure" if subagent => return Ok(None),
         "StopFailure" => match object.get("error").and_then(Value::as_str) {
             // A missing or expired login stops Claude at its sign-in until a
             // person signs in.

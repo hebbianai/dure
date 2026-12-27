@@ -99,6 +99,49 @@ impl ManagedClaudeHookReporter {
         }
     }
 
+    /// Best effort only. Claude must be able to consume PreCompact's own
+    /// output even if the broker never reads its input or replies.
+    pub fn report_pre_compact(
+        &self,
+        expected_fence: SessionFence,
+        event: serde_json::Value,
+        source_sequence: u64,
+    ) {
+        use std::{io::Write, process::Stdio};
+        let Ok(request) = ManagedAgentStateReportRequest::claude_hook(
+            expected_fence,
+            ClaudeHookObservation {
+                event,
+                source_sequence,
+            },
+            None,
+        ) else {
+            return;
+        };
+        let mut frame = Vec::new();
+        if hmux_runtime_contract::write_json_frame(&mut frame, &request).is_err()
+            || frame.len() > 4096
+        {
+            return;
+        }
+        let Ok(mut command) = self.broker(MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND) else {
+            return;
+        };
+        // A single small frame fits an empty pipe. Neither output stream
+        // nor the lifetime of the broker belongs to the exiting hook.
+        if let Ok(mut child) = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut input) = child.stdin.take() {
+                let _ = input.write_all(&frame);
+            }
+            let _ = child.try_wait();
+        }
+    }
+
     /// Replaces this process, the hook of a reported question, with the
     /// broker that waits for the person's answers and prints the hook's output
     /// for Claude. So one process waits, and Claude is the parent it follows.

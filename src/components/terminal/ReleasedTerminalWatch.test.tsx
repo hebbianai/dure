@@ -86,6 +86,34 @@ it("has a free terminal shown or watched, never both", () => {
 	expect(screen.getByTestId("terminal")).toBeTruthy();
 });
 
+it.each([true, false])(
+	"watches a free terminal while the window is hidden (free: %s)",
+	(free) => {
+		let visibility: DocumentVisibilityState = "visible";
+		const read = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockImplementation(() => visibility);
+		const turn = (next: DocumentVisibilityState) =>
+			act(() => {
+				visibility = next;
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+		render(pane(false, free));
+		turn("hidden");
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(mocks.watch).toHaveBeenCalledTimes(free ? 1 : 0);
+		if (free) {
+			expect(request().surfaceId).toBe("window:main:desktop:space-a:pane:pane-a");
+			act(() => request().onExit({ exitCode: 3 }));
+			expect(getHmuxPaneHealth("space-a:pane-a")?.state).toBe("ended");
+		}
+		turn("visible");
+		expect(mocks.stop).toHaveBeenCalledTimes(free ? 1 : 0);
+		expect(screen.getByTestId("terminal")).toBeTruthy();
+		read.mockRestore();
+	},
+);
+
 it("stands on the pane's own surface, under the title the terminal has", () => {
 	render(pane(true));
 	expect(request().surfaceId).toBe("window:main:desktop:space-a:pane:pane-a");

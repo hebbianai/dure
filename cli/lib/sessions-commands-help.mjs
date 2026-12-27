@@ -116,9 +116,13 @@ backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
 reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
-backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
+backgroundWork, compactingSinceMs, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
+During compaction ACTIVITY shows compacting and its age. In --json activity stays
+working during a turn or waiting between turns. The optional field
+runtime.agentRuntimeState.compactingSinceMs (chatRuntime.compactingSinceMs
+for Chat) gives the start of this compaction in Unix milliseconds when known.
 After a turn, ACTIVITY shows waiting+background, activity working and
 backgroundWork true while work its provider started, such as a shell or a
 subagent, still runs, as on a terminal row. backgroundWork is false when the
@@ -213,8 +217,12 @@ for, they name the Chat runtime's Agent, by the name its backend records, and
 the account it was started on (chatRuntime), or for a terminal Session, such
 as a Run started without a window, they come from this machine's backend when
 it already runs (backendProjection, null otherwise; a backend reached over SSH
-is not asked, and dure runs show <session-id> names the Agent there). ACCOUNT
-shows unknown when no Agent is bound to the Session's exact runtime.`,
+is not asked, and dure runs show <session-id> names the Agent there). An Agent
+goes by the name its backend keeps for it, such as one dure runs rename gave
+(givenName on the Agent in --json), where the backend that owns the listing
+says it; that is asked once, for all rows. A command that takes an Agent's name
+takes that name, and no longer one the Agent had before. ACCOUNT shows unknown
+when no Agent is bound to the Session's exact runtime.`,
     },
     {
       about: ["list"],

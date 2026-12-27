@@ -497,6 +497,7 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
     .to_string();
     let cases = [
         ("automatic", long.as_str(), json!({}), true),
+        ("hanging broker", long.as_str(), json!({}), true),
         (
             "manual",
             &tail,
@@ -547,12 +548,33 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
     let root = scope.path();
     let transcript = root.join("current.jsonl");
     let runtime = root.join("hmux-runtime");
-    write_fixture_executable(&runtime, "#!/bin/sh\ntouch broker-started\n");
+    write_fixture_executable(
+        &runtime,
+        // Withhold even the first read until the hook exits. The fallback
+        // outlasts Claude's deadline but keeps a regression from hanging CI.
+        r#"#!/bin/sh
+i=0
+while [ -f hold-broker ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+cat > frame && mv frame broker-started
+exit 1
+"#,
+    );
     let hook = root.join("managed-claude-hook.py");
     let rendered =
         managed_hook_rendering::render_managed_provider_hook_script(runtime.to_str().unwrap())
             .unwrap();
     write_fixture_executable(&hook, rendered);
+    // The first tool after PreCompact must reach the Host even if another
+    // tool was reported less than a minute earlier.
+    use sha2::{Digest, Sha256};
+    let stamps = root.join("hook-throttle");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&stamps)
+        .unwrap();
     for (case, record, extra, ask) in cases {
         std::fs::write(&transcript, record).unwrap();
         let mut event = json!({"hook_event_name":"PreCompact","session_id":"current","trigger":"auto",
@@ -570,6 +592,12 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
             event.to_string()
         };
         for form in ["native", "python", "remote"] {
+            let stamp = stamps.join(if form == "native" {
+                format!("pretooluse-{:x}.stamp", Sha256::digest(b"current"))
+            } else {
+                "pretooluse-fixture-session.stamp".to_owned()
+            });
+            std::fs::write(&stamp, b"prior").unwrap();
             let mut command = if form == "native" {
                 let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
                 command.arg("managed-claude-hook");
@@ -591,6 +619,11 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
                     .envs(FENCE)
                     .env("DURE_HMUX_RUNTIME_EXECUTABLE", &runtime);
             }
+            let hold = root.join("hold-broker");
+            if case == "hanging broker" {
+                std::fs::write(&hold, b"").unwrap();
+            }
+            let started = Instant::now();
             let mut child = command
                 .env("HOME", root)
                 .env("DURE_HOME", root)
@@ -609,6 +642,11 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
                 .write_all(input.as_bytes())
                 .unwrap();
             let output = child.wait_with_output().unwrap();
+            if case == "hanging broker" {
+                let elapsed = started.elapsed();
+                std::fs::remove_file(&hold).unwrap();
+                assert!(elapsed < CLAUDE_HOOK_TIMEOUT, "{form}: {elapsed:?}");
+            }
             assert_eq!(output.status.code(), Some(0), "{case} {form}");
             assert!(
                 output.stderr.is_empty(),
@@ -624,7 +662,30 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
                 },
                 "{case} {form}"
             );
-            assert!(!root.join("broker-started").exists(), "{case} {form}");
+            let frame = root.join("broker-started");
+            if matches!(
+                case,
+                "without Host" | "broken input" | "child" | "unknown trigger"
+            ) {
+                assert!(!frame.exists(), "{case} {form}");
+                assert!(stamp.exists(), "{case} {form}");
+            } else {
+                let started = Instant::now();
+                while !frame.exists() && started.elapsed() < Duration::from_secs(2) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(frame.exists(), "{case} {form}");
+                assert!(!stamp.exists(), "{case} {form}");
+                let bytes = std::fs::read(&frame).unwrap();
+                let body = String::from_utf8_lossy(&bytes);
+                assert!(
+                    body.contains("PreCompact")
+                        && body.contains(event["trigger"].as_str().unwrap()),
+                    "{body}"
+                );
+                assert!(!body.contains("transcript_path") && !body.contains("custom_instructions"));
+                std::fs::remove_file(frame).unwrap();
+            }
         }
     }
 }

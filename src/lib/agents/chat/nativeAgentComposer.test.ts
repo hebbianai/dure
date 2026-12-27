@@ -444,4 +444,38 @@ describe("native conversation composer", () => {
 			text: t(`agents.nativeChat.reason.${reason}`),
 		});
 	});
+
+	it("names the usage limit instead of sending the person to the terminal while a matched limit dialog holds the prompt", () => {
+		const dialogRuntime = {
+			...idle,
+			attention: "input_required" as const,
+			inputReason: "terminal_dialog" as const,
+			terminalEpoch: "epoch-1",
+			attentionId: "att-1",
+			attentionSinceUnixMs: 1_700_000_000_000,
+		};
+		const matched = nativeAgentChatComposerState({
+			runtime: dialogRuntime,
+			state: "input",
+			sending: false,
+			pending: [],
+			limitReached: { terminalEpoch: "epoch-1", attentionId: "att-1" },
+		});
+		expect(matched).toEqual({ kind: "disabled", reason: "usageLimit" });
+		expect(nativeAgentChatComposerReason(matched)).toEqual({
+			text: t("agents.chat.turnFailure.usageLimit"),
+		});
+
+		const stale = nativeAgentChatComposerState({
+			runtime: dialogRuntime,
+			state: "input",
+			sending: false,
+			pending: [],
+			limitReached: { terminalEpoch: "epoch-1", attentionId: "att-old" },
+		});
+		expect(stale).toEqual({ kind: "disabled", reason: "attention" });
+		expect(nativeAgentChatComposerReason(stale)).toEqual({
+			text: t("agents.nativeChat.reason.attention"),
+		});
+	});
 });

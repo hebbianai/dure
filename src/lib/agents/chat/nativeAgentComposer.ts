@@ -1,3 +1,4 @@
+import type { RecoveryLimitReached } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentDisplayState,
 	hostTurnRuns,
@@ -9,6 +10,7 @@ import {
 } from "@/lib/agents/hostPromptAdmission";
 import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
+import { terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 
@@ -24,7 +26,13 @@ type ComposerRuntime = Pick<
 	| "inputReason"
 	| "programStatus"
 	| "backgroundWork"
->;
+> &
+	Partial<
+		Pick<
+			HmuxAgentRuntimeState,
+			"terminalEpoch" | "attentionId" | "attentionSinceUnixMs" | "turnFailure"
+		>
+	>;
 
 type NativeAgentChatComposerReason =
 	| "sending"
@@ -34,6 +42,7 @@ type NativeAgentChatComposerReason =
 	| "hostOutdated"
 	| "unreported"
 	| "attention"
+	| "usageLimit"
 	| "codeMode"
 	| "startHeld"
 	| "request"
@@ -110,6 +119,7 @@ export function nativeAgentChatComposerState({
 	pending,
 	inputWhileWorking = "idle_only",
 	requestAnswersHere = false,
+	limitReached,
 }: {
 	runtime: ComposerRuntime | undefined;
 	state: AgentDisplayState;
@@ -123,6 +133,8 @@ export function nativeAgentChatComposerState({
 	/** A card above shows the approval or question the agent waits on, and
 	 * takes its answer. */
 	requestAnswersHere?: boolean;
+	/** The backend's current usage-limit reading for this agent, if any (#4592). */
+	limitReached?: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId">;
 }): NativeAgentChatComposerState {
 	if (runtime?.lifecycle !== "running") {
 		return { kind: "disabled", reason: "unavailable" };
@@ -137,9 +149,11 @@ export function nativeAgentChatComposerState({
 			kind: "disabled",
 			reason: requestAnswersHere
 				? "request"
-				: ((runtime.inputReason &&
-						COMPOSER_BY_INPUT_REASON[runtime.inputReason]) ??
-					"attention"),
+				: terminalTurnFailure(runtime, limitReached)?.reason === "usage_limit"
+					? "usageLimit"
+					: ((runtime.inputReason &&
+							COMPOSER_BY_INPUT_REASON[runtime.inputReason]) ??
+						"attention"),
 		};
 	}
 	// During a turn, a program that reports itself at rest (for example after
@@ -228,6 +242,7 @@ const COMPOSER_REASON: Record<
 	},
 	unreported: { copy: "agents.nativeChat.reason.unreported" },
 	attention: { copy: "agents.nativeChat.reason.attention" },
+	usageLimit: { copy: "agents.chat.turnFailure.usageLimit" },
 	codeMode: { copy: "agents.row.terminalWait.codeMode" },
 	startHeld: { copy: "agents.row.terminalWait.start" },
 	request: { copy: "agents.nativeChat.reason.request" },

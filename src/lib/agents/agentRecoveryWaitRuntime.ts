@@ -11,6 +11,7 @@
 // read now (`refreshAgentRecovery`) instead of waiting for the backstop.
 import type {
 	RecoveryHold,
+	RecoveryLimitReached,
 	SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
@@ -181,7 +182,7 @@ export function mergeRecoveryWaits(
 	} satisfies AgentRecoveryFacts;
 	const held: Record<string, RecoveryHold> = {};
 	const kept: Record<string, boolean> = {};
-	const limitsReached: Record<string, number> = {};
+	const limitsReached: Record<string, RecoveryLimitReached> = {};
 	const restingSince: Record<string, number> = {};
 	const restingAfterFailure: Record<string, true> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
@@ -212,7 +213,7 @@ export function mergeRecoveryWaits(
 		const limit = report.lists.limitsReached?.find(
 			(entry) => entry.agentId === agentId,
 		);
-		if (limit) limitsReached[agentId] = limit.resetsAtMs;
+		if (limit) limitsReached[agentId] = limit;
 	}
 	// A server can offer a group without any of its agents in this window.
 	const limitMoves = recoveryWaitProfiles(state).flatMap((profile) => {

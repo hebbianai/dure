@@ -479,8 +479,11 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
             let directory = self.dure_home.join("accounts").join(name.as_str());
-            let metadata = std::fs::symlink_metadata(&directory).ok()?;
-            if !metadata.is_dir() {
+            let entry = dure_private_files::Entry::at(&directory).ok()?;
+            if !entry.metadata().is_dir()
+                || entry.is_link()
+                || (cfg!(windows) && !entry.owner_only())
+            {
                 return None;
             }
             crate::provider_account_process::sign_out_account(provider_id, &directory).await
@@ -744,8 +747,9 @@ impl ResolvedProviderCredentialProfileV1 {
         credential_generation: &str,
         directory: PathBuf,
     ) -> Self {
-        let metadata = std::fs::symlink_metadata(&directory).expect("test profile directory");
-        use std::os::unix::fs::MetadataExt;
+        let id = dure_private_files::Entry::at(&directory)
+            .expect("test profile directory")
+            .id();
         Self {
             profile: ProviderCredentialProfileV1 {
                 schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
@@ -754,8 +758,8 @@ impl ResolvedProviderCredentialProfileV1 {
                 credential_generation: credential_generation.into(),
             },
             directory,
-            directory_device: metadata.dev(),
-            directory_inode: metadata.ino(),
+            directory_device: id.volume,
+            directory_inode: id.file.try_into().unwrap(),
         }
     }
 }
@@ -771,7 +775,7 @@ pub(crate) fn provider_state_directory(
         return resolved
             .map(|profile| profile.directory().join(".gemini"))
             .or_else(|| {
-                std::env::var_os("HOME")
+                std::env::var_os(crate::person_home::VARIABLE)
                     .map(PathBuf::from)
                     .map(|home| home.join(".gemini"))
             });
@@ -779,7 +783,7 @@ pub(crate) fn provider_state_directory(
     resolved
         .map(|profile| profile.directory().to_path_buf())
         .or_else(|| {
-            std::env::var_os("HOME")
+            std::env::var_os(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
                 .map(|home| home.join(format!(".{}", provider_id.as_str())))
         })
@@ -834,7 +838,7 @@ pub(crate) fn account_folder_environment(
         .to_str()
         .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     let values = if provider_id.as_str() == "codex" {
-        let home = std::env::var_os("HOME")
+        let home = std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
@@ -1152,12 +1156,21 @@ where
         provider_id: &ProviderIdV1,
         name: &ProviderCredentialProfileDirectoryNameV1,
     ) -> Result<ProviderStateEnvironment, ProviderCredentialLaunchFailureV1> {
+        // The provider owns its login layout. Its secure_login operation
+        // is Unix-only, so refuse before a provider can replace the login.
+        #[cfg(windows)]
+        if dure_app::provider_account_invocation_v1(provider_id.as_str()).is_some() {
+            return Err(ProviderCredentialLaunchFailureV1::unavailable(
+                "Dure cannot secure this provider's login on Windows yet.".into(),
+            ));
+        }
         let directory = self
             .launch_preparer
             .create_profile_directory(provider_id, name)?;
         // The sign-in replaces a login that stays in the account's folder, so
         // one another user could read is closed first instead of refusing
         // the very sign-in that renews it.
+        #[cfg(unix)]
         if let Some(invocation) = dure_app::provider_account_invocation_v1(provider_id.as_str()) {
             invocation.secure_login(&directory).map_err(|refusal| {
                 ProviderCredentialLaunchFailureV1::unavailable(refusal.code().into())
@@ -2876,7 +2889,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("project");
         std::fs::create_dir(&workspace).unwrap();
-        let workspace = workspace.canonicalize().unwrap();
+        let workspace = dunce::canonicalize(workspace).unwrap();
         let preparer = NativeProviderCredentialProfileLaunchPreparer::new(
             root.path().join("dure"),
             Some(root.path().into()),
@@ -2974,7 +2987,7 @@ mod tests {
         let selected = root.path().join("selected");
         std::fs::create_dir(&workspace).unwrap();
         std::fs::create_dir(&selected).unwrap();
-        let workspace = workspace.canonicalize().unwrap();
+        let workspace = dunce::canonicalize(workspace).unwrap();
         std::fs::write(
             selected.join(".claude.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -3005,13 +3018,14 @@ mod tests {
     use super::*;
     use dure_app_sqlite::SqliteDomainStore;
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    #[cfg(unix)]
     use std::ffi::CString;
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn owner_directory_at(path: &Path) {
-        fs::create_dir(path).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(path).unwrap();
     }
 
     fn profile_generation_path(profile_path: &Path) -> PathBuf {
@@ -3026,7 +3040,9 @@ mod tests {
         loop {
             let file = fs::File::create(&probe).unwrap();
             file.set_modified(std::time::SystemTime::now()).unwrap();
-            let stamped = marker::changed_unix_ms(&file.metadata().unwrap());
+            let stamped = dure_private_files::Entry::of(&file)
+                .unwrap()
+                .changed_unix_ms();
             if u64::try_from(stamped).unwrap() >= unix_ms {
                 return;
             }
@@ -3040,7 +3056,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_worktree_takes_on_the_trust_agy_has_in_its_repository() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap();
+        let home = dunce::canonicalize(root.path()).unwrap();
         let repository = home.join("project");
         std::fs::create_dir_all(repository.join("packages/app")).unwrap();
         let git = |arguments: &[&str]| {
@@ -3268,7 +3284,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             resolved.directory(),
-            home.join("accounts/claude-work").canonicalize().unwrap()
+            dunce::canonicalize(home.join("accounts/claude-work")).unwrap()
         );
         assert!(!format!("{resolved:?}").contains("claude-work"));
         let environment = native_provider_state_environment(
@@ -3288,10 +3304,11 @@ mod tests {
 
     /// A refused account names the reference and the failed check, so the
     /// person can fix the setup, while the directory locator stays private.
+    #[cfg(unix)]
     #[tokio::test]
     async fn unavailable_account_says_what_was_missing_without_its_directory() {
         let temporary = tempfile::tempdir().unwrap();
-        let platform_home = temporary.path().canonicalize().unwrap();
+        let platform_home = dunce::canonicalize(temporary.path()).unwrap();
         let dure_home = platform_home.join(".dure");
         owner_directory_at(&dure_home);
         owner_directory_at(&dure_home.join("accounts"));
@@ -3656,7 +3673,10 @@ mod tests {
         fs::remove_file(profile_generation_path(&profile_path)).unwrap();
         store.close().await;
 
-        let current_device = fs::symlink_metadata(&profile_path).unwrap().dev();
+        let current_device = dure_private_files::Entry::at(&profile_path)
+            .unwrap()
+            .id()
+            .volume;
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(&database)
@@ -3728,7 +3748,7 @@ mod tests {
             .unwrap();
         store.close().await;
 
-        let metadata = fs::symlink_metadata(&profile_path).unwrap();
+        let id = dure_private_files::Entry::at(&profile_path).unwrap().id();
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(&database)
@@ -3739,8 +3759,8 @@ mod tests {
         sqlx::query(
             "UPDATE provider_credential_profiles SET profile_device = ?1, profile_inode = ?2 WHERE provider_id = 'claude' AND reference_id = 'acc-profile-a'",
         )
-        .bind(metadata.dev().wrapping_add(1).to_string())
-        .bind(metadata.ino().wrapping_add(1).to_string())
+        .bind(id.volume.wrapping_add(1).to_string())
+        .bind(id.file.wrapping_add(1).to_string())
         .execute(&mut connection)
         .await
         .unwrap();
@@ -3861,8 +3881,9 @@ mod tests {
         };
         let id_alone = login("acc-profile-a", None);
         let changed_at_ms = || {
-            let metadata = fs::metadata(profile_generation_path(&profile_path)).unwrap();
-            u64::try_from(marker::changed_unix_ms(&metadata)).unwrap()
+            let entry =
+                dure_private_files::Entry::at(&profile_generation_path(&profile_path)).unwrap();
+            u64::try_from(entry.changed_unix_ms()).unwrap()
         };
 
         let first = register().await;
@@ -3970,6 +3991,7 @@ mod tests {
         assert!(!generation_predates_host(i64::MAX, i64::MAX as u64));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn mismatched_or_symlinked_generation_marker_is_stale() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4346,9 +4368,7 @@ mod tests {
         // The provider is asked once per login, with its own launch
         // directory; the logins are observed concurrently.
         let canonical = |directory: &str| {
-            home.join("accounts")
-                .join(directory)
-                .canonicalize()
+            dunce::canonicalize(home.join("accounts").join(directory))
                 .unwrap()
                 .to_string_lossy()
                 .into_owned()
@@ -4573,7 +4593,7 @@ mod tests {
             .await
             .unwrap();
         folders.sort();
-        let work = home.join("accounts/claude-work").canonicalize().unwrap();
+        let work = dunce::canonicalize(home.join("accounts/claude-work")).unwrap();
         assert_eq!(
             folders,
             [
@@ -4628,7 +4648,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(resolved.profile(), profile);
-            assert_eq!(resolved.directory(), directory.canonicalize().unwrap());
+            assert_eq!(
+                resolved.directory(),
+                dunce::canonicalize(&directory).unwrap()
+            );
         }
         assert_eq!(
             registry

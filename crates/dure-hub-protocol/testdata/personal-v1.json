@@ -4,7 +4,7 @@
     "hub_catalog_version": 5,
     "sessions": [],
     "unreachable": [],
-    "personal": { "version": 1, "answers": true }
+    "personal": { "version": 1, "answers": true, "messagesReplaceV1": true }
   },
   "catalog_before_answers": {
     "hub_catalog_version": 5,
@@ -29,6 +29,13 @@
     { "read": "timeline", "conversation": "cnv-0b", "range": { "before": 9 }, "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": { "after": 9 }, "limit": 50 },
     {
+      "read": "timeline",
+      "conversation": "cnv-0b",
+      "range": "latest",
+      "limit": 50,
+      "reads": ["messages.replace.v1"]
+    },
+    {
       "read": "file",
       "conversation": "cnv-0b",
       "seq": 9,
@@ -46,6 +53,7 @@
     { "read": "recent", "kinds": ["dm", "channel"], "limit": 50 },
     { "read": "recent", "kinds": ["dm"], "limit": -1 },
     { "read": "recent", "limit": 50 },
+    { "read": "recent", "kinds": ["dm"], "limit": 50, "reads": ["messages.replace.v1"] },
     { "read": "timeline", "conversation": "cnv-0b", "range": "everything", "limit": 50 },
     { "read": "timeline", "range": "latest", "limit": 50 },
     { "read": "file", "conversation": "cnv-0b", "attachment": "att-0c", "offset": 0, "limit": 1 },
