@@ -4,6 +4,7 @@
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { startPlace } from "./agent-start-query.mjs";
 import { cloudStep } from "./cloud-steps.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
 import { validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -58,9 +59,10 @@ function whyHere(why, { providerId, executionProfile, backend }) {
       why.ahead > 0 && `doesn't have ${counted(why.ahead, "commit", "commits")} of this checkout`,
       why.behind > 0 && `has ${counted(why.behind, "commit", "commits")} that this checkout doesn't have`,
     ].filter(Boolean).join(" and ")}.`;
-    case "account": return `account “${why.id}” ran this project in the cloud before, but Dure can't use it now. Check its sign-in.`;
+    case "account": return `account “${why.id}” ran this project in the cloud before, but Dure can't choose it by itself. To use it there: ` +
+      dureCommandLine(["run", "--cloud", "--account", why.id]);
     case "room": return `no ${providerId === "codex" ? "Codex" : "Claude"} account that can run this project in the cloud has room.`;
-    case "unused": return `${cloud} isn't set up for this project yet, as far as Dure knows. Start one task there with ` +
+    case "unused": return `${cloud} isn't set up for this project and account yet, as far as Dure knows. Start one task there with ` +
       "dure run --cloud. When that works, later ones can go there by themselves.";
     case "setup": return SETUP[why.code] ??
       [`${cloud} isn't set up for this project yet.`, cloudStep(why.code, executionProfile, backend?.profile?.id) ??

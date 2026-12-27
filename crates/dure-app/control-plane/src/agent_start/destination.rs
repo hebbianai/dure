@@ -80,7 +80,8 @@ enum Why {
     /// No cloud task of this project ran with a login Dure may take yet, so
     /// nothing shows that an environment is for this project.
     Unused,
-    /// This account ran the project there and has room, but can't be taken now.
+    /// This account ran the project there and has room, but Dure may not or
+    /// can't take it by itself.
     Account { id: String },
     /// Something is missing that the start itself would be refused for.
     Setup { code: String },

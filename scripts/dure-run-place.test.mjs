@@ -64,8 +64,8 @@ describe("dure run --cloud-if-possible", () => {
     [{ reason: "setup", code: "cloud_cli_old" }, "Codex CLI on the backend's computer is too old for Codex Cloud. Update it to 0.179.0 or later."],
     [{ reason: "setup", code: "cloud_newer" }, "Codex Cloud isn't set up for this project yet.\nThe check ended with cloud_newer."],
     [{ reason: "room" }, "no Codex account that can run this project in the cloud has room."],
-    [{ reason: "account", id: "home" }, "account “home” ran this project in the cloud before, but Dure can't use it now. Check its sign-in."],
-    [{ reason: "unused" }, "Codex Cloud isn't set up for this project yet, as far as Dure knows."],
+    [{ reason: "account", id: "home" }, "account “home” ran this project in the cloud before, but Dure can't choose it by itself. To use it there: dure run --cloud --account home"],
+    [{ reason: "unused" }, "Codex Cloud isn't set up for this project and account yet, as far as Dure knows."],
     [{ reason: "setup", code: "cloud_sign_in" }, "Codex Cloud isn't set up for this project yet.\nCodex Cloud couldn't start this task: Codex needs a ChatGPT sign-in"],
   ])("runs here and says why: %j", async (why, words) => {
     const { opts, choice } = await choose([], here(why));
