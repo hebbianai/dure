@@ -501,6 +501,9 @@ const base = qaChatSessionView({
 		}),
 	...(goesOn && scene !== "goes_on_went" && {
 		latestFailure: { itemId: "qa-9", createdAtMs: Date.now(), reason: "provider_error", userInput: UNREAD },
+		...((scene === "goes_on" || scene === "goes_on_unreached") && {
+			recovery: { attemptId: "attempt-1", failureItemId: "qa-9", target: null, resumeAtMs: Date.now() + 60_000, stopped: null, turnState: null, createdAtMs: Date.now() },
+		}),
 	}),
 	...(failure && {
 		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
@@ -518,7 +521,7 @@ function EndedChat() {
 	);
 	const [refused, setRefused] = useState(false);
 	const typography = useChatContentTypography();
-	const repairs = useChatRepairs(identity.agentId, base.page?.latestFailure?.reason);
+	const repairs = useChatRepairs(identity.agentId, base.page);
 	return (
 		<div
 			className="flex h-screen flex-col"

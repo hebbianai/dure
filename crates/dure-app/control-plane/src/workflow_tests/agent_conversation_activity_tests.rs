@@ -1,7 +1,7 @@
 //! The app's chat runtime tier (#732): one subscription reports what each
 //! chat Agent on the backend is doing, from its committed conversation and
 //! its runtime projection, without a pane open.
-use super::child_limit_stop_tests::limited_turn;
+use super::child_limit_stop_tests::{cut_off_turn, limited_turn};
 use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_conversation_activity::{
@@ -84,6 +84,7 @@ fn reading(
         attention_id: attention_id.map(str::to_owned),
         attention_since_ms: attention_id.filter(|_| attention != "error").map(|_| 10),
         compacting_since_ms: None,
+        held_until_ms: None,
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
@@ -1457,4 +1458,36 @@ async fn a_subscriber_that_asks_for_the_wait_form_hears_what_a_prompt_waits_on()
     assert!(change.get("wait").is_none(), "{change}");
     drop(client);
     served.await.unwrap().unwrap();
+}
+
+/// A turn that a passing fault cut off is no error while recovery gets to
+/// take it up (#4529). When it doesn't, the feed says so without another
+/// change of the conversation.
+#[tokio::test]
+async fn a_passing_fault_nobody_repairs_becomes_an_error_by_itself() {
+    let chat = chat_agent().await;
+    let state = &chat.state;
+    let (mut feed, _) = ActivityFeed::open_with(
+        &state.store,
+        Arc::clone(&state.agent_conversation_runtimes),
+        state.agent_conversations.notifications(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+    let mut conversation = ChatConversation {
+        binding: chat.binding.clone(),
+        sequence: 0,
+    };
+    let ends_ms = now_ms().unwrap() + 1_000;
+    let cut_at_ms = ends_ms - dure_app::PASSING_FAULT_DECIDED_WITHIN_MS;
+    let rows = cut_off_turn(&conversation, cut_at_ms);
+    conversation.commit(state, rows).await;
+    let held = next_change(&mut feed, state).await;
+    assert_eq!((held.activity, held.attention), ("waiting", "none"));
+    let failed = next_change(&mut feed, state).await;
+    assert_eq!(failed.attention, "error");
+    assert_eq!(failed.attention_id.as_deref(), Some("cut-failed"));
+    assert!(now_ms().unwrap() >= ends_ms);
+    assert_quiet(&mut feed, state).await;
 }

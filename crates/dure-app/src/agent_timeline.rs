@@ -1750,6 +1750,10 @@ pub struct AgentTimelineFailureV1 {
     /// it. None when Dure's own notice opened the turn, such as a move's,
     /// which nobody sends again.
     pub user_input: Option<String>,
+    /// Until when the failure is no news, because Dure repairs it or is about
+    /// to (#4529). Only a page read sets it, and only this backend reads it.
+    #[serde(skip)]
+    pub held_until_ms: Option<i64>,
 }
 
 impl AgentTimelineFailureV1 {

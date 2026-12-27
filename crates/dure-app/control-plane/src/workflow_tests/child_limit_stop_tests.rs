@@ -57,6 +57,36 @@ pub(super) fn limited_turn(
     rows
 }
 
+/// The rows of a turn a lost connection cut off at `cut_at_ms`, as the Claude
+/// bridge commits them: why, what Claude said, then the failure.
+pub(super) fn cut_off_turn(
+    chat: &ChatConversation,
+    cut_at_ms: i64,
+) -> Vec<AgentTimelineMutationV1> {
+    let cause = dure_app::AgentTurnFailureCauseV1 {
+        error: Some("server_error".into()),
+        status: None,
+        required_runtime_version: None,
+    };
+    let words = AgentTimelineItemBodyV1::Error {
+        code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+        message: "Connection error.".into(),
+    };
+    let mut rows = vec![
+        chat.message("cut-user", AgentTimelineMessageRoleV1::User, "Fix #12"),
+        chat.row("cut-cause", cause.into_body("provider.claude")),
+        chat.row("cut-words", words),
+        chat.lifecycle("cut-failed", AgentTimelineLifecycleStateV1::TurnFailed),
+    ];
+    for row in &mut rows {
+        let AgentTimelineMutationV1::Append { item } = row else {
+            unreachable!()
+        };
+        item.created_at_ms = cut_at_ms;
+    }
+    rows
+}
+
 /// A terminal lead and the Run it started, with what the lead was told of it.
 struct LimitedChild {
     _root: TempDir,
@@ -500,4 +530,28 @@ async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
         assert!(body.contains(&reset), "{body}");
         assert!(body.contains("`dure read fix-12`"), "{body}");
     }
+}
+
+/// A Chat child that a passing fault cut off is no news while recovery gets to
+/// repair it (#4529). When it doesn't, its lead hears once, though nothing in
+/// the conversation changed.
+#[tokio::test]
+async fn a_lead_hears_once_of_a_cut_off_chat_nobody_repairs() {
+    let mut run = LimitedChild::new().await;
+    let mut chat = run.in_chat().await;
+    let ends_ms = now_ms().unwrap() + 1_000;
+    let cut_at_ms = ends_ms - dure_app::PASSING_FAULT_DECIDED_WITHIN_MS;
+    let rows = cut_off_turn(&chat, cut_at_ms);
+    chat.commit(&run.state, rows).await;
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    // A computer that just woke gets to ask the provider first.
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+    run.deliveries.minutes_later(1);
+    run.tick().await;
+    run.tick().await;
+    assert_eq!(run.told(), 1);
 }

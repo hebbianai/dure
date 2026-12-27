@@ -39,6 +39,17 @@ pub fn continue_stopped_turn(cause: crate::AccountRecoveryCauseV1) -> String {
     )
 }
 
+/// How long after it a passing fault is still taken up (#4529). The work has
+/// moved on from an older one, such as one from before Dure went on by itself.
+pub const PASSING_FAULT_TAKEN_WITHIN_MS: i64 = 60 * 60_000;
+/// How long recovery gets to take up a new fault: a Host pass, and the time
+/// Claude gets to write its record.
+pub const PASSING_FAULT_DECIDED_WITHIN_MS: i64 = 45_000;
+/// How long after a try was due its error stays no news, by the time the
+/// backend ran. One that still waits for the provider then goes on waiting,
+/// but whoever started the agent may have a way to go on without it.
+pub const PASSING_FAULT_REPAIRED_WITHIN_MS: i64 = 60 * 60_000;
+
 /// What an agent is told as it goes on after a passing fault (#4529). A turn
 /// that a fault cut off may have run commands, so its input is never sent
 /// again.

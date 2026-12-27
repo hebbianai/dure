@@ -4021,6 +4021,107 @@ async fn a_chat_goes_on_after_a_passing_fault_until_its_tries_are_over() {
     assert_eq!(last.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
 }
 
+/// The failed turn's row a page shows, and until when it is no news.
+async fn held_until_ms(store: &SqliteDomainStore) -> Option<i64> {
+    let page = read_page(store, AgentTimelineReadDirectionV1::Tail, None, 1).await;
+    page.latest_failure.unwrap().held_until_ms
+}
+
+/// A page says until when a cut-off turn is no error, however few rows it
+/// reads: while recovery gets to take it up, then while its attempt repairs
+/// it. Stopping ends that, and an error that lasts is one at once.
+#[tokio::test]
+async fn a_page_holds_a_passing_fault_while_recovery_repairs_it() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let cut = async |name: &str, status| {
+        let failure = cut_off(1, input.as_str(), status, 1_000);
+        initialized_with(&root.path().join(name), continue_policy(), failure).await
+    };
+    assert_eq!(
+        held_until_ms(&cut("lasts.sqlite", Some(400)).await).await,
+        None
+    );
+    let store = cut("held.sqlite", None).await;
+    assert_eq!(held_until_ms(&store).await, Some(46_000));
+    let attempt = store
+        .prepare_agent_recovery(&agent, 1_000, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let due = attempt.resume_at_ms().unwrap();
+    assert_eq!(held_until_ms(&store).await, Some(due + 60 * 60_000));
+    let left = store.settle_passing_fault(&agent, attempt.attempt_id(), false, 2_000);
+    assert!(left.await.unwrap());
+    assert_eq!(held_until_ms(&store).await, None);
+}
+
+/// A wait after a passing fault is none for a reset: the limit the same work
+/// meets next still has its one wait, and a fault after that wait doesn't
+/// give it a second one.
+#[tokio::test]
+async fn a_chats_faults_neither_use_up_nor_renew_its_wait_for_a_reset() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let store = initialized_with(
+        &root.path().join("mixed.sqlite"),
+        continue_policy(),
+        cut_off(1, input.as_str(), None, 1_000),
+    )
+    .await;
+    // Goes on after the attempt's wait, and is stopped again by `next`.
+    let mut now_ms = 1_000;
+    let mut sequence = 1;
+    let mut stopped_again = async |limited: bool| {
+        let attempt = store
+            .prepare_agent_recovery(&agent, now_ms, None)
+            .await
+            .unwrap()
+            .unwrap();
+        now_ms = attempt.resume_at_ms().unwrap();
+        let sent = store
+            .prepare_agent_recovery_turn(attempt.attempt_id(), now_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        let input = sent.intent.client_message_id;
+        sequence += 1;
+        now_ms += 1_000;
+        let mut rows = cut_off(sequence, input.as_str(), None, now_ms);
+        if limited {
+            rows = vec![
+                reset_evidence(sequence * 10, input.as_str(), now_ms + 60_000),
+                limit_failure(sequence * 10, input.as_str()),
+            ];
+            for row in &mut rows {
+                let dure_app::AgentTimelineMutationV1::Append { item } = row else {
+                    unreachable!()
+                };
+                item.created_at_ms = now_ms;
+            }
+        }
+        store
+            .apply_agent_provider_event(&provider_event(sequence, rows))
+            .await
+            .unwrap();
+        store
+            .prepare_agent_recovery(&agent, now_ms, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let limit = stopped_again(true).await;
+    assert_eq!(limit.stopped(), None);
+    assert!(limit.resume_at_ms().is_some());
+    let fault = stopped_again(false).await;
+    assert!(fault.repairs_passing_fault());
+    assert_eq!(fault.stopped(), None);
+    let limit = stopped_again(true).await;
+    assert_eq!(limit.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+}
+
 /// The person's choice for a waiting Chat: go on now, once, or leave it
 /// stopped, which is listed until a newer attempt. An error that lasts, and
 /// a fault of long ago, make no attempt.

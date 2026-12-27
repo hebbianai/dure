@@ -142,7 +142,7 @@ function StructuredAgentViewContent({
 		readonly message: string;
 	}>();
 	const { presentation, run } = runtime.pane;
-	const repairs = useChatRepairs(agent.id, session.page?.latestFailure?.reason);
+	const repairs = useChatRepairs(agent.id, session.page);
 	const { sourceUnavailableTitle } = runtime;
 	const locked = runtime.transitioning || sourceUnavailableTitle !== undefined;
 	const send = (

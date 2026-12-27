@@ -4316,8 +4316,13 @@ async fn read_on(
     )
     .await?;
     let active_turn = active_turn_for_session(connection, &binding).await?;
-    let latest_failure = latest_failure_on(connection, &binding).await?;
+    let mut latest_failure = latest_failure_on(connection, &binding).await?;
     let recovery = crate::agent_recovery::latest_on(connection, &binding).await?;
+    if let Some(failure) = &mut latest_failure {
+        failure.held_until_ms =
+            crate::agent_recovery::held_until_on(connection, &binding, failure, recovery.as_ref())
+                .await?;
+    }
     let goal = crate::agent_goals::read_on(connection, &binding.agent_id).await?;
     let queued_inputs =
         crate::agent_queue::pending_on(connection, &binding.interaction_session_id, 0).await?;
@@ -4430,6 +4435,7 @@ pub(crate) async fn latest_failure_on(
         created_at_ms: failure.item.created_at_ms,
         reason,
         user_input,
+        held_until_ms: None,
     }))
 }
 

@@ -203,7 +203,7 @@ function WorkChatConversation({
 	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
-		...useChatRepairs(agent.id, failure?.reason),
+		...useChatRepairs(agent.id, session.page),
 		...(limit && { limit }),
 		goOnWithModel,
 	};
