@@ -61,9 +61,10 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 	/**
 	 * Its agent opens as a tap on its row would. An agent that asks the person
 	 * for an approval or an answer, in a conversation with them, opens on that
-	 * conversation, with what it asks above the box (#3113): the alert names no
-	 * kind, so what the agent waits on now decides. One no paired computer lists
-	 * leaves the phone where it is, with the reason.
+	 * conversation, with what it asks above the box (#3113), and so does a
+	 * terminal agent at its limit, whose account is switched there (#4708): the
+	 * alert names no kind, so what the agent waits on now decides. One no paired
+	 * computer lists leaves the phone where it is, with the reason.
 	 */
 	async function openAgent(activation: PushActivation): Promise<void> {
 		if (app.shows(activation)) return;

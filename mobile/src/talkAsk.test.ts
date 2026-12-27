@@ -254,6 +254,10 @@ describe("the conversation an alert opens on (#3113)", () => {
 		for (const list of [limited, noReset]) {
 			expect(askingTalk(list, rowKey(list, "errs"))?.key).toBe(talkKey("errs"));
 		}
+		// It exited since, while its row still says the limit: its own screen says that.
+		const failure = { code: "provider_exited", terminal_epoch: "epoch-errs", occurred_unix_ms: String(now) };
+		const exited = listOf([agent("errs", "error", { ready: false, failure, presentation: { atLimit: true } })], ["errs"]);
+		expect(askingTalk(exited, rowKey(exited, "errs"))).toBeUndefined();
 		// The limit is over, or the agent's screen is its chat already.
 		for (const list of [errs(Date.now() - 1), errs(ahead, { agent_chat: true, session_class: "chat_owned" })]) {
 			expect(askingTalk(list, rowKey(list, "errs"))).toBeUndefined();

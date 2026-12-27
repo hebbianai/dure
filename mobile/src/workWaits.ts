@@ -210,8 +210,9 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
  * ahead (#4708). */
 export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = Date.now()): boolean {
 	if (failure) return failure.atLimit === true;
+	if (status.kind !== "error") return false;
 	if (view.displayState === "limit") return true;
-	return status.kind === "error" && view.limitResetsAtMs !== undefined && view.limitResetsAtMs > nowMs;
+	return view.limitResetsAtMs !== undefined && view.limitResetsAtMs > nowMs;
 }
 
 /** What the row says its agent waits for, where it has no words of its own:
