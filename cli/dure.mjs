@@ -55,7 +55,7 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
-import { inspectHubRuns } from "./lib/hub-run-records.mjs";
+import { inspectLocalHub } from "./lib/local-hub-inspection.mjs";
 import {
   inspectRuntimeIdentity,
   readProcessTable,
@@ -650,16 +650,6 @@ function cmdVersion(opts) {
   );
 }
 
-/** Reads the local hub's run records; never starts or contacts the hub. */
-async function inspectLocalHub() {
-  try {
-    const { localBackendRoot } = await import("./lib/local-backend.mjs");
-    return inspectHubRuns({ backendRoot: localBackendRoot() });
-  } catch {
-    return { state: "unavailable" };
-  }
-}
-
 async function cmdDiagnostics(opts) {
   if (opts.require !== undefined && !opts.check) {
     fail("--require must be used with diagnostics --check.");
@@ -675,7 +665,7 @@ async function cmdDiagnostics(opts) {
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
-  const hub = await inspectLocalHub();
+  const { hub, refusals } = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
@@ -690,6 +680,7 @@ async function cmdDiagnostics(opts) {
     runtimeIdentity,
     selectedChannel: APP_CHANNEL,
     hub,
+    refusals,
     hmux: {
       command: hmuxInspection.command,
       version: hmuxInspection.version ?? null,
@@ -3508,6 +3499,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
+The refusals section counts the starts, account moves and restarts of the last 30
+days that a check stopped here, by first reason, and whether the next try got
+through. It reads this computer's own records, sends nothing and names what the
+records don't hold.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */
