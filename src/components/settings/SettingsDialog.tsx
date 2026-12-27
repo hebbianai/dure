@@ -37,6 +37,7 @@ import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settin
 import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
 import { useSettingsAccounts } from "./useAccountsPageState";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
@@ -108,10 +109,12 @@ export function SettingsDialog({
   }, [initialPage, initialServer, initialProvider]);
   const providers = useAvailableProviders();
   const accounts = useSettingsAccounts();
+  // Search finds the Grok Build switch only while the page has it.
+  const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts),
-    [mac, team, backends, personal?.offered, providers, accounts],
+    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage),
+    [mac, team, backends, personal?.offered, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");

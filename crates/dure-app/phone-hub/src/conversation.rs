@@ -986,6 +986,7 @@ fn may_answer(
         partial: false,
         rule: None,
         files: false,
+        diffs: false,
     };
     takes_allow(&asked, Some(request.shown.as_ref().unwrap_or(&without)))
 }
@@ -1775,6 +1776,7 @@ mod tests {
                 partial,
                 rule: None,
                 files: false,
+                diffs: false,
             })
         };
         // "Always allow", with the rule the card showed it saves: the
@@ -1785,6 +1787,7 @@ mod tests {
                 partial,
                 rule: Some("Bash(npm test *)".into()),
                 files: false,
+                diffs: false,
             })
         };
         let command = waits("Bash", "npm test", true);

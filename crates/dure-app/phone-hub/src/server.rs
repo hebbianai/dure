@@ -1661,7 +1661,7 @@ pub(super) fn serve_one(
         return;
     }
 
-    super::dispatch::serve(tls, registry, hello.device, hello.request, &hub);
+    super::dispatch::serve(tls, registry, hello, &hub);
 }
 
 #[cfg(test)]

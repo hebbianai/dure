@@ -211,7 +211,7 @@ const listedAccountProviders = () =>
 describe("AccountsPage", () => {
 	it("syncs CLI logins and checks overdue readings on opening without changing launch choices", () => {
 		render(<AccountsPage />);
-		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity"]]]);
+		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity", "grok"]]]);
 		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
 		expect(openStartSignIn).not.toHaveBeenCalled();
 		expect(recoveryPut).not.toHaveBeenCalled();
