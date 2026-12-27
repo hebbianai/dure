@@ -564,3 +564,38 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
     let listed = crate::agent_runtime_resting::list(&rested.state, &body).await;
     assert_eq!(listed.unwrap()["agents"], json!([]));
 }
+
+#[tokio::test]
+async fn pull_request_wakes_a_resting_terminal_with_or_without_an_inbox() {
+    use crate::workflow_tests::terminal_inbox_tests::failed_checks;
+    for has_inbox in [true, false] {
+        let resting = rested_with("codex", has_inbox).await;
+        let state = &resting.state;
+        let agent = &resting.agent;
+        state.store.follow_checks(agent, true).await.unwrap();
+        failed_checks(state, agent, "run").await;
+        fill_window(&resting, now_ms().unwrap() + 3_600_000);
+        let failures = &state.pull_requests.observations().failures;
+        let status = async || {
+            state
+                .store
+                .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        failures.pass(state).await.unwrap();
+        let before = status().await;
+        resting.assert_sleeps_on().await;
+        fill_window(&resting, now_ms().unwrap() - 60_000);
+        failures.pass(state).await.unwrap();
+        failures.pass(state).await.unwrap();
+        assert_eq!(resting.launcher.requests().len(), 1);
+        assert_eq!(
+            resting.holds("Checks failed on").await,
+            usize::from(has_inbox)
+        );
+        assert_eq!(status().await, "told");
+        assert_eq!(before, "waiting_agent");
+    }
+}

@@ -440,7 +440,7 @@ impl PullRequestObserver {
             Err(refusal) => {
                 io.observations
                     .failures
-                    .replace(&watch.git_common_dir, query.branches(), &[]);
+                    .refused(&watch.git_common_dir, query.branches());
                 let host_wide = self.budget.refused(refusal, now_ms);
                 let schedule = self
                     .schedules

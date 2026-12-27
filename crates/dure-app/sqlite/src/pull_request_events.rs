@@ -292,6 +292,7 @@ pub(crate) const CREATE_DELIVERIES: &str = "CREATE TABLE IF NOT EXISTS pull_requ
     head_commit TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     state TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (url, head_commit)
 )";
 pub(crate) const CREATE_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
@@ -301,6 +302,14 @@ pub(crate) const CREATE_QUEUED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state = 'queued'";
 
 impl SqliteDomainStore {
+    pub async fn has_check_branch(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agent_spawn_receipts WHERE planned_agent_id=?1
+             AND json_extract(receipt_json, '$.plan.request.worktree.kind') IN ('dedicated','existing_checkout')
+             AND json_extract(receipt_json, '$.plan.request.worktree.branch') NOT IN ('','(detached)'))",
+        ).bind(agent.as_str()).fetch_one(&self.pool).await.map_err(delivery_error)
+    }
+
     pub async fn follow_checks(
         &self,
         agent: &AgentIdV1,
@@ -334,20 +343,25 @@ impl SqliteDomainStore {
         &self,
         url: &str,
         head: &str,
-    ) -> Result<Option<AgentIdV1>, DomainStoreErrorV1> {
-        sqlx::query_scalar::<_, String>(
-            "SELECT agent_id FROM agents_following_checks WHERE agent_id = (
-              SELECT json_extract(event_json, '$.subject.agentId') FROM pull_request_events
-              WHERE event_id = 'pr.opened:' || ?1)
-              AND NOT EXISTS (SELECT 1 FROM pull_request_deliveries WHERE url=?1 AND head_commit=?2
-              AND state IN ('told','uncertain','withdrawn'))",
+    ) -> Result<Option<(AgentIdV1, i64)>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT f.agent_id, coalesce(d.attempt,0) FROM agents_following_checks f
+             LEFT JOIN pull_request_deliveries d ON d.url=?1 AND d.head_commit=?2
+             WHERE f.agent_id = (
+               SELECT json_extract(event_json, '$.subject.agentId') FROM pull_request_events
+               WHERE event_id = 'pr.opened:' || ?1)
+             AND coalesce(d.state,'') NOT IN ('told','uncertain','cancelled')",
         )
         .bind(url)
         .bind(head)
         .fetch_optional(&self.pool)
         .await
         .map_err(delivery_error)?
-        .map(|id| AgentIdV1::new(id).map_err(|e| corrupt_identifier("agent_id", e)))
+        .map(|(id, attempt)| {
+            AgentIdV1::new(id)
+                .map(|agent| (agent, attempt))
+                .map_err(|e| corrupt_identifier("agent_id", e))
+        })
         .transpose()
     }
 
@@ -375,8 +389,10 @@ impl SqliteDomainStore {
     ) -> Result<(), DomainStoreErrorV1> {
         sqlx::query(
             "INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state)
-             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(url, head_commit) DO UPDATE SET state = excluded.state
-             WHERE state <> excluded.state AND state <> 'told'",
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(url, head_commit) DO UPDATE SET state = excluded.state,
+               attempt = attempt + (excluded.state = 'withdrawn')
+             WHERE state <> excluded.state AND state NOT IN ('told','cancelled')
+             AND NOT (state='queued' AND excluded.state IN ('retry','unavailable','waiting_agent'))",
         )
         .bind(url)
         .bind(head)
@@ -390,22 +406,19 @@ impl SqliteDomainStore {
 
     pub async fn queued_check_deliveries(
         &self,
-    ) -> Result<Vec<(AgentIdV1, String, String)>, DomainStoreErrorV1> {
-        sqlx::query_as::<_, (String, String, String)>(
-            "SELECT agent_id,url,head_commit FROM pull_request_deliveries WHERE state='queued'",
+    ) -> Result<Vec<(AgentIdV1, String, String, i64)>, DomainStoreErrorV1> {
+        let rows=sqlx::query_as::<_, (String, String, String,i64)>(
+            "SELECT agent_id,url,head_commit,attempt FROM pull_request_deliveries WHERE state='queued'",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(delivery_error)?
-        .into_iter()
-        .map(|(id, url, head)| {
-            Ok((
-                AgentIdV1::new(id).map_err(|e| corrupt_identifier("agent_id", e))?,
-                url,
-                head,
-            ))
-        })
-        .collect()
+        .map_err(delivery_error)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, url, head, attempt)| {
+                Some((AgentIdV1::new(id).ok()?, url, head, attempt))
+            })
+            .collect())
     }
 
     /// One lookup for the page. Append order survives a clock change.

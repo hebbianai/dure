@@ -77,9 +77,12 @@ export function pullRequestObservationLines(notices, nowMs) {
 
 export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
 
-export async function requestFollowChecks({ backend, requestBackend, agentId, choice }) {
+export async function requestFollowChecks({ backend, requestBackend, agentId, branch, choice }) {
   const error = backendCapabilityUnsupported(backend, FOLLOW_CHECKS, "tell an agent about failed checks");
   if (error) return { error };
+  if (choice === "on" && (!branch || branch === "(detached)")) {
+    return { error: { code: "agent_follow_checks_no_branch", message: "This agent has no branch to follow." } };
+  }
   const { result } = await requestBackend(backend.profile, {
     requestId: randomUUID(), requiredCapabilities: [FOLLOW_CHECKS],
     operation: `agent_runtime.follow_checks.${choice ? "set" : "get"}`,
@@ -102,11 +105,14 @@ export function formatFollowChecks({ run, followChecks }, name) {
 const DELIVERY = Object.freeze({
   told: "agent told",
   waiting: "will tell the agent at its next turn",
-  queued: "waiting for the agent to wake",
+  queued: "waiting for the agent",
+  waiting_agent: "waiting for the agent",
+  unknown: "waiting for GitHub's answer",
   retry: "will try again after a delivery failure",
   unavailable: "agent unavailable, a person is needed",
   uncertain: "delivery uncertain, a person is needed",
-  withdrawn: "message withdrawn",
+  withdrawn: "not sent, the commit or its checks changed",
+  cancelled: "cancelled by a person",
 });
 
 export function followChecksLine({ followChecks }) {

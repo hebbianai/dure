@@ -2522,6 +2522,7 @@ CREATE TABLE IF NOT EXISTS pull_request_deliveries (
     head_commit TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     state TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (url, head_commit)
 );
 CREATE INDEX IF NOT EXISTS pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id);

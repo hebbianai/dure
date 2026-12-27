@@ -1074,6 +1074,19 @@ async fn pull_request_follow_checks_over_the_wire_and_at_the_next_chat_turn() {
             wire.body = body;
             dispatch(state, &wire).await.unwrap()
         };
+        // The Chat fixture normally has no Run. Give this wire request a branch to follow.
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(state.store.database_path())
+                .foreign_keys(false),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO agent_spawn_receipts (operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+            VALUES ('run','branch-run','plan','succeeded',1,?1,1,1)")
+            .bind(json!({"plan":{"agentId":chat.agent,"request":{"worktree":{"kind":"dedicated","branch":"agent/untrusted"}}}}).to_string())
+            .execute(&db).await.unwrap();
+        db.close().await;
         assert_eq!(request(None).await["followChecks"], false);
         assert_eq!(request(Some(true)).await["followChecks"], true);
         crate::workflow_tests::terminal_inbox_tests::failed_checks(state, &chat.agent, "run").await;
@@ -1136,4 +1149,387 @@ async fn pull_request_follow_checks_over_the_wire_and_at_the_next_chat_turn() {
             }
         }
     }
+}
+
+const CHECK_URL: &str = "https://github.com/example/app/pull/12";
+
+async fn sleeping_follower() -> (ChatAgent, [dure_app::PullRequestEventV1; 2]) {
+    let chat = chat_agent().await;
+    chat.state
+        .store
+        .follow_checks(&chat.agent, true)
+        .await
+        .unwrap();
+    let events =
+        crate::workflow_tests::terminal_inbox_tests::failed_checks(&chat.state, &chat.agent, "run")
+            .await;
+    rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap();
+    (chat, events)
+}
+
+impl ChatAgent {
+    async fn check_queue(&self) -> Vec<AgentClientMessageIdV1> {
+        conversation::read(&self.state, &self.binding)
+            .await
+            .unwrap()
+            .queued_inputs
+            .inputs
+            .into_iter()
+            .map(|input| input.client_message_id)
+            .collect()
+    }
+    async fn check_pass(&self) {
+        self.state
+            .pull_requests
+            .observations()
+            .failures
+            .pass(&self.state)
+            .await
+            .unwrap();
+    }
+    async fn check_status(&self) -> String {
+        self.state
+            .store
+            .check_delivery(CHECK_URL, &"a".repeat(40))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    async fn restart_for_checks(&mut self) {
+        self.state.store.close().await;
+        let (mut next, _) =
+            reopen_fixture_service_state(&self.state, self.state.store.database_path()).await;
+        make_fixture_mutation_authority(&mut next);
+        self.state = next;
+    }
+}
+
+async fn queued_check_after_change(change: &str) {
+    let (mut chat, events) = sleeping_follower().await;
+    let branches = [events[0].pull_request.head_branch.clone()];
+    chat.check_pass().await;
+    let before = chat.check_queue().await;
+    assert_eq!(before.len(), 1);
+    let mut other = events.clone();
+    match change {
+        "off" => chat
+            .state
+            .store
+            .follow_checks(&chat.agent, false)
+            .await
+            .unwrap(),
+        "refused" => chat
+            .state
+            .pull_requests
+            .observations()
+            .failures
+            .refused("/work", &branches),
+        "restart" | "unknown" => {
+            chat.restart_for_checks().await;
+            if change == "unknown" {
+                chat.state.pull_requests.observations().failures.replace(
+                    "/another",
+                    &branches,
+                    &[],
+                );
+            }
+        }
+        "person" => chat
+            .state
+            .agent_conversations
+            .cancel_queued(&dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                client_message_id: before[0].clone(),
+                notice_revision: None,
+            })
+            .await
+            .unwrap(),
+        _ => {
+            let dir = if change == "clone" {
+                "/other-clone"
+            } else {
+                "/work"
+            };
+            if change == "close" {
+                other[1].checks = None;
+                other[1].kind = dure_app::PullRequestEventKindV1::Closed;
+            } else {
+                other[1].checks.as_mut().unwrap().state =
+                    dure_app::PullRequestCheckStateV1::Running;
+            }
+            chat.state
+                .pull_requests
+                .observations()
+                .failures
+                .replace(dir, &branches, &other);
+        }
+    }
+    chat.check_pass().await;
+    let unknown = matches!(change, "unknown" | "restart" | "refused");
+    if unknown {
+        assert_eq!(chat.check_queue().await, before);
+    } else {
+        assert!(chat.check_queue().await.is_empty());
+    }
+    if change == "off" {
+        chat.state
+            .store
+            .follow_checks(&chat.agent, true)
+            .await
+            .unwrap();
+    }
+    if change == "close" {
+        other[1].kind = dure_app::PullRequestEventKindV1::Reopened;
+        chat.state
+            .pull_requests
+            .observations()
+            .failures
+            .replace("/work", &branches, &other);
+    }
+    chat.restart_for_checks().await;
+    chat.state
+        .pull_requests
+        .observations()
+        .failures
+        .replace("/work", &branches, &events);
+    chat.check_pass().await;
+    chat.check_pass().await;
+    let after = chat.check_queue().await;
+    if change == "person" {
+        assert!(after.is_empty());
+        assert_eq!(chat.check_status().await, "cancelled");
+    } else if unknown {
+        assert_eq!(after, before);
+    } else {
+        assert_eq!(after.len(), 1);
+        assert_ne!(after, before);
+    }
+}
+
+#[tokio::test]
+async fn pull_request_chat_waits_across_restart() {
+    queued_check_after_change("restart").await;
+}
+#[tokio::test]
+async fn pull_request_chat_waits_while_only_another_repository_answered() {
+    queued_check_after_change("unknown").await;
+}
+#[tokio::test]
+async fn pull_request_chat_follows_again_after_a_rerun() {
+    queued_check_after_change("rerun").await;
+}
+#[tokio::test]
+async fn pull_request_chat_follows_again_after_a_reopening() {
+    queued_check_after_change("close").await;
+}
+#[tokio::test]
+async fn pull_request_chat_follows_again_after_switching_off_and_on() {
+    queued_check_after_change("off").await;
+}
+#[tokio::test]
+async fn pull_request_chat_respects_personal_cancellation() {
+    queued_check_after_change("person").await;
+}
+#[tokio::test]
+async fn pull_request_chat_obeys_the_latest_clone() {
+    queued_check_after_change("clone").await;
+}
+
+#[tokio::test]
+async fn pull_request_chat_reservation_ends_as_uncertain_on_withdrawal() {
+    let (chat, _) = sleeping_follower().await;
+    chat.check_pass().await;
+    crate::workflow_tests::deliver_input_tests::reserve_for_withdrawal(
+        &chat.state,
+        &chat.binding,
+        false,
+    )
+    .await;
+    chat.state
+        .store
+        .follow_checks(&chat.agent, false)
+        .await
+        .unwrap();
+    chat.check_pass().await;
+    assert_eq!(chat.check_status().await, "uncertain");
+    assert!(
+        chat.state
+            .store
+            .queued_check_deliveries()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn pull_request_chat_queue_survives_a_failed_lookup_and_is_still_withdrawable() {
+    for status in ["retry", "unavailable"] {
+        let (chat, _) = sleeping_follower().await;
+        chat.check_pass().await;
+        let store = &chat.state.store;
+        store
+            .record_check_delivery(&chat.agent, CHECK_URL, &"a".repeat(40), status)
+            .await
+            .unwrap();
+        store.follow_checks(&chat.agent, false).await.unwrap();
+        chat.check_pass().await;
+        assert!(chat.check_queue().await.is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn pull_request_chat_marks_the_queue_before_a_crash_after_handoff() {
+    let (mut chat, _) = sleeping_follower().await;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER lose_receipt BEFORE UPDATE ON pull_request_deliveries WHEN EXISTS(SELECT 1 FROM agent_queued_turns WHERE state='queued') BEGIN SELECT RAISE(ABORT,'lost receipt'); END").execute(&db).await.unwrap();
+    let _ = chat
+        .state
+        .pull_requests
+        .observations()
+        .failures
+        .pass(&chat.state)
+        .await;
+    assert_eq!(chat.check_queue().await.len(), 1);
+    sqlx::query("DROP TRIGGER lose_receipt")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    chat.restart_for_checks().await;
+    chat.state
+        .store
+        .follow_checks(&chat.agent, false)
+        .await
+        .unwrap();
+    chat.check_pass().await;
+    assert!(chat.check_queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_chat_removal_clears_a_pending_delivery_in_the_pass() {
+    let (chat, _) = sleeping_follower().await;
+    chat.check_pass().await;
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: chat.agent.clone(),
+    };
+    crate::agent_runtime_remove_apply::apply(&chat.state, "remove", body)
+        .await
+        .unwrap();
+    chat.check_pass().await;
+    assert!(!chat.state.store.follows_checks(&chat.agent).await.unwrap());
+    assert!(
+        chat.state
+            .store
+            .queued_check_deliveries()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(chat.check_status().await, "withdrawn");
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let attempt: i64 = sqlx::query_scalar("SELECT attempt FROM pull_request_deliveries")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(attempt, 1, "Dure retired the cancelled input ID");
+    assert!(
+        chat.state
+            .store
+            .check_recipient(CHECK_URL, &"a".repeat(40))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn pull_request_chat_replacement_cannot_withdraw() {
+    let (chat, _) = sleeping_follower().await;
+    chat.check_pass().await;
+    chat.state
+        .store
+        .follow_checks(&chat.agent, false)
+        .await
+        .unwrap();
+    let mut next = chat.state.descriptor.clone();
+    next.generation = random_generation().unwrap();
+    write_descriptor(&chat.state.canonical_descriptor_path, &next).unwrap();
+    chat.check_pass().await;
+    assert_eq!(chat.check_queue().await.len(), 1);
+}
+
+#[tokio::test]
+async fn pull_request_chat_waits_after_github_refuses_the_poll() {
+    queued_check_after_change("refused").await;
+}
+
+#[tokio::test]
+async fn pull_request_chat_one_bad_receipt_does_not_block_another_agent() {
+    let (chat, _) = sleeping_follower().await;
+    let state = &chat.state;
+    let store = &state.store;
+    let other = AgentIdV1::new("unavailable-agent").unwrap();
+    store
+        .record_check_delivery(
+            &other,
+            "https://github.com/example/app/pull/1",
+            &"b".repeat(40),
+            "queued",
+        )
+        .await
+        .unwrap();
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER bad_receipt BEFORE UPDATE ON pull_request_deliveries WHEN NEW.agent_id='unavailable-agent' BEGIN SELECT RAISE(ABORT,'broken row'); END").execute(&db).await.unwrap();
+    chat.check_pass().await;
+    assert_eq!(chat.check_queue().await.len(), 1);
+    store.follow_checks(&chat.agent, false).await.unwrap();
+    chat.check_pass().await;
+    assert!(chat.check_queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_chat_a_person_cancelled_before_switching_off() {
+    let (chat, _) = sleeping_follower().await;
+    chat.check_pass().await;
+    chat.state
+        .agent_conversations
+        .cancel_queued(&dure_app::AgentCancelQueuedTurnV1 {
+            schema_version: 1,
+            interaction_session_id: chat.binding.interaction_session_id.clone(),
+            client_message_id: chat.check_queue().await.remove(0),
+            notice_revision: None,
+        })
+        .await
+        .unwrap();
+    chat.state
+        .store
+        .follow_checks(&chat.agent, false)
+        .await
+        .unwrap();
+    chat.check_pass().await;
+    assert_eq!(chat.check_status().await, "cancelled");
+    chat.state
+        .store
+        .follow_checks(&chat.agent, true)
+        .await
+        .unwrap();
+    chat.check_pass().await;
+    assert!(chat.check_queue().await.is_empty());
 }

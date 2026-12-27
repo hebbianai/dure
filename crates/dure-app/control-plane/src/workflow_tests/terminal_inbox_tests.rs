@@ -1147,7 +1147,11 @@ async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_o
     );
 }
 
-pub(super) async fn failed_checks(state: &ServiceState, agent: &AgentIdV1, run: &str) {
+pub(super) async fn failed_checks(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    run: &str,
+) -> [dure_app::PullRequestEventV1; 2] {
     use dure_app::{
         PullRequestCheckStateV1, PullRequestChecksV1, PullRequestEventKindV1,
         PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
@@ -1190,6 +1194,7 @@ pub(super) async fn failed_checks(state: &ServiceState, agent: &AgentIdV1, run: 
         .observations()
         .failures
         .replace("/work", &[pr.head_branch], &events);
+    events
 }
 
 #[tokio::test]
@@ -1276,5 +1281,152 @@ async fn pull_request_durable_inbox_recognizes_the_same_message_before_the_sende
         child_result_delivery_tests::parent_message(&state, &context, &id).await["common"]["title"],
         "Pull request checks failed"
     );
+    assert_eq!(prompts.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn pull_request_busy_terminal_never_reserves_a_typing_attempt() {
+    let (_root, _repo, state, agent, prompts, _) = terminal(vec![], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report(&state, &authority, "working", ("none", None));
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE typing_attempts (url TEXT)")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER no_typing BEFORE UPDATE ON pull_request_deliveries
+        WHEN NEW.state='uncertain' BEGIN INSERT INTO typing_attempts VALUES (NEW.url); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let failures = &state.pull_requests.observations().failures;
+    failures.pass(&state).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM typing_attempts")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("waiting")
+    );
+    assert!(prompts.requests().is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_sleeping_at_a_limit_waits_for_the_agent() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("checks-at-limit", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    state.store.follow_checks(agent, true).await.unwrap();
+    failed_checks(&state, agent, "run").await;
+    record_full_window_for(&state, None, now_ms().unwrap() + 3_600_000);
+    state
+        .pull_requests
+        .observations()
+        .failures
+        .pass(&state)
+        .await
+        .unwrap();
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("waiting_agent")
+    );
+}
+
+#[tokio::test]
+async fn pull_request_a_held_first_prompt_is_uncertain_until_written() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    let (_root, _repo, state, agent, _, _) = terminal(
+        vec![DeliveryOutcome::Fail(
+            "workflow_prompt_held_for_start",
+            true,
+        )],
+        0,
+    )
+    .await;
+    super::first_prompt_tests::host_says(&state, &agent, json!({"state":"held"})).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let failures = &state.pull_requests.observations().failures;
+    let status = async || {
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    failures.pass(&state).await.unwrap();
+    assert_eq!(status().await, "uncertain");
+    assert_eq!(settle_all(&state, FirstPrompt::Written).await, 1);
+    assert_eq!(status().await, "told");
+}
+
+#[tokio::test]
+async fn pull_request_chat_cannot_follow_a_project_root_run() {
+    let (_root, _repo, state, agent, _, _) = terminal(vec![], 0).await;
+    let mut wire =
+        orchestration_backend_request(&state, "agent_runtime.follow_checks.set", "", Value::Null);
+    wire.operation = "agent_runtime.follow_checks.set".into();
+    wire.expected.required_capabilities = vec!["agent_runtime.follow_checks.v1".into()];
+    wire.body = json!({"schemaVersion":1,"agentId":agent,"followChecks":true});
+    assert_eq!(
+        dispatch(&state, &wire).await.unwrap_err().code,
+        "agent_follow_checks_no_branch"
+    );
+    assert!(!state.store.follows_checks(&agent).await.unwrap());
+}
+
+#[tokio::test]
+async fn pull_request_busy_terminal_host_lookup_backs_off_until_runtime_change() {
+    let (_root, _repo, state, agent, prompts, _) =
+        terminal(vec![DeliveryOutcome::Succeed], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "1");
+    let failures = &state.pull_requests.observations().failures;
+    failures.pass(&state).await.unwrap();
+    report(&state, &authority, "waiting", ("none", None));
+    failures.pass(&state).await.unwrap();
+    assert!(
+        prompts.requests().is_empty(),
+        "too early to ask the Host again"
+    );
+    crate::agent_runtime_changes::announce(&state, &agent).await;
+    failures.pass(&state).await.unwrap();
     assert_eq!(prompts.requests().len(), 1);
 }

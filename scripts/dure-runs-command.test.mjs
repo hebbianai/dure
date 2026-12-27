@@ -6610,6 +6610,15 @@ describe("dure runs follow-checks", () => {
     expect((await run("sometimes")).error.code).toBe("runs_request_invalid");
   });
 
+  it.each([undefined, "(detached)"])("cannot follow a run without its own branch (%s)", async branch => {
+    const f = following();
+    f.entry.followChecks.branch = branch;
+    const result = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", f.entry.name, "on"]) });
+    expect(result.ok).toBe(false);
+    expect(formatRunsCommand(result)).toContain("no branch to follow");
+    expect(operations(f)).not.toContain("agent_runtime.follow_checks.set");
+  });
+
   it("refuses an older backend without setting anything or changing show", async () => {
     const f = fixture();
     f.backend.profile.expected = { capabilities: [] };
@@ -6622,6 +6631,8 @@ describe("dure runs follow-checks", () => {
   });
 
   it.each([["told", "agent told"], ["waiting", "will tell the agent"], ["unavailable", "agent unavailable, a person is needed"],
+    ["queued", "waiting for the agent"], ["withdrawn", "not sent, the commit or its checks changed"],
+    ["unknown", "waiting for GitHub's answer"], ["cancelled", "cancelled by a person"],
     ["uncertain", "delivery uncertain, a person is needed"], ["retry", "will try again"]])
   ("shows %s in words and JSON only when negotiated", async (state, words) => {
     const f = following();
@@ -6630,5 +6641,6 @@ describe("dure runs follow-checks", () => {
     expect(f.requestBackend.mock.calls[0][1].requiredCapabilities).toContain(capability);
     expect(JSON.parse(JSON.stringify(shown)).run.followChecks).toEqual(f.entry.followChecks);
     expect(formatRunsCommand(shown)).toContain(`Follow checks on, #12 on aaaaaaa, ${words}`);
+    if (state === "queued") expect(formatRunsCommand(shown).split("\n")).toContain("Follow checks on, #12 on aaaaaaa, waiting for the agent");
   });
 });
