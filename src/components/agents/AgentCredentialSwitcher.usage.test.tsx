@@ -380,7 +380,7 @@ describe("pane account usage", () => {
 		});
 	});
 
-	it("sums an Antigravity account up by its tightest quota, in one line", async () => {
+	it("sums an Antigravity account up by the group with the most room, at its fullest quota, in one line", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
@@ -397,7 +397,7 @@ describe("pane account usage", () => {
 					groupWindows: [
 						quota("Gemini Models", "5h", 23),
 						quota("Gemini Models", "weekly", 41),
-						quota("Claude and GPT models", "weekly", 8),
+						quota("Claude and GPT models", "weekly", 100),
 					],
 				}),
 			],

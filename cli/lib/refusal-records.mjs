@@ -50,7 +50,7 @@ function withoutRepeatedPlans(refusals) {
   });
 }
 
-/** The refusals since `sinceMs`: starts by their link, each in the form of a journal's failed stage, the refusals of each message, and how many lines can't be read. */
+/** The refusals since `sinceMs`: starts by their link, each in the form of a journal's failed stage, the refusals of each message, the links of those first refused earlier, which are in neither, and how many lines can't be read. */
 export function readRefusals(storePath, sinceMs) {
   const starts = new Map();
   const sends = new Map();
@@ -58,16 +58,18 @@ export function readRefusals(storePath, sinceMs) {
   try {
     text = readOwnerFile(join(dirname(storePath), "logs", "refusals.jsonl"), MAX_BYTES) ?? "";
   } catch {
-    return { starts, sends: [], unreadable: 1 };
+    return { starts, sends: [], earlier: new Set(), unreadable: 1 };
   }
   const read = text.split("\n").filter(Boolean).map(readLine);
+  const earlier = new Set(read.filter((refusal) => refusal?.at < sinceMs).map((refusal) => refusal.link));
   for (const refusal of read) {
-    if (!refusal || refusal.at < sinceMs) continue;
+    // An action counts by when it was first asked for.
+    if (!refusal || refusal.at < sinceMs || (refusal.link && earlier.has(refusal.link))) continue;
     const byLink = refusal.operation === "send" ? sends : starts;
     const link = refusal.link ?? refusal;
     if (!byLink.has(link)) byLink.set(link, []);
     byLink.get(link).push(refusal);
   }
   for (const [link, refusals] of starts) starts.set(link, withoutRepeatedPlans(refusals));
-  return { starts, sends: [...sends.values()].map((refusals) => refusals.sort((a, b) => a.at - b.at)), unreadable: read.filter((refusal) => !refusal).length };
+  return { starts, sends: [...sends.values()].map((refusals) => refusals.sort((a, b) => a.at - b.at)), earlier, unreadable: read.filter((refusal) => !refusal).length };
 }

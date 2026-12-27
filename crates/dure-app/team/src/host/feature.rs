@@ -46,6 +46,7 @@ features! {
     MESSAGES_READ = "messages.read.v1",
     CONVERSATIONS_ASK = "conversations.ask.v1",
     CONVERSATIONS_DECISIONS = "conversations.decisions.v1",
+    MESSAGES_REPLACE = "messages.replace.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -95,6 +96,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_ASK,
     CONVERSATIONS_DECISIONS,
     SEARCH,
+    MESSAGES_REPLACE,
 ];
 
 fn offered<'r>(
@@ -151,6 +153,7 @@ impl Command {
                 attachments,
                 ask,
                 answers,
+                replaces,
                 signed,
                 ..
             } => {
@@ -159,6 +162,7 @@ impl Command {
                     (!mentions.is_empty(), MENTIONS_PEOPLE),
                     (!attachments.is_empty(), FILES),
                     (ask.is_some() || answers.is_some(), CONVERSATIONS_ASK),
+                    (replaces.is_some(), MESSAGES_REPLACE),
                     (signed.is_some(), SIGNATURES),
                 ];
                 let more = more.into_iter().filter(|(relies, _)| *relies);

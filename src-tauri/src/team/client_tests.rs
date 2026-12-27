@@ -38,6 +38,7 @@ fn post(client_id: &ClientId, body: String) -> Command {
         // This transport carries a command whole and looks at nothing in it.
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }
