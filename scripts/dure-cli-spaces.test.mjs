@@ -370,7 +370,7 @@ describe("Space binding probes", () => {
   const batch = (results) => success({ schemaVersion: 1, complete: results.every((row) => row.liveness !== "unknown"), results });
 
   async function query(panes, {
-    action = "show", capabilities = ["exact_session_probe_batch_v1"], probe = (targets) => batch(targets.map(healthy)),
+    action = "show", agents = [], capabilities = ["exact_session_probe_batch_v1"], probe = (targets) => batch(targets.map(healthy)),
     ...options
   } = {}) {
     const calls = [];
@@ -389,10 +389,102 @@ describe("Space binding probes", () => {
     };
     const report = await collectSpaceQuery({
       action, spaceId: "desk", sessionQuery: { execute, ...options },
-      registry: { state: "available", agents: [], clientPresentation: clientPresentation([others, desk(panes)]) },
+      registry: { state: "available", agents, clientPresentation: clientPresentation([others, desk(panes)]) },
     });
     return { report, calls };
   }
+
+  it.each([
+    ["show", null, "hmux_session_query_unavailable"],
+    ["list", null, "hmux_session_query_unavailable"],
+    ["list", "process.exit(1)", "hmux_session_query_failed"],
+    ["show", "setTimeout(() => {}, 10000)", "hmux_session_query_timeout"],
+    ["show", "console.log('{')", "dure_session_hmux_incompatible"],
+  ])("reports a capability failure through spaces %s (%s) as %s", (action, script, code) => {
+    const root = temporaryRoot();
+    writeRegistry(root, clientPresentation([desk([local(1)])]));
+    const hmux = join(root, "hmux.mjs");
+    if (script) writeFileSync(hmux, `#!/usr/bin/env node\n${script}\n`, { mode: 0o700 });
+    const args = action === "show" ? ["show", "desk"] : ["list"];
+    if (code === "hmux_session_query_timeout") args.push("--deadline-ms", "250");
+    const result = runCli(root, hmux, ["spaces", ...args, "--json"]);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      kind: "dure.spaces.error", action, error: { code, upstream: "sessions.list" },
+    });
+  });
+
+  it("refuses a confirmed bulk close when Hmux is missing", async () => {
+    const root = temporaryRoot();
+    writeRegistry(root, clientPresentation([desk([local(1)])]));
+    const requests = await startAppFixture(root, ["pane.close_expected_binding_v1"], () => ({ status: 500, body: {} }));
+    const result = await runCliAsync(root, join(root, "missing-hmux"), [
+      "client", "pane", "close", "--space-id", "desk", "--exited", "--yes", "--json",
+    ]);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      kind: "dure.client_pane.error", action: "close", error: { code: "hmux_session_query_unavailable" },
+    });
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps a slow batch's answered rows when startup takes longer than the probe grace", () => {
+    const root = temporaryRoot();
+    writeRegistry(root, clientPresentation([desk([local(1), local(2)])]));
+    const hmux = join(root, "slow-hmux.mjs");
+    writeFileSync(hmux, `#!/usr/bin/env node
+if (process.argv.includes("capabilities")) {
+  console.log(JSON.stringify({ schemaVersion: 2, capabilities: ["exact_session_probe_batch_v1"] }));
+} else {
+  const budget = Number(process.argv[process.argv.indexOf("--probe-budget-ms") + 1]);
+  setTimeout(() => console.log(JSON.stringify({
+    schemaVersion: 1, complete: false, results: ${JSON.stringify([
+      healthy(target(1)), { ...target(2), status: "unprobed", liveness: "unknown" },
+    ])},
+  })), budget + 150);
+}
+`, { mode: 0o700 });
+    const result = runCli(root, hmux, ["spaces", "show", "desk", "--probe-budget-ms", "100", "--json"]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      partial: true, truncation: { runtimeSessions: { omittedCount: 1 } },
+      space: { panes: [{ runtime: { state: "current" } }, { runtime: { state: "unavailable" } }] },
+    });
+  });
+
+  it("uses the provider from an exact conversation identity before the registered Agent", async () => {
+    const bound = binding("local", "local");
+    const agent = pane("agent:a", bound, { agentId: "a", type: "agent" });
+    const identity = { ...hmuxSession().providerConversationIdentity, provider_id: "claude" };
+    const { report } = await query([agent, pane("terminal", bound)], {
+      agents: [{ id: "a", provider: "codex", runtimeBinding: { ...bound, ...hostGeneration() } }],
+      capabilities: ["exact_session_probe_batch_v1", "exact_session_probe_provider_conversation_identity_v1"],
+      probe: () => batch([{ ...healthy(hostGeneration()), providerConversationIdentity: identity }]),
+    });
+    expect(report.space.panes.map(({ runtime }) => runtime.session.provider.id)).toEqual(["claude", "claude"]);
+  });
+
+  it("uses only the pane's own exact Agent when the receipt's provider identity is invalid", async () => {
+    const bound = binding("local", "local");
+    const agents = [{}, { terminalEpoch: "old" }, { workspaceId: "other" }, { hostId: "other" },
+      { sessionId: "other" }, { terminalEpoch: undefined }].map((override, i) => ({
+      id: String(i), provider: "codex", runtimeBinding: { ...bound, ...hostGeneration(), ...override },
+    }));
+    const panes = agents.map(({ id }) => pane(`agent:${id}`, bound, { agentId: id, type: "agent" }));
+    for (const invalid of [{ session_id: "other" }, { workspace_id: "other" }, { terminal_epoch: "old" },
+      { observed_through_output_seq: "13" }, { provider_id: "" }]) {
+      const { report } = await query([...panes, pane("terminal", bound)], {
+        agents,
+        capabilities: ["exact_session_probe_batch_v1", "exact_session_probe_provider_conversation_identity_v1",
+          "exact_session_probe_runtime_state_v1"],
+        probe: () => batch([{ ...healthy(hostGeneration()), outputSequence: "12",
+          providerConversationIdentity: { ...hmuxSession().providerConversationIdentity, provider_id: "claude", ...invalid },
+        }]),
+      });
+      expect(report.space.panes.map(({ runtime }) => runtime.session.provider.id), JSON.stringify(invalid))
+        .toEqual(["codex", null, null, null, null, null, null]);
+    }
+  });
 
   it("asks only for target 129, once, despite 128 other bindings and another host with the same ID", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1000);
@@ -472,7 +564,7 @@ describe("Space binding probes", () => {
     expect(report.spaces.map((space) => space.runtimeStates.current)).toEqual([128, 2]);
     expect(calls.slice(1).map(({ argv }) => JSON.parse(argv[5]).length)).toEqual([128, 1]);
     expect(calls[2].argv[7]).toBe("750");
-    expect(calls[2].limits.timeoutMs).toBeLessThanOrEqual(2250);
+    expect(calls[2].limits.timeoutMs).toBe(2250);
     expect(calls[2].limits.maxCaptureBytes).toBeLessThan(calls[1].limits.maxCaptureBytes);
   });
 
@@ -622,6 +714,7 @@ describe("dure spaces list/show", () => {
                 sessionId: "session-1",
                 workspaceId: "workspace-1",
                 generation: { hostInstanceId: "host-1", terminalEpoch: "terminal-1" },
+                provider: { id: "codex", pid: null, process: { pid: null, startMarker: null } },
                 liveness: { state: "alive", exactGeneration: true },
               },
               agentProjection: {

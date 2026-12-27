@@ -409,10 +409,14 @@ function conversationIdentity(value, session, generation, outputSequence) {
     projected.sessionId !== session.session_id ||
     projected.workspaceId !== session.workspace_id ||
     !sameGeneration(generation, projected) ||
-    value.provider_id !== session.provider_id ||
+    !boundedString(value.provider_id, 128) ||
+    (session.provider_id !== undefined && value.provider_id !== session.provider_id) ||
     !boundedString(value.conversation_id, MAX_ID_BYTES) ||
     !decimal(value.revision) ||
-    !decimalAtMost(value.observed_through_output_seq, outputSequence) ||
+    // A probe can offer conversation identity independently of the runtime
+    // and directory projections that supply an output sequence.
+    !(outputSequence === undefined ? decimal(value.observed_through_output_seq)
+      : decimalAtMost(value.observed_through_output_seq, outputSequence)) ||
     !["launch_request", "provider_event"].includes(value.source)
   ) {
     return null;
@@ -586,6 +590,9 @@ export function projectSessionObservation(value, generation, observedAtMs) {
   const idleSinceMs = idleMs === null ? null : observedAtMs - Number(idleMs);
   return {
     directory, runtimeState, idleMs, idleSinceMs,
+    conversation: exactGeneration
+      ? conversationIdentity(value.providerConversationIdentity, value, generation, value.output_seq)
+      : null,
     liveness: {
       state: livenessState(value.health),
       health: value.health,
@@ -617,17 +624,9 @@ export function projectSession(value, observedAtMs) {
   const hostProcess = processDescriptor(value.host_process);
   const providerProcess = processDescriptor(value.provider_process);
   if (!generation || !hostProcess || !providerProcess) return null;
-  const { liveness, directory, runtimeState, idleMs, idleSinceMs } =
+  const { liveness, directory, runtimeState, idleMs, idleSinceMs, conversation } =
     projectSessionObservation(value, generation, observedAtMs);
   const { exactGeneration } = liveness;
-  const conversation = exactGeneration
-    ? conversationIdentity(
-        value.providerConversationIdentity,
-        value,
-        generation,
-        value.output_seq,
-      )
-    : null;
   const recovered = exactGeneration
     ? recoveredPresentation(value.recoveredPresentation)
     : null;

@@ -1,7 +1,7 @@
 import { parseClientPresentation, boundedString, MAX_SPACE_QUERY_SPACES, MAX_SPACE_QUERY_PANES_PER_SPACE, MAX_SPACE_QUERY_TOTAL_PANES } from "./client-presentation-state.mjs";
 import {
   collectSessionQuery,
-  paneGenerationChanged,
+  paneAgentBinding,
   sessionIdentity,
   MAX_SESSION_QUERY_OUTPUT_BYTES,
 } from "./session-query.mjs";
@@ -95,7 +95,7 @@ function projectPane(pane, sessionsByIdentity, expectedTarget, outcomes, registr
     };
   }
   const session = candidates[0];
-  const replaced = session.liveness.exactGeneration && paneGenerationChanged(pane, registry, session.runtime.generation);
+  const { replaced, providerId } = paneAgentBinding(pane, registry, session);
   const state = replaced ? "stale" : runtimeState(session);
   return {
     ...pane,
@@ -112,7 +112,7 @@ function projectPane(pane, sessionsByIdentity, expectedTarget, outcomes, registr
         sessionId: session.sessionId,
         workspaceId: session.workspaceId,
         generation: session.runtime.generation,
-        provider: session.provider,
+        provider: { ...session.provider, id: session.provider.id ?? providerId ?? null },
         liveness: replaced ? {
           ...session.liveness, state: "unknown", health: "generation_changed", exactGeneration: false, effectiveLifecycle: "stale",
         } : session.liveness,

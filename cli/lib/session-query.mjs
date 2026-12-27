@@ -162,14 +162,19 @@ function exactBindingGeneration(binding, generation) {
   return matched;
 }
 
-// A pane binding names a Session. Only its own registered Agent may also
-// supply an expected generation, and only for the same backend and identity.
-export function paneGenerationChanged(pane, registry, generation) {
-  if (!pane.agentId) return false;
+// Only the pane's own registered Agent can supply a generation or provider
+// for this backend and Session. Other panes may share the same probe receipt.
+export function paneAgentBinding(pane, registry, session) {
+  if (!pane.agentId || !session.liveness.exactGeneration) return {};
   const { sessionId, workspaceId, source, hostId } = pane.binding;
-  const binding = registry.agents?.find((agent) => agent.id === pane.agentId &&
-    matchingBinding(agent.runtimeBinding, sessionId, workspaceId, source, hostId))?.runtimeBinding;
-  return exactBindingGeneration(binding, generation) === false;
+  const agent = registry.agents?.find((candidate) => candidate.id === pane.agentId &&
+    matchingBinding(candidate.runtimeBinding, sessionId, workspaceId, source, hostId));
+  if (!agent) return {};
+  const exact = exactBindingGeneration(agent.runtimeBinding, session.runtime.generation);
+  return {
+    replaced: exact === false,
+    providerId: exact && boundedString(agent.provider, 128) ? agent.provider : null,
+  };
 }
 
 function clientAgentProjection(agent, presentation) {
@@ -359,7 +364,7 @@ function applyProbeReceipt(session, receipt) {
           ? "incompatible"
           : health;
   return {
-    ...session,
+    ...(session ?? { session_id: receipt.sessionId, workspace_id: receipt.workspaceId }),
     effectiveLifecycle,
     health,
     // Runtime facts and their output fence must come from the same exact Host
@@ -403,7 +408,8 @@ async function probeBoundSessions(options) {
     if (budgetMs <= 0 || maxCaptureBytes <= 0 || signal?.aborted) break;
     const result = await probeSessionBatch({
       hmuxCommand, execute, signal, targets: batch, projections, budgetMs,
-      timeoutMs: budgetMs + LOCAL_HMUX_PROBE_PROCESS_GRACE_MS, maxCaptureBytes,
+      // Hmux starts its probe clock after process startup.
+      timeoutMs: remainingMs, maxCaptureBytes,
     });
     if (!result?.receipts || result.bytes > maxCaptureBytes) break;
     maxCaptureBytes -= result.bytes;
@@ -417,13 +423,13 @@ async function probeBoundSessions(options) {
         outcomes.set(sessionIdentity(receipt), "ambiguous");
       } else if (PROBE_STATUSES_WITH_GENERATION.has(status)) {
         const generation = projectedGeneration(receipt);
-        const { liveness, directory, idleSinceMs } = projectSessionObservation(
+        const { liveness, directory, idleSinceMs, conversation } = projectSessionObservation(
           applyProbeReceipt(null, receipt), generation, observedAtMs,
         );
         sessions.push({
           sessionId, workspaceId, runtime: { generation }, liveness, cwd: directory?.path ?? null, idleSinceMs,
           // A probe carries no catalog process descriptor.
-          provider: { id: null, pid: null, process: { pid: null, startMarker: null } },
+          provider: { id: conversation?.providerId ?? null, pid: null, process: { pid: null, startMarker: null } },
           clientProjection: clientProjection(registry, presentation, sessionId, workspaceId,
             generation, liveness.exactGeneration, observedAtMs, "local", "local"),
         });
@@ -585,7 +591,6 @@ export async function collectSessionQuery({
         hmuxCommand, deadline, startedAt, signal, execute, hmuxCapabilitiesCache,
       });
       if (!capabilityRead.ok) {
-        if (boundSpaces) return boundSessionReport(probeOptions);
         return errorReport(
           action,
           commandErrorCode(capabilityRead.capability),
@@ -595,7 +600,6 @@ export async function collectSessionQuery({
         );
       }
       const { manifest, observedAtMs: capabilityObservedAtMs, durationMs: capabilityDurationMs } = capabilityRead;
-      if (boundSpaces && !manifest) return boundSessionReport(probeOptions);
       probeProjections = probeProjectionsFor(manifest);
       if (boundSpaces && supportsHmuxCapability(manifest, "exact_session_probe_batch_v1")) {
         return probeBoundSessions({ ...probeOptions, projections: probeProjections });
