@@ -173,7 +173,9 @@ impl HostReader for ProviderConversations {
         !agent.unfinished_attempt && authority.is_some()
     }
 
-    fn read(&mut self, _: &ServiceState, _: &HostReading) {}
+    fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+        state.compactions.terminal(reading);
+    }
 
     fn finish(&mut self, _: bool) {}
 }

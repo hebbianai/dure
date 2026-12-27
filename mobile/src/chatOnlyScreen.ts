@@ -8,6 +8,7 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
@@ -16,9 +17,9 @@ import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT, restingAgentId, resumableAgentId } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
-import { createEndedChatView } from "./endedChatView";
+import { closedLine, createEndedChatView } from "./endedChatView";
 import { type agentWay, launchOf } from "./homeListing";
 import { resumeAction, type ResumeNavigation } from "./sessionResume";
 import { t } from "./i18n";
@@ -74,6 +75,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const agentId = talkAgent(row)?.agentId;
   const asks = deps.asks;
   const { hubId } = placeOf(source.id);
+  const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
   const view = createTalkView({
@@ -91,11 +93,12 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     // says it takes them, and not before it listed.
     unanswered: () => {
       if (isServer(source.id)) return { why: "talk.question.server" };
-      const hub = asks?.listing().hubs.find((listed) => listed.hubId === hubId);
+      const hub = listed();
       if (!hub) return {};
       return hub.personalAnswers ? undefined : { why: "talk.question.update" };
     },
     questionDrafts: drafts,
+    reads: () => messageFeatures(listed()?.messagesReplaceV1 ? [MESSAGES_REPLACE] : []).reads,
     launch: launchOf(talk.key),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
@@ -171,6 +174,9 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      ...(chatForReading(session)
+        ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
+        : {}),
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }
@@ -228,7 +234,13 @@ interface ChatOnlyDeps {
  * again when its row is opened meanwhile.
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
-  let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
+  let kept: {
+    readonly key: string;
+    readonly hubId: string;
+    readonly chat: ChatOnlyController;
+    /** Made for an agent that took no messages then. */
+    readonly forReading: boolean;
+  } | undefined;
   const keyOf = (screen: ChatOnlyScreen) =>
     "talk" in screen
       ? screen.talk.key
@@ -259,10 +271,13 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
     render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
-      if (kept?.key !== key) {
+      const forReading = !("talk" in screen) && chatForReading(screen.session);
+      // One that was started again takes messages. The other way round, the
+      // computer refuses them, and what the person typed stays.
+      if (kept?.key !== key || (kept.forReading && !forReading)) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps) };
+        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps), forReading };
         leaving.delete(key);
         if ("talk" in screen) deps.talking(source.id);
       }

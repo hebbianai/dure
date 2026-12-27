@@ -162,7 +162,7 @@ pub(crate) async fn limit_stop(
 }
 
 /// The limit the last turn of a chat conversation stopped at.
-pub(crate) async fn chat_limit_stop(
+async fn chat_limit_stop(
     state: &ServiceState,
     page: &AgentTimelinePageV1,
     now_ms: i64,

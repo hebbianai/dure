@@ -242,7 +242,7 @@ impl LimitMoves {
         self.check(state, key, member, &stop)
             .await
             .ok_or("changed")?;
-        let target = target(state, &stop.reading, &offer.members, now)
+        let target = target(state, &stop.reading, &offer.members, Some(offer), now)
             .await
             .ok_or("changed")?;
         if target != offer.target {
@@ -306,15 +306,19 @@ impl LimitMoves {
             self.check(state, key, member, &stop).await?;
             reading = Some(stop.reading);
         }
-        let selected = target(state, &reading?, &offer.members, now).await?;
+        let selected = target(state, &reading?, &offer.members, Some(offer), now).await?;
         (selected == offer.target).then_some(())
     }
 }
 
+/// The account to offer `members`; for an `offer` that was made, its own
+/// while that may still be used. The members one press moved already count as
+/// arrivals there, so ranking again would leave the last ones stopped.
 async fn target(
     state: &ServiceState,
     reading: &LimitReading,
     members: &[Member],
+    offer: Option<&Offer>,
     now: i64,
 ) -> Option<ProviderRecoveryAccountV1> {
     let models: Vec<_> = members.iter().map(|m| m.model.clone()).collect();
@@ -323,9 +327,12 @@ async fn target(
         &reading.provider,
         &reading.login,
         models.first()?.as_deref(),
-        Some((reading.window.as_ref()?, &models)),
         now,
-        None,
+        agent_spawn_preview::Need::Move {
+            agent: &members.first()?.agent,
+            limit: Some((reading.window.as_ref()?, &models)),
+            offered: offer.map(|offer| &offer.target.profile),
+        },
     );
     let mut target = tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
         .await
@@ -353,7 +360,7 @@ async fn prepare(
     members: Vec<Member>,
     now: i64,
 ) -> Option<Offer> {
-    let target = target(state, reading, &members, now).await?;
+    let target = target(state, reading, &members, None, now).await?;
     if target.name.is_empty() || target.name == target.profile.reference_id {
         return None;
     }

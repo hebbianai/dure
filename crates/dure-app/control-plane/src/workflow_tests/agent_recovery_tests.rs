@@ -1,4 +1,5 @@
 mod parent_account;
+mod provider_choice;
 mod quota_group;
 
 use super::*;
@@ -2701,6 +2702,64 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     assert_eq!(selected_reference(&state, &agent_id).await, "fable-full");
 }
 
+/// The chat's own suggestion needs a reading of the window the agent stopped
+/// at: an account read for all models only can be full for this one.
+#[tokio::test]
+async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
+    let now = now_ms().unwrap() / 1000;
+    for (read, expected) in [(false, "working"), (true, "first")] {
+        let (_root, state, _, agent_id) = recovery_pool_fixture_on(
+            "claude",
+            Some("claude-fable-5-2"),
+            &["first", "working"],
+            &[],
+            |state, home| {
+                logins_signed_in(state, home);
+                let reading = |id: Option<&str>, used: f64, model: Option<f64>, hours: i64| {
+                    let window = |kind: &str, model: Option<&str>, used: f64| {
+                        json!({"id": "window", "kind": kind, "model": model, "usedPercent": used,
+                            "resetsAt": now + hours * 3600})
+                    };
+                    let mut windows = vec![window("weekly", None, used)];
+                    windows.extend(model.map(|used| window("modelWeekly", Some("Fable"), used)));
+                    json!({"credentialId": id, "capturedAt": now - 10, "attemptedAt": now - 10,
+                        "error": null, "windows": windows})
+                };
+                let path = home.join("claude-usage-snapshots.json");
+                fs::write(
+                    &path,
+                    json!({"schemaVersion": 1, "snapshots": [
+                        reading(None, 50.0, Some(100.0), 60),
+                        reading(Some("first"), 20.0, read.then_some(20.0), 22),
+                        reading(Some("working"), 5.0, Some(0.0), 160),
+                    ]})
+                    .to_string(),
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                for id in ["first", "working"] {
+                    let login = home.join(format!("accounts/claude-{id}/.credentials.json"));
+                    fs::write(login, b"{}").unwrap();
+                }
+                false
+            },
+            None,
+        )
+        .await;
+        let answer = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.read",
+            "account_recovery.suggestion.v1",
+            json!({"schemaVersion": 1, "agentId": agent_id, "suggest": true}),
+        )
+        .await;
+        assert_eq!(
+            answer["result"]["suggestion"]["referenceId"], expected,
+            "{answer}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn recovery_skips_a_login_its_provider_reports_signed_out() {
     let (_root, state, runtime, agent_id) =
@@ -3163,7 +3222,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // and its limit is a wait, not a limit nothing continues.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude"] })
     );
     // It stays awake for that (#3928), and rests once nothing continues it.
     use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
@@ -4367,6 +4426,18 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
             .cloned()
             .unwrap_or_default()
     };
+    // The person's own move from the chat goes to the same account.
+    let suggested = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.read",
+        "account_recovery.suggestion.v1",
+        json!({"schemaVersion":1, "agentId":agent, "suggest":true}),
+    )
+    .await;
+    assert_eq!(
+        suggested["result"]["suggestion"],
+        json!(policy.accounts[0].profile)
+    );
     moves.observe_failed_chats(&state, &agents).await;
     assert!(read().await.is_empty(), "no automatic start");
     for id in &agents {
@@ -4553,6 +4624,102 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
         preview("automatic", "app_selected", local).await,
         (chosen, json!({"reason":"planned"}))
     );
+}
+
+/// One press moves the whole group to the account it named, though each agent
+/// that arrives there leaves less room for the next one. A busy one is offered
+/// the same account again.
+#[tokio::test]
+async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
+    let now = now_ms().unwrap() / 1000;
+    for one_busy in [false, true] {
+        let (_root, state, runtime, first) =
+            recovery_pool_fixture(&["home", "studio"], &[], |state, home| {
+                logins_signed_in(state, home);
+                let usage = |id: Option<&str>, used: f64| {
+                    json!({
+                        "credentialId": id, "capturedAt": now-10, "attemptedAt": now-10,
+                        "error": null, "rateLimits": [{"limitId":"codex", "usedPercent":used,
+                            "resetsAt":now+600, "usedPercentWeekly":used.min(40.0),
+                            "weeklyResetsAt":now+22*3600}]
+                    })
+                };
+                fs::write(
+                    home.join("codex-usage-snapshots.json"),
+                    json!({"schemaVersion":1, "snapshots":[
+                        usage(None, 100.0), usage(Some("home"), 30.0), usage(Some("studio"), 32.0)
+                    ]})
+                    .to_string(),
+                )
+                .unwrap();
+                false
+            })
+            .await;
+        let mut agents = vec![first];
+        for id in ["second", "third"] {
+            let agent = AgentIdV1::new(id).unwrap();
+            let provider_id = ProviderIdV1::new("codex").unwrap();
+            state
+                .store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent.clone(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: provider_id.clone(),
+                    display_name: id.into(),
+                    created_at_ms: 2,
+                    updated_at_ms: 2,
+                })
+                .await
+                .unwrap();
+            let (_, binding) = initialize_structured_source_as(
+                &state,
+                agent.clone(),
+                provider_id,
+                Some(id),
+                None,
+                AgentExecutionProfileV1::ProviderDefault,
+                &format!("{id}-conversation"),
+            )
+            .await;
+            runtime
+                .registry
+                .register(binding.clone(), runtime.commands.clone())
+                .unwrap();
+            fail_chat(&state, binding, None, now_ms().unwrap()).await;
+            agents.push(agent);
+        }
+        let moves = &state.limit_moves;
+        for agent in &agents {
+            moves.remember(agent, &AgentExecutionProfileV1::ProviderDefault);
+        }
+        moves.observe_failed_chats(&state, &agents).await;
+        let offers = moves.list(&state, now_ms().unwrap()).await;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0]["limit"]["count"], 3);
+        assert_eq!(offers[0]["target"], "Shared account home");
+        let busy = if one_busy {
+            Some(state.agent_operations.acquire(&agents[2]).await)
+        } else {
+            None
+        };
+        let press = json!({"schemaVersion":1, "limitMove":offers[0]["id"]});
+        let result = moves.apply(&state, &press).await.unwrap();
+        let moved = if one_busy { 2 } else { 3 };
+        assert_eq!(result["moved"], moved, "{result}");
+        for agent in &agents[..moved] {
+            assert_eq!(selected_reference(&state, agent).await, "home");
+        }
+        if one_busy {
+            drop(busy);
+            let again = moves.list(&state, now_ms().unwrap()).await;
+            assert_eq!(again[0]["id"], result["retryOfferId"]);
+            assert_eq!(again[0]["target"], "Shared account home");
+            let press = json!({"schemaVersion":1, "limitMove":again[0]["id"]});
+            let result = moves.apply(&state, &press).await.unwrap();
+            assert_eq!(result["moved"], 1, "{result}");
+            assert_eq!(selected_reference(&state, &agents[2]).await, "home");
+        }
+    }
 }
 
 /// A group that names the default login doesn't say whose login that is. While

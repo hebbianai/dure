@@ -1,9 +1,12 @@
 /** Shared account selection for automatic and explicit usage-limit handoffs.
- * Prefer fresh available readings, then try unobserved configured accounts.
+ * The backend's own choice comes first. Without one (an older backend, or
+ * accounts it may not choose among) prefer fresh available readings, then try
+ * unobserved configured accounts.
  * Missing telemetry is not a provider failure; actual reported limits exclude
  * the account while that observation remains fresh. */
 
 import { USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
+import type { ObservedModelGroups } from "@/lib/usage/registeredLoginUsage";
 
 export interface AccountUsageObservation {
 	readonly credentialId: string;
@@ -20,8 +23,9 @@ export interface AccountUsageObservation {
 	readonly full?: { readonly model?: string; readonly resetsAtMs: number };
 	/** The models the account reports a window of their own for. */
 	readonly modelWindows?: readonly string[];
-	/** The groups of models the account's quotas are for (#1925). */
-	readonly quotaGroups?: readonly string[];
+	/** The groups of models the account's limits cover, where it has no limit
+	 * over every model. */
+	readonly groups?: ObservedModelGroups;
 }
 
 export interface UsageLimitHandoffInput {
@@ -29,6 +33,8 @@ export interface UsageLimitHandoffInput {
 	readonly pool: readonly { readonly id: string; readonly name: string }[];
 	readonly observations: readonly AccountUsageObservation[];
 	readonly nowSec: number;
+	/** The account the backend takes first, by the order every automatic choice has. */
+	readonly suggestedCredentialId?: string;
 	/** How old an observation may be and still count as fresh. */
 	readonly freshWithinSec?: number;
 }
@@ -141,11 +147,13 @@ export function decideUsageLimitHandoff(
 		);
 	}
 	// Fresh available readings rank first; unknown usage and ties use pool order.
-	const target = available.reduce((best, candidate) =>
-		(candidate.usedPercent ?? Infinity) < (best.usedPercent ?? Infinity)
-			? candidate
-			: best,
-	);
+	const target =
+		available.find(({ account }) => account.id === input.suggestedCredentialId) ??
+		available.reduce((best, candidate) =>
+			(candidate.usedPercent ?? Infinity) < (best.usedPercent ?? Infinity)
+				? candidate
+				: best,
+		);
 	return {
 		kind: "handoff",
 		targetCredentialId: target.account.id,

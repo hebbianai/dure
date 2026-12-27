@@ -1,6 +1,8 @@
 import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
+	parseRecoveryFaults,
+	parseRecoveryFaultsOver,
 	parseRecoveryHeld,
 	parseRecoveryLimitsReached,
 	parseRecoveryMoves,
@@ -11,6 +13,7 @@ import {
 	parseRecoveryWaits,
 	parseSignedOutSwitches,
 	type RecoveryAccount,
+	type RecoveryFault,
 	type RecoveryGroup,
 	type RecoveryPin,
 	type RecoveryPolicy,
@@ -26,7 +29,7 @@ import {
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNotices";
-import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
+import { asRecord, nonEmptyString, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -299,13 +302,18 @@ export function createAccountRecoveryClient(
 			const limitsReached = parseRecoveryLimitsReached(
 				response.result.limitsReached,
 			);
+			const faults = parseRecoveryFaults(response.result.faults);
+			const faultsOver = parseRecoveryFaultsOver(response.result.faultsOver);
+			const { faultProviders } = response.result;
 			if (
 				!waits ||
 				!signedOutSwitches ||
 				!held ||
 				pinned === undefined ||
 				kept === undefined ||
-				!limitsReached
+				!limitsReached ||
+				!faults ||
+				!faultsOver
 			)
 				invalid();
 			const offers = response.result.limitMoves;
@@ -325,7 +333,20 @@ export function createAccountRecoveryClient(
 				...(pinned ? { pinned } : {}),
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
+				...(faults.length ? { faults } : {}),
+				...(faultsOver.length ? { faultsOver } : {}),
+				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),
 			};
+		},
+		/** What the person chose for an Agent that waits after a passing fault:
+		 * it goes on now, or stays stopped. False when it no longer waits. */
+		async settleFault({ agentId, attemptId }: Pick<RecoveryFault, "agentId" | "attemptId">, goOn: boolean): Promise<boolean> {
+			const { result } = await request(
+				"agent_recovery.fault.settle",
+				{ schemaVersion: 1, agentId, attemptId, goOn },
+				{ kind: "complete_selected_snapshot" },
+			);
+			return typeof result.settled === "boolean" ? result.settled : invalid();
 		},
 		async move(offer: LimitMove): Promise<LimitMoveOutcome> {
 			const { result } = await request("agent_runtime.transition",
@@ -354,6 +375,19 @@ export function createAccountRecoveryClient(
 			// A reason a newer backend adds reads as a plain wait, as in the
 			// waits list, so it never costs the moves beside it.
 			return { held: isRecoveryHold(held) ? held : null, moves };
+		},
+		/** The account a move of the Agent at its limit takes first, by the
+		 * order every automatic choice has. Null where the backend may not
+		 * choose; a backend that predates it fails with its capability. */
+		async suggestion(agentId: string): Promise<RecoveryProfile | null> {
+			const { result } = await request(
+				"agent_recovery.read",
+				{ schemaVersion: 1, agentId, suggest: true },
+				{ kind: "complete_selected_snapshot" },
+			);
+			return result.suggestion === null
+				? null
+				: (parseRecoveryProfile(result.suggestion) ?? invalid());
 		},
 		/** Whether a person kept the Agent on its account. A backend without
 		 * pins fails with `RECOVERY_BOUNDARY_CAPABILITY`. */

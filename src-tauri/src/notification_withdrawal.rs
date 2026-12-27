@@ -4,16 +4,19 @@
 //!
 //! The system names each notification it shows, and that name is remembered
 //! here by the exact event id the renderer gave: the request identifier
-//! bundled Dure gives macOS's notification center, or the id a freedesktop
-//! notification server answers on Linux. Unbundled macOS builds send through
+//! bundled Dure gives macOS's notification center, the id a freedesktop
+//! notification server answers on Linux, or the tag Dure gives a toast on
+//! Windows. Unbundled macOS builds send through
 //! the installed app's bridge, which keeps no such name, so there a
 //! withdrawal answers that it is unsupported and changes nothing. The event
 //! id stays claimed either way: a withdrawn message never alerts again.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use crate::freedesktop_notifications as system;
 #[cfg(target_os = "macos")]
 use crate::macos_notification_center as system;
+#[cfg(windows)]
+use crate::windows_notifications as system;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
@@ -135,7 +138,7 @@ pub(crate) fn remember_delivered(event_id: &str, identifier: Delivered) -> bool 
 
 /// Whether this event's notification may go, for a sender that learns its
 /// name only once it is shown: false when it was asked back already.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 pub(crate) fn may_deliver(event_id: &str) -> bool {
     delivered()
         .lock()
@@ -145,7 +148,7 @@ pub(crate) fn may_deliver(event_id: &str) -> bool {
 
 /// Whether a notification noted before it went is still remembered: false
 /// when a withdrawal took it meanwhile, while the system was adding it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) fn still_delivered(event_id: &str, identifier: &Delivered) -> bool {
     delivered()
         .lock()
