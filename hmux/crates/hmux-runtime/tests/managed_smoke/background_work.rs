@@ -115,7 +115,11 @@ fn an_older_host_receives_background_work_as_the_working_report() {
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 120".into()],
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "stty -echo; sleep 120".into(),
+        ],
         24,
         80,
     )
