@@ -1441,6 +1441,16 @@ async fn apply_provider_event_on(
     Ok(receipt)
 }
 
+/// Whether the conversation holds an unconfirmed error row for `?4` written
+/// after its own message row at `?3` (#4301). Bounded by the primary key
+/// `(interaction_session_id, timeline_epoch, sequence)` so it never walks
+/// earlier history of the conversation.
+pub(crate) const HAD_UNCONFIRMED_ROW_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_timeline_rows \
+    WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+      AND sequence > ?3 AND client_message_id = ?4 \
+      AND body_type = 'error' AND json_extract(body_json, '$.code') = ?5)";
+
 /// Settles a non-accepted turn effect on the current runtime when the
 /// provider's own event stream proves it accepted `client_message_id` (#4301):
 /// marks the effect accepted with the host's receipt, drops any leftover
@@ -1484,6 +1494,11 @@ async fn accept_input_on(
     .await
     .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
     crate::agent_sent_inputs::drop_on(connection, &effect.intent).await?;
+    // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
+    // fallback copy, so skip both lookups on the live push-before-reply path.
+    if effect.state == AgentTurnEffectStateV1::Prepared {
+        return Ok(true);
+    }
     let took_back = crate::agent_queued_steer::take_back_fallback_on(
         connection,
         session,
@@ -1491,19 +1506,15 @@ async fn accept_input_on(
         accepted_at_ms,
     )
     .await?;
-    let had_unconfirmed_row: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-           AND client_message_id = ?3 AND body_type = 'error' \
-           AND json_extract(body_json, '$.code') = ?4)",
-    )
-    .bind(session.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .bind(client_message_id.as_str())
-    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_unconfirmed_error_row", error))?;
+    let had_unconfirmed_row: bool = sqlx::query_scalar(HAD_UNCONFIRMED_ROW_SQL)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(effect.timeline_cursor.sequence)
+        .bind(client_message_id.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unconfirmed_error_row", error))?;
     if had_unconfirmed_row || took_back {
         append_item_on(
             connection,

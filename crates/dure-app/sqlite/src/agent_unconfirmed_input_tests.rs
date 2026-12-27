@@ -1337,6 +1337,28 @@ async fn accept_input_settles_unconfirmed_drain_and_hides_line() {
         .await
         .unwrap();
     assert!(!already.timeline_changed);
+
+    // Bounded primary-key range scan for HAD_UNCONFIRMED_ROW_SQL (#4301).
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::agent_timeline::HAD_UNCONFIRMED_ROW_SQL
+    )))
+    .bind(session.as_str())
+    .bind(interaction_binding().timeline_epoch.as_str())
+    .bind(1_i64)
+    .bind(input.client_message_id.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert!(
+        details.iter().any(|line| {
+            line.contains("SEARCH agent_timeline_rows USING")
+                && line.contains("interaction_session_id=? AND timeline_epoch=? AND sequence>?")
+        }),
+        "{details:?}"
+    );
 }
 
 #[tokio::test]
