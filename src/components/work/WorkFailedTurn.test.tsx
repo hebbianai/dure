@@ -809,7 +809,10 @@ it("says so where the model changed and the agent wasn't told, on the card or on
 	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon", reason: noticeText(notice, undefined) });
 	calls.tell.mockResolvedValue({ taken: false, notice });
 	groupLimit(2);
-	failed("usage_limit", {}, groupedChat, true, 14_006);
+	// A stop of its own: the fixture's was already told to go on.
+	const { page } = chatComposerSessionFixture("claude");
+	const latestFailure = { itemId: "failed-untold", createdAtMs: 14_006, reason: "usage_limit" as const, userInput: "Review the login" };
+	failed("usage_limit", { page: page && { ...page, latestFailure } }, groupedChat, true);
 	await screen.findByRole("button", { name: withNeon });
 	await press(withNeon);
 	expect(await screen.findByText(untold)).toBeTruthy();
@@ -829,7 +832,7 @@ it("says so where the model changed and the agent wasn't told, on the card or on
 it("keeps the group that stopped the turn, and reads which others have room while the card stands (#4621)", async () => {
 	groupLimit(100);
 	const failure = { itemId: "failed-room", createdAtMs: 14_009, reason: "usage_limit" as const };
-	const account = (reading?: unknown) => ({ id: "acc-team", name: "Team", reading }) as never;
+	const account = (reading?: unknown) => ({ id: "acc-team", name: "Team", dir: "/accounts/antigravity-team", reading }) as never;
 	const { result, rerender } = renderHook(
 		({ pool, model }: { pool: never[]; model: string }) =>
 			useFailureLimit({ provider: "antigravity", currentCredentialId: "acc-team", model, pool, failure }),
