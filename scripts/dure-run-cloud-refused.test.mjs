@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
-import { CHOOSE_PLACE } from "../cli/lib/contracts/start-place.mjs";
+import { CHOOSE_PLACE, hereKey } from "../cli/lib/contracts/start-place.mjs";
 import { CHILD_RESULT_POLICY_CAPABILITY } from "../cli/lib/run-child-results.mjs";
 import { startWhereTaken } from "../cli/lib/run-cloud-refused.mjs";
 import { chooseRunPlace, placeLine } from "../cli/lib/run-place.mjs";
@@ -133,6 +133,13 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
       { results: [failed("cloud_sign_in"), ok], flags: ["--account", "work", "--runtime", "chat"] });
     expect(starts[1]).toMatchObject({ appSelected: false, runtime: "chat" });
     expect(line(starts[1])).toContain("Codex Cloud isn't set up for this project yet.\nCodex Cloud couldn't start this task: Codex needs a ChatGPT sign-in");
+  });
+
+  it("makes one key from a key, and a UUID from a UUID", () => {
+    expect(hereKey("key-1")).toBe("key-1-here");
+    expect(hereKey("press-1")).toBe("press-1-here");
+    expect(hereKey("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed")).toBe("9b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
+    expect(hereKey("f47ac10b-58cc-4372-a567-0e02b2c3d479")).toBe("747ac10b-58cc-4372-a567-0e02b2c3d479");
   });
 
   it("leaves a key that has no room for a second one alone", async () => {

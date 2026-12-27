@@ -16,6 +16,11 @@ export function refusedStart(destination) {
     typeof refused.operationId === "string" ? refused : undefined;
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /** The key of the start that goes on here instead: always the same one, so a
- * repeated start finds that agent and makes no other. */
-export const hereKey = (idempotencyKey) => `${idempotencyKey}-here`;
+ * repeated start finds that agent and makes no other. One from a UUID stays a
+ * UUID, since `made_by_new` (agent_start.rs) knows a person's start by that. */
+export const hereKey = (idempotencyKey) => UUID.test(idempotencyKey)
+  ? ((parseInt(idempotencyKey[0], 16) + 8) % 16).toString(16) + idempotencyKey.slice(1)
+  : `${idempotencyKey}-here`;
