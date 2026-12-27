@@ -2387,6 +2387,47 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
     );
 }
 
+/// A notice the new session's Host held and let go was never given, so it is
+/// left in the inbox too. One that was typed is not repeated, and one nobody
+/// can say of is not either: the pane says that it may have been missed.
+#[tokio::test]
+async fn a_held_notice_the_new_session_never_got_is_left_in_its_inbox() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::{AgentExited, PersonPrompt, WriteFailed};
+
+    for (answer, inbox, missed) in [
+        (FirstPrompt::LetGo(PersonPrompt), true, None),
+        (FirstPrompt::LetGo(AgentExited), true, None),
+        (FirstPrompt::LetGo(WriteFailed), true, None),
+        (FirstPrompt::Written, false, None),
+        (FirstPrompt::NotSaid, false, None),
+        (FirstPrompt::Unknown, false, Some("uncertain")),
+    ] {
+        let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new([
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            DeliveryOutcome::Succeed,
+        ]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_runtime_inspection(&mut state, only_scheduled(), false);
+        prepare_exact_session_run(&state).await;
+        let admitted = restart_over_schedules(&mut state).await;
+        assert!(schedule_notice(&state, &admitted).await.is_null());
+        assert_eq!(deliverer.requests().len(), 1);
+
+        assert_eq!(settle_all(&state, answer).await, 1);
+        let sent = deliverer.requests();
+        assert_eq!(sent.len(), 1 + usize::from(inbox), "{answer:?}");
+        assert_eq!(
+            sent.last().unwrap().session.session_id,
+            launcher.requests()[0].session_id
+        );
+        let notice = schedule_notice(&state, &admitted).await;
+        assert_eq!(notice["state"].as_str(), missed, "{answer:?}");
+    }
+}
+
 /// Claude Code brings a restarted conversation's cron jobs back and drops
 /// the wakeup it had set (2.1.353). The new session is told that the job
 /// carried over, once, and handed the call that sets the wakeup again, with

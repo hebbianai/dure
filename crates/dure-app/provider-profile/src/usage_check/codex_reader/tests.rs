@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 use crate::usage_check::collector::apply_check as apply_probe_result;
 
@@ -8,6 +9,7 @@ type CodexUsageSnapshot = crate::usage_check::AccountUsageSnapshot<CodexUsageRea
 /// answers the initialize, then runs `answers`, a shell script that reads
 /// each further request with `read_request`. Returns the probe's result
 /// and every request the stand-in read.
+#[cfg(unix)]
 async fn probe_with_app_server(
     answers: &str,
 ) -> (
@@ -54,6 +56,7 @@ read_request || exit 67
     (result, requests)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn profile_probe_uses_only_the_app_server_interface() {
     let (limits, requests) = probe_with_app_server(
@@ -78,6 +81,7 @@ async fn profile_probe_uses_only_the_app_server_interface() {
 
 /// App Server answers the limits read with an error, then reads one more
 /// request and answers it with `account`.
+#[cfg(unix)]
 fn failed_read_then_account(account: &str) -> String {
     format!(
         r#"printf '%s\n' '{{"id":2,"error":{{"code":-32603,"message":"failed to fetch codex rate limits"}}}}'
@@ -88,6 +92,7 @@ printf '%s\n' '{account}'"#
 
 /// After a failed limits read the probe asks for the account as a launch
 /// does, without a refresh.
+#[cfg(unix)]
 fn asked_for_the_account(requests: &[serde_json::Value]) -> bool {
     requests.last()
         == Some(&serde_json::json!({
@@ -100,6 +105,7 @@ fn asked_for_the_account(requests: &[serde_json::Value]) -> bool {
 /// Codex keeps a login whose refresh token is spent in auth.json, and
 /// App Server then answers that it has no account (Codex 0.178.0), as a
 /// launch finds it (#2379).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_login_app_server_cannot_use_is_an_expired_login() {
     let (result, requests) = probe_with_app_server(&failed_read_then_account(
@@ -113,6 +119,7 @@ async fn a_login_app_server_cannot_use_is_an_expired_login() {
 /// A refresh that failed for a passing reason leaves the account read an
 /// error, and a signed-in account read says the limits read failed for
 /// another reason: neither is a sign-out.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_read_of_a_usable_or_unknown_login_stays_unavailable() {
     for account in [
@@ -143,6 +150,7 @@ fn sweeps_only_abandoned_marketplace_upgrade_copies() {
     let outside = directory.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("keep"), b"").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, staging.join("marketplace-upgrade-link")).unwrap();
 
     // A copy that may still be in use stays.
@@ -160,6 +168,7 @@ fn sweeps_only_abandoned_marketplace_upgrade_copies() {
     assert!(outside.join("keep").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn staging_sweep_does_not_follow_a_linked_staging_directory() {
     let directory = tempfile::tempdir().unwrap();
@@ -367,6 +376,8 @@ fn profile_probe_filters_ambient_provider_credentials() {
     ] {
         assert!(is_ambient_provider_auth_environment(key));
     }
+    #[cfg(windows)]
+    assert!(is_ambient_provider_auth_environment("OpenAI_Api_Key"));
     assert!(!is_ambient_provider_auth_environment("HOME"));
     assert!(!is_ambient_provider_auth_environment("PATH"));
 }
@@ -418,6 +429,7 @@ async fn a_real_codex_app_server_answers_a_profile_with_no_login() {
 /// the shape that is set aside, and the next read sets it aside; read as the
 /// reader reads now, the folder keeps its link and starts (#3866). Run it as
 /// the test above, with network.
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs a real codex: set DURE_QA_CODEX_BIN"]
 async fn a_real_codex_read_leaves_an_unstarted_account_able_to_start() {
@@ -476,6 +488,7 @@ async fn a_real_codex_read_leaves_an_unstarted_account_able_to_start() {
 
 /// A stand-in `codex` whose App Server first installs system skills into its
 /// CODEX_HOME, as Codex 0.180.0 does when it starts, then answers a read.
+#[cfg(unix)]
 fn system_skills_codex(directory: &Path) -> LaunchCommand {
     let executable = directory.join("codex");
     let script = r#"#!/bin/sh
@@ -502,6 +515,36 @@ fn unstarted_account(home: &Path) -> PathBuf {
     folder
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn only_the_default_login_reaches_the_probe_on_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let default = home.join(".codex");
+    std::fs::create_dir(&default).unwrap();
+    std::fs::write(default.join("auth.json"), b"{}").unwrap();
+    let missing = LaunchCommand {
+        executable: home.join("missing.exe"),
+        environment: Default::default(),
+    };
+    assert_eq!(
+        read_profile(&missing, "1.2.3", home, &default, false, &default)
+            .await
+            .unwrap_err(),
+        "codex_usage_probe_spawn_failed"
+    );
+    assert!(!home.join(".dure").exists());
+    let account = unstarted_account(home);
+    assert_eq!(
+        read_profile(&missing, "1.2.3", home, &default, true, &account)
+            .await
+            .unwrap_err(),
+        UNAVAILABLE
+    );
+    assert_eq!(std::fs::read_dir(account).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_read_leaves_an_unstarted_account_able_to_start() {
     let directory = tempfile::tempdir().unwrap();
@@ -527,6 +570,7 @@ async fn a_read_leaves_an_unstarted_account_able_to_start() {
     crate::check_provider_profile_links("codex", &home, &folder).unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_whose_links_cannot_be_made_is_not_started_in() {
     let directory = tempfile::tempdir().unwrap();
@@ -549,6 +593,12 @@ async fn a_folder_with_no_login_is_signed_out_and_gets_no_links() {
     let folder = unstarted_account(&home);
     std::fs::remove_file(folder.join("auth.json")).unwrap();
     std::fs::create_dir_all(folder.join("sessions/2026")).unwrap();
+    #[cfg(windows)]
+    let command = LaunchCommand {
+        executable: directory.path().join("never-started.exe"),
+        environment: Default::default(),
+    };
+    #[cfg(unix)]
     let command = system_skills_codex(directory.path());
 
     let reading = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
@@ -559,6 +609,7 @@ async fn a_folder_with_no_login_is_signed_out_and_gets_no_links() {
     assert!(!home.join(".codex").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_missing_file_for_a_keyring_login_never_reports_signed_out_or_starts_codex() {
     let directory = tempfile::tempdir().unwrap();
@@ -581,6 +632,7 @@ async fn a_missing_file_for_a_keyring_login_never_reports_signed_out_or_starts_c
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn only_a_folder_in_an_account_root_gets_links() {
     let directory = tempfile::tempdir().unwrap();
@@ -601,6 +653,7 @@ async fn only_a_folder_in_an_account_root_gets_links() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_default_login_is_read_in_codex_home_with_no_links() {
     let directory = tempfile::tempdir().unwrap();
