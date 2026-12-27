@@ -4,7 +4,7 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
-import { rowStopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { rowStopWords, stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -71,7 +71,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error"; stopped?: true } {
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error" | "input"; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
@@ -103,7 +103,8 @@ function useAgentWords(
 	);
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
-	if (now.kind === "stopped") return { words: rowStopWords(now), stopped: true };
+	// A limit waits for the person, as the bar's colour says; red stays with real failures.
+	if (now.kind === "stopped") return { words: rowStopWords(now), stopped: true, mark: stopWords(now).atLimit && "input" };
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
 		// Only a row that stays although its agent is done is known as stopped.

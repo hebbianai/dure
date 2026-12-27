@@ -492,6 +492,10 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("unknown")).toBe(t("agents.chat.lifecycle.turn_failed"));
 		expect(words("limit")).toBe(t("work.conversations.failed.usageLimit"));
 		expect(words("chat")).toBe(t("work.conversations.failed.unavailable"));
+		// A limit waits for the person; red stays with real failures.
+		const tone = (key: string) =>
+			screen.getByText(key).closest("button")?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
+		expect([tone("unknown"), tone("limit"), tone("chat")]).toEqual(["danger", "attention", "danger"]);
 	});
 
 	it("keeps them for an agent this app doesn't run", () => {
