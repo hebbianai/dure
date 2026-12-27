@@ -9,8 +9,8 @@ use dure_app::{
     AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
     AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryPolicyV1,
-    WorkflowPromptDeliveryEvidenceV1,
+    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -507,6 +507,42 @@ async fn first_targets_on<'a>(
     Ok((targets, kept))
 }
 
+/// The account of another provider a Chat Agent goes on with, once it stopped
+/// at a limit and no account of its own provider is open (#2857): the best of
+/// the first provider with one open. `None` where its person allowed none.
+async fn go_on_target_on(
+    connection: &mut SqliteConnection,
+    policy: &ProviderRecoveryPolicyV1,
+    attempt: &AgentRecoveryAttemptV1,
+    source: &RegisteredLogin,
+    rooms: &[ProviderAccountRoomV1],
+    observed_at_ms: i64,
+) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
+    if !matches!(attempt, AgentRecoveryAttemptV1::Conversation(_))
+        || attempt.cause() != Some(AccountRecoveryCauseV1::Limit)
+        || !policy.goes_on_at(attempt.failure_created_at_ms())
+    {
+        return Ok(None);
+    }
+    for accounts in crate::provider_recovery::go_on_accounts_on(connection, policy).await? {
+        let target =
+            crate::provider_recovery_usage::open_accounts_on(connection, &accounts, observed_at_ms)
+                .await?
+                .usable_from(source, attempt.unusable_targets())
+                .with_rooms(rooms)
+                .best_on(
+                    connection,
+                    Some(Run::Agent(attempt.agent_id())),
+                    observed_at_ms,
+                )
+                .await?;
+        if target.is_some() {
+            return Ok(target);
+        }
+    }
+    Ok(None)
+}
+
 /// Whether recovery may pick another account of `provider_id` by itself. The
 /// pool ranks accounts by one usage reading over the whole login, which a
 /// provider that limits each group of its models (agy, #1925) doesn't have,
@@ -816,7 +852,7 @@ async fn prepare_conversation_on(
     else {
         return Ok(None);
     };
-    if !policy.active_at(failure.created_at_ms)
+    if !(policy.active_at(failure.created_at_ms) || policy.goes_on_at(failure.created_at_ms))
         || !source.history_complete
         || active_turn_for_session(connection, &source)
             .await?
@@ -898,6 +934,11 @@ async fn prepare_conversation_on(
         created_at_ms: observed_at_ms,
     };
     let mut record = AgentRecoveryAttemptV1::Conversation(Box::new(record));
+    if record.target().is_none() && kept.is_none() {
+        let target =
+            go_on_target_on(connection, &policy, &record, &login, &[], observed_at_ms).await?;
+        *record.target_mut() = target;
+    }
     if record.target().is_none() {
         settle_without_target_on(connection, &mut record, Some(&policy), None, None).await?;
     }
@@ -1163,7 +1204,14 @@ async fn reselect_on(
     ] {
         for profile in incoming {
             profile.validate()?;
-            if profile.provider_id == provider_id && !kept.contains(profile) {
+            let offered = profile.provider_id == provider_id
+                || policy.as_ref().is_some_and(|policy| {
+                    policy
+                        .go_on_with
+                        .iter()
+                        .any(|account| account.profile.provider_id == profile.provider_id)
+                });
+            if offered && !kept.contains(profile) {
                 kept.push(profile.clone());
             }
         }
@@ -1188,6 +1236,14 @@ async fn reselect_on(
         }
         _ => None,
     };
+    if attempt.target().is_none()
+        && !stays
+        && let Some(policy) = &policy
+    {
+        let target =
+            go_on_target_on(connection, policy, &attempt, &login, rooms, observed_at_ms).await?;
+        *attempt.target_mut() = target;
+    }
     if attempt.target().is_none() {
         settle_without_target_on(
             connection,
@@ -1632,8 +1688,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         Box::pin(async move {
             let rows = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!("SELECT DISTINCT sessions.agent_id FROM agent_interaction_sessions AS sessions \
                 JOIN provider_recovery_policies AS policies ON sessions.provider_id = policies.provider_id \
-                WHERE (json_extract(policies.record_json, '$.enabled') = 1 \
-                OR json_extract(policies.record_json, '$.continueAfterReset') = 1) \
+                WHERE {RECOVERS} OR json_array_length(policies.record_json, '$.goOnWith') > 0 \
                 UNION SELECT agent_id FROM agent_recoveries WHERE {UNFINISHED}")))
                 .fetch_all(&self.pool).await.map_err(|error| map_sqlx("agents_with_recovery", error))?;
             rows.into_iter()

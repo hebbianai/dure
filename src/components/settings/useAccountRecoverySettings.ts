@@ -60,6 +60,7 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 	const [observed, setSnapshot] = useState<RecoverySettingsSnapshot>();
 	const [enabled, setEnabled] = useState(false);
 	const [continueAfterReset, setContinueAfterReset] = useState(false);
+	const [goesOn, setGoesOn] = useState(false);
 	const [selected, setSelected] = useState<string[]>([]);
 	const [savingFor, setSaving] = useState<Record<string, boolean>>({});
 	const [profileError, setProfileError] = useState<string>();
@@ -115,6 +116,7 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 		setSnapshot(next);
 		setEnabled(next?.policy?.enabled ?? false);
 		setContinueAfterReset(next?.policy?.continueAfterReset ?? false);
+		setGoesOn(!!next?.goOnWith?.length);
 		const { choiceOf } = choicesOf(next);
 		setSelected([...new Set(next?.policy?.accounts.map((a) => choiceOf(a.profile.referenceId)) ?? [])]);
 	}, [entry, provider, backendId, loading, failed.has(provider)]);
@@ -187,12 +189,14 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 					accounts: permitted,
 					continueAfterReset,
 					groups: snapshot.policy?.groups,
+					...(!goesOn && snapshot.goOnWith?.length ? { goOnWith: [] } : {}),
 				},
 				snapshot.routeAuthority,
 			);
 			const next = {
 				...snapshot,
 				policy,
+				...(!goesOn && snapshot.goOnWith && { goOnWith: [] }),
 				profiles: [
 					...snapshot.profiles,
 					...permitted
@@ -235,6 +239,9 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 		setEnabled,
 		continueAfterReset,
 		setContinueAfterReset,
+		goOnWith: snapshot?.goOnWith ?? [],
+		goesOn,
+		setGoesOn,
 		selected,
 		setSelected,
 		allowAll,

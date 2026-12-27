@@ -1999,7 +1999,7 @@ where
     /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
-        source: &AgentExecutionProfileV1,
+        (source_provider, source): (&ProviderIdV1, &AgentExecutionProfileV1),
         model: Option<&str>,
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
@@ -2009,10 +2009,17 @@ where
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
+        // An Agent that goes on with another provider comes from none of the
+        // policy's own logins.
+        let same_provider = source_provider == provider_id;
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
             Some(_) => ProviderLoginObservationV1::default(),
+            None if !same_provider => self
+                .observe_profile_login(source_provider, source, observed_at_ms)
+                .await
+                .unwrap_or_default(),
             None => self
                 .observe_login(provider_id, &registered, source, observed_at_ms)
                 .await
@@ -2079,7 +2086,8 @@ where
                     week: login.week(&models, observed_at_ms),
                 });
             }
-            let own = login.account.is_some() && login.account == source_login.account;
+            let own =
+                same_provider && login.account.is_some() && login.account == source_login.account;
             if own {
                 pool.own.push(account.profile.clone());
             }

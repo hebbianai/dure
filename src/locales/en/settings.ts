@@ -54,6 +54,7 @@ export const settingsEnglishTranslations = {
 	"settings.recovery.excluded": "An agent on an account you leave out stays on that account.",
 	"settings.recovery.continueAfterReset": "Continue when the limit resets",
 	"settings.recovery.continueAfterResetDescription": "When no allowed account is available and the provider reported when its limit resets, the server continues the same request once, a few minutes after the reset, even with Dure closed. If the limit still applies, the conversation waits for you.",
+	"settings.recovery.goOnWithDescription": "When every account here has reached its limit, a chat agent moves there and continues, with one line that says so.",
 	"settings.recovery.server": "Server",
 	"settings.recovery.accounts": "Allowed accounts and order",
 	"settings.recovery.runningAgents": "{count} running · {names}",

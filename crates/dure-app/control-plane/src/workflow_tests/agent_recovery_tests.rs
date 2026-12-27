@@ -364,6 +364,7 @@ async fn recovery_pool_fixture_on(
                 accounts: pool,
                 continue_after_reset: reset_at_ms.is_some(),
                 groups: Vec::new(),
+                go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -405,7 +406,7 @@ async fn recovery_pool_fixture_on(
     (root, Arc::new(state), runtime, agent_id)
 }
 
-async fn fail_chat(
+pub(super) async fn fail_chat(
     state: &ServiceState,
     binding: AgentInteractionBindingV1,
     reset_at_ms: Option<i64>,
@@ -2972,6 +2973,7 @@ async fn a_turn_claude_began_after_the_limit(
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -3779,6 +3781,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                             name: "Both companies".into(),
                             accounts: vec!["default".into(), "other".into()],
                         }],
+                        go_on_with: None,
                     },
                     policy.updated_at_ms,
                 )
@@ -4129,6 +4132,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
                         .collect(),
                     continue_after_reset: false,
                     groups: vec![],
+                    go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -4312,6 +4316,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
                 accounts: policy.accounts[..1].to_vec(),
                 continue_after_reset: false,
                 groups: vec![],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -4367,6 +4372,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
                 accounts: policy.accounts[..1].to_vec(),
                 continue_after_reset: false,
                 groups: vec![],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -4751,6 +4757,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
                     name: "Both".into(),
                     accounts: vec!["default".into(), "home".into()],
                 }],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )

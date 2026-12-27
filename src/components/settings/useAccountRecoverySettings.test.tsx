@@ -218,6 +218,29 @@ it("keeps the policy's recovery groups when it saves", async () => {
 	});
 });
 
+it("shows going on with another provider once it is allowed, and takes it back on save", async () => {
+	const goOnWith = [
+		{
+			profile: { schemaVersion: 1 as const, providerId: "claude", referenceId: "home", credentialGeneration: "generation-home" },
+			name: "Home",
+		},
+	];
+	mocks.get.mockImplementation(async (backend, provider) => ({ ...snapshot(backend, provider), goOnWith }));
+	render(<TestRule />);
+	const row = await screen.findByRole("switch", { name: "Go on with Claude Code" });
+	expect(row.getAttribute("aria-checked")).toBe("true");
+	// A save that leaves it alone doesn't name it: the backend keeps it.
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
+	expect(mocks.put.mock.calls[0][0]).not.toHaveProperty("goOnWith");
+	await waitFor(() => expect(row.hasAttribute("data-disabled")).toBe(false));
+	fireEvent.click(row);
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(2));
+	expect(mocks.put.mock.calls[1][0]).toMatchObject({ goOnWith: [] });
+	await waitFor(() => expect(screen.queryByRole("switch", { name: "Go on with Claude Code" })).toBeNull());
+});
+
 it("only offers personal accounts after explicit selection and save on the local server", async () => {
 	const view = renderHook(useAccountRecoverySettings);
 	await waitFor(() => expect(view.result.current.ready).toBe(true));

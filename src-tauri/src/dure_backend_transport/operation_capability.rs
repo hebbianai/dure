@@ -124,6 +124,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
+    // Accounts of other providers an agent goes on with at a limit (#2857);
+    // such a backend has the two below too. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("goOnWith").is_some(),
+        capability: "account_recovery.go_on_with.v1",
+    },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
     BodyCapability {

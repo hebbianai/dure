@@ -1,6 +1,6 @@
 use dure_app::{
-    DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1, ProviderRecoveryPolicyPutV1,
-    ProviderRecoveryPolicyV1, ProviderRecoveryStore,
+    DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryPolicyV1, ProviderRecoveryStore,
 };
 use sqlx::{Row, SqliteConnection};
 
@@ -46,9 +46,68 @@ pub(crate) async fn read_on(
     .transpose()
 }
 
-/// Names `to` where the provider's recovery policy names the account ID
-/// `from`, which was forgotten while its folder stays under `to`: in its
-/// account list and in each group, each naming the folder once. A changed
+/// The accounts a Chat Agent of `policy`'s provider may go on with once none
+/// of its own is open, by provider in the order a person allowed them: the
+/// ones named, then those the other provider's own policy switches between.
+pub(crate) async fn go_on_accounts_on(
+    connection: &mut SqliteConnection,
+    policy: &ProviderRecoveryPolicyV1,
+) -> Result<Vec<Vec<ProviderRecoveryAccountV1>>, DomainStoreErrorV1> {
+    let mut providers: Vec<Vec<ProviderRecoveryAccountV1>> = Vec::new();
+    for named in &policy.go_on_with {
+        let provider_id = &named.profile.provider_id;
+        match providers
+            .iter_mut()
+            .find(|accounts| &accounts[0].profile.provider_id == provider_id)
+        {
+            Some(accounts) => accounts.push(named.clone()),
+            None => providers.push(vec![named.clone()]),
+        }
+    }
+    for accounts in &mut providers {
+        let provider_id = accounts[0].profile.provider_id.clone();
+        let own = read_on(connection, &provider_id).await?;
+        for account in own
+            .filter(|own| own.enabled)
+            .into_iter()
+            .flat_map(|own| own.accounts)
+        {
+            if accounts
+                .iter()
+                .all(|named| named.profile != account.profile)
+            {
+                accounts.push(account);
+            }
+        }
+    }
+    Ok(providers)
+}
+
+/// Names `to` where `accounts` name the provider's account ID `from`, once.
+fn re_point(
+    accounts: &mut Vec<ProviderRecoveryAccountV1>,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+) {
+    let names = |account: &ProviderRecoveryAccountV1, id: &str| {
+        &account.profile.provider_id == provider_id && account.profile.reference_id == id
+    };
+    if accounts.iter().any(|account| names(account, to)) {
+        accounts.retain(|account| !names(account, from));
+    } else {
+        for account in accounts {
+            if names(account, from) {
+                to.clone_into(&mut account.profile.reference_id);
+            }
+        }
+    }
+}
+
+/// Names `to` where a recovery policy names the provider's account ID
+/// `from`, which was forgotten while its folder stays under `to`: in the
+/// provider's own account list and groups, and among the accounts another
+/// provider's Agents may go on with, each naming the folder once. A changed
 /// policy takes the next revision, so a client that read the old one reads
 /// it again before it writes (#3202).
 pub(crate) async fn re_point_account_on(
@@ -57,26 +116,30 @@ pub(crate) async fn re_point_account_on(
     from: &str,
     to: &str,
 ) -> Result<(), DomainStoreErrorV1> {
-    let Some(read) = read_on(connection, provider_id).await? else {
-        return Ok(());
-    };
-    let mut policy = read.clone();
-    if policy
-        .accounts
-        .iter()
-        .any(|account| account.profile.reference_id == to)
-    {
-        policy
-            .accounts
-            .retain(|account| account.profile.reference_id != from);
-    } else {
-        for account in &mut policy.accounts {
-            if account.profile.reference_id == from {
-                to.clone_into(&mut account.profile.reference_id);
-            }
-        }
+    let policies =
+        sqlx::query_scalar::<_, String>("SELECT record_json FROM provider_recovery_policies")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_provider_recovery_policies", error))?;
+    for source in policies {
+        re_point_policy_on(connection, &decode(&source)?, provider_id, from, to).await?;
     }
-    for group in &mut policy.groups {
+    Ok(())
+}
+
+async fn re_point_policy_on(
+    connection: &mut SqliteConnection,
+    read: &ProviderRecoveryPolicyV1,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    let mut policy = read.clone();
+    re_point(&mut policy.accounts, provider_id, from, to);
+    re_point(&mut policy.go_on_with, provider_id, from, to);
+    // A group names accounts of its policy's own provider only.
+    let own = &policy.provider_id == provider_id;
+    for group in policy.groups.iter_mut().filter(|_| own) {
         let mut named = Vec::with_capacity(group.accounts.len());
         for account in group.accounts.drain(..) {
             let account = if account == from {
@@ -90,7 +153,7 @@ pub(crate) async fn re_point_account_on(
         }
         group.accounts = named;
     }
-    if policy == read {
+    if &policy == read {
         return Ok(());
     }
     policy.revision =
@@ -102,7 +165,7 @@ pub(crate) async fn re_point_account_on(
                 reason: "recovery policy revision exhausted".into(),
             })?;
     sqlx::query("UPDATE provider_recovery_policies SET record_json = ?2 WHERE provider_id = ?1")
-        .bind(provider_id.as_str())
+        .bind(policy.provider_id.as_str())
         .bind(encode(&policy)?)
         .execute(&mut *connection)
         .await
@@ -141,12 +204,24 @@ async fn put_on(
             reason: "recovery policy revision changed".into(),
         });
     }
-    // Either switch activates recovery; turning one on while the other stays
-    // on keeps the original activation, so no older failure becomes eligible.
-    let activated_at_ms = (request.enabled || request.continue_after_reset).then(|| {
+    // Either switch activates recovery, and so do the providers an Agent may
+    // go on with; turning one on while another stays on keeps the original
+    // activation, so no older failure becomes eligible. Going on elsewhere
+    // covers Chats alone, so a switch turned on beside it starts anew.
+    let go_on_with = match (&request.go_on_with, &current) {
+        (Some(accounts), _) => accounts.clone(),
+        (None, Some(policy)) => policy.go_on_with.clone(),
+        (None, None) => Vec::new(),
+    };
+    let switches = request.enabled || request.continue_after_reset;
+    let activated_at_ms = (switches || !go_on_with.is_empty()).then(|| {
         current
             .as_ref()
-            .filter(|policy| policy.enabled || policy.continue_after_reset)
+            .filter(|policy| {
+                policy.enabled
+                    || policy.continue_after_reset
+                    || (!switches && !policy.go_on_with.is_empty())
+            })
             .and_then(|policy| policy.activated_at_ms)
             .unwrap_or(observed_at_ms)
     });
@@ -164,6 +239,7 @@ async fn put_on(
         accounts: request.accounts.clone(),
         continue_after_reset: request.continue_after_reset,
         groups: request.groups.clone(),
+        go_on_with,
         activated_at_ms,
         updated_at_ms: observed_at_ms,
     };
@@ -189,6 +265,21 @@ async fn put_on(
     .await
     .map_err(|error| map_sqlx("write_provider_recovery_mutation", error))?;
     Ok(record)
+}
+
+impl SqliteDomainStore {
+    /// See `go_on_accounts_on`.
+    pub async fn go_on_accounts(
+        &self,
+        policy: &ProviderRecoveryPolicyV1,
+    ) -> Result<Vec<Vec<ProviderRecoveryAccountV1>>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_go_on_accounts", error))?;
+        go_on_accounts_on(&mut connection, policy).await
+    }
 }
 
 impl ProviderRecoveryStore for SqliteDomainStore {

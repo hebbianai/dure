@@ -209,6 +209,7 @@ pub fn child_results_notice(parts: &[&ChildResultNoticeV1]) -> Option<(AgentNoti
         sender: None,
         stopped_by: None,
         provider: None,
+        from_provider: None,
         summary: None,
     };
     Some((notice, notice_text(&entries)))

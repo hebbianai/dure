@@ -62,9 +62,11 @@ pub(crate) use session_settings::{api_error, limit_message};
 pub(super) mod source_background_work;
 mod successor_prompt;
 pub(crate) use provider_handover::newest_step;
+pub(crate) use provider_move::takes_agent;
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
+pub(crate) use successor_prompt::tell_moved_target;
 pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
 use admission::validate_replay;

@@ -156,11 +156,17 @@ pub(crate) async fn invoke(
             {
                 return Err("provider_recovery_request_invalid".into());
             }
-            let policy = state
+            let mut policy = state
                 .store
                 .provider_recovery_policy(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // Beside the policy, whose shape older clients check: they read
+            // it as before.
+            let go_on_with = policy
+                .as_mut()
+                .map(|policy| std::mem::take(&mut policy.go_on_with))
+                .unwrap_or_default();
             let profiles = state
                 .store
                 .provider_credential_profiles(&request.provider_id)
@@ -225,6 +231,7 @@ pub(crate) async fn invoke(
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
+                "goOnWith": go_on_with,
                 "profiles": profiles,
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
@@ -256,7 +263,7 @@ pub(crate) async fn invoke(
         "provider_recovery.put" => {
             let request: ProviderRecoveryPolicyPutV1 = serde_json::from_value(body.clone())
                 .map_err(|_| "provider_recovery_request_invalid")?;
-            let policy = state
+            let mut policy = state
                 .store
                 .put_provider_recovery_policy(
                     &request,
@@ -265,7 +272,8 @@ pub(crate) async fn invoke(
                 .await
                 .map_err(store_error)?;
             state.goal_wakeup.notify_one();
-            Ok(json!({ "schemaVersion": 1, "policy": policy }))
+            let go_on_with = std::mem::take(&mut policy.go_on_with);
+            Ok(json!({ "schemaVersion": 1, "policy": policy, "goOnWith": go_on_with }))
         }
         "provider_recovery.observe_usage" => {
             let request: Observe = serde_json::from_value(body.clone())

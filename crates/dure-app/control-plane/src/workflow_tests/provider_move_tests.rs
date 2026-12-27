@@ -17,9 +17,11 @@ use crate::structured_provider_runtime::{
 use agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1;
 use dure_app::{
     AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentQueuedTurnStore as _,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineMessageRoleV1,
-    AgentTimelineMutationV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
+    AgentRecoveryStopV1, AgentRecoveryStore as _, AgentRuntimeReplacementAuthorityV1,
+    AgentRuntimeReplacementV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentTimelineItemIdV1, AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
+    ProviderCredentialProfileV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
 };
 use std::path::Path;
 
@@ -445,6 +447,7 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     assert_eq!(
         waiting.notice,
         Some(dure_app::AgentNoticeV1::provider_move(
+            dure_app::ProviderIdV1::new("claude").unwrap(),
             dure_app::ProviderIdV1::new("codex").unwrap(),
             None,
         ))
@@ -590,4 +593,160 @@ async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
             .unwrap(),
         Some(published)
     );
+}
+
+/// The person let Claude's Chats go on with the Codex login at a limit, and
+/// the agent's turn stopped at one.
+async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture) {
+    let state = &fixture.state;
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation,
+    } = fixture.codex_login.clone()
+    else {
+        unreachable!("a registered login")
+    };
+    let failed_at_ms = now_ms().unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                expected_revision: 0,
+                idempotency_key: "go-on-with-codex".into(),
+                enabled: false,
+                accounts: Vec::new(),
+                continue_after_reset: false,
+                groups: Vec::new(),
+                go_on_with: Some(vec![ProviderRecoveryAccountV1 {
+                    profile: ProviderCredentialProfileV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("codex").unwrap(),
+                        reference_id,
+                        credential_generation: credential_generation.unwrap(),
+                    },
+                    name: "Codex".into(),
+                }]),
+            },
+            failed_at_ms - 1,
+        )
+        .await
+        .unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    super::agent_recovery_tests::fail_chat(state, binding, None, failed_at_ms).await;
+}
+
+/// A full limit never makes an agent wait where its person let it go on
+/// elsewhere (#2857): it moves once, is handed its work once, and the person
+/// sees the same one line as after their own move. The failed input isn't
+/// sent again, since the handover goes on with it, also when the backend
+/// ended before the handover was given.
+#[tokio::test]
+async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    stopped_at_a_limit_with_codex_allowed(&fixture).await;
+    let state = Arc::new(fixture.state);
+    let advanced = crate::agent_recovery::advance(&state, &agent()).await;
+    let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
+    assert_eq!(
+        advanced,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Released),
+        "{attempts:?}"
+    );
+    assert_eq!(selected_provider(&state).await, "codex");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0].stopped(),
+        Some(&AgentRecoveryStopV1::Superseded)
+    );
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..2 {
+        let queued = state
+            .store
+            .read_queued_agent_turns(&binding.interaction_session_id, 0)
+            .await
+            .unwrap();
+        assert_eq!(queued.inputs.len(), 1);
+        assert_eq!(
+            queued.inputs[0].notice,
+            Some(dure_app::AgentNoticeV1::provider_move(
+                ProviderIdV1::new("claude").unwrap(),
+                ProviderIdV1::new("codex").unwrap(),
+                Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+            ))
+        );
+        let handover = &queued.inputs[0].preview;
+        assert!(
+            handover.contains(
+                "its Claude Code accounts reached their limits, so Dure moved it to Codex"
+            ),
+            "{handover}"
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.codex.opens.lock().unwrap().len(), 1);
+        // Nothing is left to do for the same limit.
+        crate::agent_recovery::advance(&state, &agent())
+            .await
+            .unwrap();
+    }
+    let moves = crate::agent_recovery::agent_recovery_moves(&state, &agent())
+        .await
+        .unwrap();
+    assert_eq!(moves.len(), 1);
+}
+
+/// What a person allowed is a provider, not a company's work: the move
+/// Dure makes keeps the organization rule, and a refused one stops nothing.
+#[tokio::test]
+async fn at_a_limit_a_company_agent_stays_where_another_login_is_not_the_companys() {
+    for codex in [personal("user-codex"), company("org-other"), None] {
+        let mut fixture = fixture(company("org-acme"), codex).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        stopped_at_a_limit_with_codex_allowed(&fixture).await;
+        let state = Arc::new(fixture.state);
+        crate::agent_recovery::advance(&state, &agent())
+            .await
+            .unwrap();
+        assert_eq!(selected_provider(&state).await, "claude");
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
+        assert!(fixture.codex.opens.lock().unwrap().is_empty());
+    }
+}
+
+/// No Chat that takes a moved agent has Plan, and only the person picks a
+/// wider mode.
+#[tokio::test]
+async fn an_agent_in_plan_is_not_moved_by_itself() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let mut selection = fixture
+        .state
+        .store
+        .agent_runtime_selection(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let takes = |selection: &AgentRuntimeSelectionV1| {
+        agent_runtime_transition_apply::takes_agent(
+            &fixture.state,
+            selection,
+            &codex,
+            &fixture.codex_login,
+        )
+    };
+    assert!(takes(&selection));
+    selection.permission_mode = ProviderPermissionModeV1::Plan;
+    assert!(!takes(&selection));
 }

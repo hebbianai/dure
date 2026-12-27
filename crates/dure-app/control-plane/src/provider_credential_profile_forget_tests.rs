@@ -437,13 +437,17 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
             .collect(),
         continue_after_reset: false,
         groups: Vec::new(),
+        go_on_with: Vec::new(),
         activated_at_ms: Some(1),
         updated_at_ms: 1,
     };
     let observe = async || {
         registry
             .observe_recovery_pool(
-                &AgentExecutionProfileV1::ProviderDefault,
+                (
+                    &policy.provider_id,
+                    &AgentExecutionProfileV1::ProviderDefault,
+                ),
                 None,
                 None,
                 &policy,

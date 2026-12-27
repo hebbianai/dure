@@ -12,6 +12,7 @@ const PROVIDER_MOVE = {
 	revision: "account-move",
 	stoppedBy: "usage_limit",
 	provider: "codex",
+	fromProvider: "claude",
 	summary: "Moved to Codex after a usage limit. The agent continues.",
 } as const;
 
@@ -114,6 +115,15 @@ describe("Dure's notice in a v10 read", () => {
 
 	it("reads a move to another provider with the provider, and one it doesn't know by its summary", () => {
 		expect(parseAgentNoticeV1(PROVIDER_MOVE)).toEqual({
+			kind: "account_move",
+			revision: "account-move",
+			stoppedBy: "usage_limit",
+			provider: "codex",
+			fromProvider: "claude",
+		});
+		// One an earlier Dure stored doesn't name the provider it left.
+		const { fromProvider: _, ...earlier } = PROVIDER_MOVE;
+		expect(parseAgentNoticeV1(earlier)).toEqual({
 			kind: "account_move",
 			revision: "account-move",
 			stoppedBy: "usage_limit",

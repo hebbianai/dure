@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	ChatGoOnByItself,
+	ChatLoginContext,
+} from "@/components/agents/chat/ChatGoOnByItself";
+import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
+import type {
+	AgentAccountMoveNoticeV1,
+	AgentInteractionBindingV1,
+} from "@/lib/agents/chat/agentConversationTypes";
+import { t } from "@/lib/i18n";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+
+const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: () => ({ get: mocks.get, put: mocks.put }),
+}));
+
+const codex: RecoveryAccount = {
+	profile: {
+		schemaVersion: 1,
+		providerId: "codex",
+		referenceId: "codex-work",
+		credentialGeneration: "generation-1",
+	},
+	name: "codex-work",
+};
+const moved: AgentAccountMoveNoticeV1 = {
+	kind: "account_move",
+	stoppedBy: "usage_limit",
+	provider: "codex",
+	fromProvider: "claude",
+	revision: "account-move",
+};
+const policy = {
+	schemaVersion: 1,
+	providerId: "claude",
+	revision: 4,
+	enabled: true,
+	accounts: [],
+	continueAfterReset: true,
+	groups: [{ name: "Both jobs", accounts: ["work", "default"] }],
+	activatedAtMs: 1,
+	updatedAtMs: 1,
+};
+const allow = () => t("agents.chat.notice.byItself.allow");
+
+/** Each test reads its own backend: a window keeps what it read of one. */
+let backend = 0;
+function show(notice = moved, binding: Partial<AgentInteractionBindingV1> = {}) {
+	return render(
+		<ChatLoginContext.Provider
+			value={{
+				backendProfileId: `backend-${backend}`,
+				binding: {
+					providerId: "codex",
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "codex-work",
+						credential_generation: "generation-1",
+					},
+					...binding,
+				} as AgentInteractionBindingV1,
+			}}
+		>
+			<ChatGoOnByItself notice={notice} />
+		</ChatLoginContext.Provider>,
+	);
+}
+function backendSays(goOnWith: RecoveryAccount[] | null) {
+	mocks.get.mockImplementation(async (providerId: string) => ({
+		providerId,
+		policy,
+		profiles: [],
+		agentRan: null,
+		ownConversations: null,
+		logins: null,
+		goOnWith,
+		routeAuthority: testDureBackendRouteAuthority(`backend-${backend}`, "generation-1"),
+	}));
+}
+beforeEach(() => {
+	backend += 1;
+	vi.clearAllMocks();
+	mocks.put.mockResolvedValue({ ...policy, revision: 5 });
+});
+afterEach(cleanup);
+
+it("allows the next move in one press, beside the recovery settings as they are", async () => {
+	backendSays([]);
+	show();
+	fireEvent.click(await screen.findByRole("button", { name: allow() }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.on"))).toBeTruthy();
+	expect(mocks.put).toHaveBeenCalledOnce();
+	expect(mocks.put.mock.calls[0]?.[0]).toMatchObject({
+		providerId: "claude",
+		expectedRevision: 4,
+		enabled: true,
+		continueAfterReset: true,
+		groups: policy.groups,
+		goOnWith: [codex],
+	});
+});
+
+it("says when it couldn't, and can be pressed again", async () => {
+	backendSays([]);
+	mocks.put.mockRejectedValueOnce(new Error("provider_recovery_conflict"));
+	show();
+	fireEvent.click(await screen.findByRole("button", { name: allow() }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.failed"))).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: allow() }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.on"))).toBeTruthy();
+});
+
+it("offers nothing that is allowed already, or that this backend can't do", async () => {
+	for (const said of [[codex], null]) {
+		backend += 1;
+		backendSays(said);
+		const view = show();
+		await vi.waitFor(() => expect(mocks.get).toHaveBeenCalled());
+		await Promise.resolve();
+		expect(view.container.textContent).toBe("");
+		view.unmount();
+		mocks.get.mockClear();
+	}
+});
+
+it("asks no backend for a move it can't make by itself", () => {
+	backendSays([]);
+	const { fromProvider: _, ...earlier } = moved;
+	const { stoppedBy: __, ...unlimited } = moved;
+	for (const view of [
+		show(earlier),
+		show(unlimited),
+		show(moved, { providerId: "claude" }),
+		show(moved, { executionProfile: { kind: "provider_default" } }),
+	])
+		expect(view.container.textContent).toBe("");
+	expect(mocks.get).not.toHaveBeenCalled();
+});

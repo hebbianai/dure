@@ -12,9 +12,9 @@ import { Switch } from "@/components/ui/switch";
 import { Titled } from "@/components/ui/tooltip";
 import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { supportsLimitResetContinuation } from "@/lib/agents/providers";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { type Agent, PROVIDERS } from "@/types";
+import { type Agent, type Provider, PROVIDERS } from "@/types";
 
 const MAX_NAMED_AGENTS = 3;
 
@@ -86,6 +86,17 @@ export function RecoveryRule({ state, expanded }: {
 			/>
 		</SettingRow>
 	);
+	// Allowed on the line of a move in a chat; here it is taken back.
+	const goOnWith = state.goOnWith.length > 0 && (() => {
+		const title = t("agents.chat.recovery.goOnWith", {
+			provider: listOf([...new Set(state.goOnWith.map(({ profile }) => PROVIDERS[profile.providerId as Provider]?.label ?? profile.providerId))]),
+		});
+		return (
+			<SettingRow title={title} desc={t("settings.recovery.goOnWithDescription")}>
+				<Switch checked={state.goesOn} disabled={busy} onCheckedChange={state.setGoesOn} aria-label={title} />
+			</SettingRow>
+		);
+	})();
 	const actions = (
 		<div className="flex gap-2">
 			<Button size="sm" disabled={busy || !state.ready} onClick={() => void state.save()}>
@@ -97,7 +108,7 @@ export function RecoveryRule({ state, expanded }: {
 		</div>
 	);
 	const hasAccounts = state.options.length > 0;
-	const editor = (hasAccounts || reset) && (
+	const editor = (hasAccounts || reset || goOnWith) && (
 		<Disclosure
 			label={hasAccounts ? t("settings.recovery.accounts") : `${t("settings.recovery.continueAfterReset")} · ${state.server}`}
 			open={editing}
@@ -105,6 +116,7 @@ export function RecoveryRule({ state, expanded }: {
 			bodyClassName="mt-3 flex flex-col gap-3"
 		>
 			{reset}
+			{goOnWith}
 			{state.ready && state.defaultLoginAgents.length > 0 && (
 				<p
 					data-slot="recovery-default-login-agents"

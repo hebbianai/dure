@@ -29,10 +29,6 @@ pub(super) async fn admit(
         ));
     };
     let chat = AgentInteractionProfileV1::StructuredProtocol;
-    let target_runtime_moves = state
-        .structured_runtimes
-        .resolve(target_provider)
-        .is_some_and(|runtime| runtime.starts_moved_conversations());
     if !immediate || source.interaction_profile != chat || body.target_interaction_profile != chat {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_transition_request_invalid",
@@ -42,7 +38,7 @@ pub(super) async fn admit(
                      Nothing was stopped or changed.",
         ));
     }
-    if !target_runtime_moves {
+    if !starts_moved_agents(state, target_provider) {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_structured_profile_unavailable",
         )
@@ -91,6 +87,34 @@ pub(super) async fn admit(
             code.into()
         }
     })
+}
+
+fn starts_moved_agents(state: &ServiceState, provider: &ProviderIdV1) -> bool {
+    state
+        .structured_runtimes
+        .resolve(provider)
+        .is_some_and(|runtime| runtime.starts_moved_conversations())
+}
+
+/// Whether `provider` can go on with the Agent `source` runs on `login`: its
+/// Chat takes a moved Agent, and has the Agent's permission mode or a
+/// stricter one. Recovery asks before it stops anything; `admit` checks the
+/// organizations too.
+pub(crate) fn takes_agent(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> bool {
+    starts_moved_agents(state, provider)
+        && launch_selection(
+            &state.agent_providers,
+            &source.permission_mode,
+            provider,
+            login,
+            None,
+        )
+        .is_ok()
 }
 
 /// The provider's own refusal of a mode it doesn't have.

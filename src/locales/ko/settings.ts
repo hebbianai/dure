@@ -51,6 +51,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.excluded": "제외한 계정에서 실행 중인 에이전트는 해당 계정을 계속 사용합니다.",
 	"settings.recovery.continueAfterReset": "한도가 초기화되면 이어서 진행",
 	"settings.recovery.continueAfterResetDescription": "허용된 계정이 없고 프로바이더가 한도 초기화 시각을 알려 준 경우, 서버가 초기화 몇 분 뒤에 같은 요청을 한 번 이어갑니다. Dure 앱을 닫아도 계속됩니다. 그때도 한도가 남아 있으면 대화는 사용자를 기다립니다.",
+	"settings.recovery.goOnWithDescription": "여기 있는 모든 계정이 한도에 도달하면 채팅 에이전트가 그쪽으로 옮겨 계속하고, 옮겼다고 한 줄로 알려 줍니다.",
 	"settings.recovery.server": "서버",
 	"settings.recovery.accounts": "허용 계정 및 순서",
 	"settings.recovery.runningAgents": "{count}개 실행 중 · {names}",

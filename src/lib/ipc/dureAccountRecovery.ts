@@ -1,6 +1,7 @@
 import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
+	parseGoOnAccounts,
 	parseRecoveryHeld,
 	parseRecoveryLimitsReached,
 	parseRecoveryMoves,
@@ -88,6 +89,9 @@ export interface RecoverySettingsSnapshot {
 	 * from a backend that keeps no names. The backend owns them: the app, the
 	 * CLI and the phone show these. */
 	names?: ReadonlyMap<string, string> | null;
+	/** Accounts of other providers its Chat agents go on with by themselves
+	 * at a limit (#2857); null from a backend that can't. */
+	goOnWith?: RecoveryAccount[] | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
 }
 
@@ -227,13 +231,18 @@ export function createAccountRecoveryClient(
 					? null
 					: ownConversations(response.result.ownConversations, providerId);
 			const names = loginNames(response.result.names);
+			const goOnWith =
+				response.result.goOnWith === undefined
+					? null
+					: parseGoOnAccounts(response.result.goOnWith, providerId);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
 				!profiles ||
 				agentRan === undefined ||
 				own === undefined ||
-				names === undefined
+				names === undefined ||
+				goOnWith === undefined
 			)
 				invalid();
 			return {
@@ -244,6 +253,7 @@ export function createAccountRecoveryClient(
 				ownConversations: own,
 				logins: registeredLoginReadings(response.result),
 				names,
+				goOnWith,
 				routeAuthority: response.routeAuthority,
 			};
 		},
@@ -257,10 +267,12 @@ export function createAccountRecoveryClient(
 				continueAfterReset?: boolean;
 				/** The policy's groups as read, so saving keeps them. */
 				groups?: RecoveryGroup[];
+				/** Only to change them: absent, the backend keeps them. */
+				goOnWith?: RecoveryAccount[];
 			},
 			routeAuthority: DureBackendRouteAuthorityV1,
 		): Promise<RecoveryPolicy> {
-			const { continueAfterReset, groups, ...policyBody } = body;
+			const { continueAfterReset, groups, goOnWith, ...policyBody } = body;
 			const response = await request(
 				"provider_recovery.put",
 				{
@@ -270,6 +282,7 @@ export function createAccountRecoveryClient(
 					// keeps accepting the policy, and turning it off is omission.
 					...(continueAfterReset ? { continueAfterReset } : {}),
 					...(groups?.length ? { groups } : {}),
+					...(goOnWith ? { goOnWith } : {}),
 				},
 				{ kind: "exact", authority: routeAuthority },
 			);
