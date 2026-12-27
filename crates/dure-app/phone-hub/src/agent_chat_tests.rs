@@ -1230,10 +1230,10 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
 
     // Whatever failed, the failure is named without its message while
     // anything waits in the queue, as the desktop holds its Retry then: a
-    // copy of that message, which the agent would be given twice, or a
-    // message the person wrote later, which would run before it. (A turn its
-    // runtime's replacement cut is not named at all while its copy waits:
-    // `a_message_queued_again_crosses_once`.)
+    // copy of that message, which the agent would be given twice, or
+    // anything else, such as a message the person wrote later, which would
+    // run before it. (A turn its runtime's replacement cut is not named at
+    // all while its copy waits: `a_message_queued_again_crosses_once`.)
     for waits in ["message-a-queued", "message-d"] {
         let waiting = backend_with_page(rows.clone(), json!([]), Some(waits), Some("item-7"));
         let timeline = shown(read(&chats(&waiting), "agent-1", None, None));

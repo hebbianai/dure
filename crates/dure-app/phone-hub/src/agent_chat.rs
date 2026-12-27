@@ -931,7 +931,7 @@ fn project(
     // whenever it is given one, so it gets the message only while that would
     // repeat nothing the agent did, and never while anything waits in the
     // queue, whatever failed, as the desktop holds its Retry then: the
-    // message would run after one the person wrote later, and a copy of the
+    // message would run after what was queued later, and a copy of the
     // message itself would give it to the agent twice. The turn is read as
     // the phone shows it, as the desktop reads its own: a follow-up the
     // turn's provider refused as a steer is not in it.
