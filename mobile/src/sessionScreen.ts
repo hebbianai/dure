@@ -537,7 +537,7 @@ function reconnectBanner(detail: string, opening: boolean, retry: () => void): H
 
 /** No attachment yet, so there is no transcript, input or live runtime. */
 export function renderFailedTerminal(
-  model: Pick<SessionModel, "session" | "machineLabel" | "opening"> & { unavailable: string },
+  model: Pick<SessionModel, "session" | "machineLabel" | "opening" | "waiting"> & { unavailable: string },
   back: () => void,
   retry: () => void,
 ): HTMLElement {

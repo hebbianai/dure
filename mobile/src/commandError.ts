@@ -17,15 +17,22 @@ export function describeError(error: unknown): string {
   return isCommandError(error) ? `${error.message} (${error.code})` : String(error);
 }
 
-/** Only the phone's own words belong on a terminal that could not open. */
-export function hubTerminalFailure(error: unknown): string | undefined {
+/** Only a known gateway failure rules out watching as well as writing. */
+export function hubTerminalFailure(error: unknown): {
+  detail: string;
+  sameForObserver: boolean;
+  diagnostic?: string;
+} | undefined {
   if (!isCommandError(error)) return undefined;
   if (error.code === "hub_attach_failed") {
     const key = `terminal.attach.${error.message}`;
-    return t(key in en ? key : "terminal.connectionLost");
+    const known = key in en;
+    return { detail: t(known ? key : "terminal.connectionLost"), sameForObserver: known };
   }
-  if (error.code === "hmux_unexpected_frame" || error.code.startsWith("hmux_transport_")) {
-    return t("terminal.connectionLost");
+  // The command drops the Rust error variant. A closed transport or an
+  // unexpected frame can be a peer's answer, so preserve its diagnostic.
+  if (error.code === "hmux_transport_interrupted") {
+    return { detail: t("terminal.connectionLost"), sameForObserver: false, diagnostic: describeError(error) };
   }
   return undefined;
 }

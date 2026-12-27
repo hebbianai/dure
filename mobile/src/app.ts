@@ -1223,7 +1223,8 @@ export function startApp(root: HTMLElement): () => void {
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
     // A conversation behind its terminal or the Work drawer keeps its place without reading.
-    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = chatScreen?.returnTo.kind === "talk" ? chatScreen.returnTo : undefined;
+    const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
+    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
       const under = home ? behind() : undefined;
@@ -1483,7 +1484,7 @@ export function startApp(root: HTMLElement): () => void {
         const { source, session, returnTo, detail: unavailable } = state.screen;
         const back = nativeBack.bind(() => setState({ screen: returnTo }));
         const retry = () => void openSession(source, session, returnTo, "reconnect");
-        const model = { session, machineLabel: source.label, unavailable, opening: state.opening };
+        const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen) };
         detail.append(swipeOpensList(renderFailedTerminal(model, back, retry), swipeToList(returnTo, back)));
         break;
       }
@@ -2298,7 +2299,7 @@ export function startApp(root: HTMLElement): () => void {
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
-      const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;
+      const shown = "session" in screen && screen.session.session_id === target?.sessionId;
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
@@ -2324,9 +2325,9 @@ export function startApp(root: HTMLElement): () => void {
   function openNew(): void {
     const from = state.screen;
     const hubId = from.kind === "talk" ? from.talk.source.id
-      : (from.kind === "terminal" || from.kind === "agent-chat") && from.source.kind === "hub" ? from.source.id : undefined;
+      : "session" in from && from.source.kind === "hub" ? from.source.id : undefined;
     const agentId = from.kind === "talk" ? from.talk.row.with.find((party) => party.kind === "agent")?.agentId : undefined;
-    const session = from.kind === "terminal" || from.kind === "agent-chat" ? from.session
+    const session = "session" in from ? from.session
       : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
     const presentation = (session as HubProbeSession | undefined)?.presentation;
     leaveForHomeAction(() => {
@@ -2452,7 +2453,7 @@ export function startApp(root: HTMLElement): () => void {
     void openSession(sessionOrigin(source), source.session, returnTo, intent);
   }
 
-  /** Return the writer's refusal for the observer attempt. Only the last failure is shown. */
+  /** Return a refusal only when the observer should still be tried. */
   async function attach(
     source: SessionSource,
     session: RemoteSession,
@@ -2508,17 +2509,23 @@ export function startApp(root: HTMLElement): () => void {
         return undefined;
       }
       const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
-      const detail = reason ?? describeError(error);
-      noteAttachFailure(session.session_id, detail);
-      if (!writable || source.kind === "ssh") {
-        // The attach command retired the previous transport before dialing.
+      const detail = reason?.detail ?? describeError(error);
+      noteAttachFailure(session.session_id, reason?.diagnostic ?? detail);
+      const tryWatching = writable && !reason?.sameForObserver;
+      if (!tryWatching || source.kind === "ssh") {
         if (reason) setState({ banner: undefined, screen: { kind: "terminal-failed", source, session, returnTo, detail } });
         else setState({ screen: returnTo, banner: detail });
       }
-      return detail;
+      // A conversation may need a fresh listing to find the new session on its next tap.
+      if (!tryWatching && returnTo.kind === "talk") void census();
+      return tryWatching ? detail : undefined;
     }
   }
 
+  /**
+   * Hmux grants one write lease. A controller conflict is the most common
+   * refusal, so try watching next. Each attach ends the previous one first.
+   */
   async function openSession(
     source: SessionSource,
     session: RemoteSession,
@@ -2579,10 +2586,9 @@ export function startApp(root: HTMLElement): () => void {
         session = current;
       }
       const refusal = await attach(source, session, true, returnTo, generation, isCurrent);
-      if (refusal === undefined) return;
-      const watching = await attach(source, session, false, returnTo, generation, isCurrent, watchingBecause(refusal));
-      // A conversation may need a fresh listing to find the new session on its next tap.
-      if (watching !== undefined && returnTo.kind === "talk") void census();
+      if (refusal !== undefined) {
+        await attach(source, session, false, returnTo, generation, isCurrent, watchingBecause(refusal));
+      }
     } catch (error) {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"
