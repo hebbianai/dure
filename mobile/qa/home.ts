@@ -57,7 +57,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&unreadable=one|two|many` adds one, two or three paired computers whose
 // lists this version can't read, and `&unreadable=only` makes the served one
 // such a computer, so nothing is listed.
-// `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
+// `&keys=one|twice|both|unnamed|long|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
 // `&folders=one|long|own|gone|two|schedule|problem` has an agent wait to start in a
@@ -140,7 +140,9 @@ const keyHubs: CensusModel["hubs"] = keyScene
 						? [twice]
 						: keyScene === "unnamed"
 							? [keyAsk({ host_label: null, asked_by: null })]
-							: [keyAsk()],
+							: keyScene === "long"
+								? [keyAsk({ host_label: "Quarterly revenue build machine (eu-west-1, shared)" })]
+								: [keyAsk()],
 			},
 			...listing.hubs.slice(1),
 			...(keyScene === "both"

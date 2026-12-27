@@ -319,39 +319,125 @@ fn after_a_trust_there_the_starts_of_that_provider_and_account_may_go_on() {
     );
 }
 
-/// The phone says that nothing was trusted only where that is so.
+/// The phone says that nothing was trusted, or that a start didn't end, only where
+/// that is so.
 #[test]
 fn what_a_server_did_not_confirm_is_not_called_refused() {
     for (code, means) in [
         ("folder_trust_other_app", NotGiven::Refused),
         ("folder_trust_home_folder", NotGiven::Refused),
-        ("backend_transport_not_wanted", NotGiven::Refused),
         ("backend_transport_capability_missing", NotGiven::Refused),
         (NOT_ALLOWED, NotGiven::Refused),
         ("folder_trust_not_asked", NotGiven::Over),
+        ("agent_spawn_operation_not_found", NotGiven::Over),
         ("folder_trust_folder_changed", NotGiven::Changed),
+        ("folder_trust_answer_used", NotGiven::Lost),
         ("backend_transport_eof", NotGiven::Lost),
-        ("backend_transport_timeout", NotGiven::Lost),
+        ("backend_transport_not_wanted", NotGiven::Lost),
+        ("backend_request_worker_failed", NotGiven::Lost),
     ] {
         assert_eq!(not_given(code), means, "{code}");
     }
+    let refused = |code: &str| Err::<Value, _>(code.to_owned());
+    let after = |code| after_ending(refused(code));
+    assert_eq!(
+        after_ending(Ok(json!({ "ended": true }))),
+        Ok(FolderAnswerOutcome::Ended)
+    );
+    // The first try ended it, and its reply got lost.
+    assert_eq!(
+        after("agent_spawn_operation_not_found"),
+        Ok(FolderAnswerOutcome::Stale)
+    );
+    assert_eq!(
+        after("backend_transport_eof"),
+        Ok(FolderAnswerOutcome::Unconfirmed)
+    );
+    assert_eq!(after("other"), Err("other".to_owned()));
     assert_eq!(
         in_time(Err(BackendFailure::deadline_exceeded())),
         Ok(FolderAnswerOutcome::Unconfirmed)
     );
-    assert_eq!(in_time(Err(failure("x".into()))), Err("x".to_owned()));
+    assert_eq!(in_time(Err(failure("other".into()))), Err("other".into()));
+}
+
+/// "Trusted" only where the start went on: it can also fail before anything looks
+/// at the trust.
+#[test]
+fn a_trust_the_server_did_not_confirm_is_told_by_what_the_start_came_to() {
+    use FolderAnswerOutcome::{Stale, Trusted, Unconfirmed};
     let waits = json!({
         "state": "retry_required",
         "recovery": { "error_code": "agent_spawn_waiting_for_folder_trust" },
     });
-    assert!(still_waits(&waits));
-    assert!(still_waits(&json!({ "status": "starting" })));
-    for over in [
-        json!({ "state": "succeeded" }),
-        json!({ "state": "failed" }),
+    let failed = json!({
+        "state": "retry_required",
+        "recovery": { "error_code": "agent_spawn_prepare_failed" },
+    });
+    for (receipt, lost, changed) in [
+        (json!({ "state": "succeeded" }), Trusted, Trusted),
+        (json!({ "status": "active" }), Trusted, Trusted),
+        (json!({ "status": "starting" }), Unconfirmed, Stale),
+        (waits, Unconfirmed, Stale),
+        (failed, Unconfirmed, Stale),
     ] {
-        assert!(!still_waits(&over), "{over}");
+        let settled = Ok(json!({ "receipt": receipt }));
+        assert_eq!(after_going_on(&NotGiven::Lost, &settled), lost, "{receipt}");
+        assert_eq!(
+            after_going_on(&NotGiven::Changed, &settled),
+            changed,
+            "{receipt}"
+        );
+        assert_eq!(no_longer_waits(&settled), lost == Trusted, "{receipt}");
     }
+    for (code, told) in [
+        ("agent_spawn_operation_not_found", Stale),
+        ("backend_transport_eof", Unconfirmed),
+    ] {
+        let settled = Err(code.to_owned());
+        assert_eq!(after_going_on(&NotGiven::Lost, &settled), told, "{code}");
+        assert_eq!(no_longer_waits(&settled), told == Stale, "{code}");
+    }
+}
+
+/// The window says the names whenever any list changes, also while a server hangs.
+#[tokio::test]
+async fn one_place_is_read_once_at_a_time_however_often_it_is_named() {
+    static PLACES: Mutex<BTreeMap<String, Arc<Soon>>> = Mutex::new(BTreeMap::new());
+    let reads = Arc::new(AtomicU64::new(0));
+    let (answer, hangs) = (Arc::new(tokio::sync::Notify::new()), Arc::clone(&reads));
+    let publish = {
+        let answer = Arc::clone(&answer);
+        move || {
+            let (reads, answer) = (Arc::clone(&hangs), Arc::clone(&answer));
+            async move {
+                reads.fetch_add(1, Ordering::Relaxed);
+                answer.notified().await;
+                true
+            }
+        }
+    };
+    let first = read_soon(&PLACES, "box".into(), publish.clone()).unwrap();
+    for _ in 0..5 {
+        assert!(read_soon(&PLACES, "box".into(), publish.clone()).is_none());
+    }
+    let mut first = Box::pin(first);
+    // It hangs in its first reading.
+    let hung = tokio::time::timeout(Duration::from_millis(20), &mut first).await;
+    assert!(hung.is_err());
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    // Named again meanwhile: one more reading, not one each.
+    for _ in 0..5 {
+        assert!(read_soon(&PLACES, "box".into(), publish.clone()).is_none());
+    }
+    answer.notify_one();
+    let again = tokio::time::timeout(Duration::from_millis(20), &mut first).await;
+    assert!(again.is_err());
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    answer.notify_one();
+    first.await;
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert!(lock(&PLACES).is_empty());
 }
 
 /// A server can list any number of starts, some of them twice.

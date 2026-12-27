@@ -12,9 +12,10 @@
 //! (`super::server`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dure_hub_protocol::folder_question::{
@@ -107,8 +108,7 @@ pub(crate) async fn folder_question_names<R: Runtime>(
     }
     hand_over(app, &lock(&GOING_ON));
     for place in places {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move { publish_soon(&app, &place).await });
+        publish_soon(app, place);
     }
     Ok(())
 }
@@ -132,20 +132,68 @@ const READ_AGAIN: [Duration; 4] = [
     Duration::from_secs(45),
 ];
 
-/// [`publish`], and again where the place couldn't be read, for as long as the main
-/// window names questions there: it read them itself, and has no reason to name
-/// them anew.
-async fn publish_soon<R: Runtime>(app: &AppHandle<R>, place: &str) {
-    for wait in READ_AGAIN {
-        if publish(app, place).await {
-            return;
-        }
-        tokio::time::sleep(wait).await;
-        if !lock(&NAMED).keys().any(|(named, _)| named == place) {
-            return;
-        }
+/// The places being read for the names said last: the window says them whenever any
+/// of its lists changes, and one server that hangs is still read once at a time.
+static SOON: Mutex<BTreeMap<String, Arc<Soon>>> = Mutex::new(BTreeMap::new());
+
+#[derive(Default)]
+struct Soon {
+    /// The names were said again since the last reading began.
+    again: AtomicBool,
+    said: tokio::sync::Notify,
+}
+
+fn publish_soon<R: Runtime>(app: &AppHandle<R>, place: String) {
+    let app = app.clone();
+    let reading = place.clone();
+    let publish = move || {
+        let (app, place) = (app.clone(), reading.clone());
+        async move { publish(&app, &place).await }
+    };
+    if let Some(reading) = read_soon(&SOON, place, publish) {
+        tauri::async_runtime::spawn(reading);
     }
-    publish(app, place).await;
+}
+
+/// `publish` until it could read, and again where it couldn't, for as long as the
+/// main window names questions there: it read them itself, and has no reason to
+/// name them anew. None where that goes on already: it reads once more.
+fn read_soon<F: Future<Output = bool>>(
+    soon: &'static Mutex<BTreeMap<String, Arc<Soon>>>,
+    place: String,
+    publish: impl Fn() -> F,
+) -> Option<impl Future<Output = ()>> {
+    let going = {
+        let mut places = lock(soon);
+        if let Some(going) = places.get(&place) {
+            going.again.store(true, Ordering::Release);
+            going.said.notify_one();
+            return None;
+        }
+        Arc::clone(places.entry(place.clone()).or_default())
+    };
+    Some(async move {
+        let mut waits = READ_AGAIN.iter();
+        loop {
+            if going.again.swap(false, Ordering::AcqRel) {
+                waits = READ_AGAIN.iter();
+            }
+            let over = publish().await || !lock(&NAMED).keys().any(|(named, _)| *named == place);
+            let wait = {
+                let mut places = lock(soon);
+                if going.again.load(Ordering::Acquire) {
+                    continue;
+                }
+                let wait = waits.next().filter(|_| !over);
+                if wait.is_none() {
+                    places.remove(&place);
+                }
+                wait
+            };
+            let Some(wait) = wait else { return };
+            let _ = tokio::time::timeout(*wait, going.said.notified()).await;
+        }
+    })
 }
 
 /// Reads what waits at `place` now, and hands the hub every question. Where they
@@ -434,38 +482,72 @@ async fn settle<R: Runtime>(
         .map_err(|error| error.code().to_owned())
 }
 
-/// Whether a start's receipt says it still waits for the person's answer.
-fn still_waits(receipt: &Value) -> bool {
-    receipt["state"] == json!("retry_required")
-        && receipt["recovery"]["error_code"] == json!("agent_spawn_waiting_for_folder_trust")
-        || receipt["status"] == json!("starting")
+/// Whether a start's receipt says it went on, as the main window reads it
+/// (`trustedOutcome`): one can also fail before anything looks at the trust.
+fn went_on(receipt: &Value) -> bool {
+    ["succeeded", "prompt_delivery_uncertain"]
+        .iter()
+        .any(|state| receipt["state"] == json!(state))
+        || ["active", "completed"]
+            .iter()
+            .any(|status| receipt["status"] == json!(status))
 }
 
-/// Lets the starts at `place` go on, and tells the main window what each came to:
-/// it lists the Agents and says what failed, as after its own card's answer.
-async fn go_on<R: Runtime>(app: AppHandle<R>, place: String, starts: GoOn, told: Value) {
-    let mut receipts = Vec::with_capacity(starts.trusted.len() + starts.perhaps.len());
+/// Lets the starts at `place` go on, and tells the main window what each came to,
+/// after the `receipts` there are: it lists the Agents and says what failed, as
+/// after its own card's answer.
+async fn go_on<R: Runtime>(
+    app: AppHandle<R>,
+    place: String,
+    starts: GoOn,
+    told: Value,
+    mut receipts: Vec<Value>,
+) {
     for start in starts.trusted.into_iter().chain(starts.perhaps) {
-        let receipt = match settle(&app, (&place, &start), "go_on", None).await {
-            Ok(mut settled) => settled["receipt"].take(),
-            Err(error) => {
-                eprintln!("[folder trust] {start} did not go on: {error}");
-                Value::Null
-            }
-        };
+        let settled = settle(&app, (&place, &start), "go_on", None).await;
         let read = read(&app, &place).await;
         {
             // The last list still has the start until a newer one is read.
             let mut going_on = lock(&GOING_ON);
-            if read.is_err() && !receipt.is_null() && !still_waits(&receipt) {
+            if read.is_err() && no_longer_waits(&settled) {
                 forget(&mut lock(&HELD), &place, &start);
             }
-            going_on.remove(&(place.clone(), start));
+            going_on.remove(&(place.clone(), start.clone()));
             hand_over(&app, &going_on);
         }
-        receipts.push(receipt);
+        match settled {
+            Ok(mut settled) => receipts.push(settled["receipt"].take()),
+            Err(error) => {
+                eprintln!("[folder trust] {start} did not go on: {error}");
+                if not_given(&error) != NotGiven::Over {
+                    receipts.push(Value::Null);
+                } else if receipts.is_empty() {
+                    // Settled by another client, or by this request's first try.
+                    // What the others came to says nothing of the one asked about.
+                    return;
+                }
+            }
+        }
     }
     tell(&app, told, receipts);
+}
+
+/// Whether what a `go_on` came to says that the start waits no more.
+fn no_longer_waits(settled: &Result<Value, String>) -> bool {
+    match settled {
+        Ok(settled) => went_on(&settled["receipt"]),
+        Err(code) => not_given(code) == NotGiven::Over,
+    }
+}
+
+/// [`publish`] after a settle of `start` at `place`: where that is `over` and the
+/// place can't be read, its question doesn't come back.
+async fn publish_settled<R: Runtime>(app: &AppHandle<R>, (place, start): (&str, &str), over: bool) {
+    if !publish(app, place).await && over {
+        let going_on = lock(&GOING_ON);
+        forget(&mut lock(&HELD), place, start);
+        hand_over(app, &going_on);
+    }
 }
 
 /// Takes the start out of what `place` held: it went on.
@@ -495,8 +577,14 @@ fn told(held: &Value, answer: &FolderAnswer, phone: &AnsweringPhone) -> Value {
 }
 
 /// The folder is trusted: `starts` go on. A launch may take longer than a phone
-/// waits: it follows the agent in its list.
-fn trusted<R: Runtime>(app: &AppHandle<R>, place: &str, starts: GoOn, told: Value) {
+/// waits: it follows the agent in its list. `receipts` are of those that went on.
+fn trusted<R: Runtime>(
+    app: &AppHandle<R>,
+    place: &str,
+    starts: GoOn,
+    told: Value,
+    receipts: Vec<Value>,
+) {
     {
         // Gone from the phones before this one hears of it, so a question that
         // comes back is one that waits again.
@@ -509,7 +597,7 @@ fn trusted<R: Runtime>(app: &AppHandle<R>, place: &str, starts: GoOn, told: Valu
         );
         hand_over(app, &going_on);
     }
-    tauri::async_runtime::spawn(go_on(app.clone(), place.to_owned(), starts, told));
+    tauri::async_runtime::spawn(go_on(app.clone(), place.to_owned(), starts, told, receipts));
 }
 
 fn agent_name<'a>(held: &'a Value, operation: &str) -> &'a Value {
@@ -549,13 +637,16 @@ enum NotGiven {
 
 fn not_given(code: &str) -> NotGiven {
     match code {
-        "folder_trust_not_asked" => NotGiven::Over,
+        "folder_trust_not_asked" | "agent_spawn_operation_not_found" => NotGiven::Over,
         "folder_trust_folder_changed" => NotGiven::Changed,
         // Refused before it was sent.
-        "backend_transport_capability_missing" | "backend_transport_not_wanted" => {
-            NotGiven::Refused
+        "backend_transport_capability_missing" => NotGiven::Refused,
+        // The transport sends once more what got no reply, and each answer is
+        // signed anew: the first try counted.
+        "folder_trust_answer_used" => NotGiven::Lost,
+        _ if code.starts_with("backend_transport_") || code.starts_with("backend_request_") => {
+            NotGiven::Lost
         }
-        _ if code.starts_with("backend_transport_") => NotGiven::Lost,
         _ => NotGiven::Refused,
     }
 }
@@ -570,7 +661,10 @@ async fn answer_on_server<R: Runtime>(
     permission: PhonePermission,
     dure_home: PathBuf,
 ) -> Result<FolderAnswerOutcome, String> {
-    let held = read(&app, &server).await?;
+    // Whether the start still waits is not known then.
+    let Ok(held) = read(&app, &server).await else {
+        return Ok(FolderAnswerOutcome::Unconfirmed);
+    };
     let waiting = waiting(&held);
     let Some(asked) = asked_about(&waiting, &answer) else {
         hand_over(&app, &lock(&GOING_ON));
@@ -591,30 +685,41 @@ async fn answer_on_server<R: Runtime>(
     // Why it may not is what the phone's outcome goes by, as for this computer.
     let may = || may().map_err(|why| HostHubFailure::new(&why, why.clone()));
     let given = give_from_phone(&app, &server, &asked.operation_id, question, may).await;
+    let mut starts = go_on_there(&waiting, asked);
     let Err(failed) = given else {
-        trusted(&app, &server, go_on_there(&waiting, asked), told);
+        trusted(&app, &server, starts, told, Vec::new());
         return Ok(FolderAnswerOutcome::Trusted);
     };
-    let not_given = not_given(&failed.code);
-    if not_given == NotGiven::Refused {
+    let why = not_given(&failed.code);
+    if why == NotGiven::Refused {
         return Err(failed.code);
     }
-    if not_given == NotGiven::Over {
+    if why == NotGiven::Over {
         publish(&app, &server).await;
         return Ok(FolderAnswerOutcome::Stale);
     }
     // The backend there reads the provider's record again, so this lets nothing go
     // on that isn't trusted.
     let settled = settle(&app, start, "go_on", None).await;
-    publish(&app, &server).await;
+    publish_settled(&app, start, no_longer_waits(&settled)).await;
+    let outcome = after_going_on(&why, &settled);
+    if let (FolderAnswerOutcome::Trusted, Ok(mut settled)) = (outcome, settled) {
+        starts.trusted.remove(0);
+        let receipts = vec![settled["receipt"].take()];
+        trusted(&app, &server, starts, told, receipts);
+    }
+    Ok(outcome)
+}
+
+/// What the phone is told where the server didn't confirm the trust (`why`), and the
+/// start was let go on to see.
+fn after_going_on(why: &NotGiven, settled: &Result<Value, String>) -> FolderAnswerOutcome {
     match settled {
-        Ok(mut settled) if !still_waits(&settled["receipt"]) => {
-            tell(&app, told, vec![settled["receipt"].take()]);
-            Ok(FolderAnswerOutcome::Trusted)
-        }
-        Ok(_) if not_given == NotGiven::Lost => Err(failed.code),
-        Ok(_) => Ok(FolderAnswerOutcome::Stale),
-        Err(_) => Ok(FolderAnswerOutcome::Unconfirmed),
+        Ok(settled) if went_on(&settled["receipt"]) => FolderAnswerOutcome::Trusted,
+        Ok(_) if *why == NotGiven::Changed => FolderAnswerOutcome::Stale,
+        Err(code) if not_given(code) == NotGiven::Over => FolderAnswerOutcome::Stale,
+        // The answer can still arrive while its signature counts.
+        _ => FolderAnswerOutcome::Unconfirmed,
     }
 }
 
@@ -625,11 +730,23 @@ async fn end<R: Runtime>(
     may: impl Fn() -> Result<(), String> + Send + Sync + 'static,
 ) -> Result<FolderAnswerOutcome, String> {
     let ended = settle(app, start, "end", Some(&move || may().is_ok())).await;
-    publish(app, start.0).await;
-    match ended {
-        Ok(_) => Ok(FolderAnswerOutcome::Ended),
-        Err(code) if not_given(&code) == NotGiven::Lost => Ok(FolderAnswerOutcome::Unconfirmed),
-        Err(code) => Err(code),
+    let ended = after_ending(ended);
+    let over = matches!(
+        ended,
+        Ok(FolderAnswerOutcome::Ended | FolderAnswerOutcome::Stale)
+    );
+    publish_settled(app, start, over).await;
+    ended
+}
+
+fn after_ending(ended: Result<Value, String>) -> Result<FolderAnswerOutcome, String> {
+    let Err(code) = ended else {
+        return Ok(FolderAnswerOutcome::Ended);
+    };
+    match not_given(&code) {
+        NotGiven::Over => Ok(FolderAnswerOutcome::Stale),
+        NotGiven::Lost => Ok(FolderAnswerOutcome::Unconfirmed),
+        NotGiven::Changed | NotGiven::Refused => Err(code),
     }
 }
 
@@ -680,7 +797,7 @@ impl<R: Runtime> AppFolderAnswers<R> {
                     trusted: starts,
                     ..GoOn::default()
                 };
-                trusted(&app, HERE, starts, told(&held, answer, phone));
+                trusted(&app, HERE, starts, told(&held, answer, phone), Vec::new());
                 Ok(FolderAnswerOutcome::Trusted)
             }
             Answered::End(start) => {

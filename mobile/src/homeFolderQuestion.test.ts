@@ -91,6 +91,24 @@ describe("the folder card", () => {
 		);
 	});
 
+	it("never splits a server's name, with what is joined to it", () => {
+		const name = "gpu-runner-eu-west-1.corp.example";
+		const named = { ...onServer, server: { id: "ssh-1", name } };
+		const { account: _account, account_name: _name, ...own } = { ...named, provider_id: "codex" };
+		for (const [question, times] of [
+			[named, 2],
+			[{ ...named, account_gone: true }, 1],
+			// Codex's effect names it only in what the person's own login adds.
+			[own, 2],
+		] as const) {
+			const card = draw([question]);
+			const whole = [...card.querySelectorAll(".text-whole")].map((part) => part.textContent);
+			expect(whole).toHaveLength(times);
+			for (const part of whole) expect(part).toMatch(/^\S*gpu-runner-eu-west-1\.corp\.example\S*$/);
+			expect(card.textContent).not.toContain("\u0000");
+		}
+	});
+
 	it("keeps a server's start apart from the computer's of the same name", () => {
 		const { server: _server, ...here } = onServer;
 		const [there, own] = folderCards([hub("a", [onServer, here])]);

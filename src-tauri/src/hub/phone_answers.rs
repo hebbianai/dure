@@ -290,6 +290,16 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     answer_with_key((replace, NO_KEY), &|| Ok(()), answer, put).await
 }
 
+/// [`in_the_keystore`], and then only while `may` still allows what comes next: the
+/// keychain can hold this up for long.
+async fn in_the_keystore_while<T: Send + 'static>(
+    may: &impl Fn() -> Result<(), HostHubFailure>,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, HostHubFailure> {
+    let done = in_the_keystore(work).await.map_err(unprepared)?;
+    may().map(|()| done)
+}
+
 async fn put_key(
     app_data: &Path,
     machine: &OneMachine,
@@ -297,10 +307,8 @@ async fn put_key(
     may: &impl Fn() -> Result<(), HostHubFailure>,
 ) -> Result<(), HostHubFailure> {
     let app_data = app_data.to_owned();
-    let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
-    let key = key.map_err(unprepared)?;
-    // The keychain can hold this up for long.
-    may()?;
+    let key = move || app_key(&app_data).map(|key| key.public());
+    let key = in_the_keystore_while(may, key).await?;
     host_key::put(machine, &key, replace).await
 }
 
@@ -327,11 +335,8 @@ where
     let answer = || async {
         let (app_data, server, bytes) = (app_data.clone(), server.clone(), bytes.clone());
         let at = |signer: &mut Signer| signer.folder_answer_at(now_ms());
-        let signed = in_the_keystore(move || sign(&app_data, &server, at, bytes)).await;
-        let signed = signed.map_err(unprepared)?;
-        // The keychain can hold the signature up for long.
-        may()?;
-        send(signed).await
+        let sign = move || sign(&app_data, &server, at, bytes);
+        send(in_the_keystore_while(&may, sign).await?).await
     };
     let put = || put_key(&app_data, machine, replace, &may);
     answer_with_key((replace, no_key), &may, answer, put).await
@@ -463,6 +468,24 @@ mod tests {
                 (did.to_owned(), ended.to_owned())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_permission_that_ends_while_the_keychain_asks_stops_what_comes_next() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let ended = Arc::new(AtomicBool::new(false));
+        let may = || match ended.load(Ordering::Relaxed) {
+            true => Err(HostHubFailure::new("ended", "ended")),
+            false => Ok(()),
+        };
+        assert_eq!(in_the_keystore_while(&may, || Ok(1)).await.ok(), Some(1));
+        let ends = Arc::clone(&ended);
+        let signed = in_the_keystore_while(&may, move || {
+            ends.store(true, Ordering::Relaxed);
+            Ok(1)
+        });
+        assert_eq!(signed.await.unwrap_err().code, "ended");
     }
 
     #[tokio::test]

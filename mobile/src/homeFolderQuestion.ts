@@ -10,10 +10,11 @@ import type { HubSessions } from "./allSessions";
 import { sendFolderAnswer } from "./approvalAnswers";
 import { element } from "./dom";
 import type { HubFolderQuestion } from "./folderQuestionWire";
-import type { HomeAsk, HomeAskAnswer } from "./homeAsk";
+import { askHead, type HomeAsk, type HomeAskAnswer } from "./homeAsk";
 import { showRequest } from "./homeScroll";
 import { t } from "./i18n";
 import type { createRequestPresses } from "./requestPress";
+import { drawParts, partsNaming } from "./textParts";
 import "./homeFolderQuestion.css";
 
 /** One question, on the computer that listed it. */
@@ -125,11 +126,12 @@ const OWN_LOGIN_EFFECTS: Readonly<Record<string, string>> = {
 };
 
 function trustEffect(
-	{ provider_id, account, server }: HubFolderQuestion,
+	{ provider_id, account }: HubFolderQuestion,
 	provider: string,
+	server: string | undefined,
 ): string {
 	const where = server
-		? t("home.folderAsk.onServer", { server: server.name })
+		? t("home.folderAsk.onServer", { server })
 		: t("home.folderAsk.onComputer");
 	const effect = t(EFFECTS[provider_id] ?? "home.folderAsk.effect", { provider, where });
 	const ownLogin = account ? undefined : OWN_LOGIN_EFFECTS[provider_id];
@@ -151,6 +153,21 @@ function folderPath(folder: string): HTMLElement {
 	return path;
 }
 
+/** What the card asks or says: `server` is what stands for its name. */
+function title(
+	{ account_gone, agent_name: agent }: HubFolderQuestion,
+	provider: string,
+	server: string | undefined,
+): string {
+	if (account_gone)
+		return server
+			? t("home.folderAsk.goneTitleOnServer", { agent, server })
+			: t("home.folderAsk.goneTitle", { agent });
+	return server
+		? t("home.folderAsk.titleOnServer", { provider, server })
+		: t("home.folderAsk.title", { provider });
+}
+
 export function renderFolderCard(
 	card: FolderCard,
 	answer: HomeAskAnswer | undefined,
@@ -165,24 +182,16 @@ export function renderFolderCard(
 	const item = element("li", "needs-you__card work-approval folder-ask");
 	item.dataset.request = key;
 
-	const head = element("div", "work-approval__head");
-	head.append(
-		element("span", "work-approval__agent", question.schedule ?? agent),
-		element("span", "work-approval__where", card.hubLabel),
-	);
+	// A line that names the server keeps the name whole.
+	const line = (className: string, say: (server: string | undefined) => string) => {
+		const node = element("p", className);
+		const { server } = question;
+		node.append(...(server ? drawParts(partsNaming(server.name, say)) : [say(undefined)]));
+		return node;
+	};
 	item.append(
-		head,
-		element(
-			"p",
-			"needs-you__ask",
-			gone
-				? question.server
-					? t("home.folderAsk.goneTitleOnServer", { agent, server: question.server.name })
-					: t("home.folderAsk.goneTitle", { agent })
-				: question.server
-					? t("home.folderAsk.titleOnServer", { provider, server: question.server.name })
-					: t("home.folderAsk.title", { provider }),
-		),
+		askHead(question.schedule ?? agent, card.hubLabel),
+		line("needs-you__ask", (server) => title(question, provider, server)),
 	);
 	if (!gone) {
 		const account = question.account_name ?? question.account;
@@ -205,13 +214,9 @@ export function renderFolderCard(
 					? t("home.folderAsk.forSchedule", { schedule: question.schedule })
 					: t("home.folderAsk.forAgent", { agent }),
 		),
-		element(
-			"p",
-			"folder-ask__effect",
-			gone
-				? t("home.folderAsk.goneEffect")
-				: trustEffect(question, provider),
-		),
+		gone
+			? element("p", "folder-ask__effect", t("home.folderAsk.goneEffect"))
+			: line("folder-ask__effect", (server) => trustEffect(question, provider, server)),
 	);
 	if (question.schedule && !gone)
 		item.append(element("p", "folder-ask__effect", t("home.folderAsk.pausesSchedule")));
