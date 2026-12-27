@@ -691,6 +691,128 @@ describe("UsageBadge", () => {
 		expect(checkBehindMock).toHaveBeenCalledWith("antigravity");
 	});
 
+	it("renders Antigravity partial pool exhaustion as amber warning instead of solid red 100%, while keeping the exhausted pool red in the popover", async () => {
+		const now = Math.floor(Date.now() / 1000);
+		const quota = (group: string, window: string, usedPercent: number) => ({
+			group,
+			window,
+			usedPercent,
+			resetsAt: now + 7_200,
+		});
+		const renderAntigravity = (
+			groupWindows: ReturnType<typeof quota>[],
+		) => {
+			mockUsage(
+				{ usedPercent: 10 },
+				{ usedPercent: 20 },
+				{
+					antigravityLogins: [
+						servedLogin("acc-ag", {
+							capturedAt: now - 60,
+							groupWindows,
+						}),
+					],
+				},
+			);
+			seedAccounts(
+				[{ id: "acc-ag", provider: "antigravity", name: "agy-work" }],
+				{ antigravity: "acc-ag" },
+			);
+			return render(<UsageBadge />);
+		};
+
+		// Partial exhaustion: Claude and GPT models is 100% (5h), Gemini Models still has room (2% 5h / 52% weekly).
+		const partial = renderAntigravity([
+			quota("Gemini Models", "5h", 2),
+			quota("Gemini Models", "weekly", 52),
+			quota("Claude and GPT models", "5h", 100),
+			quota("Claude and GPT models", "weekly", 50),
+		]);
+		const partialButton = await screen.findByLabelText(ANTIGRAVITY_METER);
+		const partialRing = meterRing(ANTIGRAVITY_METER);
+		expect(partialRing.dataset.level).toBe("warning");
+		expect(partialRing.dataset.pct).toBe("52");
+		expect(partialRing.dataset.partialLimit).toBe("true");
+		expect(
+			partialRing
+				.querySelector('[data-slot="usage-meter-ring-value"]')
+				?.getAttribute("stroke"),
+		).toBe("var(--status-warn)");
+		const partialLabel = partialButton.querySelector(
+			'[data-slot="usage-meter-label"]',
+		);
+		expect(partialLabel?.textContent).toBe("52%");
+		expect(partialLabel?.className).toContain("text-status-warn");
+		expect(partialLabel?.className).not.toContain("text-status-error");
+
+		fireEvent.click(partialButton);
+		await waitFor(() => {
+			const rows = [
+				...document.querySelectorAll(
+					'[data-slot="antigravity-usage-popover"] [data-slot="antigravity-model-limit"]',
+				),
+			];
+			expect(rows).toHaveLength(4);
+			const exhaustedRow = rows.find((row) =>
+				row.textContent?.includes("Claude and GPT models") &&
+				row.textContent?.includes("100%"),
+			);
+			const exhaustedBar = exhaustedRow?.querySelector(
+				'[data-slot="usage-popover-limit-value"]',
+			);
+			expect(exhaustedBar?.getAttribute("data-reached")).toBe("true");
+			expect(exhaustedBar?.className).toContain("bg-status-error");
+		});
+		partial.unmount();
+
+		// Partial exhaustion where the remaining pool is 0%: still clearly visible amber warning.
+		const partialZero = renderAntigravity([
+			quota("Gemini Models", "5h", 0),
+			quota("Gemini Models", "weekly", 0),
+			quota("Claude and GPT models", "5h", 100),
+			quota("Claude and GPT models", "weekly", 50),
+		]);
+		const zeroButton = await screen.findByLabelText(ANTIGRAVITY_METER);
+		const zeroRing = meterRing(ANTIGRAVITY_METER);
+		expect(zeroRing.dataset.level).toBe("warning");
+		expect(zeroRing.dataset.pct).toBe("0");
+		expect(
+			zeroRing
+				.querySelector('[data-slot="usage-meter-ring-track"]')
+				?.getAttribute("class"),
+		).toContain("stroke-status-warn/50");
+		expect(
+			zeroRing.querySelector('[data-slot="usage-meter-ring-value"]'),
+		).toBeNull();
+		expect(
+			zeroButton.querySelector('[data-slot="usage-meter-label"]')?.textContent,
+		).toBe("0%");
+		partialZero.unmount();
+
+		// All pools exhausted: solid 100% red danger ring.
+		renderAntigravity([
+			quota("Gemini Models", "5h", 100),
+			quota("Gemini Models", "weekly", 52),
+			quota("Claude and GPT models", "5h", 100),
+			quota("Claude and GPT models", "weekly", 50),
+		]);
+		const allFullButton = await screen.findByLabelText(ANTIGRAVITY_METER);
+		const allFullRing = meterRing(ANTIGRAVITY_METER);
+		expect(allFullRing.dataset.level).toBe("danger");
+		expect(allFullRing.dataset.pct).toBe("100");
+		expect(allFullRing.dataset.partialLimit).toBeUndefined();
+		expect(
+			allFullRing
+				.querySelector('[data-slot="usage-meter-ring-value"]')
+				?.getAttribute("stroke"),
+		).toBe("var(--status-error)");
+		const allFullLabel = allFullButton.querySelector(
+			'[data-slot="usage-meter-label"]',
+		);
+		expect(allFullLabel?.textContent).toBe("100%");
+		expect(allFullLabel?.className).toContain("text-status-error");
+	});
+
 	it("draws Grok Build's plan once it was read, with whose plan it is", async () => {
 		const failed = { checkedAt: 100, error: "grok_usage_timeout" };
 		mockUsage({}, {}, {
