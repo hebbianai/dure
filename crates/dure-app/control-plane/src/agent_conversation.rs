@@ -1208,6 +1208,13 @@ where
         })
     }
 
+    pub(crate) async fn runs_in_cloud(
+        &self,
+        agent_id: &dure_app::AgentIdV1,
+    ) -> Result<bool, AgentConversationErrorV1> {
+        Ok(self.store.agent_runs_in_cloud(agent_id).await?)
+    }
+
     /// Keeps that the person asked the running turn to stop: the replacement
     /// of its runtime then ends the turn as stopped instead of giving its
     /// messages again (#3633). A store that cannot keep it does not hold the

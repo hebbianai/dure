@@ -1908,6 +1908,9 @@ pub trait AgentTimelineStore: Send + Sync {
         deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
+    /// Whether the agent's conversation runs in its provider's cloud.
+    fn agent_runs_in_cloud<'a>(&'a self, agent_id: &'a AgentIdV1) -> DomainStoreFuture<'a, bool>;
+
     /// Keeps the person's Stop of the turn `request` names, while that turn
     /// runs on the request's runtime
     /// ([`AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1`]). False when it no longer
