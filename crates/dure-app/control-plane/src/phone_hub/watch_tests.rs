@@ -1040,6 +1040,26 @@ async fn launch_worker_in(store: &SqliteDomainStore, session: &str, workspace: &
 
 /// `child` is the agent of a Run that the agent `lead` started.
 async fn started_by(watched: &Watched, child: &str, lead: &str) {
+    let launch = AgentSpawnLaunchPlanV1::NativeCli {
+        session_id: format!("{child}-session"),
+        runtime: AgentSpawnRuntimePlanV1 {
+            runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            required_capabilities: vec![CapabilityIdV1::new("session.create").unwrap()],
+        },
+    };
+    let here = AgentSpawnWorktreePolicyV1::ProjectRoot;
+    started_in(watched, child, lead, OTHER, here, launch).await;
+}
+
+/// [`started_by`], for a Run of `provider` in `worktree`.
+async fn started_in(
+    watched: &Watched,
+    child: &str,
+    lead: &str,
+    provider: &str,
+    worktree: AgentSpawnWorktreePolicyV1,
+    launch: AgentSpawnLaunchPlanV1,
+) {
     let plan = create_agent_spawn_plan_v1(AgentSpawnPlanDraftV1 {
         schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
         operation_id: OperationIdV1::new(format!("run-{child}")).unwrap(),
@@ -1054,10 +1074,10 @@ async fn started_by(watched: &Watched, child: &str, lead: &str) {
             schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
             idempotency_key: format!("run-{child}-key"),
             project_id: ProjectIdV1::new("project-1").unwrap(),
-            provider_id: ProviderIdV1::new(OTHER).unwrap(),
+            provider_id: ProviderIdV1::new(provider).unwrap(),
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             agent_name: child.into(),
-            worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
+            worktree,
             provider_conversation_ref: Default::default(),
             permission_mode: AgentSpawnPermissionModeV1::Default,
             prompt_digest: None,
@@ -1075,13 +1095,7 @@ async fn started_by(watched: &Watched, child: &str, lead: &str) {
         },
         agent_id: AgentIdV1::new(child).unwrap(),
         workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
-        launch: AgentSpawnLaunchPlanV1::NativeCli {
-            session_id: format!("{child}-session"),
-            runtime: AgentSpawnRuntimePlanV1 {
-                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
-                required_capabilities: vec![CapabilityIdV1::new("session.create").unwrap()],
-            },
-        },
+        launch,
         provider_launch_defaults: None,
     })
     .unwrap();

@@ -1,0 +1,751 @@
+//! Opt-in provider selection belongs to New's locked planning step. Only
+//! the resolved provider and generation-pinned login enter the spawn journal.
+use dure_app::{
+    AgentExecutionProfileV1, AgentProviderStructuredSessionRequestV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1, ProviderCredentialProfileStore,
+    ProviderIdV1, ProviderLaunchPermissionOverrideV1, ProviderLaunchRoomV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryStore,
+};
+use serde_json::{Value, json};
+use tokio::time::{Instant, timeout_at};
+
+use crate::provider_login_observation::ProviderLoginObservationV1;
+use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
+
+const NO_ROOM: &str = "agent_spawn_no_provider_room";
+
+pub(super) async fn choose(
+    state: &ServiceState,
+    request: &mut AgentSpawnPreviewIntentV1,
+    existing: Option<&AgentSpawnJournalReceiptV1>,
+) -> Result<Value, BackendDispatchError> {
+    if matches!(
+        request.worktree,
+        AgentSpawnWorktreePolicyV1::Cloud { .. }
+            | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. }
+    ) || request.provider_conversation_ref.as_option().is_some()
+    {
+        return Err("agent_spawn_request_invalid".into());
+    }
+    // A different provider's bypass default must never widen this request.
+    request
+        .permission_override
+        .get_or_insert(ProviderLaunchPermissionOverrideV1::RequireApprovals);
+    if let Some(receipt) = existing {
+        let planned = &receipt.plan.request;
+        if planned.interaction_preference != request.interaction_preference {
+            return Err("agent_spawn_idempotency_conflict".into());
+        }
+        if request.model.is_none() && planned.provider_id.as_str() == "antigravity" {
+            request.model = planned.model.clone();
+        }
+        request.provider_id = planned.provider_id.clone();
+        request.execution_profile = planned.execution_profile.clone();
+        return Ok(json!({"reason":"planned"}));
+    }
+    let now = crate::now_ms().map_err(|_| "agent_spawn_clock_unavailable")?;
+    let deadline = Instant::now() + std::time::Duration::from_millis(1500);
+    let mut candidates = Vec::new();
+    for provider in state.agent_providers.provider_ids() {
+        for (profile, account) in allowed_logins(state, provider).await? {
+            let mut candidate = request.clone();
+            candidate.provider_id = provider.clone();
+            candidate.execution_profile = profile;
+            candidates.push((candidate, account));
+        }
+    }
+    // New holds the name lock. A slow provider cannot take another
+    // provider's turn, or extend the deadline by the size of the list.
+    let checks = candidates
+        .iter_mut()
+        .map(|(candidate, account)| check(state, candidate, account.as_ref(), now, deadline));
+    let results = together(checks, deadline).await;
+    let mut rooms = Vec::new();
+    let mut choices = Vec::new();
+    let mut logins = Vec::new();
+    let mut left_out = Vec::new();
+    for (index, result) in results.into_iter().enumerate() {
+        let (candidate, account) = &candidates[index];
+        let mut detail = match result {
+            Ok((room, notice)) => {
+                let reason = match notice["reason"].as_str() {
+                    Some("paid") => "paid",
+                    Some("unconfirmed") => "unconfirmed",
+                    _ => "unknown",
+                };
+                rooms.push(room);
+                choices.push((index, notice));
+                json!({"reason":reason})
+            }
+            Err(reason) => reason,
+        };
+        detail["providerId"] = json!(candidate.provider_id);
+        detail["executionProfile"] = json!(candidate.execution_profile);
+        if let Some(account) = account {
+            detail["accountName"] = json!(account.name);
+        }
+        if detail["reason"] == "unconfirmed" {
+            left_out.push(detail.clone());
+        }
+        logins.push(detail);
+    }
+    let best = state
+        .store
+        .best_provider_for_launch(request, &rooms, now)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?;
+    let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
+        return Err(no_room(logins, now));
+    };
+    let (index, mut notice) = choices.swap_remove(index);
+    *request = candidates.swap_remove(index).0;
+    if fresh {
+        if !left_out.is_empty() {
+            notice["leftOut"] = json!(left_out);
+        }
+        Ok(notice)
+    } else {
+        Ok(json!({"reason":"only_login","accountName":notice["accountName"]}))
+    }
+}
+
+async fn together<T>(
+    checks: impl Iterator<Item = impl Future<Output = Result<T, Value>>>,
+    deadline: Instant,
+) -> Vec<Result<T, Value>> {
+    futures_util::future::join_all(checks.map(|check| async move {
+        timeout_at(deadline, check)
+            .await
+            .unwrap_or_else(|_| Err(json!({"reason":"unconfirmed"})))
+    }))
+    .await
+}
+
+fn sole_login(logins: &[Value]) -> bool {
+    logins
+        .iter()
+        .filter(|entry| {
+            !matches!(
+                entry["reason"].as_str(),
+                Some("signed_out" | "not_installed")
+            )
+        })
+        .count()
+        == 1
+}
+
+fn no_room(logins: Vec<Value>, now: i64) -> BackendDispatchError {
+    let next = logins
+        .iter()
+        .filter_map(|entry| entry["limit"]["resetsAtMs"].as_i64())
+        .filter(|at| *at > now)
+        .min();
+    let mut details = json!({"logins":logins});
+    if let Some(next) = next {
+        details["nextRoomAtMs"] = json!(next);
+    }
+    BackendDispatchError::terminal(NO_ROOM)
+        .with_message("Dure can’t tell which has room now. Choose a provider.")
+        .with_details(details)
+}
+
+async fn check(
+    state: &ServiceState,
+    candidate: &mut AgentSpawnPreviewIntentV1,
+    account: Option<&ProviderRecoveryAccountV1>,
+    now: i64,
+    deadline: Instant,
+) -> Result<(ProviderLaunchRoomV1, Value), Value> {
+    let provider = &candidate.provider_id;
+    let profile = &candidate.execution_profile;
+    if state.credential_profiles.program_missing(provider) {
+        return Err(json!({"reason":"not_installed"}));
+    }
+    let unconfirmed = || json!({"reason":"unconfirmed"});
+    let signed_out = || json!({"reason":"signed_out"});
+    let unsupported = || json!({"reason":"unsupported"});
+    if profile.reference_id().is_some() && account.is_none() {
+        return Err(unconfirmed());
+    }
+    let login = state
+        .credential_profiles
+        .observe_profile_login(provider, profile, now)
+        .await
+        .ok_or_else(unconfirmed)?;
+    if login.signed_in == Some(false) {
+        return Err(signed_out());
+    }
+    let requested = candidate.model.as_ref().map(|m| m.as_str());
+    let model = quota_model(provider, requested)?;
+    let automatic_group = requested.is_none() && model.is_some();
+    let room = included_room(provider, account, &login, model, now)?;
+    if !automatic_group && !supported(state, candidate) {
+        return Err(unsupported());
+    }
+    state
+        .credential_profiles
+        .check_launch_links(provider, profile)
+        .await
+        .map_err(|_| unconfirmed())?;
+    let needs_catalog = model.is_some() || candidate.effort.is_some();
+    let mut inconclusive = false;
+    let listing = if needs_catalog && provider.as_str() == "codex" {
+        let runtime = state
+            .structured_runtimes
+            .resolve(provider)
+            .ok_or_else(unconfirmed)?;
+        match timeout_at(deadline, runtime.login_catalog(provider, profile)).await {
+            Ok(Ok(Some(models))) => Some(provider_model_catalog::catalog_response(
+                models,
+                state.structured_runtimes.runtime_version(provider),
+            )),
+            Ok(Err(error)) if error.code == "codex_app_server_credential_unavailable" => {
+                return Err(signed_out());
+            }
+            Ok(Err(_)) => return Err(unconfirmed()),
+            Ok(Ok(None)) | Err(_) => {
+                inconclusive = true;
+                None
+            }
+        }
+    } else {
+        let sign_in = async {
+            match state
+                .credential_profiles
+                .launch_sign_in(provider, profile, now)
+                .await
+                .map_err(|_| unconfirmed())?
+            {
+                Some(true) => Ok(true),
+                Some(false) => Err(signed_out()),
+                None if provider.as_str() != "codex" => Ok(false),
+                None => {
+                    let Some(runtime) = state.structured_runtimes.resolve(provider) else {
+                        return Ok(false);
+                    };
+                    match runtime
+                        .confirm_login(provider, profile, super::LOGIN_PROBE)
+                        .await
+                    {
+                        Ok(confirmed) => Ok(confirmed),
+                        Err(error) if error.code == "codex_app_server_credential_unavailable" => {
+                            Err(signed_out())
+                        }
+                        _ => Err(unconfirmed()),
+                    }
+                }
+            }
+        };
+        let listing = async {
+            if needs_catalog {
+                catalog(state, candidate, account).await
+            } else {
+                Ok(None)
+            }
+        };
+        let (sign_in, listing) =
+            tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
+        inconclusive = !sign_in.unwrap_or(Ok(false))?;
+        match listing {
+            Ok(result) => {
+                let models = result?;
+                inconclusive |= needs_catalog && models.is_none();
+                models
+            }
+            Err(_) => {
+                inconclusive = true;
+                None
+            }
+        }
+    };
+    if let Some(catalog) = listing {
+        let effort = candidate.effort.as_ref().map(|e| e.as_str());
+        let chat = candidate.interaction_preference.is_none();
+        if automatic_group {
+            let id = gemini_model(&catalog, effort, chat).ok_or_else(unsupported)?;
+            candidate.model =
+                Some(dure_app::AgentSpawnModelSelectionV1::parse(id).map_err(|_| unsupported())?);
+            if !supported(state, candidate) {
+                return Err(unsupported());
+            }
+        } else if !offers(&catalog, model, effort, chat) {
+            return Err(unsupported());
+        }
+    }
+    apply_check_result(room, inconclusive, automatic_group)
+}
+
+fn apply_check_result(
+    mut room: (ProviderLaunchRoomV1, Value),
+    inconclusive: bool,
+    automatic_group: bool,
+) -> Result<(ProviderLaunchRoomV1, Value), Value> {
+    if inconclusive {
+        // No answer is never evidence of sign-in or spare room. The ordinary
+        // start can still validate this exact login if no other is possible.
+        if automatic_group {
+            return Err(json!({"reason":"unconfirmed"}));
+        }
+        room.0.reading = None;
+        room.1["reason"] = json!("unconfirmed");
+    }
+    Ok(room)
+}
+
+/// Automatic choices can spend only the Gemini allowance on Antigravity.
+/// An explicit service and model bypass the selector altogether.
+fn quota_model<'a>(
+    provider: &ProviderIdV1,
+    model: Option<&'a str>,
+) -> Result<Option<&'a str>, Value> {
+    if provider.as_str() != "antigravity" {
+        return Ok(model);
+    }
+    let model = model.unwrap_or("gemini");
+    if dure_app::quota_family_word(model).as_deref() != Some("gemini") {
+        return Err(json!({"reason":"unsupported"}));
+    }
+    Ok(Some(model))
+}
+
+fn gemini_model<'a>(catalog: &'a Value, effort: Option<&str>, chat: bool) -> Option<&'a str> {
+    catalog["models"]
+        .as_array()?
+        .iter()
+        .filter_map(|row| row["value"].as_str())
+        .find(|id| {
+            dure_app::quota_family_word(id).as_deref() == Some("gemini")
+                && offers(catalog, Some(id), effort, chat)
+        })
+}
+
+/// With no switching list, a direct start's selection is the entire pool.
+/// A selected reference that disappeared never falls back to the system login.
+async fn allowed_logins(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+) -> Result<Vec<(AgentExecutionProfileV1, Option<ProviderRecoveryAccountV1>)>, String> {
+    use crate::agent_spawn_support::store_error;
+    let policy = state
+        .store
+        .provider_recovery_policy(provider)
+        .await
+        .map_err(store_error)?;
+    if let Some(policy) = policy.filter(|policy| policy.enabled && !policy.accounts.is_empty()) {
+        return Ok(policy
+            .accounts
+            .into_iter()
+            .map(|a| (a.execution_profile(), Some(a)))
+            .collect());
+    }
+    let channel = crate::provider_extension::app_channel().ok_or("agent_spawn_request_invalid")?;
+    let selected = state
+        .store
+        .app_selected_accounts(provider)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|s| s.app_channel == channel);
+    let Some(selected) = selected else {
+        // Only these adapters can check the provider's own system login.
+        return Ok(if matches!(provider.as_str(), "claude" | "codex") {
+            vec![(AgentExecutionProfileV1::ProviderDefault, None)]
+        } else {
+            Vec::new()
+        });
+    };
+    let Some(registration) = state
+        .store
+        .provider_credential_profile(provider, &selected.reference_id)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(vec![(
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: selected.reference_id,
+                credential_generation: None,
+            },
+            None,
+        )]);
+    };
+    let profile = registration.profile;
+    let name = state
+        .store
+        .provider_account_names(provider)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|n| n.credential_generation == profile.credential_generation)
+        .map_or(selected.reference_id, |n| n.name);
+    let account = ProviderRecoveryAccountV1 { profile, name };
+    Ok(vec![(account.execution_profile(), Some(account))])
+}
+
+fn supported(state: &ServiceState, request: &AgentSpawnPreviewIntentV1) -> bool {
+    let provider = &request.provider_id;
+    let mode = request
+        .permission_override
+        .unwrap_or(ProviderLaunchPermissionOverrideV1::RequireApprovals)
+        .concrete();
+    if request.interaction_preference.is_some() {
+        return (request.send_delivery.is_none()
+            || matches!(provider.as_str(), "claude" | "codex"))
+            && matches!(
+                state.agent_providers.launch_plan(
+                    provider,
+                    &mode,
+                    request.model.as_ref(),
+                    request.effort.as_ref(),
+                    None
+                ),
+                Ok(Some(_))
+            );
+    }
+    state
+        .structured_runtimes
+        .new_session_availability(provider)
+        .is_ok()
+        && matches!(
+            agent_spawn_api::structured_plan(
+                &state.agent_providers,
+                request.interaction_preference,
+                AgentProviderStructuredSessionRequestV1 {
+                    provider_id: provider,
+                    execution_profile: &request.execution_profile,
+                    permission_mode: &mode,
+                    model: request.model.as_ref(),
+                    effort: request.effort.as_ref(),
+                    has_setup_command: request.setup_command.is_some(),
+                    provider_conversation_ref: &request.provider_conversation_ref,
+                },
+            ),
+            Ok(Some(_))
+        )
+}
+
+/// Keep every applicable window in the decision, even when paid usage
+/// would hide a full one from the ordinary account meter. With no model
+/// selected the provider may pick any model, including a limited one.
+fn included_room(
+    provider: &ProviderIdV1,
+    account: Option<&ProviderRecoveryAccountV1>,
+    login: &ProviderLoginObservationV1,
+    model: Option<&str>,
+    now: i64,
+) -> Result<(ProviderLaunchRoomV1, Value), Value> {
+    let usage = &login.usage;
+    let mut windows: Vec<_> = login.named_launch_windows(model).collect();
+    if model.is_none() {
+        windows.extend(usage.model_weekly.iter().map(|m| ("weekly", m.window)));
+    }
+    let group = login.quota_group(model);
+    let group_windows = || {
+        usage
+            .group_windows
+            .iter()
+            .filter(|w| Some(w.group.as_str()) == group)
+    };
+    // Missing group evidence cannot erase a known global limit.
+    let missing_group = (provider.as_str() == "antigravity"
+        || !usage.quota_groups.is_empty()
+        || !usage.group_windows.is_empty())
+        && group_windows().next().is_none();
+    // A separate limit doesn't identify its models. Never assume it cannot apply.
+    for limit in &usage.separate_limits {
+        windows.extend(limit.five_hour.map(|w| ("5h", w)));
+        windows.extend(limit.weekly.map(|w| ("weekly", w)));
+    }
+    if let Some((kind, full)) = windows
+        .iter()
+        .filter(|(_, w)| w.used_percent >= 100.0 && w.resets_at_ms.is_none_or(|at| at > now))
+        .max_by_key(|(_, w)| w.resets_at_ms.unwrap_or(i64::MAX))
+    {
+        let limit = login
+            .launch_limit(model, now)
+            .filter(|limit| Some(limit.resets_at_ms) == full.resets_at_ms)
+            .map_or_else(
+                || json!({"window":kind, "resetsAtMs":full.resets_at_ms}),
+                |limit| json!(limit),
+            );
+        return Err(json!({"reason":"limit", "limit":limit}));
+    }
+    if windows.iter().any(|(_, w)| {
+        w.captured_at_ms > now
+            || w.resets_at_ms.is_some_and(|at| at <= now)
+            || !(0.0..100.0).contains(&w.used_percent)
+    }) {
+        return Err(json!({"reason":"unknown"}));
+    }
+    let limiting = windows
+        .iter()
+        .max_by(|(_, a), (_, b)| a.used_percent.total_cmp(&b.used_percent));
+    let weekly = login
+        .week_left(model, now)
+        .filter(|_| usage.weekly.is_some());
+    let display = weekly.or_else(|| {
+        limiting.map(|(_, w)| ((100.0 - w.used_percent).floor() as u8, w.resets_at_ms))
+    });
+    // A cached reading from a previous subscription cannot promote a paid login.
+    let subscription = !login.pay_by_use
+        && (!matches!(provider.as_str(), "codex" | "claude") || login.account.is_some());
+    let room = ProviderLaunchRoomV1 {
+        provider_id: provider.clone(),
+        account: account.cloned(),
+        reading: limiting
+            .filter(|_| subscription && !missing_group)
+            .zip(windows.iter().map(|(_, w)| w.captured_at_ms).min())
+            .map(|((_, window), at)| (window.used_percent, at)),
+        week: login.week(&[model], now).or_else(|| {
+            let weekly = group_windows().find(|w| w.window == "weekly")?;
+            Some(dure_app::ProviderAccountWeekV1 {
+                ends_at_ms: weekly.usage.resets_at_ms?,
+                spares_other_model: false,
+            })
+        }),
+    };
+    Ok((
+        room,
+        json!({
+            "reason":if login.pay_by_use {"paid"} else {"room"}, "accountName":account.map(|a| &a.name),
+            "leftPercent":display.map(|(left, _)| left),
+            "window":if weekly.is_some() {Some("weekly")} else {limiting.map(|(kind,_)| *kind)},
+            "resetsAtMs":display.and_then(|(_, reset)| reset)
+        }),
+    ))
+}
+
+async fn catalog(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    account: Option<&ProviderRecoveryAccountV1>,
+) -> Result<Option<Value>, Value> {
+    let mut body = json!({"schemaVersion":1,"providerId":request.provider_id});
+    if let Some(account) = account {
+        let profile = &account.profile;
+        let Ok(Some(registration)) = state
+            .store
+            .provider_credential_profile(&profile.provider_id, &profile.reference_id)
+            .await
+        else {
+            return Err(json!({"reason":"unconfirmed"}));
+        };
+        if registration.profile != *profile {
+            return Err(json!({"reason":"unconfirmed"}));
+        }
+        body["credentialProfile"] = json!({"referenceId":profile.reference_id,
+            "profileDirectoryName":registration.profile_directory_name.as_str()});
+    }
+    match provider_model_catalog::read(body, &state.structured_runtimes).await {
+        Ok(listing) => Ok(Some(listing)),
+        Err(error) if crate::provider_executable::provider_executable_missing(&error) => {
+            Err(json!({"reason":"not_installed"}))
+        }
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "provider_catalog_credential_invalid"
+                    | "provider_catalog_home_unavailable"
+                    | "provider_catalog_request_invalid"
+            ) =>
+        {
+            Err(json!({"reason":"unconfirmed"}))
+        }
+        // The program failed to answer. Only a sole ordinary login can
+        // proceed without the listing, just as when the check times out.
+        Err(_) => Ok(None),
+    }
+}
+
+fn offers(catalog: &Value, model: Option<&str>, effort: Option<&str>, chat: bool) -> bool {
+    catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| {
+            model.map_or_else(|| row["isDefault"] == true, |id| row["value"] == id)
+                && effort.is_none_or(|level| {
+                    row["supportedEffortLevels"]
+                        .as_array()
+                        .is_some_and(|levels| levels.iter().any(|v| v == level))
+                })
+                && (!chat
+                    || row["minimumRuntimeVersion"].is_null()
+                    || version(&catalog["chatRuntimeVersion"])
+                        .zip(version(&row["minimumRuntimeVersion"]))
+                        .is_some_and(|(actual, minimum)| actual >= minimum))
+        })
+}
+
+fn version(value: &Value) -> Option<[u64; 3]> {
+    let mut parts = value.as_str()?.split('.');
+    let version = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    parts.next().is_none().then_some(version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
+
+    #[test]
+    fn provider_choice_requires_an_exact_model_effort_and_runtime() {
+        let catalog = json!({"chatRuntimeVersion":"2.1.9", "models":[
+            {"value":"large","supportedEffortLevels":["high"],"minimumRuntimeVersion":"2.1.10"},
+            {"value":"small","isDefault":true,"supportedEffortLevels":["low"]}
+        ]});
+        assert!(offers(&catalog, Some("large"), Some("high"), false));
+        assert!(!offers(&catalog, Some("large"), Some("high"), true));
+        assert!(!offers(&catalog, Some("small"), Some("high"), true));
+        assert!(!offers(&catalog, Some("gone"), None, false));
+        assert!(offers(&catalog, None, Some("low"), true));
+        assert!(!offers(&catalog, None, Some("high"), true));
+    }
+
+    fn window(used_percent: f64) -> UsageWindowV1 {
+        UsageWindowV1 {
+            used_percent,
+            captured_at_ms: 100,
+            resets_at_ms: Some(300),
+        }
+    }
+
+    #[test]
+    fn provider_choice_never_counts_paid_or_unknown_usage_as_room() {
+        let id = ProviderIdV1::new("claude").unwrap();
+        let mut login = ProviderLoginObservationV1::default();
+        let room =
+            |login: &ProviderLoginObservationV1, model| included_room(&id, None, login, model, 200);
+        assert!(room(&login, None).unwrap().0.reading.is_none());
+        login.usage.paid_usage = true;
+        login.usage.weekly = Some(window(100.0));
+        login.usage.five_hour = Some(window(5.0));
+        assert_eq!(room(&login, None).unwrap_err()["limit"]["window"], "weekly");
+        login.usage.weekly = Some(window(20.0));
+        login.usage.model_weekly.push(ModelUsageWindowV1 {
+            model: "large".into(),
+            window: window(100.0),
+        });
+        assert!(room(&login, None).is_err());
+        assert!(room(&login, Some("large")).is_err());
+        assert!(room(&login, Some("small")).is_ok());
+        login.usage.five_hour = Some(window(100.0));
+        let full = room(&login, Some("small")).unwrap_err();
+        assert_eq!(full["limit"]["window"], "5h");
+        login.usage.five_hour = None;
+        login.pay_by_use = true;
+        let (paid, notice) = room(&login, Some("small")).unwrap();
+        assert!(paid.reading.is_none());
+        assert_eq!(notice["reason"], "paid");
+        let error = no_room(
+            vec![full, json!({"reason":"unknown"}), json!({"reason":"paid"})],
+            200,
+        );
+        let details = error.details.unwrap();
+        assert_eq!(details["logins"].as_array().unwrap().len(), 3);
+        assert_eq!(details["nextRoomAtMs"], 300);
+    }
+
+    #[test]
+    fn provider_choice_pins_a_listed_gemini_model_and_only_counts_its_quota_group() {
+        use dure_provider_profile::login_usage::GroupUsageWindowV1;
+        let catalog = json!({"models":[{"value":"other"}, {"value":"gemini-test","supportedEffortLevels":["high"]}]});
+        let model = gemini_model(&catalog, Some("high"), true);
+        assert_eq!(model, Some("gemini-test"));
+        assert_eq!(gemini_model(&catalog, Some("max"), true), None);
+        let id = ProviderIdV1::new("antigravity").unwrap();
+        assert_eq!(quota_model(&id, None).unwrap(), Some("gemini"));
+        assert_eq!(quota_model(&id, model).unwrap(), model);
+        for other in ["claude-test", "gpt-test"] {
+            assert!(quota_model(&id, Some(other)).is_err());
+        }
+        let group = |name: &str, used| GroupUsageWindowV1 {
+            group: name.into(),
+            window: "5h".into(),
+            usage: window(used),
+        };
+        for (gemini, other) in [(10.0, 100.0), (100.0, 10.0)] {
+            let mut login = ProviderLoginObservationV1::default();
+            login.usage.group_windows =
+                vec![group("Other models", other), group("Gemini Models", gemini)];
+            for selected in [Some("gemini"), model] {
+                let result = included_room(&id, None, &login, selected, 200);
+                if gemini == 100.0 {
+                    assert_eq!(result.unwrap_err()["reason"], "limit");
+                } else {
+                    let (room, notice) = result.unwrap();
+                    assert!(
+                        apply_check_result((room.clone(), notice.clone()), true, true).is_err()
+                    );
+                    assert_eq!(room.reading, Some((10.0, 100)));
+                    assert_eq!(notice["window"], "5h");
+                    assert_eq!(notice["leftPercent"], 90);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn provider_choice_missing_group_keeps_global_limit_and_expired_windows_never_set_retry() {
+        let id = ProviderIdV1::new("antigravity").unwrap();
+        let mut login = ProviderLoginObservationV1::default();
+        login.usage.quota_groups.push("Gemini Models".into());
+        let room = |login: &ProviderLoginObservationV1| {
+            included_room(&id, None, login, Some("gemini"), 200)
+        };
+        login.usage.weekly = Some(window(20.0));
+        assert!(room(&login).unwrap().0.reading.is_none());
+        login.usage.five_hour = Some(window(100.0));
+        let future = room(&login).unwrap_err();
+        assert_eq!(future["limit"]["window"], "5h");
+        login.usage.five_hour.as_mut().unwrap().resets_at_ms = Some(150);
+        let expired = room(&login).unwrap_err();
+        assert_eq!(expired["reason"], "unknown");
+        assert!(
+            no_room(vec![expired.clone()], 200)
+                .details
+                .unwrap()
+                .get("nextRoomAtMs")
+                .is_none()
+        );
+        let details = no_room(vec![expired, future], 200).details.unwrap();
+        assert_eq!(details["nextRoomAtMs"], 300);
+        login.usage.weekly = Some(window(100.0));
+        assert_eq!(room(&login).unwrap_err()["limit"]["window"], "weekly");
+    }
+
+    #[tokio::test]
+    async fn provider_choice_slow_checks_share_one_deadline_and_leave_the_quick_answer() {
+        let checks = [false, true, false].into_iter().map(|quick| async move {
+            if !quick {
+                std::future::pending::<()>().await;
+            }
+            tokio::task::yield_now().await;
+            Ok(42)
+        });
+        let results = together(
+            checks,
+            Instant::now() + std::time::Duration::from_millis(100),
+        )
+        .await;
+        assert_eq!(results[1], Ok(42));
+        assert_eq!(results[0], Err(json!({"reason":"unconfirmed"})));
+        assert_eq!(results[2], results[0]);
+    }
+
+    #[test]
+    fn provider_choice_only_confirmed_absences_leave_one_login() {
+        let paid = json!({"reason":"paid"});
+        for reason in ["unconfirmed", "unsupported", "unknown", "limit"] {
+            assert!(!sole_login(&[paid.clone(), json!({"reason":reason})]));
+        }
+        assert!(sole_login(&[paid, json!({"reason":"signed_out"})]));
+        assert!(sole_login(&[
+            json!({"providerId":"claude","reason":"unknown"}),
+            json!({"providerId":"codex","reason":"not_installed"}),
+        ]));
+    }
+}

@@ -36,13 +36,19 @@ enum Did {
     Finished(&'static str),
     Failed(&'static str),
     Limited(&'static str),
+    Lost(&'static str),
 }
 
 impl Chat {
     /// The agent `name` joins this backend on chat.
     async fn join(watched: &Watched, name: &str) -> Self {
+        Self::join_on(watched, name, OTHER).await
+    }
+
+    /// [`Self::join`], of the provider `provider`.
+    async fn join_on(watched: &Watched, name: &str, provider: &str) -> Self {
         let agent_id = AgentIdV1::new(name).unwrap();
-        let provider_id = ProviderIdV1::new(OTHER).unwrap();
+        let provider_id = ProviderIdV1::new(provider).unwrap();
         let store = &watched.hosts.state.store;
         store
             .upsert_agent(&AgentRecordV1 {
@@ -155,6 +161,15 @@ impl Chat {
                     AgentTimelineLifecycleStateV1::TurnFailed,
                     Some("usage_limit"),
                 ),
+                Did::Lost(id) => {
+                    let lost = dure_app::CodexCloudContactLostV1::followed("It is offline.");
+                    let lost = serde_json::to_string(&lost).unwrap();
+                    ends(
+                        id,
+                        AgentTimelineLifecycleStateV1::SessionExited,
+                        Some(&lost),
+                    )
+                }
             })
             .collect();
         let event = AgentProviderEventCommitV1 {
@@ -556,6 +571,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         reason_code: None,
         reason_check: None,
         wait_kind: None,
+        cloud_turn_unconfirmed: false,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));
@@ -845,6 +861,7 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
                     provider_id: OTHER.into(),
                     name: None,
                     rest: None,
+                    ended: false,
                 })
                 .collect(),
             unread: None,
@@ -910,6 +927,57 @@ impl Watched {
         })
         .await
     }
+}
+
+/// The hub's list says of an agent in a cloud, and of no other, that nobody
+/// knows how its last turn ended, until the answer is there (#4607).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_says_whose_last_cloud_turn_is_unconfirmed_until_it_is_settled() {
+    let watched = Watched::with_chats().await;
+    for name in ["cloud", "settled"] {
+        let cloud = AgentSpawnWorktreePolicyV1::Cloud {
+            environment_id: None,
+        };
+        let chat = AgentSpawnLaunchPlanV1::StructuredProtocol;
+        started_in(&watched, name, "lead", "codex", cloud, chat).await;
+    }
+    let mut cloud = Chat::join_on(&watched, "cloud", "codex").await;
+    let mut settled = Chat::join_on(&watched, "settled", "codex").await;
+    let mut local = Chat::join_on(&watched, "local", "codex").await;
+    // Whether the row says so, once it shows `state`.
+    let says = async |name: &str, state: &str| {
+        once("the chat row", || async {
+            watched
+                .chat_row(name)
+                .await
+                .filter(|row| row.display_state.as_deref() == Some(state))
+        })
+        .await
+        .cloud_turn_unconfirmed
+    };
+
+    for chat in [&mut cloud, &mut settled, &mut local] {
+        chat.does(&watched, &[Did::Started("s-1")]).await;
+    }
+    assert_eq!(says("cloud", "working").await, Some(true));
+    assert_eq!(says("settled", "working").await, Some(true));
+    assert_eq!(says("local", "working").await, None);
+
+    cloud.does(&watched, &[Did::Lost("l-1")]).await;
+    settled.does(&watched, &[Did::Finished("f-1")]).await;
+    local.does(&watched, &[Did::Finished("f-1")]).await;
+    assert_eq!(says("settled", "waiting").await, None);
+    assert_eq!(says("local", "waiting").await, None);
+    assert_eq!(says("cloud", "waiting").await, Some(true));
+
+    cloud
+        .does(&watched, &[Did::Started("s-2"), Did::Finished("f-2")])
+        .await;
+    once("the settled turn", || async {
+        let row = watched.chat_row("cloud").await?;
+        row.cloud_turn_unconfirmed.is_none().then_some(())
+    })
+    .await;
 }
 
 /// A chat agent's row shows its state with the app closed, from the feed the

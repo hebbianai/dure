@@ -290,6 +290,15 @@ function StructuredAgentViewContent({
 							},
 						}
 					: {}),
+				...(presentation.recovery.goOnWithModel
+					? {
+							goOnWithModel: {
+								...presentation.recovery.goOnWithModel,
+								run: () =>
+									send({ kind: "recovery_go_on_with_model" }, "conversation"),
+							},
+						}
+					: {}),
 				...(presentation.recovery.moveFailure
 					? { moveFailure: presentation.recovery.moveFailure }
 					: {}),

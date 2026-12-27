@@ -105,7 +105,7 @@ function useAgentWords(
 	// The row has one time, its newest message's.
 	// A limit waits for the person, as the bar's colour says; red stays with real failures.
 	if (now.kind === "stopped") return { words: rowStopWords(now), stopped: true, mark: stopWords(now).atLimit && "input" };
-	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
+	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
 	if (now.kind !== "responding") {
 		// Only a row that stays although its agent is done is known as stopped.
 		if (turnStopped && !now.restsAfterFailure) return {

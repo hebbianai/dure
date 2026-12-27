@@ -44,9 +44,9 @@ export function matchedLimitReached<
 }
 
 /** A terminal agent's failed turn as a Chat's: the Host's error episode
- * names it and says when it began. Where no hook ended the turn (Claude's
- * own limit dialog, #4592), the backend's `limitsReached` reading names the
- * same open dialog episode as a usage limit. */
+ * names it and says when it began. Where the Host has no reason (an error of
+ * agy's, #1925, or Claude's own limit dialog, #4592), the backend's
+ * `limitsReached` names that same episode as a usage limit. */
 export function terminalTurnFailure(
 	runtime:
 		| {
@@ -61,26 +61,18 @@ export function terminalTurnFailure(
 		| undefined,
 	limitReached?: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId">,
 ): LatestTurnFailure | undefined {
-	if (!runtime?.attentionId || runtime.attentionSinceUnixMs === undefined) {
+	const limited =
+		runtime?.attention === "error" ||
+		(runtime?.attention === "input_required" && runtime.inputReason === "terminal_dialog");
+	const reason =
+		runtime?.turnFailure ??
+		(limited && matchedLimitReached(runtime, limitReached) ? "usage_limit" : undefined);
+	if (!reason || !runtime?.attentionId || runtime.attentionSinceUnixMs === undefined) {
 		return undefined;
 	}
-	if (runtime.turnFailure) {
-		return {
-			itemId: runtime.attentionId,
-			createdAtMs: runtime.attentionSinceUnixMs,
-			reason: runtime.turnFailure,
-		};
-	}
-	if (
-		matchedLimitReached(runtime, limitReached) &&
-		runtime.attention === "input_required" &&
-		runtime.inputReason === "terminal_dialog"
-	) {
-		return {
-			itemId: runtime.attentionId,
-			createdAtMs: runtime.attentionSinceUnixMs,
-			reason: "usage_limit",
-		};
-	}
-	return undefined;
+	return {
+		itemId: runtime.attentionId,
+		createdAtMs: runtime.attentionSinceUnixMs,
+		reason,
+	};
 }

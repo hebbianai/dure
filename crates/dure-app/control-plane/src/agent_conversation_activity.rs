@@ -34,8 +34,8 @@ use crate::agent_conversation_api::{
     AgentConversationRuntimeRegistry, serve_subscription, write_subscription_event,
 };
 use crate::agent_conversation_outcome::{
-    ChatRuntime, ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, chat_runtime,
-    latest_turn_completed, read_tail,
+    CLOUD_TURN_ROWS, ChatRuntime, ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS,
+    chat_runtime, cloud_turn_unconfirmed, latest_turn_completed, read_tail,
 };
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
@@ -55,6 +55,9 @@ pub const FAILURE_CAPABILITY: &str = "agent_conversation.activity.failure.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
 const WAIT_CODE_BYTES: usize = 128;
+/// How many of a conversation's newest rows say what it is doing: a cloud
+/// turn's loss is two, committed together.
+const ACTIVITY_ROWS: usize = 2;
 const TOPIC: &str = "agent_conversation.activity";
 const SNAPSHOT_PAGE: usize = 256;
 /// Bounds the snapshot frame. An Agent past it still appears with its next
@@ -190,6 +193,13 @@ pub(crate) struct AgentActivityV1 {
     /// changes nothing else announces nothing.
     #[serde(skip)]
     pub(crate) wait_kind: Option<&'static str>,
+    /// Whether Dure doesn't know how the Agent's last turn in a cloud ended
+    /// (`cloud_turn_unconfirmed`, #4607), where the reader asked for it
+    /// ([`ActivityFeed::open_with_cloud_turns`]), also once the Agent ended.
+    /// Only the phone hub's feed does: the app reads the same from the
+    /// conversation itself.
+    #[serde(skip)]
+    pub(crate) cloud_turn_unconfirmed: bool,
 }
 
 impl AgentActivityV1 {
@@ -254,6 +264,9 @@ pub(crate) struct ActivityFeed {
     /// The conversations that could not be read as they changed.
     unread: BTreeSet<AgentInteractionSessionIdV1>,
     coalesce: Duration,
+    /// Whether it reads the Agents' cloud turns
+    /// ([`AgentActivityV1::cloud_turn_unconfirmed`]).
+    cloud_turns: bool,
 }
 
 impl ActivityFeed {
@@ -275,6 +288,27 @@ impl ActivityFeed {
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         coalesce: Duration,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
+        Self::opened(store, runtimes, notifications, coalesce, false).await
+    }
+
+    /// [`Self::open_with`], also reading whether each Agent's last turn in a
+    /// cloud is unconfirmed.
+    pub(crate) async fn open_with_cloud_turns(
+        store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
+        notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        coalesce: Duration,
+    ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
+        Self::opened(store, runtimes, notifications, coalesce, true).await
+    }
+
+    async fn opened(
+        store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
+        notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        coalesce: Duration,
+        cloud_turns: bool,
+    ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
         let mut feed = Self {
             notifications,
             runtimes,
@@ -283,6 +317,7 @@ impl ActivityFeed {
             complete: false,
             unread: BTreeSet::new(),
             coalesce,
+            cloud_turns,
         };
         let snapshot = feed.snapshot(store).await?;
         Ok((feed, snapshot))
@@ -319,7 +354,7 @@ impl ActivityFeed {
                 );
                 // An Agent that cannot be read now is left out, as if
                 // unobserved, and read again soon.
-                match observe(store, &self.runtimes, &binding.agent_id).await {
+                match self.observe(store, &binding.agent_id).await {
                     Ok(Some(activity)) => {
                         self.sent.insert(binding.agent_id.clone(), activity);
                     }
@@ -409,7 +444,7 @@ impl ActivityFeed {
                         continue;
                     }
                 };
-                match observe(store, &self.runtimes, &agent_id).await {
+                match self.observe(store, &agent_id).await {
                     Ok(Some(activity)) => {
                         if self.sent.get(&agent_id) != Some(&activity) {
                             self.sent.insert(agent_id, activity.clone());
@@ -430,6 +465,14 @@ impl ActivityFeed {
                 return Ok(ActivityEvent::Changes { changes, removed });
             }
         }
+    }
+
+    async fn observe(
+        &self,
+        store: &SqliteDomainStore,
+        agent_id: &AgentIdV1,
+    ) -> Result<Option<AgentActivityV1>, String> {
+        observe_with(store, &self.runtimes, agent_id, self.cloud_turns).await
     }
 
     async fn agent_of(
@@ -485,6 +528,17 @@ pub(crate) async fn observe(
     runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
+    observe_with(store, runtimes, agent_id, false).await
+}
+
+/// [`observe`], reading with `cloud_turns` whether the last turn of an Agent
+/// in a cloud is unconfirmed too.
+async fn observe_with(
+    store: &SqliteDomainStore,
+    runtimes: &AgentConversationRuntimeRegistry,
+    agent_id: &AgentIdV1,
+    cloud_turns: bool,
+) -> Result<Option<AgentActivityV1>, String> {
     let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
@@ -495,7 +549,7 @@ pub(crate) async fn observe(
         ) => (ActivityLifecycle::Exited, binding),
         None => return Ok(None),
     };
-    activity(store, runtimes, lifecycle, binding)
+    activity(store, runtimes, lifecycle, binding, cloud_turns)
         .await
         .map(Some)
 }
@@ -524,16 +578,35 @@ async fn activity(
     runtimes: &AgentConversationRuntimeRegistry,
     lifecycle: ActivityLifecycle,
     binding: AgentInteractionBindingV1,
+    cloud_turns: bool,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
+    // The one reading a conversation in a cloud needs more rows for. A start
+    // that can't be read now is no word that it runs here: as with any other
+    // read, what was told before stands, and it is read again soon.
+    let in_cloud = cloud_turns
+        && store
+            .agent_runs_in_cloud(&binding.agent_id)
+            .await
+            .map_err(unavailable)?;
+    let mut unconfirmed = false;
     let mut attention_since_ms = None;
     let mut turn_failure = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
-        // A cloud turn's loss is two rows, committed together.
-        let page = read_tail(store, &binding, 2)
+        let limit = if in_cloud {
+            CLOUD_TURN_ROWS
+        } else {
+            ACTIVITY_ROWS
+        };
+        let mut page = read_tail(store, &binding, limit)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
+        if in_cloud {
+            unconfirmed = cloud_turn_unconfirmed(&page, true);
+            let older = page.rows.len().saturating_sub(ACTIVITY_ROWS);
+            page.rows.drain(..older);
+        }
         let outcome = ConversationOutcome::read(&page, runtimes);
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
@@ -568,6 +641,11 @@ async fn activity(
             outcome.activity.person_wait,
         )
     } else {
+        if in_cloud {
+            unconfirmed = ended_cloud_turn_unconfirmed(store, &binding)
+                .await
+                .map_err(unavailable)?;
+        }
         (false, ConversationAttention::None, None, None)
     };
     let reason_check = wait.as_ref().and_then(|wait| wait.check);
@@ -607,7 +685,26 @@ async fn activity(
         reason_code: wait.map(|wait| wait.reason_code),
         reason_check,
         wait_kind,
+        cloud_turn_unconfirmed: unconfirmed,
     })
+}
+
+/// Whether the last cloud turn of an Agent that no runtime runs is
+/// unconfirmed. Read from the conversation as it is bound now, as the desktop
+/// reads it: what ended the Agent may have moved it to another runtime.
+pub(crate) async fn ended_cloud_turn_unconfirmed(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, dure_app::DomainStoreErrorV1> {
+    let Some(bound) = store
+        .agent_interaction(&binding.interaction_session_id)
+        .await?
+    else {
+        return Ok(false);
+    };
+    Ok(read_tail(store, &bound, CLOUD_TURN_ROWS)
+        .await?
+        .is_some_and(|page| cloud_turn_unconfirmed(&page, true)))
 }
 
 #[derive(Deserialize)]
@@ -797,6 +894,7 @@ mod tests {
             reason_code: None,
             reason_check: None,
             wait_kind: None,
+            cloud_turn_unconfirmed: false,
         };
         assert_eq!(
             event_body(
@@ -856,6 +954,7 @@ mod tests {
             reason_code: Some("managed_provider_credential_stale".into()),
             reason_check: None,
             wait_kind: Some("login"),
+            cloud_turn_unconfirmed: false,
         };
         let body = event_body(
             "request-1",
@@ -905,6 +1004,7 @@ mod tests {
             reason_code: Some(code.into()),
             reason_check: check,
             wait_kind,
+            cloud_turn_unconfirmed: false,
         };
         let sent = |agent: AgentActivityV1| {
             event_body(
@@ -1009,6 +1109,8 @@ mod tests {
             reason_code: Some("managed_provider_stop_failed".into()),
             reason_check: None,
             wait_kind: Some("resume"),
+            // The app reads this from the conversation: no form sends it.
+            cloud_turn_unconfirmed: true,
         };
         let form = |capabilities: &[&str]| {
             Form::asked(&capabilities.iter().map(|&it| it.into()).collect::<Vec<_>>())
@@ -1019,6 +1121,7 @@ mod tests {
         );
         assert_eq!(asked["attentionSinceUnixMs"], json!(1_700_000_000_000_u64));
         assert_eq!(asked["wait"]["kind"], "resume");
+        assert!(!asked.to_string().contains("nconfirmed"), "{asked}");
         for less in [form(&[WAIT_CAPABILITY]), form(&[])] {
             let told = record(&asking, less);
             assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");

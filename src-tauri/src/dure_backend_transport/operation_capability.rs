@@ -27,6 +27,9 @@ const AGENT_LOAD: &str = "agent_runtime.load.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
+/// What a person chose for an agent that goes on by itself (#4529). Asked only
+/// of a backend that lists such agents, so one that lists none isn't missing it.
+const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -397,6 +400,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | MOVE_AVAILABILITY
                     | AGENT_LOAD
                     | CONVERSATION_HOLDER
+                    | FAULT_CHOICE
             ) && enabled_in_build(capability)
         })
 }
@@ -745,6 +749,7 @@ mod tests {
             super::MOVE_AVAILABILITY,
             super::AGENT_LOAD,
             super::CONVERSATION_HOLDER,
+            super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
