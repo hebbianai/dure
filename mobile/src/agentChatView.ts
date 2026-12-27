@@ -23,7 +23,7 @@
  */
 
 import "./agentChatView.css";
-import { turnErrorDetail, type TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
+import { turnErrorDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -52,6 +52,7 @@ import {
   unconfirmedMessage,
   unconfirmedMessages,
 } from "./agentChat";
+import { detailText, failureRow } from "./agentChatFailureRow";
 import { openedDiffs } from "./agentChatFiles";
 import {
   addPermissionAnswers,
@@ -141,54 +142,10 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
-function detailText(detail: TurnFailureDetail): string {
-  return typeof detail === "string" ? detail : t(detail.key, detail.vars);
-}
-
 /** The line of a delivery that could not be confirmed, from what the backend wrote. */
 function unconfirmedText(written: string): string {
   const key = unconfirmedKey(written);
   return key ? t(key) : written;
-}
-
-/** What each recovery a failed turn offers is called. */
-const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
-  retry: "chat.retry",
-};
-
-/**
- * A failed turn the computer said why of, as the desktop draws it: Dure's
- * sentence first, the provider's own words quieter beneath it, and what the
- * phone can do about it.
- */
-function failureRow(
-  failure: AgentChatTurnFailure,
-  recover: (recovery: AgentChatRecovery) => void,
-  onRemove?: () => void,
-): HTMLElement {
-  const block = element("div", `agent-chat__failure${failure.atLimit ? " agent-chat__failure--limit" : ""}`);
-  block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
-  if (failure.detail) {
-    const detail = detailText(failure.detail);
-    block.append(withMessageLang(element("p", "agent-chat__failure-detail", detail), detail));
-  }
-  if (failure.recoveries.length > 0 || onRemove) {
-    const actions = element("div", "agent-chat__failure-actions");
-    for (const recovery of failure.recoveries) {
-      const button = element("button", "chat__meta-action", t(RECOVERY_LABELS[recovery.kind]));
-      button.type = "button";
-      button.addEventListener("click", () => recover(recovery));
-      actions.append(button);
-    }
-    if (onRemove) {
-      const removeButton = element("button", "chat__meta-action chat__meta-action--destructive", t("agentRemove.action"));
-      removeButton.type = "button";
-      removeButton.addEventListener("click", () => onRemove());
-      actions.append(removeButton);
-    }
-    block.append(actions);
-  }
-  return block;
 }
 
 /** How one item draws. `failure`: the turn it ends failed, and the computer
