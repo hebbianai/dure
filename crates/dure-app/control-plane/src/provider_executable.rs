@@ -128,19 +128,48 @@ fn resolve_on_path(
     let path = path.ok_or_else(|| Unavailable::PathMissing.error())?;
     let mut reason = Unavailable::NotFound;
     for directory in std::env::split_paths(path) {
-        match inspect(&directory.join(executable)) {
-            Ok(canonical) => return Ok(canonical),
-            Err(Unavailable::NotFound) => {}
-            Err(failure) => {
-                // A failed lookup is unknown, even if another PATH entry is absent
-                // or unusable. Continue searching: a later executable still wins.
-                if !matches!(reason, Unavailable::LookupFailed) {
-                    reason = failure;
+        for program in programs_in(&directory, executable) {
+            match inspect(&program) {
+                Ok(canonical) => return Ok(canonical),
+                Err(Unavailable::NotFound) => {}
+                Err(failure) => {
+                    // A failed lookup is unknown, even if another PATH entry is absent
+                    // or unusable. Continue searching: a later executable still wins.
+                    if !matches!(reason, Unavailable::LookupFailed) {
+                        reason = failure;
+                    }
                 }
             }
         }
     }
     Err(reason.error())
+}
+
+/// Where the program `executable` can be in the PATH folder `directory`.
+#[cfg(unix)]
+fn programs_in(directory: &Path, executable: &str) -> [PathBuf; 1] {
+    [directory.join(executable)]
+}
+
+/// Where the program `executable` can be in the PATH folder `directory`: only
+/// an `.exe` is a program there. What npm puts in that folder are a shell
+/// script by the bare name and a `.cmd`, both of which start the program in the
+/// package beside them.
+#[cfg(windows)]
+fn programs_in(directory: &Path, executable: &str) -> Vec<PathBuf> {
+    let program = if Path::new(executable)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    {
+        executable.to_owned()
+    } else {
+        format!("{executable}.exe")
+    };
+    let mut programs = vec![directory.join(&program)];
+    if program.eq_ignore_ascii_case("claude.exe") && directory.join("claude.cmd").is_file() {
+        programs.push(directory.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe"));
+    }
+    programs
 }
 
 /// The variables of its own environment this backend keeps from the providers
