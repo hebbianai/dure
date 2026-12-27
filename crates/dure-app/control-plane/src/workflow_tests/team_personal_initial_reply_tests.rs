@@ -1161,7 +1161,6 @@ async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to
     ] {
         let (_root, state, _, _) = backend().await;
         trust_in_codex(&state.home, folder.path());
-        // Work identifies a person's New with a desktop UUID.
         let mut request = note("00000000-1234-4567-89ab-000000000001", place);
         request["parentClaim"] = json!({"agentId":"agent-lead"});
         request["name"] = json!("Release notes");

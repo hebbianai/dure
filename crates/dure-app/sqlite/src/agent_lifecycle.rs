@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 
 use dure_app::{
     AgentIdV1, AgentLifecycleModeV1, AgentLifecycleRecordV1, AgentLifecycleStore, AgentLifecycleV1,
-    DomainStoreErrorV1, DomainStoreFuture, PullRequestEventRecordV1,
-    validate_auto_remove_after_merge_ms,
+    DomainStoreErrorV1, DomainStoreFuture, validate_auto_remove_after_merge_ms,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -236,35 +235,6 @@ impl AgentLifecycleStore for SqliteDomainStore {
                 .map_err(|error| map_sqlx("read_agent_lifecycles", error))?;
             list_for_agents_on(&mut connection, agent_ids).await
         })
-    }
-}
-
-impl SqliteDomainStore {
-    /// Observed pull request events recorded for `agent_id`, in append order.
-    pub async fn pull_request_events_of_agent(
-        &self,
-        agent_id: &AgentIdV1,
-    ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
-        let rows = sqlx::query(
-            "SELECT sequence, event_json \
-             FROM pull_request_events \
-             WHERE json_extract(event_json, '$.subject.agentId') = ?1 \
-             ORDER BY sequence",
-        )
-        .bind(agent_id.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_agent_pull_request_events", error))?;
-        rows.iter()
-            .map(|row| {
-                let event = serde_json::from_str(&row.get::<String, _>("event_json"))
-                    .map_err(|error| serialization("pull request event record", error))?;
-                Ok(PullRequestEventRecordV1 {
-                    sequence: row.get("sequence"),
-                    event,
-                })
-            })
-            .collect()
     }
 }
 

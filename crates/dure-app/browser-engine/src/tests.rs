@@ -9,9 +9,32 @@ fn the_browser_runs_on_apple_silicon_macs_only() {
         ("linux", "x86_64", false),
         ("linux", "aarch64", false),
         ("windows", "x86_64", false),
+        ("windows", "aarch64", false),
     ] {
         assert_eq!(runs_on(os, arch), runs, "{os} {arch}");
     }
+}
+
+#[test]
+fn unsupported_platforms_refuse_before_resolving_the_installation() {
+    if runs_on(std::env::consts::OS, std::env::consts::ARCH) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("missing");
+    let error = NativeBrowserEngineConfig::pinned(&missing, &missing)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "browser_engine_platform_unavailable");
+    assert!(!error.outcome_unknown);
+    assert_eq!(require_platform().unwrap_err().code, error.code);
+    if cfg!(windows) {
+        assert_eq!(
+            error.to_string(),
+            "The browser is not available on Windows yet."
+        );
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]
@@ -30,26 +53,7 @@ async fn worker_disconnect_requires_terminal_exit_before_replacement() {
     let (mut chromium, mut engine) = exclusive_engine(&config, &root).await.unwrap();
     let original = engine.socket.clone();
     let proxy = root.join("ack.sock");
-    let listener = tokio::net::UnixListener::bind(&proxy).unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let request: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(request["action"], "close");
-        reader
-            .get_mut()
-            .write_all(
-                format!(
-                    "{}\n",
-                    json!({"id":request["id"],"success":true,"data":{"closed":true}})
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-    });
+    let server = worker::acknowledge_close(&proxy).unwrap();
     engine.socket = proxy;
     let pid = engine.process_id();
     let refused = engine.disconnect().await;
