@@ -188,7 +188,7 @@ async fn give_up(
     why: &'static str,
 ) -> Prompt {
     match agent_inbox::withdraw(state, &prompt.agent_id, ids).await {
-        Ok(None) => Prompt::Failed(why),
+        Ok(None | Some(Handed::Withdrawn)) => Prompt::Failed(why),
         Ok(Some(handed)) => handed.into(),
         // The client needs the reason the schedule turned itself off,
         // even when the withdrawn prompt may have reached the agent.
