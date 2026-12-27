@@ -60,7 +60,7 @@ describe("terminal bell notification policy", () => {
       translate: (source) => source,
     });
 
-    deliver();
+    deliver(1n);
 
     expect(notify).not.toHaveBeenCalled();
   });
@@ -81,7 +81,7 @@ describe("terminal bell notification policy", () => {
       translate: (source) => source,
     });
 
-    deliver();
+    deliver(2n);
 
     expect(notify).not.toHaveBeenCalled();
   });
@@ -103,13 +103,15 @@ describe("terminal bell notification policy", () => {
       now: () => currentTime,
     });
 
-    deliver();
+    deliver(3n);
     currentTime += 2999;
-    deliver();
+    deliver(4n);
     currentTime += 1;
-    deliver();
+    deliver(5n);
 
     expect(notify).toHaveBeenCalledTimes(2);
-    expect(notify).toHaveBeenLastCalledWith("Build logs", "terminal.bell.rang");
+    expect(notify).toHaveBeenLastCalledWith("Build logs", "terminal.bell.rang", {
+      eventId: "terminal:shell-session:5",
+    });
   });
 });

@@ -25,6 +25,12 @@ vi.mock("@/components/workspace/Workspace", () => ({
   ),
 }));
 
+vi.mock("@/components/workspace/UnopenedSpaceWatches", () => ({
+  UnopenedSpaceWatches: ({ mounted }: { mounted: readonly string[] }) => (
+    <div data-testid="unopened-watches">{mounted.join()}</div>
+  ),
+}));
+
 vi.mock("@/lib/workspace/performance/workspaceHardwareProfile", () => ({
   readSystemHardwareProfile: async () => ({
     logicalCores: 16,
@@ -110,6 +116,10 @@ describe("WorkspaceDeck speculative prewarm", () => {
     });
 
     expect(screen.queryByTestId("workspace-far")).toBeNull();
+    // Its terminals are followed without it.
+    expect(screen.getByTestId("unopened-watches").textContent).toBe(
+      "active,neighbor",
+    );
   });
 });
 

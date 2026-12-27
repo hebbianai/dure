@@ -4,7 +4,7 @@ import type {
 } from "@/contracts/terminalStateProtocol";
 
 export interface TerminalViewportEventSink {
-	readonly bell: () => void;
+	readonly bell: (eventId: bigint) => void;
 	readonly writeClipboard: (text: string) => void;
 	readonly notify: (title: string, body: string, eventId: bigint) => void;
 	readonly executionMarker: (marker: ExecutionMarkerEvent) => void;
@@ -18,7 +18,7 @@ export function dispatchTerminalViewportEvent(
 ): void {
 	switch (event.event.case) {
 		case "bell":
-			sink.bell();
+			sink.bell(event.eventId);
 			return;
 		case "clipboardWriteRequest":
 			sink.writeClipboard(utf8.decode(event.event.value.content));
