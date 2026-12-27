@@ -805,8 +805,13 @@ impl TerminalReplay {
                 self.unsubmitted_controller_draft,
                 ControllerDraft::Uncounted { .. }
             );
-        if matches!(edit, ControllerDraftEdit::Inserted(_))
-            && !startup_line
+        // After an answer, Up at the prompt can already recall a line,
+        // even if the program acknowledged Enter before the first report.
+        let may_recall = self.provider_start == ProviderStart::Unreported
+            && self.past_start_question
+            && self.keys_reach_line_editor()
+            && edit == ControllerDraftEdit::InsertedUncounted;
+        if (may_recall || (matches!(edit, ControllerDraftEdit::Inserted(_)) && !startup_line))
             && !self.sign_in_takes_text(Instant::now())
         {
             self.spend_fresh_prompt();
@@ -1872,17 +1877,7 @@ impl TerminalReplay {
         if self.input_before_provider_start {
             // What a sign-in took was submitted there, so text still unsent
             // now is the person's own, typed at the prompt.
-            // After an answer even an arrow can have recalled a line at
-            // the prompt. The first report settles only the answer.
-            if reports_turn
-                || self.unsubmitted_controller_draft.has_counted_text()
-                || matches!(
-                    self.pending_controller_input,
-                    PendingControllerInput::Draft {
-                        after_unacknowledged_submit: Some(_)
-                    }
-                )
-            {
+            if reports_turn || self.unsubmitted_controller_draft.has_counted_text() {
                 self.spend_fresh_prompt();
             }
             if !reports_turn {

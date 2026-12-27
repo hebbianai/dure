@@ -1504,6 +1504,29 @@ fn the_first_ordered_start_settles_an_answer_across_a_process_report_or_a_new_dr
 }
 
 #[test]
+fn a_recall_after_the_program_took_the_answer_still_protects_the_line_at_start() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    let read = ProgramStatusRead::Unsettled;
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=fixture\x07")
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+
+    replay.record_controller_input();
+    replay
+        .apply_agent_state_report_with_identity(ordered_start(), None)
+        .unwrap();
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.has_pending_controller_input());
+    assert!(replay.fresh_prompt_spent(&fresh_agent_prompt_target()));
+}
+
+#[test]
 fn first_causal_bootstrap_cannot_acknowledge_submitted_input() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     let now = Instant::now();
