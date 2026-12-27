@@ -6,6 +6,7 @@ import type {
 } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import { readTerminalLaunchPresentation } from "@/lib/agents/terminalLaunchPresentation";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntime";
+import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -226,5 +227,17 @@ export function useAgentRuntimeLaunchSelectionHydration({
 		: storedLaunchState.ownerKey === ownerKey
 			? storedLaunchState
 			: { ...initialLaunchState, ownerKey };
-	return { launchState, setLaunchState, retryHydration };
+	const starting = useReadAtBackendStart(
+		backendProfileId ?? terminalBackendProfileId,
+		launchState.hydrationError,
+		retryHydration,
+	);
+	return {
+		launchState:
+			starting && launchState.hydrationError
+				? { ...launchState, hydrationError: false }
+				: launchState,
+		setLaunchState,
+		retryHydration,
+	};
 }

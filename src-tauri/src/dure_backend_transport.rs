@@ -1781,6 +1781,13 @@ mod tests {
             premature.is_err(),
             "the original status request must remain pending until startup publishes readiness"
         );
+        // The first attempt was not ready in the CLI's 15 s, and is repeated.
+        recovery.start_attempt_failed_for_test();
+        let refused = tokio::time::timeout(Duration::from_millis(50), &mut request).await;
+        assert!(
+            refused.is_err(),
+            "a request must not fail while the start is repeated"
+        );
 
         write_catalog(root, local_profile(&socket_path));
         let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();

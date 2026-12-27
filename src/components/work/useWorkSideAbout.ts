@@ -8,6 +8,7 @@ import {
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useAgentRuntimeReplacing } from "@/components/work/useAgentRuntimeReplacing";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { useExitUnsaid } from "@/components/team/useAgentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	AmbiguousAgentRuntimeTargetError,
@@ -30,6 +31,7 @@ import {
 	workClaimUnsupported,
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
@@ -79,10 +81,14 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 
 	const { sessionId, worktreePath } = agent;
 	const [claim, setClaim] = useState<WorkClaimV1 | undefined>(undefined);
+	const [claimFailed, setClaimFailed] = useState(false);
+	const [reads, setReads] = useState(0);
+	useReadAtBackendStart(profile, claimFailed, () => setReads((read) => read + 1));
 
 	useEffect(() => {
 		let cancelled = false;
 		setClaim(undefined);
+		setClaimFailed(false);
 		if (!profile) return;
 		const target = {
 			sessionId,
@@ -103,11 +109,12 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 			.catch((error) => {
 				if (cancelled || workClaimUnsupported(error)) return;
 				setClaim(undefined);
+				setClaimFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [profile, sessionId, worktreePath]);
+	}, [profile, sessionId, worktreePath, reads]);
 
 	const issueNumber = parseClaimIssueNumber(claim?.issue);
 
@@ -247,8 +254,12 @@ export function useWorkSideAboutLaunch(
 		errorTitle?: string;
 	}>({});
 
+	const [inspectFailed, setInspectFailed] = useState(false);
+	const [inspections, setInspections] = useState(0);
+	const starting = useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
 	useEffect(() => {
 		setInspected(undefined);
+		setInspectFailed(false);
 		setFailure({});
 		if (!resolvedProfileId) return;
 		let cancelled = false;
@@ -258,11 +269,12 @@ export function useWorkSideAboutLaunch(
 			})
 			.catch(() => {
 				// Best-effort read; stored selection or Auto still applies.
+				if (!cancelled) setInspectFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [agent.id, agent.sessionId, resolvedProfileId]);
+	}, [agent.id, agent.sessionId, resolvedProfileId, inspections]);
 
 	const catalogSource = useMemo(
 		() =>
@@ -299,6 +311,7 @@ export function useWorkSideAboutLaunch(
 				catalogError: catalog.error,
 				editable,
 				busy: switching,
+				unread: starting,
 			}),
 		[
 			agent.provider,
@@ -309,6 +322,7 @@ export function useWorkSideAboutLaunch(
 			catalog.error,
 			editable,
 			switching,
+			starting,
 		],
 	);
 
@@ -442,10 +456,11 @@ export function useWorkSideAgentRunState(agent: Agent): WorkSideAgentRunState {
 	const displayState = useAgentAttention(
 		(state) => state.displayStates[agent.id],
 	);
+	const unsaid = useExitUnsaid(agent.id);
 	const lifecycle = useStore(
 		(state) => state.sessionAgentRuntimeState[agent.sessionId]?.lifecycle,
 	);
-	if (displayState === "exited" || lifecycle === "exited") return "ended";
+	if (displayState === "exited" || lifecycle === "exited") return unsaid ? "resting" : "ended";
 	if (displayState === "working") return "working";
 	return "resting";
 }

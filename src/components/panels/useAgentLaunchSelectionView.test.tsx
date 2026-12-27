@@ -7,6 +7,11 @@ import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useAgentLaunchActions } from "@/lib/agents/agentLaunchActions";
 import { recordAgentLaunchPresentation } from "@/lib/agents/terminalLaunchPresentation";
+import type { BackendStart } from "@/lib/ipc/durePreviousBackend";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -106,6 +111,7 @@ describe("useAgentLaunchSelectionView", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
 		expect(useAgentLaunchActions.getState()).toEqual({});
 	});
 
@@ -122,6 +128,81 @@ describe("useAgentLaunchSelectionView", () => {
 		expect(mocks.inspect).toHaveBeenCalledOnce();
 		expect(useStore.getState().agents).toEqual([agent]);
 		expect(useStore.getState().agentActivity[agent.id]).toBe("waiting");
+	});
+
+	const tellStart = (start: BackendStart | null) =>
+		act(() =>
+			usePreviousBackendStore.setState({
+				shown: { ...NO_PREVIOUS_BACKEND, start },
+			}),
+		);
+	const structured = agentFixture({
+		...agent,
+		runtimeBinding: undefined,
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		},
+	});
+
+	it.each([
+		["a terminal agent", agent],
+		["a chat", structured],
+	])("shows no failure of %s while the backend starts, and reads it again once it is up (#4418)", async (_, shown) => {
+		useStore.setState({ agents: [shown] });
+		tellStart("starting");
+		mocks.inspect.mockRejectedValue(new Error("not started"));
+		const box = renderBox();
+		await act(async () => {});
+		expect(mocks.inspect).toHaveBeenCalledOnce();
+		expect(box.result.current).toMatchObject({
+			loaded: false,
+			hydrationError: false,
+		});
+
+		// Its start failed: that is said now, with the way to try again.
+		tellStart("failed");
+		expect(box.result.current.hydrationError).toBe(true);
+
+		// A later attempt worked. Nobody pressed anything.
+		mocks.inspect.mockReturnValue(new Promise(() => {}));
+		tellStart("up");
+		expect(mocks.inspect).toHaveBeenCalledTimes(2);
+		expect(box.result.current.hydrationError).toBe(false);
+	});
+
+	it.each(["up", null] as const)("shows a refusal as a failure with the start %s", async (start) => {
+		tellStart(start);
+		mocks.inspect.mockRejectedValue(new Error("refused"));
+		const box = renderBox();
+		await waitFor(() =>
+			expect(box.result.current.hydrationError).toBe(true),
+		);
+		expect(mocks.inspect).toHaveBeenCalledOnce();
+	});
+
+	it("leaves a server's failure alone while this computer's backend starts", async () => {
+		tellStart("starting");
+		useStore.setState({
+			agents: [
+				{
+					...structured,
+					interactionProfile: {
+						...structured.interactionProfile!,
+						backendProfileId: "server-1",
+					},
+				},
+			],
+		});
+		mocks.inspect.mockRejectedValue(new Error("refused"));
+		const box = renderHook(() => useView({ backendProfileId: "server-1" }));
+		await waitFor(() =>
+			expect(box.result.current.hydrationError).toBe(true),
+		);
+		tellStart("up");
+		expect(mocks.inspect).toHaveBeenCalledOnce();
 	});
 
 	it("shows one pick in the box and the pane alike, and starts the agent with it", async () => {

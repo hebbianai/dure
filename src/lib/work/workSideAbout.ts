@@ -102,6 +102,7 @@ export function resolveAboutLaunchFacts({
 	catalogError = false,
 	editable,
 	busy = false,
+	unread = false,
 }: {
 	provider: Provider;
 	selection?: AboutLaunchSelection;
@@ -111,7 +112,11 @@ export function resolveAboutLaunchFacts({
 	catalogError?: boolean;
 	editable: boolean;
 	busy?: boolean;
+	/** The backend that knows the selection still starts: a row without one
+	 * says nothing yet, rather than Auto. */
+	unread?: boolean;
 }): AboutLaunchFacts {
+	const unset = (automatic: string) => (unread && !selection ? "—" : automatic);
 	const models = catalog?.models ?? [];
 	const modelMenu = catalogModelMenu(
 		provider,
@@ -151,7 +156,7 @@ export function resolveAboutLaunchFacts({
 					selectedModelOption?.label ??
 						(selectedModelValue !== null
 							? humanizeModelId(selectedModelValue)
-							: t("agents.quickDispatch.autoModel")),
+							: unset(t("agents.quickDispatch.autoModel"))),
 				),
 				editable,
 				checkedValue: selectedModelValue,
@@ -182,7 +187,7 @@ export function resolveAboutLaunchFacts({
 					selectedEffortOption?.label ??
 						(selectedEffortValue !== null
 							? humanizeEffort(selectedEffortValue)
-							: t("agents.quickDispatch.autoEffort")),
+							: unset(t("agents.quickDispatch.autoEffort"))),
 				),
 				editable: editable && !catalogRulesOutEffort,
 				checkedValue: selectedEffortValue,

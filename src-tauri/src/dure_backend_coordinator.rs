@@ -12,13 +12,21 @@ use tokio::time::{Duration, Instant};
 
 use crate::dure_backend_transport::BackendProfile;
 use crate::dure_cli_install::previous_backend::{
-    read_older_backend, End, OlderBackend, ShownPreviousBackend,
+    read_older_backend, BackendStart, End, OlderBackend, ShownPreviousBackend,
 };
-use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority};
+use crate::dure_cli_install::{
+    BackendReconcileError, ReconciledBackendAuthority, STARTUP_ATTEMPT_ALLOWED,
+};
 
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
 const RECOVERY_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RETRY_DELAYS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+/// How long this computer's backend may take to start before the start counts
+/// as failed (#4418): as long as one attempt may take. The CLI lets a new
+/// backend answer for 15 s only, so on a busy computer the first attempts of a
+/// good start fail and the next one finds the backend up. Attempts go on after
+/// this, and one that works ends the failure.
+const START_ALLOWED: Duration = STARTUP_ATTEMPT_ALLOWED;
 /// After this much time starting or recovering while the local store schema
 /// is still older than the current version, windows show "Updating your data"
 /// instead of a generic connecting or starting indicator (#3171).
@@ -42,6 +50,9 @@ pub(crate) struct RecoveryTicket {
 enum Phase {
     #[default]
     Starting,
+    /// It still starts: an attempt failed, and the next one follows.
+    StartRepeats(&'static str),
+    /// It took longer than [`START_ALLOWED`]. Attempts go on.
     StartupFailed(&'static str),
     Ready(Option<BackendProfile>, u64),
     Recovering(RecoveryTicket),
@@ -89,6 +100,34 @@ impl Tracked {
             self.clear();
         }
         self.phase = phase;
+    }
+
+    /// An attempt to start failed with `code`, and another follows.
+    fn start_attempt_failed(&mut self, code: &'static str) {
+        self.phase = match self.phase {
+            Phase::StartupFailed(_) => Phase::StartupFailed(code),
+            _ => Phase::StartRepeats(code),
+        };
+    }
+
+    /// The start took longer than it is allowed to.
+    fn give_up_start(&mut self) {
+        match self.phase {
+            Phase::Starting => self.phase = Phase::StartupFailed("backend_reconcile_start_timeout"),
+            Phase::StartRepeats(code) => self.phase = Phase::StartupFailed(code),
+            _ => {}
+        }
+    }
+
+    /// What windows go by. One whose store is being upgraded still starts,
+    /// however long that takes: "Updating your data" already says so.
+    fn start(&self) -> BackendStart {
+        match self.phase {
+            Phase::Starting | Phase::StartRepeats(_) => BackendStart::Starting,
+            Phase::StartupFailed(_) if self.shown.updating_data => BackendStart::Starting,
+            Phase::StartupFailed(_) => BackendStart::Failed,
+            Phase::Ready(..) | Phase::Recovering(_) => BackendStart::Up,
+        }
     }
 
     /// This app's backend is ready: nothing is in its way, whatever was seen
@@ -168,11 +207,13 @@ pub(crate) struct ManagedBackendCoordinatorHandle(Arc<Shared>);
 fn coordinator_channel(phase: Phase) -> (ManagedBackendCoordinatorHandle, mpsc::Receiver<Request>) {
     let (requests, receiver) = mpsc::channel(1);
     let (publisher, _) = watch::channel(phase.clone());
+    let mut tracked = Tracked {
+        phase,
+        ..Tracked::default()
+    };
+    tracked.shown.start = tracked.start();
     let handle = ManagedBackendCoordinatorHandle(Arc::new(Shared {
-        tracked: StdMutex::new(Tracked {
-            phase,
-            ..Tracked::default()
-        }),
+        tracked: StdMutex::new(tracked),
         phase: publisher,
         tell: OnceLock::new(),
         requests,
@@ -214,8 +255,13 @@ impl ManagedBackendCoordinatorHandle {
     }
 
     #[cfg(test)]
-    pub(crate) fn startup_failed_for_test(&self) {
-        self.publish(Phase::StartupFailed("backend_start_failed"));
+    pub(crate) fn start_attempt_failed_for_test(&self) {
+        self.update(|tracked| tracked.start_attempt_failed("backend_reconcile_failed"));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn give_up_start_for_test(&self) {
+        self.update(Tracked::give_up_start);
     }
 
     #[cfg(test)]
@@ -267,11 +313,24 @@ impl ManagedBackendCoordinatorHandle {
     }
 
     /// Join the existing startup transition instead of racing its catalog publication.
+    /// A start whose attempts are repeated goes on; it fails once it took
+    /// longer than it may.
     pub(crate) async fn wait_for_startup(&self) -> Result<(), BackendCoordinatorError> {
+        self.wait_for_start(false).await
+    }
+
+    /// The same for whoever has work of its own to do as soon as one attempt
+    /// failed, although the next may work.
+    pub(crate) async fn wait_for_first_start_attempt(&self) -> Result<(), BackendCoordinatorError> {
+        self.wait_for_start(true).await
+    }
+
+    async fn wait_for_start(&self, first_attempt: bool) -> Result<(), BackendCoordinatorError> {
         let mut receiver = self.0.phase.subscribe();
         loop {
             match *receiver.borrow_and_update() {
-                Phase::Starting => {}
+                Phase::StartRepeats(code) if first_attempt => return Err(startup_error(code)),
+                Phase::Starting | Phase::StartRepeats(_) => {}
                 Phase::StartupFailed(code) => return Err(startup_error(code)),
                 _ => return Ok(()),
             }
@@ -297,14 +356,14 @@ impl ManagedBackendCoordinatorHandle {
 
     /// Call `usable` each time the backend can be used, now too if it can:
     /// with its profile once it is ready (none for a backend the app does not
-    /// manage), and with none once its start failed. Ends with the
-    /// coordinator.
+    /// manage), and with none once an attempt to start it failed. Ends with
+    /// the coordinator.
     pub(crate) async fn each_time_usable(&self, usable: impl Fn(Option<&BackendProfile>)) {
         let mut phases = self.0.phase.subscribe();
         loop {
             let now = match &*phases.borrow_and_update() {
                 Phase::Ready(profile, _) => Some(profile.clone()),
-                Phase::StartupFailed(_) => Some(None),
+                Phase::StartRepeats(_) | Phase::StartupFailed(_) => Some(None),
                 Phase::Starting | Phase::Recovering(_) => None,
             };
             if let Some(profile) = now {
@@ -321,7 +380,7 @@ impl ManagedBackendCoordinatorHandle {
         profile: &BackendProfile,
     ) -> Result<(), BackendCoordinatorError> {
         self.wait_until(profile.deadline(), |phase| match phase {
-            Phase::Starting => None,
+            Phase::Starting | Phase::StartRepeats(_) => None,
             Phase::StartupFailed(code) => Some(Err(startup_error(code))),
             Phase::Recovering(ticket) if ticket.authority.same_profile_id(profile) => None,
             _ => Some(Ok(())),
@@ -353,6 +412,7 @@ impl ManagedBackendCoordinatorHandle {
         let mut tracked = self.locked();
         let (phase, shown) = (tracked.phase.clone(), tracked.shown.clone());
         let result = change(&mut tracked);
+        tracked.shown.start = tracked.start();
         if tracked.phase != phase {
             self.0.phase.send_replace(tracked.phase.clone());
         }
@@ -500,7 +560,7 @@ impl ManagedBackendCoordinatorHandle {
             {
                 None
             }
-            Phase::Starting => None,
+            Phase::Starting | Phase::StartRepeats(_) => None,
             _ => Some(Err(BackendCoordinatorError(
                 "backend_transport_recovery_authority_changed",
                 "the managed backend authority changed during recovery",
@@ -612,7 +672,7 @@ where
             Ok(reconciled) => return reconciled,
             Err(error) => {
                 if expected.is_none() {
-                    handle.publish(Phase::StartupFailed(error.code));
+                    handle.update(|tracked| tracked.start_attempt_failed(error.code));
                 }
                 *failures = failures.saturating_add(1);
                 eprintln!(
@@ -641,13 +701,23 @@ impl Default for UpgradeWatchTiming {
     }
 }
 
-/// Aborts the background store-upgrade watcher once startup or recovery ends.
+/// Aborts a watcher of a start or recovery once that ends.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// Says that the start failed once it took longer than `allowed`. The attempts
+/// go on, and the first that works makes the backend ready all the same.
+fn give_up_start_after(handle: &ManagedBackendCoordinatorHandle, allowed: Duration) -> AbortOnDrop {
+    let handle = handle.clone();
+    AbortOnDrop(tokio::spawn(async move {
+        tokio::time::sleep(allowed).await;
+        handle.update(Tracked::give_up_start);
+    }))
 }
 
 async fn local_store_needs_upgrade() -> bool {
@@ -858,7 +928,9 @@ async fn run(
     let attempt = |expected| reconcile(expected, resource_dir.clone(), instance);
     let after_failure = |attempt| handle.look(Some(attempt), read_older_backend);
     let mut failures = 0;
+    let giving_up = give_up_start_after(&handle, START_ALLOWED);
     prepare_and_publish_startup(&handle, &mut failures, attempt, after_failure, on_ready).await;
+    drop(giving_up);
     // The start has worked by now, and no request waits for the cleanup.
     tokio::spawn(clean_up_releases(&instance.channel().name));
     let mut ready_since = Instant::now();
@@ -902,7 +974,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     #[tokio::test]
-    async fn failed_startup_settles_waiters_and_a_later_success_restores_readiness() {
+    async fn a_repeated_attempt_still_starts_a_given_up_start_settles_waiters_and_a_later_success_restores_readiness(
+    ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let publications = Arc::new(AtomicUsize::new(0));
@@ -961,9 +1034,28 @@ mod tests {
         });
 
         failed_rx.await.unwrap();
-        let result = tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+        let first = tokio::time::timeout(
+            Duration::from_secs(3),
+            handle.wait_for_first_start_attempt(),
+        )
+        .await
+        .expect("who asks for the first attempt hears that it failed");
+        assert_eq!(
+            first.expect_err("the first attempt failed").0,
+            "backend_reconcile_cli_bootstrap_failed"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+                .await
+                .is_err(),
+            "a request must join the next attempt, not fail with the first"
+        );
+        assert_eq!(handle.shown().start, BackendStart::Starting);
+
+        let _giving_up = give_up_start_after(&handle, Duration::ZERO);
+        let result = tokio::time::timeout(Duration::from_secs(3), &mut waiting)
             .await
-            .expect("a reported bootstrap failure must not leave the original request pending");
+            .expect("a given-up start must not leave the original request pending");
         assert_eq!(
             result.expect_err("startup failed").0,
             "backend_reconcile_cli_bootstrap_failed"
@@ -990,7 +1082,64 @@ mod tests {
             1
         );
         assert!(handle.wait_for_startup().await.is_ok());
+        assert_eq!(handle.shown().start, BackendStart::Up);
         assert_eq!(publications.load(Ordering::SeqCst), 1);
+    }
+
+    /// The start of #4418: the CLI lets a new backend answer for 15 s, and on
+    /// that Mac it took 28 s. The attempts that failed meanwhile are no
+    /// failure to anybody who only wants the backend.
+    #[test]
+    fn a_start_is_allowed_longer_than_the_slow_one_that_was_reported() {
+        assert!(START_ALLOWED > Duration::from_secs(37));
+    }
+
+    /// Windows hear whether the backend starts, is up or failed to start, each
+    /// change once, whatever the attempts do meanwhile.
+    #[tokio::test]
+    async fn windows_are_told_each_change_of_the_start_once() {
+        let backend = local_backend("told-start");
+        for given_up in [false, true] {
+            let (handle, _requests) = coordinator_channel(Phase::Starting);
+            assert_eq!(handle.shown().start, BackendStart::Starting);
+            let (tell, mut told) = mpsc::unbounded_channel();
+            handle.tell_each_change(move |shown| {
+                let _ = tell.send(shown.start);
+            });
+            for code in [
+                "backend_reconcile_failed",
+                "backend_reconcile_process_failed",
+            ] {
+                handle.update(|tracked| tracked.start_attempt_failed(code));
+            }
+            assert!(told.try_recv().is_err(), "a repeated attempt still starts");
+            if given_up {
+                handle.update(Tracked::give_up_start);
+                assert_eq!(told.try_recv(), Ok(BackendStart::Failed));
+                // The attempts go on, and fail for another reason.
+                handle.update(|tracked| tracked.start_attempt_failed("backend_reconcile_failed"));
+                assert!(told.try_recv().is_err(), "the failure was told already");
+            }
+            handle.publish(Phase::Ready(Some(backend.clone()), 0));
+            assert_eq!(told.try_recv(), Ok(BackendStart::Up));
+            // It is up: a late give-up is over, and a recovery is no start.
+            handle.update(Tracked::give_up_start);
+            assert!(handle.begin_recovery(&backend).is_some());
+            assert!(told.try_recv().is_err());
+            assert!(handle.wait_for_startup().await.is_ok());
+        }
+    }
+
+    /// A store that is being upgraded takes as long as it takes: windows say
+    /// so and show no failure beside it. Once that is not why, they show it.
+    #[test]
+    fn a_start_that_upgrades_the_store_does_not_look_failed() {
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        handle.update(|tracked| tracked.shown.updating_data = true);
+        handle.update(Tracked::give_up_start);
+        assert_eq!(handle.shown().start, BackendStart::Starting);
+        handle.update(|tracked| tracked.shown.updating_data = false);
+        assert_eq!(handle.shown().start, BackendStart::Failed);
     }
 
     #[test]
@@ -1205,6 +1354,8 @@ mod tests {
         .await;
         assert!(!handle.tracked().shown.updating_data);
         assert_eq!(probes.load(Ordering::SeqCst), 0);
+        // Only that it is up.
+        assert_eq!(told.try_recv(), Ok(false));
         assert!(told.try_recv().is_err());
     }
 

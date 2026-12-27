@@ -192,6 +192,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
     about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
   },
+  "work-backend-start": {
+    page: "scripts/qa/work-backend-start.fixture.html",
+    viewport: { width: 1200, height: 640 },
+    scenes: ["starting", "up", "failed", "starting-unread", "failed-unread", "starting-chat", "failed-chat"],
+    about: "The first screen while this computer's backend starts, once it is up, and after its start failed: Work's list, a conversation with its message box and About; a list with nothing in it yet, and a chat",
+  },
   "work-decisions": {
     page: "scripts/qa/work-decisions.fixture.html",
     viewport: { width: 900, height: 640 },

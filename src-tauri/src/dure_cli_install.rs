@@ -21,6 +21,11 @@ const MAX_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKEND_RECONCILE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest one attempt to start this computer's backend may take: it
+/// installs the CLI ([`prepare_startup_channel`]), then activates the backend
+/// ([`reconcile_backend_from_current_channel`]).
+pub(crate) const STARTUP_ATTEMPT_ALLOWED: Duration =
+    INSTALL_TIMEOUT.saturating_add(BACKEND_RECONCILE_TIMEOUT);
 /// Long enough to check and delete dozens of releases on a slow disk.
 const RELEASE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_LOGGED_FAILURE_CHARS: usize = 512;
