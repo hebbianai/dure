@@ -484,7 +484,10 @@ async fn a_turn_a_usage_limit_ended_fails_for_that_reason() {
     assert_eq!(turn_ends(&page), ["TurnFailed usage_limit"]);
     assert_eq!(
         said(&page),
-        ["User: Prompt 1".to_owned(), format!("Error usage_limit: {LIMIT}")]
+        [
+            "User: Prompt 1".to_owned(),
+            format!("Error usage_limit: {LIMIT}")
+        ]
     );
 }
 
