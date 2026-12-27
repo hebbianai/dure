@@ -359,7 +359,7 @@ export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error" },
 	"release-notes": { state: "error" },
 	"docs-lead": { state: "error", resetsIn: 95, name: "release-review-and-publishing-assistant" },
-	"help-ko": { state: "error", continuesIn: 70 },
+	"help-ko": { state: "waiting", continuesIn: 70 },
 	"certificate-check": { state: "connecting", switching: true },
 };
 

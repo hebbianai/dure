@@ -421,10 +421,14 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 /** That a row's conversation gives way to why its agent stopped, or that its
  * computer moves it on by itself, by the desktop row's rule (`rowAgentNow`,
  * #4550). `continues`: the row's state words say when, or that it switches
- * account (`rowStateWords`). Only a computer that answers says either. */
-export function workItemStop(item: WorkItem): "stopped" | "continues" | undefined {
+ * account (`rowStateWords`). Only a computer that answers says either, and
+ * an ended agent's row says that instead (`workItemAway`). */
+export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
 	const { talk, view } = item;
-	if (!talk || !view?.row.source.reachable) return undefined;
+	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
+	// A computer's open app sends an agent it continues as waiting, and its
+	// hub alone sends the error.
+	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
 	const now: AgentNow | undefined =
 		view.need?.reason === "error"
 			? { kind: "waits", display: "error" }
@@ -432,8 +436,8 @@ export function workItemStop(item: WorkItem): "stopped" | "continues" | undefine
 				? undefined
 				: view.switchingAccount
 					? { kind: "responding", display: "connecting", switchingAccount: true }
-					: view.displayState === "error" && view.continuesAtMs !== undefined && workRowState(view) !== "exited"
-						? { kind: "continues", atMs: view.continuesAtMs }
+					: continues !== undefined && continues > nowMs
+						? { kind: "continues", atMs: continues }
 						: undefined;
 	const said = rowAgentNow(now, {
 		words: true,

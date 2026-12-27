@@ -704,8 +704,8 @@
 
 /* Why its agent stopped, or that it goes on by itself, stands where the
  * row's words do, in their type (#4550). */
-.work-row--stopped .work-row__words > .work-row__state:only-child,
-.work-row--stopped .work-row__words > .work-row__state:only-child .session-row__field {
+.work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads),
+.work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads) :is(.session-row__field, .session-row__text) {
   color: inherit;
   font: inherit;
 }

@@ -1127,13 +1127,40 @@ describe("a row whose agent stopped (#4550)", () => {
 
   it("says that it goes on by itself, waits on nobody, and gives way to unread words", () => {
     const screen = draw(
-      [failed("retries", { continuesAtMs: NOW + 60 * MINUTE }), failed("new", { continuesAtMs: NOW + 60 * MINUTE })],
-      [said("retries", "Halfway there.", 4), said("new", "Read this.", 4, { unread: 1 })],
+      [
+        failed("retries", { continuesAtMs: NOW + 60 * MINUTE }),
+        // As a computer's open app sends it.
+        failed("seen", { displayState: "waiting", continuesAtMs: NOW + 60 * MINUTE }),
+        failed("moves", { displayState: "connecting", switchingAccount: true }),
+        failed("due", { displayState: "waiting", continuesAtMs: NOW - MINUTE }),
+        failed("new", { continuesAtMs: NOW + 60 * MINUTE }),
+      ],
+      [...["retries", "seen", "moves", "due"].map((id) => said(id, "Halfway there.", 4)), said("new", "Read this.", 4, { unread: 1 })],
     );
-    expect(words(screen, "retries")).toMatch(/^Continues at /);
-    expect(words(screen, "retries")).not.toContain("Halfway");
+    for (const id of ["retries", "seen"]) {
+      expect(words(screen, id)).toMatch(/^Continues at /);
+      expect(words(screen, id)).not.toContain("Halfway");
+    }
+    expect(words(screen, "moves")).toBe(t("home.row.switchingAccount"));
+    expect(words(screen, "due")).toContain("Halfway there.");
     expect(rowOf(screen, "retries")?.classList.contains("work-row--waits")).toBe(false);
     expect(words(screen, "new")).toContain("Read this.");
+  });
+
+  it("keeps an ended agent's last words, and says a failure through a rest and beside an account", () => {
+    const ended = { ready: false, lifecycle: "exited" };
+    const screen = draw(
+      [
+        { ...failed("ended"), ...ended },
+        { ...failed("rests", { restingSinceMs: NOW - 60 * MINUTE }), ...ended },
+        failed("named", { account: { id: "acc-team", label: "Team" } } as never),
+      ],
+      ["ended", "rests", "named"].map((id) => said(id, "The report is ready.", 4)),
+    );
+    expect(words(screen, "ended")).toBe("The report is ready.");
+    expect(words(screen, "rests")).toContain(t("work.row.turnFailed"));
+    expect(words(screen, "rests")).not.toContain("The report");
+    expect(words(screen, "named")).toBe(t("work.row.turnFailed"));
   });
 
   it("clears once the agent works again, and never calls one it can't reach failed", () => {
