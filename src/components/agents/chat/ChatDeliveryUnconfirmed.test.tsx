@@ -92,10 +92,11 @@ const unconfirmed = (id: string): [Body, string] => [
 
 function show(
 	bodies: readonly [Body, string | null][],
-	sendAgain?: (markdown: string) => void,
+	sendAgain?: (clientMessageId: string, markdown: string) => void,
+	sentAgain?: string,
 ) {
 	render(
-		<ChatTurnFailureSurfaceProvider sendAgain={sendAgain}>
+		<ChatTurnFailureSurfaceProvider sendAgain={sendAgain} sentAgain={sentAgain}>
 			<TranscriptContents
 				page={page(bodies)}
 				active
@@ -140,7 +141,22 @@ describe("a message whose delivery could not be confirmed", () => {
 			send,
 		);
 		fireEvent.click(retry()!);
-		expect(send).toHaveBeenCalledExactlyOnceWith("and run clippy");
+		expect(send).toHaveBeenCalledExactlyOnceWith("second", "and run clippy");
+	});
+
+	it("offers nothing for a message the session already sent again", () => {
+		show(
+			[
+				started,
+				said("fix the build", "first"),
+				said("and run clippy", "second"),
+				unconfirmed("second"),
+			],
+			vi.fn(),
+			"second",
+		);
+		expect(line()).not.toBeNull();
+		expect(retry()).toBeNull();
 	});
 
 	it("keeps the sentence and offers nothing once the person sent a newer message", () => {

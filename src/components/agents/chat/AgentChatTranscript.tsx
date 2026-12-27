@@ -161,7 +161,8 @@ export function AgentChatTranscript({
 	const sendAgainRef = useRef(sendUnconfirmedAgain);
 	sendAgainRef.current = sendUnconfirmedAgain;
 	const sendAgain = useCallback(
-		(markdown: string) => void sendAgainRef.current(markdown).catch(() => {}),
+		(clientMessageId: string, markdown: string) =>
+			void sendAgainRef.current(clientMessageId, markdown).catch(() => {}),
 		[],
 	);
 	const cloudQuestion = useCloudQuestion(
@@ -272,6 +273,7 @@ export function AgentChatTranscript({
 						? sendAgain
 						: undefined
 				}
+				sentAgain={session.sentAgainMessageId}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>

@@ -9,19 +9,21 @@ import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
  * confirmed (#4301): the sentence and the act the composer's own unconfirmed
  * send has. It asks the person to look, and nothing failed for certain, so
  * its tone is on the glyph and it is no alert. Retry sends `markdown`'s
- * message as a new one. It is offered while that message is the person's
- * `newest` and their session can send; a message they sent since has taken
- * its place. Where the page does not hold the message, the line stands alone
+ * message as a new one, once. It is offered while that message is the
+ * conversation's `newest` and the session can send; a message sent since
+ * has taken its place. Where the page does not hold the message, the line stands alone
  * and offers nothing. Retry is the chat's quiet action, and goes below the
  * sentence where the two do not fit on one line. */
 export function ChatDeliveryUnconfirmed({
+	clientMessageId,
 	markdown,
 	newest = false,
 }: {
+	clientMessageId?: string | null;
 	markdown?: string;
 	newest?: boolean;
 }) {
-	const send = useSendUnconfirmedAgain();
+	const send = useSendUnconfirmedAgain(clientMessageId);
 	const message =
 		newest && markdown !== undefined ? unconfirmedMessage(markdown) : undefined;
 	return (

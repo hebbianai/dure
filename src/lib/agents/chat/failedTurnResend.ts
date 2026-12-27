@@ -100,17 +100,26 @@ export function canSendUnconfirmedAgain(
 	return session.queuedMessages.length === 0 && canSendNow(session, held);
 }
 
-/** Sends the message `markdown` holds again as a new one, as the composer's
- * send does (`unconfirmedMessage`). While it is on its way the session's
- * Send is closed, so a second press sends nothing. */
+/** Sends the message `clientMessageId`, which `markdown` holds, again as a
+ * new one, as the composer's send does (`unconfirmedMessage`). The session
+ * records it before it sends, for every surface of the window that shows
+ * the message, so a second press sends nothing: also after the send, until
+ * a read shows the new message. */
 export async function sendUnconfirmedAgain(
 	session: AgentChatSessionPort,
+	clientMessageId: string,
 	markdown: string,
 ): Promise<void> {
 	const message = unconfirmedMessage(markdown);
-	if (!message || !canSendUnconfirmedAgain(session.snapshot())) return;
+	const snapshot = session.snapshot();
+	if (!message || snapshot.sentAgainMessageId === clientMessageId) return;
+	if (!canSendUnconfirmedAgain(snapshot)) return;
+	session.update({ sentAgainMessageId: clientMessageId });
 	await session.send(message, (_input, error) => {
 		// Nothing was sent or retained: the line offers it again.
-		session.update({ actionError: agentChatErrorMessage(error) });
+		session.update({
+			sentAgainMessageId: undefined,
+			actionError: agentChatErrorMessage(error),
+		});
 	});
 }

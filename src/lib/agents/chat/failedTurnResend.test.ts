@@ -169,46 +169,57 @@ describe("a message whose delivery could not be confirmed", () => {
 		expect(canSendUnconfirmedAgain(idle(), true)).toBe(false);
 	});
 
-	const sentBy = async (
-		markdown: string,
+	/** A session port over one snapshot, whose send answers as `answer` says. */
+	const port = (
 		patch: Partial<AgentChatSessionView> = {},
+		answer: "sent" | "nothing sent" = "sent",
 	) => {
-		const send = vi.fn(async () => {});
-		const snapshot = { ...idle(), ...patch };
-		await sendUnconfirmedAgain(
-			{
-				snapshot: () => snapshot,
-				update: () => {},
-				send,
-			} as unknown as AgentChatSessionPort,
-			markdown,
-		);
-		return send.mock.calls.map(([input]: unknown[]) => input);
+		let snapshot = { ...idle(), ...patch };
+		const sent: string[] = [];
+		const session = {
+			snapshot: () => snapshot,
+			update: (next: Partial<AgentChatSessionView>) => {
+				snapshot = { ...snapshot, ...next };
+			},
+			send: async (
+				input: string,
+				restore: (input: string, error: unknown) => void,
+			) => {
+				if (answer === "sent") sent.push(input);
+				else restore(input, new Error("backend unreachable"));
+			},
+		} as unknown as AgentChatSessionPort;
+		return { session, sent, snapshot: () => snapshot };
 	};
 
 	it("goes as a new message through the composer's send", async () => {
-		expect(await sentBy("and run clippy")).toEqual(["and run clippy"]);
+		const { session, sent } = port();
+		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		expect(sent).toEqual(["and run clippy"]);
+	});
+
+	it("goes once: a second press sends nothing, also before a read shows the new message", async () => {
+		const { session, sent, snapshot } = port();
+		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		expect(sent).toEqual(["and run clippy"]);
+		expect(snapshot().sentAgainMessageId).toBe("second");
 	});
 
 	it("sends nothing that is not the person's to send, and nothing while the session cannot send", async () => {
-		expect(await sentBy(fromAgent)).toEqual([]);
-		expect(await sentBy("and run clippy", { sending: true })).toEqual([]);
+		const other = port();
+		await sendUnconfirmedAgain(other.session, "second", fromAgent);
+		expect(other.sent).toEqual([]);
+		const busy = port({ sending: true });
+		await sendUnconfirmedAgain(busy.session, "second", "and run clippy");
+		expect(busy.sent).toEqual([]);
+		expect(busy.snapshot().sentAgainMessageId).toBeUndefined();
 	});
 
-	it("says why above the composer when nothing was sent", async () => {
-		const update = vi.fn();
-		const snapshot = idle();
-		await sendUnconfirmedAgain(
-			{
-				snapshot: () => snapshot,
-				update,
-				send: async (
-					input: string,
-					restore: (input: string, error: unknown) => void,
-				) => restore(input, new Error("backend unreachable")),
-			} as unknown as AgentChatSessionPort,
-			"and run clippy",
-		);
-		expect(update).toHaveBeenCalledWith({ actionError: "backend unreachable" });
+	it("says why above the composer when nothing was sent, and offers it again", async () => {
+		const { session, snapshot } = port({}, "nothing sent");
+		await sendUnconfirmedAgain(session, "second", "and run clippy");
+		expect(snapshot().actionError).toBe("backend unreachable");
+		expect(snapshot().sentAgainMessageId).toBeUndefined();
 	});
 });

@@ -260,7 +260,11 @@ function TimelineRow({
 						queued={queued}
 					/>
 					{projected.deliveryUnconfirmed && (
-						<ChatDeliveryUnconfirmed markdown={body.markdown} newest={!dimmed} />
+						<ChatDeliveryUnconfirmed
+							clientMessageId={projected.timeline.item.clientMessageId}
+							markdown={body.markdown}
+							newest={!dimmed}
+						/>
 					)}
 				</>
 			);

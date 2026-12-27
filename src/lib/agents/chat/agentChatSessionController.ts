@@ -361,8 +361,8 @@ export class AgentChatSessionController {
 		return resendFailedTurn(this.port);
 	}
 
-	sendUnconfirmedAgain(markdown: string): Promise<void> {
-		return sendUnconfirmedAgain(this.port, markdown);
+	sendUnconfirmedAgain(clientMessageId: string, markdown: string): Promise<void> {
+		return sendUnconfirmedAgain(this.port, clientMessageId, markdown);
 	}
 
 	answerCloudQuestion(itemId: string, message?: string): Promise<void> {

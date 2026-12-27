@@ -14,8 +14,9 @@ type Block = { kind: "turn"; rows: Row[] } | { kind: "row"; row: Row };
 const DELIVERY_UNCONFIRMED_CODE = "agent_conversation_turn_unconfirmed";
 
 /** Whether `row` is Dure's word that the delivery of the message it names
- * could not be confirmed (#4301): that message waited in the queue, joined a
- * running turn, and its provider never answered the hand-over. */
+ * could not be confirmed (#4301): that message waited in the queue, and its
+ * provider never answered when Dure handed it over, to a running turn or as
+ * a turn of its own. */
 export function isDeliveryUnconfirmedRow({ item }: AgentTimelineRowV1): boolean {
 	return (
 		item.body.type === "error" &&
