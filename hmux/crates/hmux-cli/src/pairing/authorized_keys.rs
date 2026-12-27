@@ -402,7 +402,7 @@ fn read_optional(path: &Path) -> io::Result<Vec<u8>> {
 pub(crate) fn lock_until(file: &File, deadline: Instant) -> io::Result<()> {
     loop {
         match file.try_lock_exclusive() {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     return Err(io::Error::new(
