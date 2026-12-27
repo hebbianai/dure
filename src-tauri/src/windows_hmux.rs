@@ -292,14 +292,6 @@ struct WindowsSurface {
     ended: AtomicBool,
 }
 
-impl WindowsSurface {
-    /// Whether this is the pane `surface_id` as the window `window_label`
-    /// shows it. A pane that moves between windows is in both for a moment.
-    fn shows(&self, window_label: &str, surface_id: &str) -> bool {
-        self.window_label == window_label && self.surface_id == surface_id
-    }
-}
-
 struct PullLease<'a>(&'a AtomicBool);
 
 impl Drop for PullLease<'_> {
@@ -786,7 +778,7 @@ impl WindowsHmuxState {
             if surfaces.contains_key(&observer_id)
                 || surfaces
                     .values()
-                    .any(|surface| surface.shows(&page.window_label, &surface_id))
+                    .any(|surface| surface.surface_id == surface_id)
             {
                 return Err(StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_attach_conflict",
@@ -876,7 +868,7 @@ impl WindowsHmuxState {
         if surfaces.contains_key(&observer_id)
             || surfaces
                 .values()
-                .any(|surface| surface.shows(&attached.window_label, &attached.surface_id))
+                .any(|surface| surface.surface_id == attached.surface_id)
             || self.pages_ended(&attached.window_label) != page.pages_ended
         {
             drop(surfaces);
@@ -1060,27 +1052,22 @@ impl WindowsHmuxState {
             .operations
             .lock()
             .map_err(|_| "Windows Hmux operation lock poisoned".to_string())?;
-        // Two windows can hold a pane that moves, and it leaves both.
-        let mut attached = Vec::new();
-        self.surfaces
-            .lock()
-            .map_err(|_| "Windows Hmux structured terminal registry poisoned".to_string())?
-            .retain(|_, surface| {
-                let leaves = surface_matches_pane(surface, &owner_id, &session_id, &workspace_id);
-                if leaves {
-                    attached.push(Arc::clone(surface));
-                }
-                !leaves
+        let attached = {
+            let mut surfaces = self
+                .surfaces
+                .lock()
+                .map_err(|_| "Windows Hmux structured terminal registry poisoned".to_string())?;
+            let observer_id = surfaces.iter().find_map(|(observer_id, surface)| {
+                surface_matches_pane(surface, &owner_id, &session_id, &workspace_id)
+                    .then(|| observer_id.clone())
             });
-        let Some(attached_generation) = attached.first().map(|surface| surface.session.clone())
-        else {
+            observer_id.and_then(|observer_id| surfaces.remove(&observer_id))
+        };
+        let Some(attached) = attached else {
             return Ok(preserved_receipt("not_attached", None));
         };
-        let unconfirmed = attached
-            .iter()
-            .filter(|surface| surface.stop_confirmed().is_err())
-            .count();
-        if unconfirmed > 0 {
+        let attached_generation = attached.session.clone();
+        if attached.stop_confirmed().is_err() {
             return Ok(preserved_receipt(
                 "observer_detach_ack_unavailable",
                 attached_generation.retirement_policy,
@@ -2267,30 +2254,6 @@ mod tests {
             exact.as_slice(),
             [ExactSessionInspectionResult::Found { .. }]
         ));
-
-        // A pane that moves is in both windows for a moment. One window still
-        // shows it once.
-        let observer_moved = "windows-adapter-observer-moved".to_string();
-        cleanup.observer_ids.push(observer_moved.clone());
-        let attach_in = |window: &str, observer_id: &str| {
-            state.attach_structured_terminal(
-                state.asking_page(window, "windows-adapter-webview-moved".to_string()),
-                observer_id.to_string(),
-                "windows-adapter-pane".to_string(),
-                session_id.clone(),
-                Some(workspace_id.clone()),
-                RequestedTerminalSurfaceAccess::Writer,
-            )
-        };
-        attach_in("win-popout-1", &observer_moved)
-            .expect("another window must attach the pane before the first lets go of it");
-        let twice = attach_in("win-popout-1", "windows-adapter-observer-twice")
-            .expect_err("one window must not attach the same pane twice");
-        assert_eq!(
-            serde_json::to_value(&twice).unwrap()["code"],
-            "hmux_structured_attach_conflict"
-        );
-        assert_eq!(state.end_page("win-popout-1"), 1);
         state.detach_structured_terminal(&observer_two).unwrap();
 
         // A page whose web process ended detaches nothing. What it attached
