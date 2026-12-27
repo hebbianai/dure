@@ -500,8 +500,8 @@ pub(crate) async fn invoke(
             if !offers.is_empty() {
                 response["limitMoves"] = json!(offers);
             }
-            // The Chat agents a limit stopped, for a phone's rows alone: the
-            // desktop draws its rows of terminal Agents from `limitsReached`.
+            // The Chat agents a limit stopped, for a phone's rows and the
+            // desktop's card: terminal Agents are in `limitsReached`.
             let chat_limits = crate::chat_limits::reached(state, observed_at_ms).await;
             if !chat_limits.is_empty() {
                 response["chatLimitsReached"] = json!(chat_limits);

@@ -288,7 +288,7 @@ export function useHubSidebarLayoutForSpaces(
 			limitResetsAtMs:
 				recoveryLimits[agent.id]?.resetsAtMs ??
 				(isFailedDisplayState(stateOf(agent).displayState)
-					? chatLimits[agent.id]
+					? chatLimits[agent.id]?.resetsAtMs
 					: undefined),
 			goOnWithModel: isFailedDisplayState(stateOf(agent).displayState)
 				? modelOffers[agent.id]?.offer

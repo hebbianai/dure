@@ -1377,6 +1377,19 @@ async fn apply_provider_event_on(
                 // The binding a view reads changes with it.
                 timeline_changed |= settle_history_on(connection, &binding, *settled_at_ms).await?;
             }
+            AgentTimelineMutationV1::AcceptInput {
+                client_message_id,
+                accepted_at_ms,
+            } => {
+                timeline_changed |= accept_input_on(
+                    connection,
+                    &binding,
+                    event.event.sequence,
+                    client_message_id,
+                    *accepted_at_ms,
+                )
+                .await?;
+            }
         }
     }
 
@@ -1426,6 +1439,121 @@ async fn apply_provider_event_on(
     .await
     .map_err(|error| map_sqlx("write_agent_provider_event_receipt", error))?;
     Ok(receipt)
+}
+
+/// Whether the conversation holds an unconfirmed error row for `?4` written
+/// after its own message row at `?3` (#4301). Bounded by the primary key
+/// `(interaction_session_id, timeline_epoch, sequence)` so it never walks
+/// earlier history of the conversation.
+pub(crate) const HAD_UNCONFIRMED_ROW_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_timeline_rows \
+    WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+      AND sequence > ?3 AND client_message_id = ?4 \
+      AND body_type = 'error' AND json_extract(body_json, '$.code') = ?5)";
+
+/// Settles a non-accepted turn effect on the current runtime when the
+/// provider's own event stream proves it accepted `client_message_id` (#4301):
+/// marks the effect accepted with the host's receipt, drops any leftover
+/// client-sent mark, takes back any still-waiting `<id>-queued` fallback copy,
+/// and appends a `dure.delivery` / `confirmed` evidence row when an
+/// unconfirmed error row or fallback copy existed so live `after` readers drop
+/// the unconfirmed line immediately.
+async fn accept_input_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    provider_sequence: i64,
+    client_message_id: &AgentClientMessageIdV1,
+    accepted_at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let Some(effect) = turn_effect_on(connection, session, client_message_id).await? else {
+        return Ok(false);
+    };
+    if effect.intent.runtime != binding.runtime || effect.state == AgentTurnEffectStateV1::Accepted
+    {
+        return Ok(false);
+    }
+    let receipt = serde_json::json!({
+        "acceptedEventSequence": provider_sequence,
+        "clientMessageId": client_message_id.as_str(),
+    });
+    sqlx::query(
+        r#"
+        UPDATE agent_turn_effects
+        SET state = 'accepted',
+            provider_receipt_json = ?3,
+            updated_at_ms = MAX(updated_at_ms, ?4)
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2
+        "#,
+    )
+    .bind(session.as_str())
+    .bind(client_message_id.as_str())
+    .bind(encode("agent_turn_provider_receipt", &receipt)?)
+    .bind(accepted_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
+    crate::agent_sent_inputs::drop_on(connection, &effect.intent).await?;
+    // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
+    // fallback copy, so skip both lookups on the live push-before-reply path.
+    if effect.state == AgentTurnEffectStateV1::Prepared {
+        return Ok(true);
+    }
+    let took_back = crate::agent_queued_steer::take_back_fallback_on(
+        connection,
+        session,
+        client_message_id,
+        accepted_at_ms,
+    )
+    .await?;
+    let had_unconfirmed_row: bool = sqlx::query_scalar(HAD_UNCONFIRMED_ROW_SQL)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(effect.timeline_cursor.sequence)
+        .bind(client_message_id.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unconfirmed_error_row", error))?;
+    if had_unconfirmed_row || took_back {
+        append_item_on(
+            connection,
+            binding,
+            &AgentTimelineItemDraftV1 {
+                item_id: stable_item_id("delivery-confirmed", &(session, client_message_id))?,
+                turn_id: Some(effect.intent.turn_id.clone()),
+                client_message_id: Some(client_message_id.clone()),
+                provider_message_id: None,
+                body: AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "dure.delivery".into(),
+                    kind: "confirmed".into(),
+                    value: serde_json::json!({
+                        "acceptedEventSequence": provider_sequence,
+                        "tookBackFallback": took_back,
+                    }),
+                },
+                created_at_ms: accepted_at_ms,
+            },
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
+fn is_provider_event_acceptance(receipt: Option<&serde_json::Value>) -> bool {
+    receipt.is_some_and(|value| value.get("acceptedEventSequence").is_some())
+}
+
+fn is_unanswered_completion(completion: &AgentCompleteTurnEffectV1) -> bool {
+    completion.state == AgentTurnEffectStateV1::Failed
+        && completion
+            .provider_receipt
+            .as_ref()
+            .and_then(|value| value.get("errorCode"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|code| {
+                code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE || code == "steer_unanswered"
+            })
 }
 
 async fn establish_provider_conversation_on(
@@ -3684,6 +3812,18 @@ async fn complete_turn_effect_on(
     if receipt.state != AgentTurnEffectStateV1::Prepared {
         if receipt.state == completion.state
             && receipt.provider_receipt == completion.provider_receipt
+        {
+            receipt.newly_prepared = false;
+            return Ok(receipt);
+        }
+        // The provider's own event stream can confirm an input before the
+        // live command reply arrives, or after a broken transport drops that
+        // reply. Never overwrite or conflict with an event-confirmed
+        // acceptance on the same runtime.
+        if receipt.state == AgentTurnEffectStateV1::Accepted
+            && is_provider_event_acceptance(receipt.provider_receipt.as_ref())
+            && (completion.state == AgentTurnEffectStateV1::Accepted
+                || is_unanswered_completion(completion))
         {
             receipt.newly_prepared = false;
             return Ok(receipt);

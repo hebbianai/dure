@@ -718,7 +718,15 @@ pub(super) async fn load_or_admit_with_activation(
                             &effective_permission,
                         )
                     {
-                        return Err(refusal);
+                        return Err(Box::pin(refuse_occupied_or(
+                            state,
+                            activation,
+                            &source,
+                            target_provider.as_ref(),
+                            &target_execution_profile,
+                            refusal,
+                        ))
+                        .await);
                     }
                     kept_busy = Some(refusal);
                 }
@@ -829,7 +837,10 @@ pub(super) async fn load_or_admit_with_activation(
                                     return Err("agent_runtime_transition_conflict".into());
                                 }
                                 Ok(_) => {}
-                                Err(refusal)
+                                Err(refusal) => {
+                                    // A host that never says that its Chat
+                                    // rests would keep the change until its
+                                    // deadline: today's refusal instead.
                                     if replacing.is_none()
                                         && at_rest::waits_for(
                                             at_rest,
@@ -838,17 +849,22 @@ pub(super) async fn load_or_admit_with_activation(
                                             body.target_interaction_profile,
                                             target_provider.is_some(),
                                             &effective_permission,
-                                        ) =>
-                                {
-                                    // A host that never says that its Chat
-                                    // rests would keep the change until its
-                                    // deadline: today's refusal instead.
-                                    if !shows_structured_rest(state, binding).await {
-                                        return Err(refusal);
+                                        )
+                                        && shows_structured_rest(state, binding).await
+                                    {
+                                        kept_busy = Some(refusal);
+                                    } else {
+                                        return Err(Box::pin(refuse_occupied_or(
+                                            state,
+                                            activation,
+                                            &source,
+                                            target_provider.as_ref(),
+                                            &target_execution_profile,
+                                            refusal,
+                                        ))
+                                        .await);
                                     }
-                                    kept_busy = Some(refusal);
                                 }
-                                Err(refusal) => return Err(refusal),
                             }
                         }
                     }
@@ -1056,6 +1072,60 @@ pub(super) async fn load_or_admit_with_activation(
     }
     .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
+}
+
+/// Before refusing a person's switch to another login as busy, check whether
+/// the target account folder already holds conflicting own entries where Dure
+/// links shared provider state (`credential_overlay_wrong_type` or
+/// `credential_overlay_wrong_target`). Read-only; any other check failure
+/// (missing, unreadable, stale, etc.) keeps the busy refusal so unknown status
+/// never blocks early (#3530). Skipped for deferred/hibernation activations and
+/// `TargetActivation::AtRest`, whose reader inspects the busy reason directly.
+///
+/// Callers box it: held in place, its folder check would add to the stack of
+/// every admission, and the deepest one overflowed a 2 MiB thread.
+async fn refuse_occupied_or(
+    state: &ServiceState,
+    activation: TargetActivation,
+    source: &AgentRuntimeSelectionV1,
+    target_provider: Option<&ProviderIdV1>,
+    target_execution_profile: &AgentExecutionProfileV1,
+    busy: crate::BackendDispatchError,
+) -> crate::BackendDispatchError {
+    if busy.code != SOURCE_BUSY_CODE
+        || activation.defers_target()
+        || activation == TargetActivation::AtRest
+    {
+        return busy;
+    }
+    let target_provider_id = target_provider.unwrap_or(&source.provider_id);
+    let keeps_source_login = target_provider_id == &source.provider_id
+        && (*target_execution_profile == source.execution_profile
+            || source
+                .execution_profile
+                .unclaimed_reference_id()
+                .is_some_and(|own| target_execution_profile.reference_id() == Some(own)));
+    if keeps_source_login {
+        return busy;
+    }
+    if !matches!(
+        target_execution_profile,
+        AgentExecutionProfileV1::CredentialReference { .. }
+    ) {
+        return busy;
+    }
+    if let Err(failure) = state
+        .credential_profiles
+        .check_launch_links(target_provider_id, target_execution_profile)
+        .await
+        && matches!(
+            crate::runtime_login_failures::preparation_check(failure.detail.as_deref()),
+            Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
+        )
+    {
+        return failure.into();
+    }
+    busy
 }
 
 /// Whether `binding`'s live runtime takes a pick of its model and effort

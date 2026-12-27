@@ -1,6 +1,7 @@
 /** What a session's lifecycle and provider say, read once for every screen. Tested without Tauri or the DOM. */
 
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { type AgentDisplayState, isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 
 /**
@@ -44,11 +45,11 @@ export function lifecycleState(lifecycle: string): RunState {
 export function sessionRestingSince(session: {
   readonly lifecycle: string;
   readonly failure?: unknown;
-  readonly presentation?: Pick<SessionPresentation, "displayState" | "restingSinceMs"> | null;
+  readonly presentation?: Pick<SessionPresentation, "displayState" | "atLimit" | "restingSinceMs"> | null;
 }): number | undefined {
-  const shown = session.presentation?.displayState;
+  const shown = session.presentation ? presentedDisplayState(session.presentation) : undefined;
   // An agent whose last turn failed goes on showing that while it rests.
-  const ended = lifecycleState(session.lifecycle) === "done" || shown === "exited" || shown === "error";
+  const ended = lifecycleState(session.lifecycle) === "done" || shown === "exited" || isFailedDisplayState(shown);
   return ended && !session.failure ? session.presentation?.restingSinceMs : undefined;
 }
 

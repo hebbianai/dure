@@ -355,6 +355,7 @@ describe("listDureBackendProfiles", () => {
 		missingCapabilities: ["agent_manager.v1"],
 		protocolSupported: true,
 		takesFolderAnswers: true,
+		offersProviderChoice: true,
 	};
 
 	it("reads what each profile's backend lacks of what the app asks for", async () => {
@@ -363,6 +364,16 @@ describe("listDureBackendProfiles", () => {
 			profiles: [entry],
 		});
 		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
+	});
+
+	it.each([undefined, false, "true"])("requires explicit support for Auto, received %s", async (flag) => {
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [{ ...entry, offersProviderChoice: flag }],
+		});
+		const [profile] = await listDureBackendProfiles();
+		expect(profile.offersProviderChoice).toBeUndefined();
+		expect(profile.missingCapabilities).toEqual(entry.missingCapabilities);
 	});
 
 	it("reads the Host a profile was pinned for", async () => {
