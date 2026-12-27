@@ -170,6 +170,19 @@ describe("a message an agent never got", () => {
 		expect(row.textContent).not.toContain(t("team.notDelivered.writeFailed", { agent: "Theo" }));
 	});
 
+	it("doesn't call it sent, but still says that it was read", () => {
+		const sent = t("team.message.receipt.sent");
+		expect(show(message({ author: "mina" })).textContent).toContain(sent);
+		cleanup();
+		const first = missed("delivery.write_failed");
+		expect(show(first).textContent).not.toContain(sent);
+		cleanup();
+		const again = message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1" });
+		expect(show(first, {}, [first, again]).textContent).not.toContain(sent);
+		cleanup();
+		expect(show(missed("delivery.unconfirmed", { receipt: "read" })).textContent).toContain(t("team.message.receipt.read"));
+	});
+
 	it("offers it for no reason this app doesn't know, and for no one else's message or a deleted one", () => {
 		const sendAgain = vi.fn();
 		for (const value of [

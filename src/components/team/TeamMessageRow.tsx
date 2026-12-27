@@ -228,9 +228,12 @@ export function TeamMessageRow({
 		setMode("confirmTakeDown");
 	};
 	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
+	// Its agent never got it, or may not have. "Sent" under it would say the
+	// opposite.
+	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Its words stand below again: what became of them is said there.
 	const sentAgain =
-		message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true &&
+		missed &&
 		snapshot.messages.get(conversation)?.some((each) => each.author === viewer && each.clientId === sentAgainAs(message));
 	// One's own words, as an edit takes them: a question or a chosen answer
 	// stands once.
@@ -347,7 +350,7 @@ export function TeamMessageRow({
 						onSendAgain={sendAgain && (() => void request(() => sendAgain(conversation, seq)))}
 					/>
 				)}
-				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
+				{!deleted && !sentSecret && !(missed && (message.receipt ?? "sent") === "sent") && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
 						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
 					</p>
