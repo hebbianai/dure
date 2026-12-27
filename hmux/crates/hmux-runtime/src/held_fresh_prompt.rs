@@ -182,7 +182,13 @@ fn write_once_admitted(
             Some(InputTransactionOutcome::NotWritten(
                 OperationReceiptReason::AgentRuntimeChanged,
             )) => {}
-            Some(InputTransactionOutcome::Written | InputTransactionOutcome::Failed(_)) => {
+            // The last two are a question's answers, which no held brief is.
+            Some(
+                InputTransactionOutcome::Written
+                | InputTransactionOutcome::Failed(_)
+                | InputTransactionOutcome::HandedOver
+                | InputTransactionOutcome::AnswersRefused(_),
+            ) => {
                 return HoldEnd::Over;
             }
             Some(InputTransactionOutcome::NotWritten(_)) | None if runtime.exiting() => {

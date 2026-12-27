@@ -448,6 +448,7 @@ impl InputAdmission {
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
             #[cfg(unix)]
             Self::BriefResubmit => None,
