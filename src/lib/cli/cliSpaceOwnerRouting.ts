@@ -36,7 +36,9 @@ const SPACE_OWNER_COLLECTION_TIMEOUT_MS = 500;
  * are asked who shows the Space before that. */
 const OWN_WINDOW_WAIT_MS = 3_000;
 /** Requests that run only where their Space is shown. A pane is closed, or
- * moved away, from the Space's saved layout as well, so those open no window. */
+ * moved away, from the Space's saved layout as well, so those open no window
+ * for it. A move shows the Space the pane went to once it is made
+ * (cliDesktopPaneLifecycle.ts). */
 const RUNS_ONLY_WHERE_SHOWN: ReadonlySet<string> = new Set([
 	"hmux.create",
 	"pane.open",
@@ -256,6 +258,16 @@ export interface CliSpaceOwnerRoutingDependencies {
 	shownHere(spaceId: string): Promise<void>;
 }
 
+/** Opens a Space's own window for a request, without the keyboard, and one
+ * that is open is left as it is. Answers its label once it shows the Space.
+ * Answers nothing for a Space other windows show, for one that is gone, and
+ * when the window does not show the Space within `OWN_WINDOW_WAIT_MS`. */
+export function openSpaceOwnWindow(
+	spaceId: string,
+): Promise<string | undefined> {
+	return openPopoutWindowQuietly(spaceId, OWN_WINDOW_WAIT_MS);
+}
+
 const routingDependencies: CliSpaceOwnerRoutingDependencies = {
 	currentWindowLabel: () => getCurrentWebviewWindow().label,
 	activeSpaceId: () => useStore.getState().activeSpaceId,
@@ -270,8 +282,7 @@ const routingDependencies: CliSpaceOwnerRoutingDependencies = {
 		const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
 		return space?.kind === "popout" ? homeWindowLabel(space) : undefined;
 	},
-	openOwnWindow: (spaceId) =>
-		openPopoutWindowQuietly(spaceId, OWN_WINDOW_WAIT_MS),
+	openOwnWindow: openSpaceOwnWindow,
 	shownHere: async (spaceId) => {
 		await waitForDesktopDockview(spaceId, OWN_WINDOW_WAIT_MS);
 	},
