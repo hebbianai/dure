@@ -3,7 +3,7 @@ import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { conversationRequest, inspectConversation, sendChatInput } from "./chat-input.mjs";
+import { conversationRequest, inspectChatInput, inspectConversation, sendChatInput, supportsInputWait } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import { queuedReceiptNotice, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { toClientRoutes } from "./client-outbox-send.mjs";
@@ -405,12 +405,19 @@ async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backe
   return queueWaitNotice(wait, { agentId, backendId: backend.profile.id });
 }
 
-/** What the receipt of the queued message `input` says, as its diagnostic. */
-async function queuedDiagnostic(input, scope, listSessions) {
+/** The send already succeeded. A failed inspection can't undo it, and a
+ * provider may hold even a message delivered straight into a turn. */
+async function chatDiagnostic(input, scope, listSessions) {
   const { agentId, providerGone, dispatched, receipt } = input;
+  const wait = providerGone ? await queueWaitOf(input, scope, listSessions) : undefined;
+  if (!wait && supportsInputWait(scope.backend)) {
+    const call = conversationRequest({ ...scope, signal: AbortSignal.timeout(QUEUE_WAIT_READ_MS) });
+    const inspected = await inspectChatInput(call, scope.backend, input.sessionId, receipt.inputId).catch(() => undefined);
+    if (inspected?.wait) receipt.wait = inspected.wait;
+  }
+  if (receipt.delivery !== "queued" && !receipt.wait) return undefined;
   return queuedReceiptNotice({
-    agentId, providerGone, dispatched,
-    wait: providerGone ? await queueWaitOf(input, scope, listSessions) : undefined,
+    agentId, providerGone, dispatched, wait, inputWait: receipt.wait,
     follow: receipt.receiptPath
       ? dureCommandLine(["wait", "--message", receipt.receiptPath, "--json"])
       : commandOn(["transcript", agentId], scope.backend),
@@ -448,8 +455,7 @@ async function sendToChatAgent(agent, text, opts, { environment, listSessions, .
     const input = opts.track
       ? await sendTrackedChatInput({ ...conversation, environment })
       : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey });
-    const diagnostic = input.receipt.delivery === "queued"
-      ? await queuedDiagnostic(input, scope, listSessions) : undefined;
+    const diagnostic = await chatDiagnostic(input, scope, listSessions);
     const receipt = wake.woke ? { ...input.receipt, woke: true } : input.receipt;
     return { agent, input: { ...input, receipt, ...(diagnostic ? { diagnostic } : {}) } };
   } catch (error) {

@@ -493,6 +493,37 @@ async fn reserve_head(store: &SqliteDomainStore, first: &AgentStartTurnIntentV1)
 }
 
 #[tokio::test]
+async fn agent_queue_inspection_skips_a_stale_reservation_without_settling_it() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("inspect.sqlite")).await;
+    let first = queued_input(1);
+    let session = &first.interaction_session_id;
+    reserve_head(&store, &first).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 190))
+        .await
+        .unwrap();
+    let before = tail(&store).await;
+    let next = queued_input(2);
+    let inspected = store
+        .inspect_agent_input_with_wait(
+            session,
+            &next.client_message_id,
+            Some(&|_| dure_app::AgentQueueRuntimeV1::default()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspected.wait, None);
+    assert_eq!(tail(&store).await, before);
+    let started = store
+        .prepare_queued_agent_turn(session, &runtime(2), 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.intent.client_message_id, next.client_message_id);
+}
+
+#[tokio::test]
 async fn a_replaced_runtime_settles_an_unanswered_queue_head_once_and_sends_the_next() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("replaced.sqlite");

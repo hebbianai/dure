@@ -34,6 +34,7 @@ use crate::{
 
 pub const INSPECT_OPERATION: &str = "agent_conversation.inspect";
 pub const INSPECT_INPUT_OPERATION: &str = "agent_conversation.inspect_input";
+pub const INPUT_WAIT_CAPABILITY: &str = "agent_conversation.inspect_input.wait.v1";
 pub const READ_QUEUE_OPERATION: &str = "agent_conversation.read_queue";
 pub const READ_OPERATION: &str = "agent_conversation.read";
 pub const RECOVER_OPERATION: &str = "agent_conversation.recover";
@@ -76,26 +77,41 @@ pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> 
 }
 
 /// The form of a conversation read a client asked for: its page, its
-/// subscription and a read of its queue. A client sees typed the notices of
+/// subscription, queue and input. A client sees typed the notices of
 /// each kind its form carries (`AgentNoticeKindV1::first_read_version`), and
 /// every other one exactly as an older form answered, a notice being the
 /// user message it was before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReadForm {
-    V7,
-    V8,
-    V9,
-    V10,
+pub struct ReadForm {
+    version: u16,
+    input_wait: bool,
 }
 
 impl ReadForm {
+    pub const V7: Self = Self {
+        version: 7,
+        input_wait: false,
+    };
+    pub const V8: Self = Self {
+        version: 8,
+        ..Self::V7
+    };
+    pub const V9: Self = Self {
+        version: 9,
+        ..Self::V7
+    };
+    pub const V10: Self = Self {
+        version: 10,
+        ..Self::V7
+    };
+
     pub fn of(required_capabilities: &[String]) -> Self {
         let names = |read: &str, subscribe: &str| {
             required_capabilities
                 .iter()
                 .any(|capability| capability == read || capability == subscribe)
         };
-        if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
+        let page = if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
             Self::V10
         } else if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
             Self::V9
@@ -103,17 +119,18 @@ impl ReadForm {
             Self::V8
         } else {
             Self::V7
+        };
+        Self {
+            input_wait: required_capabilities
+                .iter()
+                .any(|name| name == INPUT_WAIT_CAPABILITY),
+            ..page
         }
     }
 
     /// Its version of `agent_conversation.read`.
     pub const fn version(self) -> u16 {
-        match self {
-            Self::V7 => 7,
-            Self::V8 => 8,
-            Self::V9 => 9,
-            Self::V10 => 10,
-        }
+        self.version
     }
 
     pub fn shape(self, read: AgentTimelineReadV1) -> AgentTimelineReadV1 {
@@ -629,7 +646,7 @@ where
             INSPECT_OPERATION => Some(self.inspect(body).await),
             READ_OPERATION => Some(self.read(body, form).await),
             READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
-            INSPECT_INPUT_OPERATION => Some(self.inspect_input(body).await),
+            INSPECT_INPUT_OPERATION => Some(self.inspect_input(body, form).await),
             START_TURN_OPERATION => Some(self.start_turn(body, origin).await),
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
             STEER_TURN_OPERATION => Some(self.steer_turn(body, origin).await),
@@ -1070,12 +1087,16 @@ where
     {
         Ok(self
             .service
-            .inspect_input(&dure_app::AgentInputReadRequestV1 {
-                schema_version: 1,
-                interaction_session_id: interaction_session_id.clone(),
-                client_message_id: client_message_id.clone(),
-            })
-            .await?)
+            .inspect_input(
+                &dure_app::AgentInputReadRequestV1 {
+                    schema_version: 1,
+                    interaction_session_id: interaction_session_id.clone(),
+                    client_message_id: client_message_id.clone(),
+                },
+                None,
+            )
+            .await?
+            .input)
     }
 
     /// Where the conversation's input with this ID stands.
@@ -1126,7 +1147,11 @@ where
         })
     }
 
-    async fn inspect_input(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1>
+    async fn inspect_input(
+        &self,
+        body: &Value,
+        form: ReadForm,
+    ) -> Result<Value, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
@@ -1135,7 +1160,38 @@ where
         if request.schema_version != 1 {
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
-        Ok(json!({ "schemaVersion": 1, "input": self.service.inspect_input(&request).await? }))
+        let runtime = |binding: &AgentInteractionBindingV1| {
+            self.runtime_registry
+                .resolve(binding)
+                .map(|provider| crate::agent_conversation::queue_runtime(provider.as_ref()))
+                .unwrap_or_default()
+        };
+        let mut inspected = self
+            .service
+            .inspect_input(&request, form.input_wait.then_some(&runtime))
+            .await?;
+        // Only the original form echoes the message for idempotency checks.
+        // Status readers need the error code, never a free-form provider reply.
+        if form.input_wait
+            && let Some(input) = &mut inspected.input
+        {
+            match input {
+                dure_app::AgentInputReceiptV1::Queued { receipt } => receipt.intent.input.clear(),
+                dure_app::AgentInputReceiptV1::Turn { receipt } => {
+                    receipt.intent.input.clear();
+                    receipt.provider_receipt = receipt
+                        .provider_receipt
+                        .as_ref()
+                        .and_then(|reply| reply["errorCode"].as_str())
+                        .map(|code| json!({"errorCode": code}));
+                }
+            }
+        }
+        let mut answer = json!({ "schemaVersion": 1, "input": inspected.input });
+        if let Some(wait) = inspected.wait {
+            answer["wait"] = json!(wait);
+        }
+        Ok(answer)
     }
 
     async fn read_queue(

@@ -224,12 +224,55 @@ pub enum AgentQueuedInputRouteV1<'a> {
     Backend(Option<&'a crate::AgentNoticeV1>),
 }
 
+/// What has to happen before one input can run. No conversation content
+/// or provider payload belongs in a wait.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentInputWaitV1 {
+    Turn,
+    Question,
+    Permission,
+    Earlier { count: i64 },
+    NotTakenUp,
+}
+
+pub struct AgentInputInspectionV1 {
+    pub input: Option<AgentInputReceiptV1>,
+    pub wait: Option<AgentInputWaitV1>,
+}
+
+/// Live facts the queue cannot infer from its rows. A quiet turn is one
+/// the runtime permits the queue to probe for a new start.
+#[derive(Default)]
+pub struct AgentQueueRuntimeV1 {
+    pub steers: bool,
+    pub quiet: Option<crate::AgentTimelineActiveTurnV1>,
+}
+
+pub type AgentQueueRuntimeRead<'a> =
+    dyn Fn(&crate::AgentInteractionBindingV1) -> AgentQueueRuntimeV1 + Sync + 'a;
+
 pub trait AgentQueuedTurnStore: Send + Sync {
     fn inspect_agent_input<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
         message: &'a AgentClientMessageIdV1,
-    ) -> DomainStoreFuture<'a, Option<AgentInputReceiptV1>>;
+    ) -> DomainStoreFuture<'a, Option<AgentInputReceiptV1>> {
+        Box::pin(async move {
+            Ok(self
+                .inspect_agent_input_with_wait(session, message, None)
+                .await?
+                .input)
+        })
+    }
+
+    /// Read the receipt and, only when requested, its wait in one snapshot.
+    fn inspect_agent_input_with_wait<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        message: &'a AgentClientMessageIdV1,
+        runtime: Option<&'a AgentQueueRuntimeRead<'a>>,
+    ) -> DomainStoreFuture<'a, AgentInputInspectionV1>;
 
     /// Queues input for a later turn. The person's own message (`origin`)
     /// is marked when it is queued, and counts as theirs once a turn takes

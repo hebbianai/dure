@@ -25,6 +25,23 @@ pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
 
+impl Admission {
+    fn queued_start(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let guard = self.serial.try_lock().ok()?;
+        self.delay().is_none().then_some(guard)
+    }
+}
+
+pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::AgentQueueRuntimeV1 {
+    dure_app::AgentQueueRuntimeV1 {
+        steers: provider.steers(),
+        quiet: provider.admission(None).and_then(|admission| {
+            let _guard = admission.queued_start()?;
+            admission.quiet()
+        }),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
@@ -695,13 +712,18 @@ where
     pub(crate) async fn inspect_input(
         &self,
         request: &dure_app::AgentInputReadRequestV1,
-    ) -> Result<Option<dure_app::AgentInputReceiptV1>, AgentConversationErrorV1>
+        runtime: Option<&dure_app::AgentQueueRuntimeRead<'_>>,
+    ) -> Result<dure_app::AgentInputInspectionV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         Ok(self
             .store
-            .inspect_agent_input(&request.interaction_session_id, &request.client_message_id)
+            .inspect_agent_input_with_wait(
+                &request.interaction_session_id,
+                &request.client_message_id,
+                runtime,
+            )
             .await?)
     }
 
@@ -791,13 +813,15 @@ where
                 .map(Some);
         }
         let admission = provider.admission(None);
-        let Ok(_guard) = admission.map(|a| a.serial.try_lock()).transpose() else {
-            // Completion publishes a timeline notification.
-            return Ok(None);
+        let _guard = match admission {
+            Some(a) => {
+                let Some(guard) = a.queued_start() else {
+                    return Ok(None);
+                };
+                Some(guard)
+            }
+            None => None,
         };
-        if admission.is_some_and(|a| a.delay().is_some()) {
-            return Ok(None);
-        }
         let quiet = admission.and_then(Admission::quiet);
         let Some(prepared) = self
             .store
